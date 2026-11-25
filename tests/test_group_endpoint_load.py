@@ -48,3 +48,18 @@ def test_header_is_one_line():
     assert "\n" not in h
     assert h == "state=ok;sessions=3/12;queue=1;lru=40.5;mem=20000;hold=gpu-lock@"
     assert load_header(load_snapshot(BASE)).endswith("hold=none")
+
+
+def test_sidecars_are_normalised_in_the_snapshot():
+    from dreamference.node.group_endpoint.load import advertised_sidecars
+
+    assert load_snapshot({**BASE, "sidecars": ["voice", "search", "search", "bogus", 3]})[
+        "sidecars"
+    ] == [
+        "search",
+        "voice",
+    ]
+    assert load_snapshot({**BASE, "sidecars": {"images": True, "speech": False}})["sidecars"] == [
+        "images"
+    ]
+    assert advertised_sidecars(None) == [] and advertised_sidecars("search") == []

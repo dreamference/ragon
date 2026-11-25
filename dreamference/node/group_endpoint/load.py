@@ -12,7 +12,23 @@ from typing import Any, Final
 RUN_HEARTBEAT_STALE_S: Final[float] = 180.0
 NIGHT: Final[str] = "night"
 STATES: Final[tuple[str, ...]] = ("ok", "loading", "unhealthy")
-PASSTHROUGH_LISTS: Final[tuple[str, ...]] = ("models", "adapters", "sidecars")
+PASSTHROUGH_LISTS: Final[tuple[str, ...]] = ("models", "adapters")
+SIDECAR_NAMES: Final[tuple[str, ...]] = ("embeddings", "images", "search", "speech", "voice")
+
+
+def advertised_sidecars(raw: object) -> list[str]:
+    """Normalise the sidecars a node runs (SINGLE_ENDPOINT §3, S3.1).
+
+    Accepts a list of names or a mapping of name to running flag; keeps only the
+    known sidecars, once each, sorted, so two nodes compare equal.
+    """
+    if isinstance(raw, Mapping):
+        names = [k for k, up in raw.items() if up]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        names = list(raw)
+    else:
+        names = []
+    return sorted({n for n in names if isinstance(n, str) and n in SIDECAR_NAMES})
 
 
 def _hold(state: Mapping[str, Any], now: float) -> dict[str, Any] | None:
@@ -63,6 +79,7 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     }
     for key in PASSTHROUGH_LISTS:
         snap[key] = list(state.get(key) or [])
+    snap["sidecars"] = advertised_sidecars(state.get("sidecars"))
     for key in ("engine", "platform", "max_context"):
         snap[key] = state.get(key)
     return snap
