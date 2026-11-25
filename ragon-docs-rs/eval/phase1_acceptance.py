@@ -24,6 +24,8 @@ sys.path.insert(0, D)
 import evallib  # noqa: E402
 
 PHASE1_FORMATS = ("pdf", "md", "rst", "txt")
+HIT_TOP_N = 5
+SCALE_FLAG = "--scale"
 
 
 def bench(wrapper, questions, merge=True):
@@ -54,7 +56,7 @@ def score(questions, answers):
             None,
         )
         hits10 += first is not None
-        hits5 += first is not None and first < 5
+        hits5 += first is not None and first < HIT_TOP_N
         rr += 1.0 / (first + 1) if first is not None else 0.0
         k = kinds.setdefault(q["doc"].split("/")[0] + "-" + q["kind"], [0, 0])
         k[0] += first is not None
@@ -74,7 +76,7 @@ def score(questions, answers):
 
 def main():
     wrapper, out = sys.argv[1], sys.argv[2]
-    scale = sys.argv[sys.argv.index("--scale") + 1] if "--scale" in sys.argv else None
+    scale = sys.argv[sys.argv.index(SCALE_FLAG) + 1] if SCALE_FLAG in sys.argv else None
     questions = [json.loads(line) for line in open(f"{D}/questions.jsonl")]
     phase1 = [q for q in questions if q["doc"].split("/")[0] in PHASE1_FORMATS]
     result = {
