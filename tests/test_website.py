@@ -246,3 +246,49 @@ def _files_the_check_covers(spec_text: str) -> list[Path]:
     """Return the files the spec's §11 check covers: the built pages and the spec file."""
     pages = sorted(path for path in WEBSITE.rglob("index.html") if path.is_file())
     return [*pages, SPEC]
+
+
+def _recording_problems(recording: object) -> list[str]:
+    """List what is wrong with a demo recording: order, types and text-only content."""
+    if not isinstance(recording, dict) or not isinstance(recording.get("frames"), list):
+        return ["no frames list"]
+    frames = recording["frames"]
+    if not frames:
+        return ["no frames"]
+    problems: list[str] = []
+    last = 0.0
+    for index, frame in enumerate(frames):
+        if not isinstance(frame, dict) or set(frame) != {"t", "text"}:
+            problems.append(f"frame {index}: needs exactly t and text")
+            continue
+        when, text = frame["t"], frame["text"]
+        if isinstance(when, bool) or not isinstance(when, (int, float)) or when < 0:
+            problems.append(f"frame {index}: t is not a time")
+        elif when < last:
+            problems.append(f"frame {index}: out of time order")
+        else:
+            last = float(when)
+        if not isinstance(text, str):
+            problems.append(f"frame {index}: text is not a string")
+        elif any(ord(c) < 32 and c not in "\n\t\r\x1b" for c in text):
+            problems.append(f"frame {index}: text holds control characters")
+    return problems
+
+
+def test_recording_format_session_is_valid_and_marked_placeholder() -> None:
+    recording = json.loads((WEBSITE / "demo" / "session.json").read_text(encoding="utf-8"))
+    assert recording["format"] == 1
+    assert _recording_problems(recording) == []
+    assert recording["placeholder"] is True
+    assert "placeholder" in (WEBSITE / "demo" / "FORMAT.md").read_text(encoding="utf-8").lower()
+
+
+def test_recording_format_validator_rejects_bad_frames() -> None:
+    ok = {"t": 0, "text": "a"}
+    assert _recording_problems({"frames": [ok, {"t": 5, "text": "b"}]}) == []
+    assert _recording_problems({"frames": [{"t": 5, "text": "a"}, {"t": 1, "text": "b"}]})
+    assert _recording_problems({"frames": [{"t": 0, "text": 7}]})
+    assert _recording_problems({"frames": [{"t": 0, "text": {"png": "x"}}]})
+    assert _recording_problems({"frames": [{"t": 0, "text": "a\x00b"}]})
+    assert _recording_problems({"frames": [{"t": "0", "text": "a"}]})
+    assert _recording_problems({"frames": []})

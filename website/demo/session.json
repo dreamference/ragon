@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "placeholder": true,
+  "frames": [
+    {"t": 0, "text": "$ ragon\n"},
+    {"t": 600, "text": "> add a retry to the upload helper\n"},
+    {"t": 1800, "text": "Reading uploads.py ...\n"},
+    {"t": 3200, "text": "Edited uploads.py: three attempts, then raise.\n"},
+    {"t": 4400, "text": "Tests pass.\n"}
+  ]
+}
