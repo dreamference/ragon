@@ -3,6 +3,8 @@
 A pipe that fails mid-read or on close does not take the reader down.
 """
 
+import queue
+
 from dreamference.vllm_server.vllm_log_streamer import VLLMLogStreamer
 
 
@@ -66,3 +68,22 @@ def test_enqueue_output_with_no_pipe_returns_immediately_without_crashing():
     streamer = VLLMLogStreamer()
     streamer._enqueue_output(None)
     assert streamer.pop_logs() == []
+
+
+def test_vllm_log_streamer_pop_logs_stops_when_another_reader_empties_the_queue_first():
+    class _RacingQueue:
+        def __init__(self):
+            self.gets = 0
+
+        def empty(self):
+            return False
+
+        def get_nowait(self):
+            self.gets += 1
+            if self.gets == 1:
+                return "INFO one"
+            raise queue.Empty
+
+    streamer = VLLMLogStreamer()
+    streamer.log_queue = _RacingQueue()
+    assert streamer.pop_logs() == ["INFO one"] and streamer.log_queue.gets == 2
