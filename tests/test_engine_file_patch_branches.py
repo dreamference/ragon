@@ -69,6 +69,13 @@ def test_a_failed_copy_still_removes_the_container_it_made(docker):
     assert seen[-1] == ["docker", "rm", "-f", "c0ffee"]
 
 
+def test_sglang_runtime_patcher_extract_gives_nothing_when_the_copied_file_cannot_be_read(docker):
+    seen, _codes = docker
+
+    assert SGLangRuntimePatcher.extract(IMAGE, "/sgl/srt/server.py") is None
+    assert seen[-1] == ["docker", "rm", "-f", "c0ffee"]
+
+
 # -- ChatTemplatePatcher.prepare -------------------------------------------------------------------------
 
 
