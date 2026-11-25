@@ -432,6 +432,21 @@ def test_the_agent_check_notes_a_patch_that_does_not_apply_instead_of_testing_th
     assert docker.calls[-1][:2] == ["rm", "-f"], "the container is still thrown away"
 
 
+def test_swe_bench_image_builder_agent_check_notes_a_missing_test_command_or_a_container_that_will_not_start(
+    machine,
+):
+    docker, _ = machine
+    image = f"{BUILT}:redis-redis-1"
+    bare = dict(ROWS[0], eval_script="#!/bin/bash\nmake\n")
+    note = SweBenchImageBuilder.agent_check(bare, image, "/usr/bin")
+    assert note == "the eval script has no test command to try"
+    assert not docker.calls, "no container is touched without a command to run"
+    docker._run = lambda args: (1, "")
+    note = SweBenchImageBuilder.agent_check(ROWS[0], image, "/usr/bin")
+    assert note is not None and note.startswith("the container did not start")
+    assert not [c for c in docker.calls if c[0] == "exec"]
+
+
 def test_a_maven_image_runs_one_existing_test_of_the_graded_module_at_build():
     script = (
         "git apply -v - <<'EOF_1'\ndiff\nEOF_1\n"
