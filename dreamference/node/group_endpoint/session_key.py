@@ -1,0 +1,97 @@
+"""The sticky-session key of the group endpoint (SINGLE_ENDPOINT §2.1).
+
+A pure function: the first field present, in the spec's order, names the
+session; the result is scoped by user id so two users never share a key.
+"""
+
+import hashlib
+from collections.abc import Mapping
+from typing import Final
+
+LEADING_BYTES: Final[int] = 8192  # about 2,048 tokens of leading messages
+USER_ROLE: Final[str] = "user"
+
+
+def _text(content: object) -> str:
+    """Flatten a message's content (a string or a list of parts) to text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return "".join(parts)
+    return ""
+
+
+def _leading(body: Mapping[str, object]) -> bytes:
+    """Bytes of the system prompt and the first user message."""
+    out: list[str] = []
+    instructions = body.get("instructions")
+    if isinstance(instructions, str):
+        out.append("system:" + instructions)
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        messages = body.get("input")
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
+    seen_user = False
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, Mapping):
+            continue
+        role = message.get("role")
+        if role in ("system", "developer"):
+            out.append(f"{role}:{_text(message.get('content'))}")
+        elif role == USER_ROLE:
+            out.append("user:" + _text(message.get("content")))
+            seen_user = True
+        if seen_user:
+            break
+    return "\x00".join(out).encode("utf-8")[:LEADING_BYTES]
+
+
+def session_key(
+    headers: Mapping[str, str],
+    body: Mapping[str, object],
+    user: str,
+    response_keys: Mapping[str, str] | None = None,
+) -> str:
+    """Derive the session key of a request.
+
+    Args:
+        headers: Request headers (names matched case-insensitively).
+        body: The parsed JSON body.
+        user: The user id the key is scoped by.
+        response_keys: Optional response id to session key table (the primary's
+            24 h memory); a ``previous_response_id`` found there yields that key.
+
+    Returns:
+        A hex digest, stable for requests sharing a cached prefix.
+    """
+    lower = {str(k).lower(): v for k, v in headers.items()}
+
+    def header(name: str) -> str:
+        value = lower.get(name)
+        return value.strip() if isinstance(value, str) else ""
+
+    def field(name: str) -> str:
+        value = body.get(name)
+        return value.strip() if isinstance(value, str) else ""
+
+    previous = field("previous_response_id")
+    known = (response_keys or {}).get(previous, "") if previous else ""
+    if header("session_id"):
+        source = "session_id:" + header("session_id")
+    elif field("prompt_cache_key"):
+        source = "prompt_cache_key:" + field("prompt_cache_key")
+    elif previous:
+        source = known if known else "previous_response_id:" + previous
+    elif header("x-ragon-session"):
+        source = "x-ragon-session:" + header("x-ragon-session")
+    else:
+        source = "leading:" + _leading(body).decode("utf-8", "replace")
+    material = f"{user}\x00{source}".encode()
+    return hashlib.sha256(material).hexdigest()
