@@ -39,6 +39,27 @@ def test_install_reports_a_failed_pip_install(monkeypatch, capsys):
     assert "pip install swebench==" in capsys.readouterr().out
 
 
+def test_swe_bench_harness_install_skips_a_current_venv_and_confirms_a_fresh_install(monkeypatch):
+    wanted = module.swe_bench_settings.HARNESS_VERSION
+    python = module.Path(SweBenchHarness.tool("python"))
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("")
+    module.Path(SweBenchHarness.tool("patchelf")).write_text("")
+    seen = []
+    versions = iter([wanted, None, wanted])
+    monkeypatch.setattr(
+        SweBenchHarness, "installed_version", classmethod(lambda cls: next(versions))
+    )
+    monkeypatch.setattr(
+        SweBenchHarness, "execute", classmethod(lambda cls, cmd, **kw: seen.append(cmd) or done())
+    )
+    assert SweBenchHarness.install() is True
+    assert seen == []  # already installed: no subprocess
+    module.Path(SweBenchHarness.tool("patchelf")).unlink()
+    assert SweBenchHarness.install() is True
+    assert len(seen) == 1 and f"swebench=={wanted}" in seen[0]
+
+
 def test_a_nonzero_harness_exit_is_reported_and_returned_as_false(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         SweBenchHarness, "execute", classmethod(lambda cls, cmd, **kw: done(3, "out", "err"))
