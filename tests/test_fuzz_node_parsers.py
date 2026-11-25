@@ -390,3 +390,11 @@ def test_the_run_arguments_split_into_options_and_the_jobs_command(seed):
         found, rest = NodeJobSender.split_run_arguments(words)
         assert rest == command, words
         assert isinstance(found.bind, list)
+
+
+def test_node_serve_admin_executable_prefers_the_linked_program(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    linked = tmp_path / ".local" / "bin" / "ragon-admin"
+    linked.parent.mkdir(parents=True)
+    linked.write_text("")
+    assert NodeServe.admin_executable() == str(linked)
