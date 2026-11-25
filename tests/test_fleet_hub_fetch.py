@@ -571,3 +571,19 @@ def test_the_lan_copy_leaves_the_donors_own_key_when_its_file_has_no_final_newli
     fetch, _ = fetcher(hub, recipient)
     assert fetch.lan_copy(FOLDER, donor, "spark-1a2b.local", "owner", "/donor/hub")
     assert keys.read_text().splitlines() == ["ssh-ed25519 AAAAmine owner@laptop"]
+
+
+def test_fleet_hub_fetch_ensure_reports_an_uncached_folder_and_a_failed_copy(hub, monkeypatch):
+    """A folder missing here is refused; a failed rsync of the differing files ends the folder."""
+    session = RemoteSession(gives={"model.safetensors": BIG_SHA, "config.json": "0" * 64})
+    fetch, _ = fetcher(hub, session)
+    missing = fetch.ensure("models--org--none")
+    assert missing == {
+        "ok": False,
+        "hub_failed": False,
+        "sent": 0,
+        "why": "not in this machine's cache",
+    }
+    monkeypatch.setattr(fetch, "send", lambda *a, **k: False)
+    failed = fetch.ensure(FOLDER)
+    assert failed == {"ok": False, "hub_failed": False, "sent": 0, "why": "the copy failed"}
