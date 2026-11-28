@@ -292,3 +292,17 @@ def test_recording_format_validator_rejects_bad_frames() -> None:
     assert _recording_problems({"frames": [{"t": 0, "text": "a\x00b"}]})
     assert _recording_problems({"frames": [{"t": "0", "text": "a"}]})
     assert _recording_problems({"frames": []})
+
+
+def test_recording_player_plays_frames_and_is_static_under_reduced_motion() -> None:
+    source = (WEBSITE / "demo" / "player.js").read_text(encoding="utf-8")
+    assert 'getElementById("hero-demo")' in source
+    assert "prefers-reduced-motion: reduce" in source
+    assert "frames[frames.length - 1]" in source
+    assert "setTimeout" in source
+    assert not re.search(r"https?://", source)
+    assert "innerHTML" not in source
+    pages = [WEBSITE / "index.html", *(WEBSITE / code / "index.html" for code in CODES)]
+    pages.append(WEBSITE / "src" / "index.template.html")
+    for page in pages:
+        assert "player.js" not in page.read_text(encoding="utf-8")
