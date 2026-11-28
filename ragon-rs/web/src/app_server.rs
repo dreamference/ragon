@@ -2,15 +2,22 @@
 //! §2.1). In `--listen unix://PATH` mode the server takes any number of clients, one WebSocket
 //! each, so every browser tab gets a connection of its own and none of them owns the server.
 //!
+//! On a node the server is always on (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.1 A3): the
+//! gate's start writes and starts a user unit that runs [`server_args`] on this socket, one per node
+//! and per OS user, as the gate's user (A4: the socket and its folder are private to that user).
+//! `ragon web` reaches the same server and sees the same threads; the front door on port 8000 will
+//! reach it for remote clients (A1).
+//!
 //! On Windows, which tokio gives no Unix socket, the server listens on loopback instead
 //! (`--listen ws://127.0.0.1:PORT`) and takes only clients that bring its capability token
 //! (`--ws-auth capability-token`): `socket` then names an endpoint file holding the port, with the
 //! token in a private file beside it, so another user on the machine cannot reach the server.
 //!
-//! When nothing answers on the socket, `ragon web` starts the server itself, as its child: the
-//! same command the desktop app runs, with the model server named in `DREAMFERENCE_VLLM_HOST` so
-//! the child never browses for a node (an mDNS query is egress). Its stderr, where the launcher
-//! says it is waiting for a model server, goes to every tab and to `app-server.log`.
+//! When nothing answers on the socket (a client with no gate, a machine without systemd), `ragon
+//! web` starts the server itself, as its child, with the same arguments and the model server named
+//! in `DREAMFERENCE_VLLM_HOST` so the child never browses for a node (an mDNS query is egress). Its
+//! stderr, where the launcher says it is waiting for a model server, goes to every tab and to
+//! `app-server.log`.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -69,6 +76,45 @@ impl TestListener {
 
 /// How long a start may take: the launcher first waits for a model server that may still be loading.
 pub const START_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// The `-c` settings of the shared server, before `app-server` (§6.4, A7). `code_mode_host` is the
+/// desktop app's; feedback and realtime conversation are the two requests that would reach the
+/// vendor from the server side, closed by config rather than by a frame filter (the front door
+/// copies frames unchanged). Realtime per thread is 1.0. The gate's unit
+/// (`dreamference/vllm_server/model_gate.py`, `APP_SERVER_SETTINGS`) passes the same list.
+pub const SHARED_SETTINGS: [&str; 3] =
+    ["features.code_mode_host=true", "feedback.enabled=false", "features.realtime_conversation=false"];
+
+/// The arguments after `ragon` that run the shared server listening on `listen`.
+pub fn server_args(socket: &Path, listen: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    for setting in SHARED_SETTINGS {
+        args.extend(["-c".to_string(), setting.to_string()]);
+    }
+    args.extend(["app-server".to_string(), "--listen".to_string(), listen.to_string()]);
+    #[cfg(not(unix))]
+    args.extend([
+        "--ws-auth".to_string(),
+        "capability-token".to_string(),
+        "--ws-token-file".to_string(),
+        token_file(socket).display().to_string(),
+    ]);
+    #[cfg(unix)]
+    let _ = socket;
+    args
+}
+
+/// What `--listen` names for `socket`: the Unix socket itself.
+#[cfg(unix)]
+fn listen_url(socket: &Path) -> std::io::Result<String> {
+    Ok(format!("unix://{}", socket.display()))
+}
+
+/// What `--listen` names for `socket`: a free loopback port, written to the endpoint file.
+#[cfg(not(unix))]
+fn listen_url(socket: &Path) -> std::io::Result<String> {
+    free_loopback_port().and_then(|port| write_endpoint(socket, port))
+}
 
 /// What starts `ragon app-server` and where it listens.
 #[derive(Clone, Debug)]
@@ -236,17 +282,9 @@ impl AppServer {
     fn spawn(&self) -> Result<Running, String> {
         prepare_socket_dir(&self.socket).map_err(|err| format!("could not prepare {}: {err}", self.socket.display()))?;
         let mut command = Command::new(&self.launch.ragon);
-        command.args(["-c", "features.code_mode_host=true", "app-server", "--listen"]);
-        #[cfg(unix)]
-        command.arg(format!("unix://{}", self.socket.display()));
-        #[cfg(not(unix))]
-        {
-            let listen = free_loopback_port()
-                .and_then(|port| write_endpoint(&self.socket, port))
-                .map_err(|err| format!("could not prepare {}: {err}", self.socket.display()))?;
-            command.arg(listen).args(["--ws-auth", "capability-token", "--ws-token-file"]).arg(token_file(&self.socket));
-        }
+        let listen = listen_url(&self.socket).map_err(|err| format!("could not prepare {}: {err}", self.socket.display()))?;
         command
+            .args(server_args(&self.socket, &listen))
             .envs(self.launch.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
             .env("RUST_LOG", "warn")
             .stdin(Stdio::null())
@@ -511,6 +549,59 @@ mod tests {
         assert!(kept.contains("saw [secret] here"), "{kept}");
         assert!(!err.contains(&token), "{err}");
         assert!(ragon_log::SECRETS_TXT.contains("github|gh|"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_server_closes_feedback_and_realtime_before_the_subcommand() {
+        let args = server_args(Path::new("/run/user/1/ragon/app-server.sock"), "unix:///run/user/1/ragon/app-server.sock");
+        let at = args.iter().position(|arg| arg == "app-server").unwrap();
+        let settings: Vec<&str> =
+            args[..at].chunks(2).map(|pair| {
+                assert_eq!(pair[0], "-c");
+                pair[1].as_str()
+            }).collect();
+        assert!(settings.contains(&"feedback.enabled=false"), "{args:?}");
+        assert!(settings.contains(&"features.realtime_conversation=false"), "{args:?}");
+        assert!(settings.contains(&"features.code_mode_host=true"), "{args:?}");
+        assert_eq!(&args[at..], ["app-server", "--listen", "unix:///run/user/1/ragon/app-server.sock"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_child_gets_the_shared_settings() {
+        let root = scratch("args");
+        let script = root.join("ragon");
+        let seen = root.join("argv");
+        std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 1\n", seen.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket = root.join("run").join("s.sock");
+        let server = AppServer::new(socket.clone(), launch(script.to_str().unwrap(), root.join("log")));
+        assert!(server.connect().await.is_err());
+        let argv: Vec<String> = std::fs::read_to_string(&seen).unwrap().lines().map(String::from).collect();
+        assert_eq!(argv, server_args(&socket, &format!("unix://{}", socket.display())));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A4: a server started by the gate's unit is reused, not replaced: `ragon web` connects to
+    /// whatever answers on the socket, as the same user, and starts nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_running_shared_server_is_reused() {
+        let root = scratch("reuse");
+        let path = root.join("s.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let _ws = tokio_tungstenite::accept_async(stream).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let server = AppServer::new(path, launch("/nonexistent/ragon", root.join("log")));
+        let (_upstream, started) = server.connect().await.expect("connects to the running server");
+        assert!(!started);
         let _ = std::fs::remove_dir_all(root);
     }
 
