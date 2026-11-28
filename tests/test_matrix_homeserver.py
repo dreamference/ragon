@@ -714,6 +714,36 @@ def test_the_overlay_path_refuses_without_socat_or_an_overlay_address(overlay, c
     assert "no address" in caplog.text
 
 
+def test_matrix_homeserver_serve_on_overlay_refuses_when_the_ca_cannot_issue(
+    overlay, monkeypatch, caplog
+):
+    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+
+    monkeypatch.setattr(
+        RemoteCertificateAuthority,
+        "ensure_certificate",
+        classmethod(lambda cls, label, names, renew_before_days=60: None),
+    )
+    assert MatrixHomeserver.serve_on_overlay(OVERLAY_NAME) is False
+    assert "could not issue" in caplog.text
+    assert not (overlay.units / mh.TLS_SERVICE_UNIT).exists()
+
+
+def test_matrix_homeserver_serve_on_overlay_refuses_when_a_systemctl_step_fails(overlay, caplog):
+    inner = overlay.run
+
+    def run(argv, timeout=120, env=None):
+        if argv[:1] == ["systemctl"]:
+            overlay.runs.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        return inner(argv, timeout, env)
+
+    overlay.run = run
+    assert MatrixHomeserver.serve_on_overlay(OVERLAY_NAME) is False
+    assert "Could not start the TLS unit" in caplog.text
+    assert (overlay.units / mh.TLS_SERVICE_UNIT).exists()
+
+
 def test_stop_and_remove_take_the_overlay_unit_down_not_tailscale(overlay):
     assert MatrixHomeserver.start() == 0
     overlay.runs.clear()
