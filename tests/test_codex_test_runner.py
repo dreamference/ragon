@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from dreamference.runner import codex_test_runner as runner_module
-from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR
+from dreamference.runner.codex_branded_builder import CODEX_SUBMODULE_DIR, DOWNLOAD_TIMEOUT_SECONDS
 from dreamference.runner.codex_test_runner import CodexTestRunner
 
 SUBMODULE_PRESENT = pathlib.Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
@@ -420,6 +420,26 @@ def test_the_nextest_download_gives_up_on_a_server_that_stops_sending(tmp_path, 
     monkeypatch.setattr(urllib.request, "urlopen", stalled)
     assert CodexTestRunner.ensure_nextest() is None
     assert timeouts and timeouts[0] is not None
+
+
+def test_codex_branded_builder_download_writes_the_response_to_the_path(tmp_path, monkeypatch):
+    # The download streams the response into the file, with a per-read timeout set.
+    import io
+    import urllib.request
+
+    calls = []
+
+    def fake_urlopen(url, *args, **kwargs):
+        calls.append((url, kwargs.get("timeout")))
+        return io.BytesIO(b"nextest archive bytes")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    target = tmp_path / "nextest.tar.gz"
+    runner_module.CodexBrandedBuilder.download(
+        "https://example.invalid/nextest.tar.gz", str(target)
+    )
+    assert target.read_bytes() == b"nextest archive bytes"
+    assert calls == [("https://example.invalid/nextest.tar.gz", DOWNLOAD_TIMEOUT_SECONDS)]
 
 
 def test_ensure_nextest_handles_stamp_unsupported_target_network_error_and_valid_archive(
