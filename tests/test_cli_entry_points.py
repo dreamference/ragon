@@ -338,3 +338,56 @@ def test_dreamference_cli_controller_inspect_print_capabilities_reports_a_stream
     DreamferenceCLIController._inspect_print_capabilities(out, capabilities)
     lines = [c.args[0] for c in out.print.call_args_list]
     assert any("Streaming:[/cyan]   No" in line for line in lines)
+
+
+def _run_sample_prompts_with(status_code: int):
+    """Runs `_inspect_run_sample_prompts` against a session whose every post answers `status_code`.
+
+    Returns:
+        The console mock, the session mock, the responses handed out and the row reader mock.
+    """
+    from unittest.mock import MagicMock
+
+    from dreamference.cli.model_deep_inspector import ModelDeepInspector
+
+    responses = []
+
+    def post(url, json, headers, timeout, stream):
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.text = "server\nfailure"
+        responses.append(resp)
+        return resp
+
+    session = MagicMock()
+    session.post.side_effect = post
+    out = MagicMock()
+    row = ("p", "[green]OK[/green]", "1.00", "10.0", "N/A", "snippet")
+    with (
+        patch.object(ModelDeepInspector, "_spec_counters", return_value=None),
+        patch("dreamference.cli.dreamference_cli_controller.time.time", return_value=100.0),
+        patch.object(
+            DreamferenceCLIController, "_inspect_read_sample_row", return_value=row
+        ) as read_row,
+    ):
+        DreamferenceCLIController._inspect_run_sample_prompts(out, session, "http://h", "org/m", {})
+    return out, session, responses, read_row
+
+
+def test_dreamference_cli_controller_inspect_run_sample_prompts_reads_a_200_and_closes_it():
+    # A 200 is read into the table by the row reader, and every streamed response is
+    # closed afterwards so its socket does not linger in CLOSE-WAIT.
+    out, session, responses, read_row = _run_sample_prompts_with(200)
+    assert session.post.call_count == 4
+    assert read_row.call_count == 4
+    assert all(resp.close.called for resp in responses)
+    assert not any("Error" in str(c.args[0]) for c in out.print.call_args_list)
+
+
+def test_dreamference_cli_controller_inspect_run_sample_prompts_reports_a_non_200_and_closes_it():
+    # A non-200 skips the row reader, prints the status and still closes the response.
+    out, _session, responses, read_row = _run_sample_prompts_with(500)
+    read_row.assert_not_called()
+    assert all(resp.close.called for resp in responses)
+    printed = [str(c.args[0]) for c in out.print.call_args_list]
+    assert printed.count("[red]Error 500[/red]\n") == 4
