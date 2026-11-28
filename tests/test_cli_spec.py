@@ -495,6 +495,19 @@ def test_profile_says_so_when_the_binary_is_not_built(monkeypatch, capsys):
     assert "ragon-profile is not built" in capsys.readouterr().out
 
 
+def test_dreamference_cli_controller_run_profile_returns_130_on_ctrl_c(monkeypatch):
+    import subprocess
+
+    binary = DreamferenceCLIController.profile_binary()
+    monkeypatch.setattr("os.access", lambda path, mode: path == binary)
+
+    def interrupted(cmd, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "run", interrupted)
+    assert DreamferenceCLIController.run_profile(["run"]) == 130
+
+
 @pytest.mark.parametrize("command", ["status", "logs", "index", "web", "init"])
 def test_a_command_rejects_unknown_arguments(command, capsys):
     with pytest.raises(SystemExit) as info:
