@@ -10,6 +10,8 @@ A client off the LAN reaches its node **by name** over a NetBird overlay whose m
 - **The node's name in the overlay:** `ragon-<node id>.netbird.selfhosted`, so the name carries the node's id.
 - **Pins:** NetBird 0.80.0, the release Phase 0 ran live on. The 0.81.3 values read are in spec §14.3 for the next bump, which also needs one relay extraction on the node to pin the binary's SHA-256.
 
+Release 0.9.10 (spec §16): the client finds its node over the overlay with no command, proves it over TLS under the pinned gate CA every session, and the desktop app has "Connect through VPN". Work rows: spec §16.7.
+
 ## The code
 
 - **Node** (`dreamference/remote/`): `RemoteSettings` (paths, pins, `remote.json`), `RemoteCertificateAuthority` (`openssl`, name-constrained to the CA scope and `netbird.selfhosted`), `RemoteControlPlane` (the container, its configuration, the loopback proxy, the management API), `RemoteBox` (probe, relay extraction, haproxy and the relay over SSH, the port-443 check), `RemoteTunnel`, `RemoteNodePeer`, `RemoteEnrolment` (the code, HMAC both ways, the LAN listener on 3190), `RemoteAccess` (the commands). Only `RemoteAccess` prints (a per-file `T201` ignore, console-facing); the others report failures through their module logger, which prints the bare line to standard error.

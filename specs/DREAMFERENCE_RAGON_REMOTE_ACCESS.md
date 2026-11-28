@@ -1,6 +1,6 @@
 # Ragon from outside the LAN: remote access (MVP)
 
-**Status:** the user's design; **merged into main** as `remote/overlay`, with the fixes and the owner's decisions of that day (§14: one box name, `remote.dreamference.ai`, under a CA scoped to `dreamference.ai`; the store's encryption key fixed; no route out for the control plane; setup keys in files); Matrix on either overlay is §14.4; the open questions answered by the user the same evening (§11); **built** on branch `remote/vpn-mvp` (§13), tested offline and in a local rehearsal on Docker (§12.2). **Phase 0's first half is done on a real box** (§12.3): the box deployed by `remote setup --box-only` and its port 443 checked from the node. **Phase 0's second half is done on the node** (§12.4): control plane, tunnel and the node's peer up, `remote status` all green, the relay reachable. The live acceptance with a client (§9, §13.3 from step 2) waits for the laptop. **The control plane presents a public certificate** (the owner's decision, §15): Android's NetBird app cannot trust the node's CA, so the box's name gets a Let's Encrypt certificate, issued and renewed on the node; everything else keeps the node's CA (the relay, too, gets a public certificate, under a name of its own: §15.5). This document is the MVP: a client on a hotspot or a hotel network reaches its node by name, through an overlay the node runs itself and one rented machine that can see nothing. MVP clients are Linux, macOS, Windows and a phone (§4).
+**Status:** the user's design; **merged into main** as `remote/overlay`, with the fixes and the owner's decisions of that day (§14: one box name, `remote.dreamference.ai`, under a CA scoped to `dreamference.ai`; the store's encryption key fixed; no route out for the control plane; setup keys in files); Matrix on either overlay is §14.4; the open questions answered by the user the same evening (§11); **built** on branch `remote/vpn-mvp` (§13), tested offline and in a local rehearsal on Docker (§12.2). **Phase 0's first half is done on a real box** (§12.3): the box deployed by `remote setup --box-only` and its port 443 checked from the node. **Phase 0's second half is done on the node** (§12.4): control plane, tunnel and the node's peer up, `remote status` all green, the relay reachable. The live acceptance with a client (§9, §13.3 from step 2) waits for the laptop. **The control plane presents a public certificate** (the owner's decision, §15): Android's NetBird app cannot trust the node's CA, so the box's name gets a Let's Encrypt certificate, issued and renewed on the node; everything else keeps the node's CA (the relay, too, gets a public certificate, under a name of its own: §15.5). This document is the MVP: a client on a hotspot or a hotel network reaches its node by name, through an overlay the node runs itself and one rented machine that can see nothing. MVP clients are Linux, macOS, Windows and a phone (§4). **Release 0.9.10 makes Ragon work over the VPN** (§16): a client off the LAN but on the overlay finds its node with no command, the node is proven over TLS under the pinned CA in every session, and the desktop app offers "Connect through VPN"; §16.7 lists the work.
 
 **Names:** post-rename (`ragon`, `ragon-admin`, `~/.ragon`, `ragon web` on port 3100).
 
@@ -282,6 +282,7 @@ The provider's firewall now opens 33080/tcp+udp and 3478/udp. The owner ran `rag
 - Matrix on the overlay (§8) and the `ragon web` Devices page with the phone's QR code (§4.2).
 - `audit egress --remote` (§6), with the Rust audit.
 - A `ragon-admin remote` line in `ragon-admin status`, and docs on the user site.
+- Ragon over the VPN for 0.9.10: §16, rows R1 to R15 (§16.7).
 - ~~A relayed path for Android: the relay's certificate is the node CA's, which the app cannot trust (§15.4).~~ **Built** (§15.5, `dreamference/remote/remote_relay_certificate.py`, `ragon-admin remote certificate relay`).
 
 ### 13.3 Phase 0, then the live acceptance
@@ -380,3 +381,200 @@ What does not change: the overlay's internal names, `ragon web` over the overlay
 **The switch and its window.** The order is: DNS and certificate; the relay on the box (new certificate, new exposed address), checked from the node against the system store for exactly the new leaf; then the control plane's configuration and a restart of its container. Between the relay's restart and the peers' next management sync, a peer that still holds the old relay address cannot use the relay (the certificate no longer matches the old name); peer-to-peer sessions are unaffected. If the box does not present the new leaf, or management cannot be restarted, the node CA's relay certificate and the old address are put back (`relay-off` does the same by hand).
 
 **What a peer does.** Management hands the relay's address to a peer in its sync response, so existing peers learn the new address without re-enrolment; what each client did is recorded under Verified below. The bundle for a new client carries the new address; the Rust side treats it as an opaque string.
+
+---
+
+## 16. Ragon over the VPN, for release 0.9.10 (the owner's request)
+
+### 16.0 The owner's words and the scope
+
+The owner (2026-11-28): "It needs to work over our vpn"; "when I run the Mac app, if it can't connect there has to be a button to connect through VPN"; "once the updated VPN spec is ready make it part of 0.9.10". "The VPN" is this document's overlay: NetBird, with the control plane on the node (§0).
+
+This section is the specification for 0.9.10. It builds on three branches: `fix/overlay-legacy-prefix` (the old peer-name prefix, accepted in review for 0.9.9; called **A** below), `fix/remote-overlay-autofind` (NetBird's peer list as a source of candidates and `ragon node use <overlay name>`; **B**, rejected in its second review until findings B-1 and B-2 are fixed) and `feat/app-connect-through-vpn` (the desktop app's recovery screen; **D**). Where this section and §5 or §7 disagree, this section wins, and §5 and §7 are rewritten to match when the rows of §16.7 land.
+
+What "works over the VPN" means here, in one sentence: **a client that is off the node's LAN but on the node's overlay reaches its own node, proven to be that node in every session, without the user typing a command; when it cannot, it says why in one line and, in the desktop app, offers a button.**
+
+Terms used below:
+- **Client:** any of the five ways a user reaches a node: the terminal agent (`ragon`), `ragon web` in a browser, the desktop app (Mac, Windows, Linux), and the helper programs that read `node.json` (`ragon-search`, `ragon-fetch`, `ragon sync`). Windows and Mac clients run the same launcher code as Linux (AUTH spec, target line).
+- **Overlay name:** the node's peer name under the overlay's domain, `ragon-<node id>.netbird.selfhosted` (or the legacy `mightling-<node id>.…`, §16.2).
+- **Pin:** the node's gate CA, stored by the launcher at `~/.ragon/nodes/<node id>/ca.pem` ([AUTH](./DREAMFERENCE_AUTH.md) §6). Not the remote-access CA of §2, which only the overlay's own TLS uses.
+- **Trusted source of an overlay name:** the HMAC-checked join bundle (§4.1), the node's own LAN advertisement (§7), or the machine-wide join record written by the one-line join (§16.1.3). NetBird's peer list is **not** a trusted source: any peer chooses its own label (review findings F1, F2, B-3).
+
+### 16.1 A client off the LAN finds its node with no command
+
+#### 16.1.1 The order, for every client
+
+The locator's tiers (§5) stay; what changes is where a name may come from and how the first contact is made.
+
+1. **The name is already known** from a trusted source (`node.json`'s `remote`, the join record of §16.1.3): tier 4 of §5. NetBird is asked first (`netbird status --json`, bounded to 2 s), the name is resolved only while management is connected, and the session runs over TLS under the pin (§16.4). Nothing to type.
+2. **The node is remembered by id, the name is not known** (a client that paired on the LAN before remote access was set up, or before the advert carried the name): the launcher reads NetBird's peer list. If **exactly one** listed peer carries that id under a node-shaped name and this machine holds a **pin** for the id, the launcher proves the node over TLS under the pin (§16.4) and, when the proof passes, remembers the name in `node.json` and uses it, printing one line: "Reached <node> over the VPN as <name> (identity checked)." Nothing to type. A proof that fails is a refusal (§16.5), never a fallback.
+3. **Nothing is remembered, or no pin:** the peer list only *names* candidates (B as reviewed): the terminal prints "NetBird lists a Ragon node peer <name>. Ragon does not use it by itself; to use it: ragon node use <name>", the desktop app shows its button (§16.3). Adoption is the user's choice, with the warning of §16.3.3.
+
+Step 2 is new against B (where every peer-list name needs `ragon node use`): it is safe because the pin, not the label, decides, and the pin was taken on the LAN or from the bundle (§16.4.2), never over the overlay.
+
+#### 16.1.2 Per client
+
+| Client | Finds its node by | Where it differs |
+|---|---|---|
+| Terminal agent, Linux | §16.1.1 in the launcher | NetBird at `/usr/local/bin/netbird` (§4.1) or on `PATH`. |
+| Terminal agent, Mac | the same code | NetBird at §4.1's path, then the location NetBird's own Mac installer uses; the launcher looks in fixed paths, not only on `PATH`, since a desktop app started from the Dock has a short `PATH`. |
+| Terminal agent, Windows | the same code | `%ProgramFiles%\Ragon\NetBird\netbird.exe` (§4.1), then NetBird's own installer's location. The daemon is a Windows service; `netbird status --json` needs no administrator. |
+| Desktop app (Mac, Windows, Linux) | it starts the launcher's app-server, which runs §16.1.1; the app never resolves a node itself and **never passes an overlay address as a model-host override** (D does today, through `DREAMFERENCE_VLLM_HOST`; that skips the proof and is removed, row R9). | The button of §16.3 when start-up fails. |
+| `ragon web` in a browser | the browser goes to `https://<overlay name>:3100`; the address is shown on the node's Devices page and by `ragon node list` ("off the LAN: <name>") | The browser cannot run the locator; it trusts the overlay name's certificate through the system store, where the join installed the remote-access CA (§4.1). The pairing cookie is the same as on the LAN (§4.3). |
+| `ragon-search`, `ragon-fetch`, `ragon sync` | the locator crate (`reachable()`) and `node.json` | An overlay-only node is used only while NetBird reports management connected (review B-4); otherwise they report "the VPN is not connected" and send no name to the system resolver. They use the pinned TLS URL like the launcher (§16.4). |
+
+#### 16.1.3 Machines that joined without the launcher
+
+A machine enrolled by the one-line join of §4.5, or by hand in NetBird's own app with a setup key, has no `node.json`. In 0.9.10 the one-line join also writes a **machine-wide join record**, root-owned and world-readable: the node's id, its overlay name, the management URL's host name and the node's gate CA (Linux `/etc/dreamference/remote-node.json`, Mac `/Library/Application Support/Ragon/remote-node.json`, Windows `%ProgramData%\Ragon\remote-node.json`). It came from the owner's own channel and was installed by root, so the launcher treats it like the bundle: it fills `node.json` and the pin on the first run. A machine enrolled by hand in NetBird's app gets no record and falls under step 3 of §16.1.1.
+
+#### 16.1.4 The bundle grows two fields
+
+The join bundle (§4.1, and `--bundle-file` of §3) also carries, under the same HMAC: the node's **gate CA** (AUTH §6), which `ragon node remote join` stores as the pin; and nothing new beyond that. `node.json` also records the **management host name** from the bundle (`remote_management`, a name, never an address). The launcher compares it with the management URL NetBird reports; when they differ, the machine's NetBird is connected to another network and the overlay tier is skipped with the message of §16.5 (this also closes review P-1, a name whose domain is not this NetBird's).
+
+### 16.2 The old and the new peer-name prefix
+
+- **Accepted:** `ragon-<id>.<domain>` and the legacy `mightling-<id>.<domain>`, both with the id of the node they are checked against, a non-empty domain and the character check before the prefix (A, `overlay_name_is_its_own` in both copies of the locator). Accepted **only** where a name comes from a trusted source (§16.0) or from a peer-list entry that then passes the TLS proof (§16.1.1 step 2). The desktop app's own check (`vpnRoute` in `desktop/electron/src/nodes.ts`) accepts both prefixes too (row R9).
+- **Why both is a risk, and how it is covered:** a node holds one of the two labels; the other is free, and any peer can take it (review F2). A free label never wins: a name from the peer list is used only with a passing proof under the pin or with the user's explicit consent, a name already in `node.json` is never replaced by a peer-list name (`ragon node forget` first), and two listed peers with the same id are a refusal naming both. On the node, `ragon-admin remote status` and `remote peers` mark any **other** peer holding either label with the node's id ("<peer> claims this node's name; revoke it: ragon-admin remote revoke <peer>"), and `status` exits 1 while one does (row R7).
+- **The migration.** Nothing moves on its own. A node that enrolled before the rename keeps `mightling-<id>` and works as it is. `ragon-admin remote rename-peer` (new, row R7) moves it to `ragon-<id>`: it says what it will do, runs `netbird up --hostname ragon-<id>` on the node, checks with management that the node now holds exactly `ragon-<id>.netbird.selfhosted` (a suffix fails loudly and puts the old name back), updates `remote.json` and the advertisement. Clients follow without a command: a client that holds the old name finds it no longer resolves, finds the new one in the peer list under the same id, proves it under the pin (§16.1.1 step 2), and only then replaces the held name (the one case where a held name is replaced: the proof says it is the same node). A client without a pin is told "Your node now appears as <new name>. Run: ragon node forget, then ragon node use <new name>" or picks it up on its next LAN visit through the advert.
+- **When the legacy prefix goes:** not in 0.9.x (open question 1).
+
+### 16.3 The desktop app's "Connect through VPN" button
+
+#### 16.3.1 When it shows
+
+On the start-up failure screen (D's recovery view), beside "Start again", whenever the agent could not start because **no node was found or the remembered node did not answer**. It shows on every platform, whether or not NetBird is installed: what it does then depends on the state it finds. It does not show for other start-up failures (a broken install, a refused sign-in). After the user has used it once, the app remembers the choice and, the next time the LAN finds no node, tries the VPN route once by itself before showing the screen (D's persisted preference).
+
+#### 16.3.2 What it does
+
+The button runs one check ("Checking the VPN connection…") and lands in one state:
+
+| NetBird on this machine | The app shows | Next step offered |
+|---|---|---|
+| Not found (fixed paths of §16.1.2) | "NetBird is not installed. Enrol this computer once at home, on your node's network." | The user guide's join page; "Node address" field |
+| Installed, needs login (never enrolled, or revoked) | "This computer is not enrolled for remote access, or its access was revoked. Join once on your node's home network." | The guide; "Node address" |
+| Installed, management not connected | "NetBird is disconnected. Connect it, then retry." | "Retry VPN connection" |
+| Connected to another network (§16.1.4) | "NetBird is connected to a different network than your node's." | "Retry VPN connection" |
+| Connected, the node's name known (§16.1.1 step 1 or 2) | "Connecting to your node through VPN…", then the agent starts | none |
+| Connected, name unknown, candidates listed | the dialog of §16.3.3 | the dialog |
+| Connected, no node-shaped peer | "The VPN is connected, but no Ragon node is on it. Check that the node is on, or enter its address." | "Retry VPN connection"; "Node address" |
+| Connected, name known, node does not answer | "The VPN is connected, but the node did not answer. Check the node and retry, or enter its address." | "Retry VPN connection" |
+
+To start the agent the app restarts the launcher's app-server with no host override; the launcher's locator does the work and the proof (§16.4). The candidates come from `ragon node peers --json`; the app offers only entries with `unique: true` and lists the others greyed with "two peers claim this node; ask the node's owner".
+
+#### 16.3.3 The dialog
+
+Title: "Connect to <overlay name>?". Body, always: the node's name and id as the peer list gives them, and one of two texts:
+
+- **The machine holds a pin for that id:** "Ragon will check that this is your node by its certificate before sending anything." The button "Connect" runs `ragon node use <name>`. A failed proof shows the launcher's refusal (§16.5) and adopts nothing; the dialog offers no way round it.
+- **No pin:** "Ragon cannot check that this is your node. Any computer on this VPN can give itself this name. If it is not your node, it will receive your prompts, your code and your keys. Connect only if you know this VPN contains only your own machines." The button reads "Connect anyway" and is not the default; "Cancel" is. Only then does the app run `ragon node use <name> --yes`.
+
+If `node.json` holds another node, the dialog adds: "This replaces <other node>, which this computer uses now." (review B-6). Exit code 1 from `ragon node use` shows its standard error text unchanged.
+
+### 16.4 The node's identity is proven in every session
+
+#### 16.4.1 The rule
+
+Every session to a node over the overlay (the model gate on port 8000; `ragon sync` to `ragon web`; the helper programs) is **TLS under the pin**, never plain HTTP:
+
+- The launcher resolves the overlay name through NetBird (only while management is connected), and connects to `https://<node name>.local:<port>` with that name pinned to the overlay addresses, **only the pinned CA trusted and built-in roots off**, redirects off (review B-7). This is the client B's `prove_overlay_node` already builds; `resolve_host` returns that URL for `Resolution::Overlay` instead of the plain one (review B-2, P-2). Codex's HTTP clients get the pinned CA as they do on the LAN (AUTH §6).
+- The certificate must chain to the pin and name the node; the node id in `/ragon/v1/info` read over that connection must be the remembered id. Anything else ends the session before a prompt is sent.
+- The check runs at every launcher start and every app-server start. A cached "proven" is never carried across sessions.
+
+**Why a relaying or name-squatting peer is refused.** A peer that took the node's name but is not the node has no certificate under the pin: the handshake fails. A peer that only relays TCP to the real node (review B-2) passes the handshake, but the TLS session ends at the real node, so the relay sees only ciphertext and can neither read nor change the prompts, the code or the answers; it can only drop traffic, which the user sees as "the node did not answer". Sign-in over the overlay works as on the LAN, because the gate is reached over the TLS it requires (AUTH's invariant "a pinned node is never used over plain HTTP again" holds on the overlay too).
+
+#### 16.4.2 Where a pin may come from
+
+- On the LAN, at the first contact with a node found by a browse (AUTH §6, unchanged).
+- From the join bundle (§16.1.4) or the machine-wide join record (§16.1.3).
+- **Never over the overlay.** The launcher does not fetch `/ragon/v1/ca.pem` from an overlay name. A first contact over the overlay without a pin is the "no pin" case of §16.3.3 and step 3 of §16.1.1.
+- A failed proof never advises resetting the pin (review B-1): the text is "A machine that is not your node may hold this name. Reset the pin (ragon login --reset-pin) only if you set the node up again, and do it on its home network."
+
+#### 16.4.3 Clients without a pin
+
+A client enrolled before 0.9.10 whose name came from a trusted source but which never met the gate on the LAN has no pin. It keeps working as in 0.9.9 (plain HTTP to its own label, which the node holds) and prints once per day "This node's identity is not checked over the VPN. Visit the node's home network once, or join again, to fix this." A name adopted from the peer list with `--yes` and no pin is treated the same way, with the warning repeated in `ragon node list`. Whether to refuse these after a grace period is open question 2.
+
+### 16.5 What the user sees when it fails
+
+One line in the terminal (the launcher's note), the same text in the desktop app's recovery screen, then the next step. Nothing is sent to the node in any of these cases.
+
+| Failure | Message | Next step |
+|---|---|---|
+| NetBird not installed | "No Ragon node found on this network, and NetBird is not installed on this computer." | Join on the LAN (§4.1) |
+| NetBird needs login | "This computer is not enrolled for remote access, or its access was revoked." | Join on the LAN |
+| Management not connected | "This machine is enrolled for remote access to <node> (<name>), but the VPN is not connected." | Connect NetBird |
+| NetBird of another network (§16.1.4) | "NetBird is connected to <host>, not to your node's network (<host>)." | Switch NetBird's profile |
+| Name does not resolve | "…, but its name does not resolve on the VPN (the node may be off, or its VPN peer was removed)." | Check the node; `ragon-admin remote peers` on it |
+| Name resolves, no answer | "Reached <name> on the VPN, but the node did not answer on port <port>." | Check the node's server |
+| Node busy (model gate, benchmark night) | the gate's 503 with its `Retry-After`, as on the LAN (§6) | wait |
+| Proof fails: wrong certificate or wrong id | "Refused <name>: it did not prove it is <node>. A machine that is not your node may hold this name." | Tell the node's owner; `remote status` on the node names the squatter (§16.2) |
+| Two peers claim the id | "Two VPN peers claim node <id>: <a>, <b>. Ragon uses neither." | The node's owner revokes the wrong one |
+| Name not the node's own (prefix, id or domain) | "Ignored <name>: it is not node <id>'s name on this VPN." | none |
+| Candidate listed, name unknown | "NetBird lists a Ragon node peer <name>. Ragon does not use it by itself; to use it: ragon node use <name>" | the command, or the app's button |
+| No pin (adopting, or a pre-0.9.10 client) | the warning of §16.3.3 or §16.4.3 | proceed knowingly, or visit the LAN |
+| Would replace another node | "This replaces <other node>. Run ragon node forget first, or confirm." | confirm |
+
+The desktop app never shows the raw NetBird JSON; its diagnostic log keeps NetBird's state names (`NeedsLogin`, `management.connected`) for support.
+
+### 16.6 Acceptance tests, per platform, without the real network
+
+Every test runs offline under the suite's existing guards (§9.5): no real NetBird, no real DNS, no port beyond a scratch loopback listener. Three shared fixtures:
+
+- **A fake NetBird:** a stand-in program at the fixed path (a shell script on Linux and Mac, a `.cmd` on Windows) that prints a chosen `status --json` (daemon state, `management.connected`, the management URL, `peers.details[].fqdn`, the top-level own name) and can hang, to test the 2 s bound.
+- **A fake node:** a scratch loopback TLS listener with a certificate from a test gate CA, serving `/ragon/v1/info` and `/v1/models`, with the overlay name pinned to its loopback address through the client's resolver override (`resolve_to_addrs`), so no DNS is used.
+- **Two impostors:** a listener under another CA claiming the same id (squatter), and a plain TCP forwarder to the fake node (relay). A test asserts that, through the relay, the bytes seen by the forwarder never contain the prompt's text.
+
+| # | Test | Linux | Mac | Windows |
+|---|---|---|---|---|
+| T1 | Name from `node.json`, NetBird connected: the session goes to `https://…` under the pin, never plain HTTP | launcher, CI | launcher, Mac runner | launcher, Windows runner |
+| T2 | Remembered id, no name, one listed peer, pin present: proven, remembered, used; the one line printed | ✓ | ✓ | ✓ |
+| T3 | The same with the squatter: refused, nothing written, the refusal text of §16.5 | ✓ | ✓ | ✓ |
+| T4 | The same with the relay: the session completes, the forwarder sees no plaintext | ✓ | ✓ | ✓ |
+| T5 | Nothing remembered, one peer: only the hint; no request reaches either listener | ✓ | ✓ | ✓ |
+| T6 | `mightling-<id>` and `ragon-<id>` both accepted from the bundle and the advert; the free one from the peer list refused without proof; two claims refused | ✓ | ✓ | ✓ |
+| T7 | Rename: held legacy name stops resolving, new name proven, replaced; without a pin, not replaced | ✓ | ✓ | ✓ |
+| T8 | Each row of §16.5 gives its exact message (one test per row, the fake NetBird's state chosen) | ✓ | ✓ | ✓ |
+| T9 | Overlay down: no overlay name reaches the system resolver (a resolver stand-in that fails the test if asked), launcher and `reachable()` | ✓ | ✓ | ✓ |
+| T10 | NetBird found at the fixed paths when `PATH` is empty | `/usr/local/bin` | §4.1's and NetBird's installer's | `%ProgramFiles%` both |
+| T11 | Bundle with the gate CA: `remote join` stores the pin and `remote_management`; another management URL skips the overlay tier | ✓ | ✓ | ✓ |
+| T12 | Join record (§16.1.3) read once into `node.json` and the pin; a record not owned by root (or SYSTEM) ignored | ✓ | ✓ | ✓ |
+| T13 | Desktop app: each state of §16.3.2 from CLI stand-ins (Electron tests); the dialog's two texts and the "replaces" line (UI tests); "Connect anyway" not the default; no host override passed to the app-server | ✓ | ✓ | ✓ |
+| T14 | Node side: `remote status` and `peers` flag another peer holding either label (faked management API); `rename-peer` restores the old name on a suffix | ✓ (Python suite) | – | – |
+| T15 | `ragon web` answers with the overlay name as Host and its certificate verifies under the remote-access CA (ragon-web-rs, scratch listener) | ✓ | ✓ | ✓ |
+
+CI runs T1–T13 and T15 on the Linux, Mac and Windows runners the release build already uses; T14 in the Python suite. The live check by hand (a Mac off the LAN, the button pressed, a Windows laptop on a hotspot) is §13.3 step 5 and row R15; it does not gate the suite.
+
+### 16.7 Implementation rows for 0.9.10
+
+Size in agent-days; tier 1 is the strongest model (security-sensitive code and reviews), tier 2 a mid model (ordinary features and tests), tier 3 the local model through Ragon's `task` (mechanical edits with one clear test).
+
+| Row | Work | Size | Tier | Depends on | Builds on |
+|---|---|---|---|---|---|
+| R1 | Land A (legacy prefix, enrolled-but-silent note, `NO_PROXY`) if 0.9.9 did not take it | 0.25 | 2 | – | `fix/overlay-legacy-prefix` |
+| R2 | Per-session TLS under the pin over the overlay (§16.4.1): `resolve_host` returns the pinned `https://<node>.local` URL for `Resolution::Overlay`; Codex pointed at the pin; sign-in over the overlay | 1.5 | 1 | R1 | `fix/remote-overlay-autofind` |
+| R3 | Review fixes B-1 (refusal text), B-5 (hint only after the last address fails), B-6 ("replaces" in question and refusal), B-7 (no redirects) | 0.5 | 2 | R2 | `fix/remote-overlay-autofind` |
+| R4 | Automatic adoption with a pin (§16.1.1 step 2) and the rename follow (§16.2), both only after a passing proof | 1 | 1 | R2 | `fix/remote-overlay-autofind` |
+| R5 | Locator crate, both copies: overlay-only node only while NetBird is connected (B-4); pinned TLS for `ragon-search`, `ragon-fetch`; `ragon sync` over the same rule | 1 | 2 | R2 | `fix/remote-overlay-autofind` |
+| R6 | Bundle carries the gate CA; `node.json` gets `remote_management`; management-URL check and the "another network" message (§16.1.4, P-1); pin never taken over the overlay (§16.4.2) | 1.5 | 1 | R2 | `fix/remote-overlay-autofind` (Rust) and main (`RemoteEnrolment`, Python) |
+| R7 | Node side: squat flag in `remote status` and `remote peers`; `ragon-admin remote rename-peer` | 1.5 | 2 | – | main |
+| R8 | One-line join writes the machine-wide join record; the launcher reads it once (§16.1.3) | 1 | 2 | R6 | main (`RemoteJoinScript`) and `fix/remote-overlay-autofind` |
+| R9 | Desktop app: states of §16.3.2 with `ragon node peers --json` and `ragon node use`, the dialog of §16.3.3, both prefixes in `vpnRoute`, the `DREAMFERENCE_VLLM_HOST` route removed | 2 | 2 | R2, R3, R6 | `feat/app-connect-through-vpn` |
+| R10 | NetBird found at fixed paths on Mac and Windows, including NetBird's own installer's locations (launcher and app share the list) | 0.5 | 3 | – | `fix/remote-overlay-autofind`, `feat/app-connect-through-vpn` |
+| R11 | Messages of §16.5, one place, the same strings in the launcher and the app | 0.5 | 3 | R2–R6 | `fix/remote-overlay-autofind` |
+| R12 | Offline fixtures (fake NetBird, fake node, squatter, relay) and T1–T15 on the Linux, Mac and Windows CI runners | 2 | 2 | R2–R11 | all three |
+| R13 | Docs: §5 and §7 rewritten to this section; user guide's remote page; `docs/desktop.md`; `docs/dev/remote-access.md` | 0.5 | 3 | R2–R9 | main |
+| R14 | Security review of R2–R9 together (relay, squat, pin source, app consent) and one re-review of its fixes | 1.5 | 1 | R2–R9 | – |
+| R15 | Live check by hand: a Mac and a Windows laptop off the LAN, enrolled, pressing the button; a revoked client; the legacy-named node before and after `rename-peer` | 0.5 | 2 | R14 | – |
+| | **Total** | **15.75** | | | |
+
+The critical path is R1 → R2 → R6 → R9 → R12 → R14 → R15, about 9.25 agent-days; R4, R5, R7, R8, R10, R11 and R13 run beside it.
+
+### 16.8 Open questions, each with a recommended default
+
+1. **How long should Ragon keep accepting the old peer-name prefix `mightling-`?** Recommended default: through every 0.9.x release, and drop it in 1.0 only after `ragon-admin remote rename-peer` has run on every node the owner has; until then, the node's `remote status` flags any other peer that takes either name.
+2. **Should a client with no pin still be allowed to use its node over the VPN over plain HTTP (clients enrolled before 0.9.10 that never met the node on its home network)?** Recommended default: yes in 0.9.10, with a daily one-line warning; refuse it from 0.9.11, by which time a LAN visit or a fresh join has given every such client a pin.
+3. **Should the node restrict the VPN so that clients can reach only the node, not each other?** Today every peer may reach every peer (§10), which is what lets one client squat a name the others look for. Recommended default: yes, add a "clients reach the node only" access rule in NetBird's management on the node in 0.9.11; it is not needed for 0.9.10 because the pin already refuses a squatter.
+4. **Should the desktop app show "Connect through VPN" on a computer that has never had NetBird installed?** Recommended default: yes; pressing it explains the one-time join at home and opens the guide, so a user who does not know about the VPN learns that it exists.
+5. **Should the app try the VPN by itself on the first start, before the user has ever pressed the button?** Recommended default: only when this computer was enrolled with `ragon node remote join` or the one-line join (the name and the pin are already trusted); otherwise wait for the button.
+6. **Should the one-line join's machine-wide record (§16.1.3) be written on machines that already have the launcher?** Recommended default: yes; the launcher reads it once into the user's `node.json` and leaves it, so every account on that machine finds the node.
+7. **What happens to a computer whose NetBird is connected to a different VPN than the node's (an employer's network)?** Recommended default: Ragon skips the VPN path and says which network NetBird is on; it never reads that network's peer list for candidates, so a machine there named like a Ragon node is never offered.
+8. **Should `ragon web` in a browser on Linux also install the remote-access CA into the browser's own certificate store, which some Linux browsers read instead of the system store?** Recommended default: no; the guide shows the one import step, since the browser stores differ by distribution and the join already runs with the rights it needs only for the system store.
