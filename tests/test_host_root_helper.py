@@ -6,15 +6,23 @@ automated fixes and nothing else; these tests run the rendered script as the tes
 every refusal is checked before it would ask for root, and nothing here runs sudo or writes /etc.
 """
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from dreamference.vllm_server import host_safety_setup
-from dreamference.vllm_server.host_root_helper import HELPER_PATH, VERBS, HostRootHelper
+from dreamference.vllm_server.host_root_helper import (
+    HELPER_PATH,
+    PACKAGES,
+    PIN_BLOCK,
+    VERBS,
+    HostRootHelper,
+)
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from tests.test_release_install import host as release_host  # noqa: F401
 
@@ -142,6 +150,15 @@ def test_only_host_setup_falls_back_to_the_helper(monkeypatch):
 
 # T13 of the Admin spec (row A6): `ragon-admin host root-helper install|remove|status`. The files go
 # into the test's own folders, owned by the test's user in place of root, and every `sudo -n`,
+PROFILE = 'abi <abi/4.0>,\nprofile ragon-desktop-dev "/opt/ragon/ragon" flags=(unconfined) {\n  userns,\n}\n'
+TICKET_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID9fepZtRT+cn9Roml1KUiajE3qErFfCPwUzhS4S6WsK admin-ticket"
+)
+# What `ssh-keygen -lf` prints for the two keys.
+TICKET_PRINT = "SHA256:N1oMmtO8qZzuB5q2ztMRtwwnTAMOg3Q/MoQsm3Mdw6U"
+RELEASE_PRINT = "SHA256:jJFz+58pRIsOwhybW+1STmSODE+gA2rz9OnqIsVxukI"
+
+
 # `sh -n` and `visudo -cf` is a recorder: nothing here runs sudo or writes /etc.
 
 
@@ -156,6 +173,8 @@ def install_root(tmp_path, monkeypatch):
     monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers_d / "ragon-agents"))
     monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
     monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(HostRootHelper, "desktop_profile", classmethod(lambda cls: PROFILE))
     calls, answers = [], {}
 
     def recorder(argv, **kwargs):
@@ -201,7 +220,7 @@ def test_install_writes_the_helper_then_the_drop_in_each_checked_before_it_is_in
     assert _cli(["install"], monkeypatch) == 0
     helper = install_root["sbin"] / "ragon-node-root"
     drop_in = install_root["sudoers.d"] / "ragon-agents"
-    assert helper.read_text() == HostRootHelper.render()
+    assert helper.read_text() == HostRootHelper.render(None, PROFILE)
     assert helper.stat().st_mode & 0o7777 == 0o755
     assert drop_in.read_text() == NodeRoleProvisioner.render_sudoers("agent")
     assert drop_in.stat().st_mode & 0o7777 == 0o440
@@ -276,6 +295,8 @@ def test_remove_takes_the_grant_away_before_the_helper(install_root, monkeypatch
     assert _cli(["remove"], monkeypatch) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].endswith("ragon-agents.") and lines[1].endswith("ragon-node-root.")
+    # What is lost is said: host setup's root steps, and that a role run puts it back.
+    assert "Host setup's root steps" in lines[2] and "node provision --role" in lines[2]
     assert list(install_root["sbin"].iterdir()) == list(install_root["sudoers.d"].iterdir()) == []
     assert _cli(["remove"], monkeypatch) == 0
     assert "No root helper" in capsys.readouterr().out
@@ -308,7 +329,15 @@ def test_status_with_the_helper_probes_it_through_sudo_n_and_lists_its_verbs(
     assert state == {
         "path": helper,
         "installed": True,
+        "safe": True,
         "current": True,
+        "pins": {
+            "release_keys": [RELEASE_PRINT],
+            "ticket_key": None,
+            "desktop_profile": "sha256:" + hashlib.sha256(PROFILE.encode()).hexdigest(),
+            "packages": "sha256:"
+            + hashlib.sha256("".join(f"{name}\n" for name in PACKAGES).encode()).hexdigest(),
+        },
         "verbs": list(VERBS),
         "sudoers": True,
         "works": True,
@@ -325,6 +354,7 @@ def test_status_says_when_the_installed_helper_is_from_another_release(
 ):
     helper = install_root["sbin"] / "ragon-node-root"
     helper.write_text('#!/bin/sh\necho "usage: ragon-node-root probe|sysctl NAME" >&2\n')
+    helper.chmod(0o755)
     assert _cli(["status"], monkeypatch, euid=1000) == 0
     out = capsys.readouterr().out
     assert "differs from this release" in out and "Verbs: probe, sysctl." in out
@@ -344,7 +374,8 @@ def test_no_root_helper_command_has_a_field_that_could_carry_a_password():
         for action in sub._actions
         for option in action.option_strings
     }
-    assert options == {"-h", "--help", "--json"}
+    # --ticket-key names a public key file; nothing takes a secret.
+    assert options == {"-h", "--help", "--json", "--ticket-key"}
 
 
 def test_ragon_admin_host_has_the_root_helper_group():
@@ -358,3 +389,168 @@ def test_ragon_admin_host_has_the_root_helper_group():
         "status",
         True,
     )
+
+
+# A6-B1: a copy whose text matches is kept only when it is safe; the folder chain is checked to the top.
+
+
+def test_a_matching_helper_others_may_write_is_rewritten_before_the_drop_in_is_written(
+    install_root, monkeypatch, capsys
+):
+    helper = install_root["sbin"] / "ragon-node-root"
+    drop_in = install_root["sudoers.d"] / "ragon-agents"
+    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.chmod(0o666)
+    state = HostRootHelper.status()
+    assert state["installed"] is True and state["safe"] is False and state["current"] is False
+    assert _cli(["status"], monkeypatch, euid=1000) in (0, 1)
+    assert "Unsafe" in capsys.readouterr().out
+    install_root["calls"].clear()
+    assert _cli(["install"], monkeypatch) == 0
+    assert helper.stat().st_mode & 0o7777 == 0o755
+    assert drop_in.stat().st_mode & 0o7777 == 0o440
+    assert next(call[:-1] for call in install_root["calls"]) == ["/bin/sh", "-n"]
+    assert HostRootHelper.status()["safe"] is True
+
+
+def test_a_matching_drop_in_with_a_wrong_mode_is_rewritten(install_root, monkeypatch):
+    from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+
+    drop_in = install_root["sudoers.d"] / "ragon-agents"
+    drop_in.write_text(NodeRoleProvisioner.render_sudoers("agent"))
+    drop_in.chmod(0o644)
+    assert _cli(["install"], monkeypatch) == 0
+    assert drop_in.stat().st_mode & 0o7777 == 0o440
+
+
+@pytest.mark.parametrize("folder", ["sbin", "parent"])
+def test_a_matching_helper_in_a_folder_chain_others_may_write_gets_no_drop_in(
+    tmp_path, install_root, monkeypatch, capsys, folder
+):
+    # The reviewer's case: the rendered text, mode 0666, in a folder others may write.
+    helper = install_root["sbin"] / "ragon-node-root"
+    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.chmod(0o666)
+    if folder == "sbin":
+        install_root["sbin"].chmod(0o777)
+    else:
+        # A folder above the helper's own: sudo checks none of them, install checks all.
+        monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path.parent))
+        tmp_path.chmod(0o777)
+    try:
+        assert _cli(["install"], monkeypatch) == 1
+        out = capsys.readouterr().out
+        assert "can be written by others than root" in out
+        assert list(install_root["sudoers.d"].iterdir()) == []
+        assert helper.stat().st_mode & 0o7777 == 0o666
+        assert HostRootHelper.status()["safe"] is False
+        assert HostRootHelper.status()["current"] is False
+    finally:
+        tmp_path.chmod(0o700)
+        install_root["sbin"].chmod(0o755)
+
+
+def test_a_folder_on_the_way_not_owned_by_root_is_refused(install_root, monkeypatch, capsys):
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid() + 1)
+    assert _cli(["install"], monkeypatch) == 1
+    assert "is not a folder owned by root" in capsys.readouterr().out
+    assert list(install_root["sbin"].iterdir()) == []
+
+
+# Spec §6.2 rule 1: install pins the content the verbs may trust; status shows fingerprints.
+
+
+def test_install_pins_the_release_keys_the_package_list_the_profile_and_the_ticket_key(
+    install_root, monkeypatch, tmp_path, capsys
+):
+    from dreamference.hardware.adapter_signature import RELEASE_KEYS
+
+    key_file = tmp_path / "admin-ticket.pub"
+    key_file.write_text(TICKET_KEY + "\n")
+    assert _cli(["install", "--ticket-key", str(key_file)], monkeypatch) == 0
+    text = (install_root["sbin"] / "ragon-node-root").read_text()
+    pinned = HostRootHelper.installed_pins(text)
+    assert pinned == {
+        "release_keys": "".join(f"{key}\n" for key in RELEASE_KEYS),
+        "ticket_key": TICKET_KEY + "\n",
+        "desktop_profile": PROFILE,
+        "packages": "".join(f"{name}\n" for name in PACKAGES),
+    }
+    capsys.readouterr()
+    assert _cli(["status"], monkeypatch, euid=1000) == 0
+    out = capsys.readouterr().out
+    assert f"Pinned release keys: {RELEASE_PRINT}." in out
+    assert f"Pinned primary ticket key: {TICKET_PRINT}." in out
+    assert "Pinned desktop profile: sha256:" in out and "Pinned package list: sha256:" in out
+    assert "Version: current." in out
+    # A second install without --ticket-key keeps the pinned key and writes nothing.
+    install_root["calls"].clear()
+    assert _cli(["install"], monkeypatch) == 0
+    assert install_root["calls"] == []
+    assert HostRootHelper.status()["pins"]["ticket_key"] == TICKET_PRINT
+
+
+def test_the_pinned_blocks_print_exactly_the_pinned_text_under_sh(tmp_path):
+    text = HostRootHelper.render(TICKET_KEY, PROFILE)
+    functions = "\n".join(match.group(0) for match in PIN_BLOCK.finditer(text))
+    for name, wanted in HostRootHelper.pins(TICKET_KEY, PROFILE).items():
+        out = subprocess.run(
+            ["sh", "-c", f"{functions}\npinned_{name}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout
+        assert out == wanted
+    assert subprocess.run(["sh", "-n"], input=text, text=True, check=False).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not a key",
+        TICKET_KEY + "\nssh-ed25519 AAAA second",
+        "ssh-rsa AAAAB3NzaC1yc2E= old",
+        TICKET_KEY.replace("admin-ticket", "x'; reboot #"),
+    ],
+)
+def test_a_ticket_key_that_is_not_one_public_key_line_is_refused(
+    install_root, monkeypatch, tmp_path, capsys, bad
+):
+    key_file = tmp_path / "bad.pub"
+    key_file.write_text(bad)
+    assert _cli(["install", "--ticket-key", str(key_file)], monkeypatch) == 1
+    assert "not one OpenSSH public key line" in capsys.readouterr().out
+    assert list(install_root["sbin"].iterdir()) == []
+
+
+def test_a_profile_holding_the_end_marker_is_refused():
+    from dreamference.vllm_server.host_root_helper import PIN_END
+    from dreamference.vllm_server.host_root_helper_refusal import HelperRefusedError
+
+    with pytest.raises(HelperRefusedError) as refused:
+        HostRootHelper.render(None, f"x\n{PIN_END}\nrm -rf /\n")
+    assert refused.value.key == "pin_text"
+
+
+def test_install_warns_of_a_nopasswd_all_grant_elsewhere_and_leaves_it(
+    install_root, monkeypatch, capsys
+):
+    other = install_root["sudoers.d"] / "90-cloud-init-users"
+    other.write_text("agent ALL=(ALL) NOPASSWD:ALL\n# x ALL=(ALL) NOPASSWD: ALL\n")
+    assert _cli(["install"], monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert f"Warning: {other} grants NOPASSWD: ALL" in out
+    assert other.exists()
+
+
+def test_every_refusal_install_raises_has_a_message_line():
+    import inspect
+
+    from dreamference.cli import host_root_helper_cmds
+    from dreamference.vllm_server import host_root_helper
+
+    keys = set(
+        re.findall(r'HelperRefusedError\(\s*"([a-z_]+)"', inspect.getsource(host_root_helper))
+    )
+    assert keys and {f"refused.{key}" for key in keys} <= set(host_root_helper_cmds.MESSAGES)

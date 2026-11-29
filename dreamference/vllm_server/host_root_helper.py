@@ -17,8 +17,20 @@ a role run that finds the installed copy different puts the rendered one back.
 helper and its sudoers line without a role run. It writes each file to a temporary name in the
 same root-owned directory, checks it there (`sh -n`, `visudo -cf`) and only then renames it into
 place, so a failed check leaves the old file, and sudo never reads a half-written drop-in.
+
+A copy whose text already matches is kept only when it is safe as well: a regular file owned by
+root, with exactly the installed mode, in a folder chain up to `/` that only root may write. sudo
+checks none of those folders, so a matching copy that its user could rewrite is root to that user;
+install rewrites it, and `status` reports it as not `safe` (and not `current`).
+
+Install also pins into the helper the content the verbs of spec §6.2 may trust (rule 1): the
+release signing keys, the desktop sandbox profile text, the fixed package list and the primary's
+`admin-ticket` public key. No verb reads those from a place the node's user can write; `status`
+shows their fingerprints, read from the installed copy.
 """
 
+import base64
+import hashlib
 import os
 import re
 import shlex
@@ -27,6 +39,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Final
+
+from dreamference.vllm_server.host_root_helper_refusal import HelperRefusedError
 
 HELPER_PATH: Final[str] = "/usr/local/sbin/ragon-node-root"
 # Each verb is one step of `HostSafetySetup`; `sysctl` takes one of the two names it raises.
@@ -54,6 +68,22 @@ SH: Final[str] = "/bin/sh"
 VISUDO: Final[str] = "/usr/sbin/visudo"
 SUDO_PROBE_TIMEOUT_S: Final[float] = 10.0
 USAGE_LINE: Final[re.Pattern[str]] = re.compile(r'echo "usage: ragon-node-root ([^"]*)"')
+# The pinned content (§6.2 rule 1): each is a shell function that prints its text, ended by
+# `PIN_END`, so it is read back from the installed copy exactly as it was rendered.
+PIN_END: Final[str] = "RAGON_PIN_END"
+NUL: Final[str] = "\0"
+PINS: Final[tuple[str, ...]] = ("release_keys", "ticket_key", "desktop_profile", "packages")
+PIN_BLOCK: Final[re.Pattern[str]] = re.compile(
+    rf"^pinned_([a-z_]+)\(\) \{{\n    cat <<'{PIN_END}'\n(.*?)^{PIN_END}\n\}}$",
+    re.MULTILINE | re.DOTALL,
+)
+# The packages `package install` may install: today host setup's (A22 adds its own here).
+PACKAGES: Final[tuple[str, ...]] = ("sysstat", "earlyoom", "bubblewrap")
+PACKAGE_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9+.-]*")
+SSH_PUBLIC_KEY: Final[re.Pattern[str]] = re.compile(
+    r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}(?: [A-Za-z0-9@._:+-]+)?"
+)
+
 
 TEMPLATE: Final[str] = r"""#!/bin/sh
 # ragon-node-root: the root commands `ragon-admin host setup` needs on a Ragon node, and
@@ -77,6 +107,10 @@ die() {
     echo "ragon-node-root: $*" >&2
     exit 1
 }
+
+# Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
+# this content a verb may trust. Never read from a file the node's user can write.
+@PINS@
 
 [ $# -ge 1 ] || usage
 verb=$1
@@ -186,13 +220,24 @@ class HostRootHelper:
     sudoers_path: str = SUDOERS_PATH
     root_uid: int = 0
     root_gid: int = 0
+    # The folder chain is checked from each file's folder up to this one, inclusive.
+    trust_root: str = "/"
 
     @classmethod
-    def render(cls) -> str:
-        """Return the helper script, with host setup's values written in.
+    def render(cls, ticket_key: str | None = None, desktop_profile: str = "") -> str:
+        """Return the helper script, with host setup's values and the pinned content written in.
+
+        Args:
+            ticket_key: The primary's `admin-ticket` OpenSSH public key; None pins none, and
+                every verb that needs a ticket is then refused.
+            desktop_profile: The desktop sandbox profile text; empty pins none.
 
         Returns:
             str: The file installed at `HELPER_PATH`.
+
+        Raises:
+            HelperRefusedError: A ticket key that is not one OpenSSH public key line, or pinned
+                content that holds the block's end marker.
         """
         from dreamference.vllm_server.host_safety_setup import (
             EARLYOOM_DEFAULTS,
@@ -239,43 +284,196 @@ class HostRootHelper:
         text = TEMPLATE
         for key, value in values.items():
             text = text.replace(f"@{key}@", value)
-        if PROFILE_END in values["PROFILE"] or re.search(r"@[A-Z_]+@", text):
+        if PROFILE_END in values["PROFILE"] or re.search(r"@(?!PINS@)[A-Z_]+@", text):
             raise ValueError("the helper's template was not filled")
-        return text
+        # Last, so nothing in the pinned text is ever taken for a placeholder.
+        return text.replace("@PINS@", cls._render_pins(ticket_key, desktop_profile))
 
     @classmethod
-    def install(cls, user: str) -> list[str]:
+    def pins(cls, ticket_key: str | None, desktop_profile: str) -> dict[str, str]:
+        """Return the pinned content by name, as `render` writes it.
+
+        Args:
+            ticket_key: See `render`.
+            desktop_profile: See `render`.
+
+        Returns:
+            dict[str, str]: One text per name of `PINS`, each empty or ending in a newline.
+
+        Raises:
+            HelperRefusedError: See `render`.
+        """
+        from dreamference.hardware.adapter_signature import RELEASE_KEYS
+
+        if ticket_key is not None and not SSH_PUBLIC_KEY.fullmatch(ticket_key.strip()):
+            raise HelperRefusedError("ticket_key")
+        texts = {
+            "release_keys": "".join(f"{key}\n" for key in RELEASE_KEYS),
+            "ticket_key": "" if ticket_key is None else ticket_key.strip() + "\n",
+            "desktop_profile": desktop_profile.rstrip("\n") + "\n" if desktop_profile else "",
+            "packages": "".join(f"{name}\n" for name in PACKAGES),
+        }
+        for name, text in texts.items():
+            if PIN_END in text.splitlines() or NUL in text:
+                raise HelperRefusedError("pin_text", name=name)
+        return texts
+
+    @classmethod
+    def _render_pins(cls, ticket_key: str | None, desktop_profile: str) -> str:
+        blocks = [
+            f"pinned_{name}() {{\n    cat <<'{PIN_END}'\n{text}{PIN_END}\n}}"
+            for name, text in cls.pins(ticket_key, desktop_profile).items()
+        ]
+        return "\n".join(blocks)
+
+    @classmethod
+    def installed_pins(cls, text: str) -> dict[str, str]:
+        """Read the pinned content back from a helper's text.
+
+        Args:
+            text: An installed helper.
+
+        Returns:
+            dict[str, str]: The pinned texts by name; a name the copy does not pin is absent.
+        """
+        return {
+            match.group(1): match.group(2)
+            for match in PIN_BLOCK.finditer(text)
+            if match.group(1) in PINS
+        }
+
+    @classmethod
+    def fingerprints(cls, pinned: dict[str, str]) -> dict[str, list[str] | str | None]:
+        """Return what `status` shows of the pinned content: key fingerprints and text digests.
+
+        Keys are shown as `ssh-keygen -l` does (`SHA256:` and the unpadded base64 of the key
+        blob's SHA-256); the profile and the package list as `sha256:` and their hex digest.
+
+        Args:
+            pinned: The pinned texts by name (`installed_pins`).
+
+        Returns:
+            dict[str, list[str] | str | None]: `release_keys` (a list), `ticket_key`,
+            `desktop_profile` and `packages`; None for what is not pinned.
+        """
+
+        def key_print(line: str) -> str:
+            blob = base64.b64decode(line.split()[1], validate=False)
+            digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+            return f"SHA256:{digest}"
+
+        def text_print(text: str | None) -> str | None:
+            if not text:
+                return None
+            return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+        keys = [
+            line
+            for line in pinned.get("release_keys", "").splitlines()
+            if SSH_PUBLIC_KEY.fullmatch(line)
+        ]
+        ticket = pinned.get("ticket_key", "").strip()
+        return {
+            "release_keys": [key_print(line) for line in keys],
+            "ticket_key": key_print(ticket) if SSH_PUBLIC_KEY.fullmatch(ticket) else None,
+            "desktop_profile": text_print(pinned.get("desktop_profile")),
+            "packages": text_print(pinned.get("packages")),
+        }
+
+    @classmethod
+    def desktop_profile(cls) -> str:
+        """Return the desktop app's sandbox profile for the binaries this node runs.
+
+        The text `ragon-admin desktop install` writes; empty when it cannot be built here.
+
+        Returns:
+            str: The AppArmor profile text, or "".
+        """
+        try:
+            from dreamference.chat.desktop_installer import DesktopInstaller
+            from dreamference.chat.desktop_runner import DesktopRunner
+
+            return DesktopInstaller.apparmor_profile(DesktopRunner.dev_binaries())
+        except (ImportError, OSError, ValueError):
+            return ""
+
+    @classmethod
+    def install(
+        cls, user: str, ticket_key: str | None = None, desktop_profile: str | None = None
+    ) -> list[str]:
         """Install the helper, then the drop-in that lets `user` run it (and nothing else) as root.
 
-        The helper goes first, so the drop-in never names a file that is not there yet.
+        The helper goes first, so the drop-in never names a file that is not there yet. A file
+        is kept only when its text is as rendered and it is safe (`_installed`); every folder up
+        to `/` must be root's alone before anything is written or kept.
 
         Args:
             user: The node's account (sudo's `SUDO_USER`).
+            ticket_key: The primary's `admin-ticket` public key to pin; None keeps the one the
+                installed (safe) copy pins, if any.
+            desktop_profile: The desktop sandbox profile text to pin; None renders this node's.
 
         Returns:
             list[str]: The paths written; empty when both were already as rendered.
 
         Raises:
-            ValueError: A refused user name, an untrusted directory, or a failed check.
+            HelperRefusedError: A refused user name, an untrusted folder, or a failed check.
             OSError: A write the system refused.
         """
         from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 
         if user == ROOT:
-            raise ValueError("the drop-in is for the node's user, not root")
+            raise HelperRefusedError("root_user")
         try:
             sudoers = NodeRoleProvisioner.render_sudoers(user)
         except ValueError as error:
-            raise ValueError(str(error)) from error
+            raise HelperRefusedError("user_name", user=user) from error
+        for path in (cls.helper_path, cls.sudoers_path):
+            cls._trusted_directory(Path(path).parent)
+        text, safe = cls._installed(cls.helper_path, 0o755)
+        if ticket_key is None and text is not None and safe:
+            ticket_key = cls.installed_pins(text).get("ticket_key", "").strip() or None
+        if desktop_profile is None:
+            desktop_profile = cls.desktop_profile()
+        wanted = cls.render(ticket_key, desktop_profile)
         changed = []
-        wanted = cls.render()
-        if cls._read(cls.helper_path) != wanted:
+        if not safe or text != wanted:
             cls._write(cls.helper_path, wanted, 0o755, [SH, "-n"])
             changed.append(cls.helper_path)
-        if cls._read(cls.sudoers_path) != sudoers:
+        # Checked again after the write: the drop-in is written only for a safe, current helper.
+        text, safe = cls._installed(cls.helper_path, 0o755)
+        if not safe or text != wanted:
+            raise HelperRefusedError("helper_unsafe", path=cls.helper_path)
+        current, safe = cls._installed(cls.sudoers_path, 0o440)
+        if not safe or current != sudoers:
             cls._write(cls.sudoers_path, sudoers, 0o440, [VISUDO, "-cf"])
             changed.append(cls.sudoers_path)
         return changed
+
+    @classmethod
+    def broad_grants(cls, folder: str | None = None) -> list[str]:
+        """List the sudoers files that grant `NOPASSWD: ALL` (as the role run warns; root reads).
+
+        Args:
+            folder: The sudoers folder; the drop-in's own folder when None.
+
+        Returns:
+            list[str]: The files, sorted; never changed here.
+        """
+        from dreamference.node.node_role_provisioner import NOPASSWD_ALL
+
+        # NOPASSWD_ALL is grep -E with POSIX classes; Python's re reads [[:space:]] differently.
+        pattern = re.compile(NOPASSWD_ALL.replace("[[:space:]]", r"\s"))
+        base = Path(folder or Path(cls.sudoers_path).parent)
+        found = []
+        for path in sorted([base.parent / "sudoers", *(base.iterdir() if base.is_dir() else [])]):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            if any(pattern.search(line) for line in lines):
+                found.append(str(path))
+        return found
 
     @classmethod
     def remove(cls) -> list[str]:
@@ -295,7 +493,7 @@ class HostRootHelper:
             except FileNotFoundError:
                 continue
             if not stat.S_ISREG(mode):
-                raise ValueError(f"{path} is not a regular file; left as it is")
+                raise HelperRefusedError("not_regular", path=path)
             target.unlink()
             removed.append(path)
         return removed
@@ -307,10 +505,18 @@ class HostRootHelper:
         Returns:
             dict[str, Any]: `installed`, `current` (None when absent), `verbs` (read from the
             installed copy's usage line), `sudoers` (None when this user may not look),
-            `works` (`sudo -n <helper> probe` succeeds) and `path`.
+            `works` (`sudo -n <helper> probe` succeeds), `path`, `safe` (a regular file owned
+            by root, mode 0755, in folders only root may write; None when absent; `current` is
+            False when it is not) and `pins` (the fingerprints of the pinned content).
         """
-        text = cls._read(cls.helper_path)
+        text, safe = cls._installed(cls.helper_path, 0o755)
+        if safe:
+            try:
+                cls._trusted_directory(Path(cls.helper_path).parent)
+            except ValueError:
+                safe = False
         installed = text is not None
+        pinned = cls.installed_pins(text) if text is not None else {}
         verbs: list[str] = []
         if text is not None and (match := USAGE_LINE.search(text)):
             verbs = [usage.split()[0] for usage in match.group(1).split("|") if usage.split()]
@@ -323,10 +529,21 @@ class HostRootHelper:
             sudoers = False
         except OSError:
             sudoers = None
+        current: bool | None = None
+        if text is not None:
+            try:
+                rendered = cls.render(
+                    pinned.get("ticket_key", "").strip() or None, pinned.get("desktop_profile", "")
+                )
+            except ValueError:
+                rendered = None
+            current = safe and text == rendered
         return {
             "path": cls.helper_path,
             "installed": installed,
-            "current": None if text is None else text == cls.render(),
+            "safe": safe if installed else None,
+            "current": current,
+            "pins": cls.fingerprints(pinned) if installed else None,
             "verbs": verbs,
             "sudoers": sudoers,
             "works": installed and cls.probe(),
@@ -363,26 +580,56 @@ class HostRootHelper:
         return sys.platform.startswith("linux")
 
     @classmethod
-    def _read(cls, path: str) -> str | None:
+    def _installed(cls, path: str, mode: int) -> tuple[str | None, bool]:
+        """Read a file without following a link, and say whether it is safe as installed.
+
+        Safe: a regular file owned by root with exactly `mode`. The text and the check come
+        from the same open file, so a swap between them changes nothing.
+        """
         try:
-            return Path(path).read_text(encoding="utf-8")
-        except (FileNotFoundError, PermissionError, IsADirectoryError, UnicodeDecodeError):
-            return None
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            # Absent, a link (ELOOP), or not readable by this user (the 0440 drop-in).
+            return None, False
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            safe = (
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == cls.root_uid
+                and stat.S_IMODE(info.st_mode) == mode
+            )
+            if not stat.S_ISREG(info.st_mode):
+                return None, False
+            try:
+                return handle.read().decode("utf-8"), safe
+            except (OSError, UnicodeDecodeError):
+                return None, False
 
     @classmethod
     def _trusted_directory(cls, directory: Path) -> None:
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != cls.root_uid:
-            raise ValueError(f"{directory} is not a directory owned by root")
-        if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise ValueError(f"{directory} can be written by others than root")
+        """Refuse unless every folder from `directory` up to `trust_root` is root's alone.
+
+        sudo checks the drop-in's owner and mode but none of the folders above the helper, so a
+        folder the node's user may write anywhere on the way lets it swap the helper.
+        """
+        folder = Path(directory).absolute()
+        top = Path(cls.trust_root).absolute()
+        while True:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != cls.root_uid:
+                raise HelperRefusedError("folder_owner", path=str(folder))
+            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise HelperRefusedError("folder_writable", path=str(folder))
+            if folder == top or folder.parent == folder:
+                return
+            folder = folder.parent
 
     @classmethod
     def _write(cls, path: str, text: str, mode: int, check: list[str]) -> None:
         target = Path(path)
         cls._trusted_directory(target.parent)
         if (target.exists() or target.is_symlink()) and not stat.S_ISREG(target.lstat().st_mode):
-            raise ValueError(f"{path} is not a regular file; left as it is")
+            raise HelperRefusedError("not_regular", path=path)
         # A name with a dot: sudo skips such files in sudoers.d if one were ever left behind.
         staged = target.parent / f".{target.name}.{os.getpid()}.tmp"
         fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -402,9 +649,8 @@ class HostRootHelper:
             )
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout).strip().splitlines()
-                raise ValueError(
-                    f"{' '.join(check)} refused the new {path}"
-                    + (f": {detail[-1]}" if detail else "")
+                raise HelperRefusedError(
+                    "check", check=" ".join(check), path=path, detail=detail[-1] if detail else ""
                 )
             staged.rename(target)
         except BaseException:

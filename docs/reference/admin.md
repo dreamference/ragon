@@ -249,6 +249,10 @@ Install, remove or show the node's root helper and its sudoers line.
 
 Install the root helper and the sudoers line that allows it (run with sudo).
 
+| Option | Description |
+|---|---|
+| `--ticket-key` | The primary's admin-ticket public key file to pin into the helper (default: keep the one pinned now) |
+
 #### `ragon-admin host root-helper remove`
 
 Remove the root helper and its sudoers line (run with sudo).
