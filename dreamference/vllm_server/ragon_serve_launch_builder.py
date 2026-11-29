@@ -26,9 +26,11 @@ STEP_GRAPHS_FLAG: Final[str] = "--graphs"
 # The engine feature (a recipe's `engine_features`) of the KV page pool, and ragon-serve's flag for it.
 KV_PAGES_FEATURE: Final[str] = "kv-pages"
 KV_PAGES_FLAG: Final[str] = "--kv-pages"
+# The page pool's size in MiB (a recipe's `kv_pool_mb`), given only beside `--kv-pages`.
+KV_POOL_MB_FLAG: Final[str] = "--kv-pool-mb"
 
 # Paging and fair pairing are per-launch switches. A recipe says `kv_pages` / `fair_pairing`
-# (booleans; off in the ragon recipe by default), and a night arm overrides either
+# (booleans; paging on in the ragon recipe since 0.9.10), and a night arm overrides either
 # with the environment (`DREAMFERENCE_RAGON_PAGING=0|1`, `DREAMFERENCE_RAGON_FAIR_PAIRING=0|1`) so one
 # image serves every arm. The flags go in explicitly, the default value too, so `docker inspect` names
 # the arm. `--no-kv-pages` exists on an engine with the "paging-switch" feature (the page pool became
@@ -185,7 +187,11 @@ class RagonServeLaunchBuilder:
         """Builds what only an engine with the page pool is given: sessions, KV layout, vision, pairing.
 
         The sessions and the batch are the recipe's, paged or flat; given both and the context, the
-        engine sizes nothing and refuses a start it cannot hold. Paging is a per-launch switch.
+        engine sizes nothing and refuses a start it cannot hold. Paging is a per-launch switch, and
+        the layout follows the switch as resolved: paged, the recipe's pool size (`kv_pool_mb`) goes
+        in as `--kv-pool-mb`; flat, it never does (the engine refuses it beside `--no-kv-pages`), and
+        a paged recipe turned flat by DREAMFERENCE_RAGON_PAGING=0 takes its `flat_sessions` and
+        `flat_batch` (never more than the recipe's own, so a session cut still applies).
 
         Args:
             recipe: The model's launch recipe, its `engine_features` naming "kv-pages".
@@ -194,13 +200,21 @@ class RagonServeLaunchBuilder:
             list[str]: The arguments, in launch order.
         """
         features = recipe.get("engine_features") or []
+        paged = cls.switch(recipe, "kv_pages", PAGING_ENV, True)
+        sessions = recipe.get("sessions")
+        batch = recipe.get("batch")
+        if not paged and sessions and recipe.get("flat_sessions"):
+            sessions = min(int(sessions), int(recipe["flat_sessions"]))
+            batch = min(int(batch or sessions), int(recipe.get("flat_batch") or sessions), sessions)
         args: list[str] = []
-        if recipe.get("sessions"):
-            args.extend(["--sessions", str(recipe["sessions"])])
-        if recipe.get("batch"):
-            args.extend(["--batch", str(recipe["batch"])])
-        if cls.switch(recipe, "kv_pages", PAGING_ENV, True):
+        if sessions:
+            args.extend(["--sessions", str(sessions)])
+        if batch:
+            args.extend(["--batch", str(batch)])
+        if paged:
             args.append(KV_PAGES_FLAG)
+            if recipe.get("kv_pool_mb"):
+                args.extend([KV_POOL_MB_FLAG, str(recipe["kv_pool_mb"])])
         elif PAGING_SWITCH_FEATURE in features:
             args.append(NO_KV_PAGES_FLAG)
         if FAIR_PAIRING_FEATURE in features:

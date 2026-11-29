@@ -28,13 +28,14 @@
         ],
         "extra_args": [
           "--graphs",
-          "--pdl",
-          "--kv-pool-mb",
-          "49152"
+          "--pdl"
         ],
         "fair_pairing": false,
+        "flat_batch": 4,
+        "flat_sessions": 4,
         "gpu_memory_utilization": 0.5,
         "kv_pages": true,
+        "kv_pool_mb": 32768,
         "max_model_len": 196608,
         "reasoning_parser": "qwen3",
         "revision": "52d1adc5f38aa5ebf099c29ed7025ba34cfbb854",

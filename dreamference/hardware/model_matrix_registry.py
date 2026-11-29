@@ -478,12 +478,16 @@ QWEN38_RAGON_BATCH: Final[int] = (
 # 9ae47500). Given both `--sessions` and `--max-context`, the engine sizes nothing: a host that
 # cannot hold the plan refuses the start (exit 3) rather than serve fewer.
 QWEN38_RAGON_FLAT_CONTEXT: Final[int] = 196608
-# The paged recipe's pool (`--kv-pool-mb`, in MiB): 12,288 pages of 64 positions, 786,432
-# positions, exactly the flat recipe's four sessions at QWEN38_RAGON_FLAT_CONTEXT, so the host
-# keeps what it keeps today (measured on a 128 GB box at four sessions: 52.2 GB pool, footprint
-# 84.9 GB against flat's 82.3). Without it the engine fills the pool to its 16 GB host reserve
-# (55.6 GB, MemAvailable ~17 GB with ten sessions), which the pre-load check refuses.
-QWEN38_RAGON_KV_POOL_MB: Final[int] = 49152
+# The paged recipe's pool (`--kv-pool-mb`, in MiB): 8,192 pages of 64 positions, 524,288
+# positions shared by the ten sessions (two full contexts at QWEN38_RAGON_FLAT_CONTEXT and a half;
+# a request that needs more pages than are free waits). This is the pool the paged-10 recipe was
+# gated with (the 39-task SWE-bench round: "page pool 34.8 GB, 8192 pages"). Its plan at the pin is
+# about 76.5 GB (weights and scratch 32.4, ten sessions' fixed parts 5.0, pool 34.8, prefix KV store
+# 4.3), about 9 GB below flat 0.9.9's 85.9, so the pre-load check (plan + 16 GiB engine reserve +
+# load transient) asks a 128 GB box for less than 0.9.9 did. A pool of 49,152 (flat's 786,432
+# positions) plans ~93.9 GB and needs ~115 GB MemAvailable, which the boxes do not have; without a
+# size the engine fills the pool to its reserve (~55.6 GB), which the check refuses too.
+QWEN38_RAGON_KV_POOL_MB: Final[int] = 32768
 
 
 def qwen38_ragon_layout(kv_pages: bool) -> dict[str, Any]:
@@ -493,15 +497,24 @@ def qwen38_ragon_layout(kv_pages: bool) -> dict[str, Any]:
         kv_pages: True for the paged-10 recipe, False for the flat one (0.9.9's, the way back).
 
     Returns:
-        dict[str, Any]: `kv_pages`, `sessions`, `batch` and `extra_args` (the nights' flags, plus the
-            pool's size when paged: the engine refuses `--kv-pool-mb` on a flat launch).
+        dict[str, Any]: `kv_pages`, `sessions`, `batch` and, paged, the pool's size (`kv_pool_mb`)
+            and the flat layout a launch falls back to when DREAMFERENCE_RAGON_PAGING=0 turns
+            paging off (`flat_sessions`, `flat_batch`). The launch builder emits `--kv-pool-mb`
+            only beside `--kv-pages` (the engine refuses it on a flat launch).
     """
+    if not kv_pages:
+        return {
+            "kv_pages": False,
+            "sessions": QWEN38_RAGON_FLAT_SESSIONS,
+            "batch": QWEN38_RAGON_FLAT_BATCH,
+        }
     return {
-        "kv_pages": kv_pages,
-        "sessions": QWEN38_RAGON_PAGED_SESSIONS if kv_pages else QWEN38_RAGON_FLAT_SESSIONS,
-        "batch": QWEN38_RAGON_PAGED_BATCH if kv_pages else QWEN38_RAGON_FLAT_BATCH,
-        "extra_args": ["--graphs", "--pdl"]
-        + (["--kv-pool-mb", str(QWEN38_RAGON_KV_POOL_MB)] if kv_pages else []),
+        "kv_pages": True,
+        "sessions": QWEN38_RAGON_PAGED_SESSIONS,
+        "batch": QWEN38_RAGON_PAGED_BATCH,
+        "kv_pool_mb": QWEN38_RAGON_KV_POOL_MB,
+        "flat_sessions": QWEN38_RAGON_FLAT_SESSIONS,
+        "flat_batch": QWEN38_RAGON_FLAT_BATCH,
     }
 
 
@@ -573,14 +586,13 @@ QWEN38_RAGON_RECIPE: Final[dict[str, Any]] = {
         ],
     },
     # The nights' flags beyond the defaults: each speculative step as captured CUDA graphs, and
-    # programmatic dependent launch (`extra_args`, from qwen38_ragon_layout). Tree
-    # verification and the megakernel stages are the engine's defaults at QWEN38_RAGON_ENGINE_COMMIT.
-    # Paged, `extra_args` carries the pool's size too (QWEN38_RAGON_KV_POOL_MB; the engine refuses it
-    # on a flat launch, so it goes with the switch).
+    # programmatic dependent launch. Tree verification and the megakernel stages are the engine's
+    # defaults at QWEN38_RAGON_ENGINE_COMMIT.
+    "extra_args": ["--graphs", "--pdl"],
     # The conversations at once (QWEN38_RAGON_SESSIONS/BATCH), on an engine that has the KV page pool
     # ("kv-pages" in `engine_features`). `kv_pages` on (paged-10): the launch gives
-    # `--sessions 10 --batch 8 --kv-pages --kv-pool-mb 49152`; off (the way back), `--sessions 4
-    # --batch 4 --no-kv-pages`, four flat slots at QWEN38_RAGON_FLAT_CONTEXT.
+    # `--sessions 10 --batch 8 --kv-pages --kv-pool-mb 32768`; off (the way back), `--sessions 4
+    # --batch 4 --no-kv-pages`, four flat slots at QWEN38_RAGON_FLAT_CONTEXT, no pool size.
     **qwen38_ragon_layout(QWEN38_RAGON_KV_PAGES),
     # Image input on ragon-serve (the owner's decision):
     # ragon-serve starts with its vision tower on (`--vision on`, on an engine with the "kv-pages"
@@ -595,8 +607,8 @@ QWEN38_RAGON_RECIPE: Final[dict[str, Any]] = {
     # pairing (off); a benchmark arm overrides either with
     # DREAMFERENCE_RAGON_PAGING / DREAMFERENCE_RAGON_FAIR_PAIRING (0 or 1). Both act only on an engine
     # whose `engine_features` has "kv-pages" (and "paging-switch" for `--no-kv-pages`, "fair-pairing"
-    # for `--fair-pairing`). DREAMFERENCE_RAGON_PAGING=0 alone is not the flat recipe (ten sessions
-    # and the pool size stay, and the engine refuses both flat): the way back is QWEN38_RAGON_KV_PAGES.
+    # for `--fair-pairing`). DREAMFERENCE_RAGON_PAGING=0 on the paged recipe launches its flat layout
+    # (`flat_sessions`/`flat_batch`, no `--kv-pool-mb`), as QWEN38_RAGON_KV_PAGES = False does.
     "fair_pairing": False,
 }
 
