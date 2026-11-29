@@ -1,0 +1,131 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { copyText } from "../clipboard";
+import { en } from "./english";
+import type { Action, AdminTransport, Inputs, NodeInfo, Request, Session } from "./transport";
+
+export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return <dialog className="admin-dialog" ref={dialog} data-drawer={drawer || undefined} aria-label={title}
+    onCancel={event => { event.preventDefault(); close(); }}>
+    <h2>{title}</h2>{children}
+  </dialog>;
+}
+
+export function Confirmation({ action, inputs, node, accounts, confirm, close }: {
+  action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean;
+  confirm(proof: string): void; close(): void;
+}) {
+  const [proof, setProof] = useState("");
+  const danger = action.risk === "danger";
+  const ready = !danger || (accounts ? proof.length > 0 : proof === node.name);
+  return <Dialog title={action.label} close={close}>
+    <button type="button" onClick={close}>{en.cancel}</button>
+    <p>{action.effect(node.name, inputs)}</p>
+    {action.cuts && <p>{en.disconnect(node.name)}</p>}
+    <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof); }}>
+      {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
+        <input required type={accounts ? "password" : "text"} value={proof} autoComplete="off"
+          onChange={event => setProof(event.target.value)} /></label>}
+      <button disabled={!ready}>{en.page(action.label, node.name)}</button>
+    </form>
+  </Dialog>;
+}
+
+export function Once({ values, close }: { values: Record<string, string>; close(): void }) {
+  const [copied, setCopied] = useState<string>();
+  return <Dialog title={en.once} close={close}><p>{en.onceHint}</p>
+    {Object.entries(values).map(([label, value]) => <section key={label}>
+      <b>{label}</b> <output>{value}</output>
+      <button onClick={() => void copyText(value).then(ok => setCopied(ok ? label : undefined))}>
+        {copied === label ? en.copied : en.copy}</button></section>)}
+    <button onClick={close}>{en.close}</button>
+  </Dialog>;
+}
+
+function Field({ kind, label, value, picks, update }: {
+  kind: string | string[]; label: string; value: Inputs[string] | undefined;
+  picks(list: string): string[]; update(value?: Inputs[string]): void;
+}) {
+  const type = typeof kind === "string" ? kind.replace(/\?$/, "") : "";
+  const required = !(typeof kind === "string" && kind.endsWith("?"));
+  const options = Array.isArray(kind) ? kind : type.startsWith("pick:") ? picks(type.slice(5)) : null;
+  if (options) return <label>{label}<select aria-label={label} required={required} value={String(value ?? "")}
+    onChange={event => update(event.target.value || undefined)}>
+    <option value="">{en.choose}</option>{options.map(item => <option key={item}>{item}</option>)}</select></label>;
+  if (type === "bool") return <label><input type="checkbox" checked={value === true}
+    onChange={event => update(event.target.checked)} />{label}</label>;
+  const upload = /^upload:(json|sshkey|bundle):(\d+)$/.exec(type);
+  if (upload) return <label>{label}<input type="file" required={required}
+    accept={upload[1] === "json" ? ".json" : undefined} onChange={event => {
+      const file = event.target.files?.[0];
+      const limit = Number(upload[2]);
+      event.target.setCustomValidity(file && file.size > limit ? en.uploadLimit(limit) : "");
+      update(file && file.size <= limit ? file : undefined);
+    }} /></label>;
+  const range = type === "port" ? ["1024", "65535"] : type.match(/^int:(-?\d+)\.\.(-?\d+)$/)?.slice(1);
+  return <label>{label}<input type={range ? "number" : type === "secret" ? "password" : "text"}
+    min={range?.[0]} max={range?.[1]} required={required} autoComplete="off"
+    maxLength={type === "secret" ? 1024 : undefined} value={String(value ?? "")}
+    onChange={event => update(event.target.value === "" ? undefined :
+      range ? event.target.valueAsNumber : event.target.value)} /></label>;
+}
+
+export function ActionForm({ action, node, session, transport, openJob }: {
+  action: Action; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
+}) {
+  const [inputs, setInputs] = useState<Inputs>({});
+  const [pending, setPending] = useState<Request>();
+  const [once, setOnce] = useState<Record<string, string>>();
+  const [summary, setSummary] = useState("");
+  const [busy, setBusy] = useState(false);
+  const active = useRef(false);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  async function run(request: Request, proof?: string) {
+    setPending(undefined);
+    setBusy(true);
+    try {
+      const token = proof === undefined ? undefined : await transport.stepUp(request, proof);
+      if (!active.current) return;
+      const result = await transport.run(request, token);
+      if (!active.current) return;
+      setSummary(result.summary);
+      setOnce(result.once);
+      if (result.job) openJob(result.job);
+      setInputs({});
+    } catch { if (active.current) setSummary(en.failed); }
+    finally { if (active.current) setBusy(false); }
+  }
+  return <section className="admin-action">
+    <form onSubmit={event => {
+      event.preventDefault();
+      const values = { ...inputs };
+      for (const [key, field] of Object.entries(action.inputs)) {
+        if (field.kind === "bool" && values[key] === undefined) values[key] = false;
+      }
+      const request = { action: action.id, node: node.id, inputs: values };
+      if (action.risk === "risky" || action.risk === "danger") setPending(request);
+      else void run(request);
+    }}>
+      {Object.entries(action.inputs).map(([key, field]) => <Field key={key} {...field} value={inputs[key]}
+        picks={list => transport.picks(node.id, list)} update={value => setInputs(previous => {
+          const next = { ...previous };
+          if (value === undefined) delete next[key];
+          else next[key] = value;
+          return next;
+        })} />)}
+      <button disabled={busy}>{action.label}</button>
+    </form>
+    <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
+      Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : typeof value === "object" ? "<file>" : value])
+    ))}</code></details>
+    {summary && <p role="status">{summary}</p>}
+    {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts}
+      close={() => setPending(undefined)} confirm={proof => void run(pending, action.risk === "danger" ? proof : undefined)} />}
+    {once && <Once values={once} close={() => setOnce(undefined)} />}
+  </section>;
+}

@@ -1,0 +1,19 @@
+.admin-shell { display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); height: 100dvh; color: var(--text); background: var(--canvas); font: inherit; }
+.admin-shell aside, .admin-shell main { overflow: auto; padding: 1rem; }
+.admin-shell aside { border-inline-end: 1px solid var(--line); background: var(--panel); }
+.admin-shell nav:not(.views) { display: grid; margin-block-start: 1rem; }
+.admin-shell nav:not(.views) button { text-align: start; padding: .45rem .7rem; }
+.admin-shell [aria-current="page"] { background: var(--selected); }
+.admin-preview, .admin-action summary { color: var(--muted); }
+.admin-action { border-block-start: 1px solid var(--line); padding-block: 1rem; }
+.admin-shell form, .admin-shell label, .admin-dialog form, .admin-dialog label { display: grid; gap: .5rem; justify-items: start; }
+.admin-action details { margin-block-start: .5rem; }
+.admin-dialog { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: .75rem; padding: 1.5rem; max-inline-size: min(32rem, 100%); }
+.admin-dialog::backdrop { background: rgb(0 0 0 / .35); }
+.admin-dialog[open][data-drawer] { margin-inline-end: 0; height: 100%; }
+@media (width < 700px) {
+  .admin-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .admin-shell aside { max-block-size: 48dvh; border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  .admin-dialog[open] { display: flex; flex-direction: column; align-items: start; inset: 0; box-sizing: border-box; margin: 0; inline-size: 100%; max-inline-size: 100%; block-size: 100dvh; max-block-size: 100dvh; border-radius: 0; }
+  .admin-dialog form { flex: 1; align-content: space-between; inline-size: 100%; }
+}

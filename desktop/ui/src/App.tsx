@@ -121,7 +121,9 @@ import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
-import { ActivitySidebar, AvatarMenu, ModeSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
+import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
+import { AdminShell, ModeSwitch } from "./admin/AdminShell";
+import { canAdmin, mockPrimary, webSession, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
@@ -229,18 +231,39 @@ export function App() {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const readAccount = useCallback(async () => {
-    if (!bridge.account.available()) return;
+  const [webAccount, setWebAccount] = useState<Session | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const accountRead = useRef(0);
+  const readAccount = useCallback(async (refresh = false) => {
+    const seq = ++accountRead.current;
     try {
-      setAccount(await bridge.account.state());
-      setAccountPutAway(false);
+      if (bridge.account.available()) {
+        const next = await bridge.account.state();
+        if (seq !== accountRead.current) return;
+        setAccount(next);
+        if (!refresh) setAccountPutAway(false);
+      } else {
+        const next = await webSession();
+        if (seq === accountRead.current) setWebAccount(next);
+      }
     } catch {
-      setAccount(null);
+      if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
     }
   }, []);
   const readAccountRef = useRef(readAccount);
   readAccountRef.current = readAccount;
-  useEffect(() => { void readAccount(); }, [readAccount]);
+  useEffect(() => {
+    void readAccount();
+    const refresh = () => { void readAccount(true); };
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener("storage", refresh);
+    return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
+  }, [readAccount]);
+  const adminSession = HOST === "web" ? webAccount : account;
+  const allowed = !PANE && !POPOUT && canAdmin(adminSession);
+  const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
+  const adminTransport = useMemo(() => mockPrimary(), [principal]);
+  useEffect(() => setAdminOpen(false), [principal]);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
@@ -457,6 +480,7 @@ export function App() {
   const notice = useCallback((error: unknown) => dispatch({ type: "notice", message: error instanceof Error ? error.message : String(error) }), []);
   /** Shows Ask or Work: the view buttons, and in the app its menu. */
   const showView = useCallback((next: View) => {
+    setAdminOpen(false);
     setView(next);
     setSearch("");
     dispatch({ type: "select", threadId: null });
@@ -1013,7 +1037,10 @@ export function App() {
     client.request("thread/goal/clear", { threadId }).then(() => dispatch({ type: "goal", threadId, goal: null })).catch(notice);
   };
 
-  const switchView = showView;
+  const selectMode = (mode: View | "admin") => {
+    if (mode === "admin") setAdminOpen(allowed);
+    else showView(mode);
+  };
 
   /** The project a new thread or question starts in, while it is still shown. */
   const startingProject = newProject ? shownProjects(serverProjects).find((project) => project.id === newProject) ?? null : null;
@@ -2724,7 +2751,7 @@ export function App() {
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event: KeyboardEvent) => {
     // A field that already acted on the key (the composer's menus, its approval keys) has the last word.
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || adminOpen) return;
     // Shell commands from the keymap; Ctrl+Z and Ctrl+Shift+Z belong to a text field when one has focus.
     const typing = (() => {
       const element = document.activeElement as HTMLElement | null;
@@ -2917,6 +2944,11 @@ export function App() {
     };
   }, []);
 
+  if (adminOpen && allowed) {
+    return <AdminShell key={principal} session={adminSession} transport={adminTransport}
+      modes={<ModeSwitch view="admin" admin select={selectMode} />} />;
+  }
+
   const lost = state.server !== "ready" && everReady.current;
   // Hooks stay above the start-up page's early return: one after it ends the page with React error 310 once the server is ready.
   /** The other nodes this client could use (Home's location menu shows them only when there are some). */
@@ -2926,7 +2958,8 @@ export function App() {
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
   }, []);
   if (state.server !== "ready" && !lost) {
-    return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect} />;
+    return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
+      modes={allowed ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
   }
 
   // The latest /review's findings, shown on their lines in the review pane (DESKTOP §16 B12).
@@ -3150,7 +3183,8 @@ export function App() {
           )} />
         <div className="sidebar-body">
         <div className="sidebar-header">
-          <ModeSwitch view={view} onPick={switchView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
+          {allowed ? <ModeSwitch view={view} admin select={selectMode} />
+            : <AskWorkSwitch view={view} onPick={switchView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />}
           <span className="spacer" />
           <TipButton label={activitySide ? "Turn off activity view" : "View activity"} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
           <TipButton label="Search" keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
@@ -3899,10 +3933,11 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
   );
 }
 
-function StartupScreen(props: { state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
+function StartupScreen(props: { modes: ReactNode; state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
   return (
     <div className="startup">
+      {props.modes}
       <h1>{props.state === "exited" ? "The agent's server stopped" : "Starting Ragon…"}</h1>
       <p>{props.state === "exited"
         ? "ragon app-server exited. Its last messages are below."
