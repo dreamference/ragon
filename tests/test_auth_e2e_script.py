@@ -96,6 +96,8 @@ def _fake(tmp_path: Path, fail: str = "") -> tuple[dict[str, str], Path, Path]:
         "FAKE_SSH_LOG": str(calls),
         "FAKE_SSH_FAIL": fail,
         "FAKE_SSH_HANG": "",
+        # E11's owner step is not done here unless a test says so (never the real secrets).
+        "AUTH_E2E_DISCORD_SECRETS": str(tmp_path / "no-secrets"),
     }
     return env, calls, evidence
 
@@ -591,3 +593,143 @@ def test_e8_sends_the_session_cookie_with_the_bearer_on_ragon_web(
         "ragon_session=abc",
     ]
     assert api[0]["bearer"] == "tok" and api[1]["bearer"] == "tok"
+
+
+# --- E7 driven on a test client, E11 by the Discord test bot -------------------------------------
+
+
+def _gate(tmp_path: Path, *extra: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _run("--primary", "prim", "--secondary", "sec", *extra, "--any-time", env=env)
+
+
+def test_the_dry_run_plans_e11_with_the_bot_and_e7_on_the_client() -> None:
+    done = _run("--primary", "a", "--secondary", "b", "--client", "c", "--dry-run")
+    assert done.returncode == 0
+    e7 = next(line for line in done.stdout.splitlines() if "E7:" in line)
+    assert "on c:" in e7 and "RAGON_GATE_NODE=b" in e7 and "xvfb-run -a npx playwright test" in e7
+    e11 = next(line for line in done.stdout.splitlines() if "E11:" in line)
+    assert "ragon pair discord" in e11 and "auth_e2e_discord.py" in e11
+
+
+def test_e7_never_runs_against_or_on_the_fleet_primary() -> None:
+    env = {**os.environ, "AUTH_E2E_FLEET_PRIMARY": "fleet"}
+    for args in (
+        ("--secondary", "fleet", "--client", "c"),
+        ("--secondary", "b", "--client", "fleet"),
+    ):
+        done = _run("--primary", "a", *args, "--dry-run", env=env)
+        assert done.returncode == 2 and "fleet primary" in done.stderr
+
+
+def test_without_the_owner_step_e11_is_not_run_and_the_gate_stays_green(tmp_path: Path) -> None:
+    env, calls, evidence = _fake(tmp_path)
+    (evidence / "E11.env").unlink()
+    done = _gate(tmp_path, "--evidence", str(evidence), env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "[not run] E11:" in done.stdout and "discord_gate_setup.sh" in done.stdout
+    assert "not run 1" in (evidence / "summary.txt").read_text()
+    assert "pair discord" not in calls.read_text()
+
+
+def test_a_broken_owner_step_fails_e11(tmp_path: Path) -> None:
+    env, _, evidence = _fake(tmp_path)
+    secrets = tmp_path / "no-secrets"
+    secrets.mkdir()
+    (secrets / "discord-test-bot-token").write_text("x\n")
+    (secrets / "discord-test-bot-token").chmod(0o644)
+    (secrets / "discord-test.json").write_text('{"guild": "1", "channel": "2", "bridge_bot": "3"}')
+    (secrets / "discord-test.json").chmod(0o600)
+    done = _gate(tmp_path, "--evidence", str(evidence), env=env)
+    assert "[FAIL] E11:" in done.stdout and done.returncode == 1
+    assert "x\n" not in (evidence / "E11.log").read_text()
+
+
+def _with_fake_bot(tmp_path: Path, rc: int) -> Path:
+    """A copy of the gate beside a fake auth_e2e_discord.py: set up, reads the pairing from stdin."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("auth_e2e.sh", "auth_e2e_node.py"):
+        (scripts / name).write_text((SCRIPT.parent / name).read_text())
+    (scripts / "auth_e2e_discord.py").write_text(
+        "import sys\n"
+        "if sys.argv[1:] == ['--check']: sys.exit(0)\n"
+        "print('bot got', sys.stdin.read().strip() or 'nothing', 'tag', sys.argv[1])\n"
+        f"sys.exit({rc})\n"
+    )
+    return scripts / "auth_e2e.sh"
+
+
+@pytest.mark.parametrize("rc", [0, 1])
+def test_a_set_up_e11_pipes_the_pairing_to_the_bot_and_a_person_file_does_not_count(
+    tmp_path: Path, rc: int
+) -> None:
+    env, calls, evidence = _fake(tmp_path)
+    script = _with_fake_bot(tmp_path, rc)
+    done = subprocess.run(
+        [
+            "bash",
+            str(script),
+            "--primary",
+            "prim",
+            "--secondary",
+            "sec",
+            "--evidence",
+            str(evidence),
+            "--any-time",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env=env,
+    )
+    pair = [line for line in calls.read_text().splitlines() if "ragon pair discord" in line]
+    assert len(pair) == 1 and pair[0].startswith("prim\t") and "RAGON_HOME=" in pair[0]
+    log = (evidence / "E11.log").read_text()
+    assert "bot got" in log and "tag" in log
+    if rc == 0:
+        assert "[pass] E11:" in done.stdout and "DRIVEN_BY" in (evidence / "E11.env").read_text()
+    else:
+        # The person's stale E11.env was removed: a failing bot fails the gate.
+        assert "[FAIL] E11:" in done.stdout and not (evidence / "E11.env").exists()
+        assert done.returncode == 1
+
+
+def test_e7_with_a_client_drives_the_packaged_app_and_stages_the_user_there(tmp_path: Path) -> None:
+    env, calls, evidence = _fake(tmp_path)
+    done = _gate(
+        tmp_path,
+        "--client",
+        "cli",
+        "--evidence",
+        str(evidence),
+        env={**env, "AUTH_E2E_RELEASE_VERSION": "1.2.3"},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "[pass] E7:" in done.stdout and "DRIVEN_BY" not in done.stdout
+    lines = calls.read_text().splitlines()
+    e7 = [line for line in lines if line.startswith("cli\t") and "playwright test" in line]
+    assert len(e7) == 1
+    assert (
+        "RAGON_GATE_NODE=sec" in e7[0]
+        and "RAGON_GATE_VERSION=1.2.3" in e7[0]
+        and "xvfb-run -a" in e7[0]
+    )
+    assert any(
+        line.startswith("cli\t") and "mkdir -m 700 /tmp/ragon-auth-e2e." in line for line in lines
+    )
+    assert any(line.startswith("cli\t") and "command -v xvfb-run" in line for line in lines)
+    assert sum("rm -rf /tmp/ragon-auth-e2e." in line for line in lines) == 3
+    assert "RESULT=pass" in (evidence / "E7.env").read_text()
+
+
+def test_the_release_version_defaults_to_the_primarys(tmp_path: Path) -> None:
+    env, calls, evidence = _fake(tmp_path)
+    _gate(tmp_path, "--client", "cli", "--evidence", str(evidence), env=env)
+    assert "RAGON_GATE_VERSION=0.9.9-test" in calls.read_text()
+
+
+def test_a_client_without_the_app_or_a_display_blocks_the_run(tmp_path: Path) -> None:
+    env, _, evidence = _fake(tmp_path, fail="command -v xvfb-run")
+    done = _gate(tmp_path, "--client", "cli", "--evidence", str(evidence), env=env)
+    assert done.returncode == 3 and "lacks xvfb-run" in done.stderr
