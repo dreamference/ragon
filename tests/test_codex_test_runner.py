@@ -772,6 +772,67 @@ def test_run_guard_failures_and_build_abort(tmp_path, monkeypatch):
     assert len(called) == 1
 
 
+def test_codex_test_runner_run_warns_when_the_temporary_root_is_not_tmp(tmp_path, monkeypatch):
+    # The warning path of run(): the tests' directory lands somewhere other than /tmp.
+    from collections import namedtuple
+
+    monkeypatch.setattr(runner_module, "BUILD_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(runner_module, "TEST_SOURCE_DIR", str(tmp_path / "src"))
+    monkeypatch.setattr(runner_module, "TEST_HOME_DIR", str(tmp_path / "home"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    monkeypatch.setattr(
+        runner_module.DesktopInstaller, "install_rust", classmethod(lambda cls: True)
+    )
+    Usage = namedtuple("Usage", ["total", "used", "free"])
+    monkeypatch.setattr(
+        runner_module.shutil,
+        "disk_usage",
+        lambda path: Usage(100 * 2**30, 0, 100 * 2**30),
+    )
+    monkeypatch.setattr(CodexTestRunner, "stray_project_markers", classmethod(lambda cls: []))
+    monkeypatch.setattr(
+        runner_module.CodexBrandedBuilder,
+        "prepare_source",
+        classmethod(lambda cls, d: True),
+    )
+    (tmp_path / "src" / "codex-rs").mkdir(parents=True)
+    (tmp_path / "src" / "codex-rs" / "Cargo.toml").write_text(
+        '[workspace.package]\nversion = "0.158.0"\n'
+    )
+    monkeypatch.setattr(CodexTestRunner, "apply_test_overlay", classmethod(lambda cls, d: True))
+    monkeypatch.setattr(
+        runner_module.CodexBrandedBuilder,
+        "fetch_rusty_v8",
+        classmethod(lambda cls, d: {"RUSTY_V8_ARCHIVE": "/v8.a"}),
+    )
+    monkeypatch.setattr(CodexTestRunner, "ensure_nextest", classmethod(lambda cls: "/tools"))
+    monkeypatch.setattr(
+        CodexTestRunner,
+        "commands",
+        classmethod(lambda cls, *a: [["cargo", "build"], ["cargo", "nextest", "run"]]),
+    )
+    called = []
+    monkeypatch.setattr(
+        runner_module.subprocess,
+        "call",
+        lambda cmd, **kw: called.append(cmd) or 0,
+    )
+    monkeypatch.setattr(CodexTestRunner, "accept_snapshots", classmethod(lambda cls, before: 0))
+
+    warnings = []
+    with patch.object(runner_module, "_say", lambda message: warnings.append(message)):
+        status = CodexTestRunner.run()
+    assert status == 0
+    assert len(called) == 2
+    temp_root_warning = [message for message in warnings if "Run with TMPDIR=/tmp" in message]
+    assert temp_root_warning == [
+        f"⚠️ The tests' temporary directory goes under {tmp_path}, not /tmp; about "
+        "seventeen upstream tests (Unix socket paths, path decoding) fail there. "
+        "Run with TMPDIR=/tmp."
+    ]
+
+
 def test_the_run_is_capped_in_memory_without_swap_and_is_the_first_the_kernel_kills(monkeypatch):
     # specs/DREAMFERENCE_RAGON_CODEX.md §7: a 24 GiB cap, and choom -n 1000 so an
     # out-of-memory kill takes the tests and not the desktop session.
