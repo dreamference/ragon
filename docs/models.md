@@ -154,9 +154,9 @@ Measured on a GB10, single-stream, with 12 draft tokens (`scripts/decode_speed.p
 | JSON | 84.1 |
 | Reading a prompt | ~1,800 (a 13K-token prompt in 7.3 s; ~1,000 at 116K tokens) |
 
-It reads images, holds a 262K-token context (a fact planted in the middle of a 116K-token prompt was
-found), and while serving leaves about 38 GB of memory free, so several agents can work at once:
-four `ragon` tasks in parallel finished in 23 seconds.
+It reads images, and holds a 262K-token context, 196,608 in the default setup (a fact planted in the
+middle of a 116K-token prompt was found), and while serving leaves about 38 GB of memory free, so
+several agents can work at once: four `ragon` tasks in parallel finished in 23 seconds.
 
 Server settings it runs with when you choose it (from the registry):
 
@@ -164,7 +164,7 @@ Server settings it runs with when you choose it (from the registry):
 |---|---|
 | Server | SGLang v0.5.21, pinned by digest |
 | Checkpoint | `RadixArk/Qwen3.8-27B-NVFP4`, pinned commit |
-| Context length | 262,144 tokens |
+| Context length | 262,144 tokens (196,608 in the default setup) |
 | Concurrent requests | 8 |
 | Memory fraction | 0.50 |
 | Speculative decoding | DFlash2, `dreamference/qwen3.8-27b-dflash2-nvfp4-scalesearch` (NVFP4 with searched scales, downloaded from Ragon's GitHub release assets and checked by SHA-256), 12 tokens |

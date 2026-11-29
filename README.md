@@ -22,7 +22,7 @@ app, running entirely on your own GB10. No cloud. No account. No API bill. No te
 
 **Documentation:** [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 
-| **0** | **$0** | **262K** |
+| **0** | **$0** | **up to 262K; 196,608 in the default setup** |
 |:---:|:---:|:---:|
 | phone-home connections, verified by `audit egress` | per token, forever | tokens of context |
 
@@ -141,8 +141,8 @@ to reach. [Privacy & security →](docs/privacy.md)
 ### ⚡ Fast, with no rate limits and no bill
 
 A small drafter proposes 12 tokens at a time and the model checks them in one pass, with a
-262K-token context. Run four agents at once and they all keep going: no quota, no "please wait",
-nothing to pay per token, ever.
+262K-token context, 196,608 tokens in the default setup. Run four agents at once and they all keep
+going: no quota, no "please wait", nothing to pay per token, ever.
 
 ### ✨ Nothing to configure
 
@@ -223,9 +223,10 @@ A search query is written by the model and can contain fragments of your context
 <summary><b>The model</b></summary>
 
 Ragon serves one model, chosen and tuned for the GB10: **Qwen3.8-27B** in NVIDIA's 4-bit NVFP4
-format (`qwen3.8-27b-nvfp4-dflash2`), served by ragon-serve (SGLang with `--engine sglang`) with the DFlash2 drafter, a 262K-token
-context and about 20 GB of weights. While it serves, roughly 38 GB of the machine's memory stays
-free. [More about the model →](docs/models.md)
+format (`qwen3.8-27b-nvfp4-dflash2`), served by ragon-serve (SGLang with `--engine sglang`) with
+the DFlash2 drafter, a 262K-token context (196,608 in the default setup) and about 20 GB of
+weights. While it serves, roughly 38 GB of the machine's memory stays free.
+[More about the model →](docs/models.md)
 
 </details>
 

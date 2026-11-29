@@ -1,13 +1,25 @@
 """The definition sentence of D3 (specs/DREAMFERENCE_AEO.md §1.2) is held as one constant.
 
 The README's first paragraph must be that sentence, word for word.
+
+The context size is worded as D9 (specs/DREAMFERENCE_AEO.md §1.2) wherever it is stated:
+everywhere it names 262K it also names the default-setup figure, 196,608 tokens.
 """
 
+import re
 from pathlib import Path
 from typing import Final
 
 REPO: Final[Path] = Path(__file__).resolve().parent.parent
 README: Final[Path] = REPO / "README.md"
+MODELS: Final[Path] = REPO / "docs" / "models.md"
+
+# The default-setup figure of D9, and its window around every 262K mention.
+DEFAULT_SETUP: Final[str] = "196,608"
+WINDOW: Final[int] = 200
+
+# A mention of the full context size: "262K", "262,144" or "262K-token".
+CONTEXT_SIZE: Final[re.Pattern[str]] = re.compile(r"262[K,]")
 
 # D3: the one definition sentence, identical everywhere (site, README, docs, …).
 DEFINITION: Final[str] = (
@@ -44,3 +56,15 @@ def test_docs_home():
     )
     assert first_para.startswith(DEFINITION)
     assert "](https://ragon.dreamference.ai/)" in body
+
+
+def test_context_wording():
+    """Every 262K mention carries the default-setup figure of 196,608 within WINDOW characters."""
+    for path in (README, MODELS):
+        text = path.read_text(encoding="utf-8")
+        for match in CONTEXT_SIZE.finditer(text):
+            window = text[max(0, match.start() - WINDOW) : match.end() + WINDOW]
+            assert DEFAULT_SETUP in window, (
+                f"{path.name}: 262K at {match.start()} without {DEFAULT_SETUP!r} "
+                f"within {WINDOW} characters:\n{window}"
+            )
