@@ -1,0 +1,120 @@
+"""Tests of the new front page's build: the sections, the strings and the switch's effect on the old pages."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+WEBSITE = Path(__file__).resolve().parent.parent / "website"
+SECTION_IDS = [
+    "top",
+    "hero",
+    "hero-machines",
+    "hero-demo",
+    "features",
+    "surfaces",
+    "docs-map",
+    "editor",
+    "platforms",
+    "rbrb",
+    "proof",
+    "comparison",
+    "faq",
+    "cta",
+    "footer",
+]
+ID_ATTRIBUTE = re.compile(r'<(?:section|header|footer) id="([a-z-]+)"')
+
+
+def _load_builder() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "website_builder", WEBSITE / "src" / "website_builder.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BUILDER = _load_builder().WebsiteBuilder
+LANGUAGES = BUILDER.languages()
+CODES = [lang["code"] for lang in LANGUAGES]
+
+
+def test_next_scaffold_ids_appear_in_order_for_every_language(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        assert ID_ATTRIBUTE.findall(page) == SECTION_IDS, code
+    root = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    assert ID_ATTRIBUTE.findall(root) == SECTION_IDS
+
+
+def test_next_scaffold_writes_concatenated_css_and_js(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    src = WEBSITE / "src" / "next"
+    css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
+    js = (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
+    assert (
+        css
+        == "\n".join(
+            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
+        )
+        + "\n"
+    )
+    assert css.strip() and js.strip()
+    assert js == (src / "js" / "base.js").read_text(encoding="utf-8").rstrip("\n") + "\n"
+    page = (tmp_path / "next" / "en" / "index.html").read_text(encoding="utf-8")
+    assert '<link rel="stylesheet" href="/next/next.css">' in page
+    assert '<script src="/next/next.js" defer></script>' in page
+    assert "/style.css" not in page and "/init.js" not in page
+
+
+def test_next_scaffold_shows_the_top_tagline() -> None:
+    english = json.loads(
+        (WEBSITE / "i18n" / "next" / "top" / "en.json").read_text(encoding="utf-8")
+    )
+    assert english == {"top.tagline": "Nothing leaves the machine."}
+    page = BUILDER.render_next(LANGUAGES[0], LANGUAGES)
+    assert "Nothing leaves the machine." in page
+    assert '<header id="top"><p>Nothing leaves the machine.</p></header>' in page
+
+
+def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for value in (None, "1"):
+        out = tmp_path / ("on" if value else "off")
+        if value is None:
+            monkeypatch.delenv("WEBSITE_NEXT", raising=False)
+        else:
+            monkeypatch.setenv("WEBSITE_NEXT", value)
+        BUILDER.build(out)
+        for code in CODES:
+            name = "index.html" if code == "en" else f"{code}/index.html"
+            committed = (WEBSITE / name).read_bytes()
+            assert (out / name).read_bytes() == committed, (value, code)
+            if code == "en":
+                assert (out / "en" / "index.html").read_bytes() == (
+                    WEBSITE / "en" / "index.html"
+                ).read_bytes()
+    assert (tmp_path / "on" / "next" / "index.html").exists()
+    assert not (tmp_path / "off" / "next").exists()
+
+
+def test_next_scaffold_names_a_key_defined_twice() -> None:
+    with pytest.raises(ValueError, match=r"'top\.tagline' is defined twice"):
+        BUILDER.merge_strings([("a.json", {"top.tagline": "x"}), ("b.json", {"top.tagline": "y"})])
+
+
+def test_next_scaffold_string_keys_carry_their_section_prefix() -> None:
+    for path in (WEBSITE / "i18n" / "next").glob("*/*.json"):
+        section = path.parent.name
+        keys = json.loads(path.read_text(encoding="utf-8"))
+        assert keys, path
+        assert all(key.startswith(f"{section}.") for key in keys), path
