@@ -65,6 +65,8 @@ nav:
       - Architecture: architecture.md
       - Privacy & security: privacy.md
       - Roadmap: roadmap.md
+  - Compare:
+      - Ollama: compare/ollama.md
 
 markdown_extensions:
   - admonition
