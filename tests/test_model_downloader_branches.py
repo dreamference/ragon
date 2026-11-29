@@ -282,3 +282,28 @@ def test_a_failing_cli_fallback_is_not_reported_as_a_download(monkeypatch):
 def test_model_downloader_get_tensorized_dir_is_none_when_the_repo_does_not_resolve(monkeypatch):
     monkeypatch.setattr(ModelMatrixRegistry, "resolve_hf_repo", classmethod(lambda cls, key: ""))
     assert ModelDownloader.get_tensorized_dir(KEY) is None
+
+
+def test_model_downloader_download_model_succeeds_on_a_successful_hub_snapshot(monkeypatch):
+    monkeypatch.setattr(ModelMatrixRegistry, "resolve_hf_repo", classmethod(lambda cls, k: KEY))
+    monkeypatch.setattr(ModelMatrixRegistry, "get_release_source", classmethod(lambda cls, k: None))
+    monkeypatch.setattr(ModelMatrixRegistry, "pinned_revision", classmethod(lambda cls, k: None))
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_downloaded", classmethod(lambda cls, k, r=None: False)
+    )
+    monkeypatch.setattr(ModelDownloader, "_get_cache_size", classmethod(lambda cls, k: "42 GB"))
+    seen = []
+    monkeypatch.setattr(
+        ModelDownloader,
+        "tensorize_model",
+        classmethod(lambda cls, key, **kwargs: seen.append((key, kwargs)) or False),
+    )
+    snapshots = []
+
+    def fake_snapshot(**kwargs):
+        snapshots.append(kwargs)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fake_snapshot)
+    assert ModelDownloader.download_model(KEY, auto_tensorize=True, revision=None) is True
+    assert snapshots == [{"repo_id": KEY, "token": None, "revision": None}]
+    assert seen == [(KEY, {"hf_token": None})]
