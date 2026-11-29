@@ -1,0 +1,173 @@
+"""`ragon-admin host root-helper install|remove|status`: the root helper on any node.
+
+`install` and `remove` run as root (`sudo ragon-admin host root-helper install`) and are the
+one manual step the Admin page shows on a node with no helper; the page never runs them.
+`status` needs no root and says whether the helper is there, current, allowed by sudo without a
+password, and which verbs it has (`--json` for the page's read check).
+
+Every text a person reads is in `MESSAGES`, so the translation table moves it in one step.
+"""
+
+import argparse
+import json
+import os
+from typing import Final
+
+from dreamference.vllm_server.host_root_helper import ROOT, HostRootHelper
+
+ROOT_HELPER_COMMAND: Final[str] = "root-helper"
+INSTALL: Final[str] = "install"
+REMOVE: Final[str] = "remove"
+STATUS: Final[str] = "status"
+MANUAL_INSTALL: Final[str] = "sudo ragon-admin host root-helper install"
+MANUAL_REMOVE: Final[str] = "sudo ragon-admin host root-helper remove"
+
+# English source strings; `{name}` fields are filled at the call.
+MESSAGES: Final[dict[str, str]] = {
+    "help": "Install, remove or show the node's root helper and its sudoers line",
+    "help.install": "Install the root helper and the sudoers line that allows it (run with sudo)",
+    "help.remove": "Remove the root helper and its sudoers line (run with sudo)",
+    "help.status": "Show whether the root helper is installed and which verbs it has (no root)",
+    "help.json": "Print the status as one JSON object",
+    "usage": "usage: ragon-admin host root-helper {install,remove,status}",
+    "unsupported": "The root helper is for Linux nodes; this system has none.",
+    "needs_root": "This needs root. Run: {command}",
+    "needs_user": (
+        "Run it with sudo from the node's own account, so the sudoers line names that account."
+    ),
+    "installed": "Installed {path}.",
+    "unchanged": "The root helper and its sudoers line are already installed as they should be.",
+    "removed": "Removed {path}.",
+    "nothing_removed": "No root helper was installed.",
+    "failed": "Nothing more was changed: {error}",
+    "status.absent": "Root helper: not installed ({path}). Install it with: {command}",
+    "status.installed": "Root helper: installed ({path}).",
+    "status.current": "Version: current.",
+    "status.outdated": "Version: differs from this release; run {command} to update it.",
+    "status.verbs": "Verbs: {verbs}.",
+    "status.sudoers_yes": "Sudoers line: present.",
+    "status.sudoers_no": "Sudoers line: missing; run {command}.",
+    "status.sudoers_unknown": "Sudoers line: not readable without root.",
+    "status.works": "sudo runs it without a password: yes.",
+    "status.fails": "sudo runs it without a password: no.",
+}
+
+
+class HostRootHelperCommand:
+    """The `root-helper` group under `ragon-admin host`."""
+
+    @classmethod
+    def add_parser(cls, host_subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
+        """Add `root-helper install|remove|status` to the `host` group.
+
+        Args:
+            host_subparsers: The `host` group's subparsers.
+
+        Returns:
+            argparse.ArgumentParser: The `root-helper` parser.
+        """
+        parser = host_subparsers.add_parser(ROOT_HELPER_COMMAND, help=MESSAGES["help"])
+        commands = parser.add_subparsers(dest="root_helper_command")
+        commands.add_parser(INSTALL, help=MESSAGES["help.install"])
+        commands.add_parser(REMOVE, help=MESSAGES["help.remove"])
+        status = commands.add_parser(STATUS, help=MESSAGES["help.status"])
+        status.add_argument("--json", action="store_true", help=MESSAGES["help.json"])
+        return parser
+
+    @classmethod
+    def run(cls, args: argparse.Namespace) -> int:
+        """Run one `root-helper` command.
+
+        Args:
+            args: The parsed command line.
+
+        Returns:
+            int: The exit code (0 done, 1 refused or failed, 2 usage).
+        """
+        command = getattr(args, "root_helper_command", None)
+        if command == STATUS:
+            return cls.status(as_json=getattr(args, "json", False))
+        if command not in (INSTALL, REMOVE):
+            print(MESSAGES["usage"])
+            return 2
+        if not HostRootHelper.supported():
+            print(MESSAGES["unsupported"])
+            return 1
+        if os.geteuid() != 0:
+            print(
+                MESSAGES["needs_root"].format(
+                    command=MANUAL_INSTALL if command == INSTALL else MANUAL_REMOVE
+                )
+            )
+            return 1
+        return cls.install() if command == INSTALL else cls.remove()
+
+    @classmethod
+    def install(cls) -> int:
+        """Install for sudo's `SUDO_USER`; refused when run as root directly.
+
+        Returns:
+            int: 0 when installed or already current, 1 otherwise.
+        """
+        user = os.environ.get("SUDO_USER", "")
+        if not user or user == ROOT:
+            print(MESSAGES["needs_user"])
+            return 1
+        try:
+            changed = HostRootHelper.install(user)
+        except (ValueError, OSError) as error:
+            print(MESSAGES["failed"].format(error=error))
+            return 1
+        for path in changed:
+            print(MESSAGES["installed"].format(path=path))
+        if not changed:
+            print(MESSAGES["unchanged"])
+        return 0
+
+    @classmethod
+    def remove(cls) -> int:
+        """Remove the sudoers line, then the helper.
+
+        Returns:
+            int: 0 when removed or absent, 1 otherwise.
+        """
+        try:
+            removed = HostRootHelper.remove()
+        except (ValueError, OSError) as error:
+            print(MESSAGES["failed"].format(error=error))
+            return 1
+        for path in removed:
+            print(MESSAGES["removed"].format(path=path))
+        if not removed:
+            print(MESSAGES["nothing_removed"])
+        return 0
+
+    @classmethod
+    def status(cls, as_json: bool) -> int:
+        """Print the status; exit 0 only when sudo runs the helper without a password.
+
+        Args:
+            as_json: Print one JSON object instead of the lines.
+
+        Returns:
+            int: 0 when the helper works, 1 otherwise.
+        """
+        state = HostRootHelper.status()
+        if as_json:
+            print(json.dumps(state, sort_keys=True))
+            return 0 if state["works"] else 1
+        if not state["installed"]:
+            print(MESSAGES["status.absent"].format(path=state["path"], command=MANUAL_INSTALL))
+            return 1
+        print(MESSAGES["status.installed"].format(path=state["path"]))
+        key = "status.current" if state["current"] else "status.outdated"
+        print(MESSAGES[key].format(command=MANUAL_INSTALL))
+        print(MESSAGES["status.verbs"].format(verbs=", ".join(state["verbs"])))
+        sudoers = {
+            True: "status.sudoers_yes",
+            False: "status.sudoers_no",
+            None: "status.sudoers_unknown",
+        }
+        print(MESSAGES[sudoers[state["sudoers"]]].format(command=MANUAL_INSTALL))
+        print(MESSAGES["status.works" if state["works"] else "status.fails"])
+        return 0 if state["works"] else 1

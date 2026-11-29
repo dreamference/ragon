@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.accounts import AccountsAdmin, AccountsMigrate
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
+from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
@@ -2253,6 +2254,7 @@ class DreamferenceCLIController:
                 "timestamp), with no terminal needed; change nothing if sudo would ask"
             ),
         )
+        HostRootHelperCommand.add_parser(host_subparsers)
 
         # Command: ragon-admin night (Night Shift: run queued tasks overnight)
         night_parser = subparsers.add_parser(
@@ -5114,7 +5116,9 @@ class DreamferenceCLIController:
                 sys.exit(0 if HostSafetySetup.check() else 1)
             if args.host_command == _ARG_SETUP:
                 sys.exit(0 if HostSafetySetup.setup(yes=args.yes) else 1)
-            print("usage: ragon-admin host {check,setup}")
+            if args.host_command == ROOT_HELPER_COMMAND:
+                sys.exit(HostRootHelperCommand.run(args))
+            print("usage: ragon-admin host {check,setup,root-helper}")
             sys.exit(2)
 
         elif args.command == _ARG_NIGHT:

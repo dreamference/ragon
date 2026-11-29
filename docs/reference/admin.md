@@ -241,6 +241,26 @@ Apply the settings; each command is printed first and sudo asks for your passwor
 |---|---|
 | `--yes` | Never wait for input: run through `sudo -n` (root, NOPASSWD or a fresh sudo timestamp), with no terminal needed; change nothing if sudo would ask. |
 
+#### `ragon-admin host root-helper`
+
+Install, remove or show the node's root helper and its sudoers line.
+
+#### `ragon-admin host root-helper install`
+
+Install the root helper and the sudoers line that allows it (run with sudo).
+
+#### `ragon-admin host root-helper remove`
+
+Remove the root helper and its sudoers line (run with sudo).
+
+#### `ragon-admin host root-helper status`
+
+Show whether the root helper is installed and which verbs it has (no root).
+
+| Option | Description |
+|---|---|
+| `--json` | Print the status as one JSON object. |
+
 ### `ragon-admin night`
 
 Run the Night Shift queue overnight (tasks are queued with /night add).
