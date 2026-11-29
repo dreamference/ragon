@@ -338,3 +338,29 @@ def test_dreamference_cli_controller_inspect_print_capabilities_reports_a_stream
     DreamferenceCLIController._inspect_print_capabilities(out, capabilities)
     lines = [c.args[0] for c in out.print.call_args_list]
     assert any("Streaming:[/cyan]   No" in line for line in lines)
+
+
+def test_setup_logging_choose_sink_picks_journald_stderr_and_docker_stderr(tmp_path):
+    """`choose_sink` returns a journald stream sink, a plain stream sink under Docker, and a file sink otherwise."""
+    from pathlib import Path
+
+    from dreamference.config.log_file_sink import LogFileSink
+    from dreamference.config.log_stream_sink import LogStreamSink
+    from dreamference.config.setup_logging import choose_sink
+
+    env_journald = {"JOURNAL_STREAM": "1:123"}
+    env_plain: dict[str, str] = {}
+
+    sink = choose_sink("admin", tmp_path, env_journald)
+    assert isinstance(sink, LogStreamSink)
+    assert sink.journald is True
+
+    with patch.object(Path, "exists", return_value=True) as exists_mock:
+        sink = choose_sink("admin", tmp_path, env_plain)
+        assert isinstance(sink, LogStreamSink)
+        assert sink.journald is False
+        exists_mock.assert_called_once()
+
+    with patch.object(Path, "exists", return_value=False):
+        sink = choose_sink("admin", tmp_path, env_plain)
+        assert isinstance(sink, LogFileSink)
