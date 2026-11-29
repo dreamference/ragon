@@ -1,4 +1,9 @@
-# SWE-bench: history of every published number
+---
+title: How have Ragon's SWE-bench results changed by release?
+description: How have Ragon's SWE-bench results changed by release?
+---
+
+# How have Ragon's SWE-bench results changed by release?
 
 Every published SWE-bench number, with its history and its spread, on one page: one table per slice, every run on it in date order, and the spread between the runs.
 
