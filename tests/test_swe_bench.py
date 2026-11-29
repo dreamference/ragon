@@ -4539,6 +4539,12 @@ LISTING = (
 )
 
 
+def test_swe_bench_issue_targets_candidates_extracts_path_from_fenced_code():
+    issue = "This command reproduces the crash:\n\n```sh\npython app/runner.py\n```"
+
+    assert SweBenchIssueTargets.candidates(issue)["paths"] == [("app/runner.py", "code")]
+
+
 def test_what_the_issue_names_is_extracted_resolved_and_ranked():
     found = SweBenchIssueTargets.candidates(ISSUE)
     assert found["paths"][0] == ("astropy/modeling/separable.py", "prose")
