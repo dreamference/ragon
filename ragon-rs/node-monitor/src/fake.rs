@@ -19,6 +19,10 @@ pub struct FakeHost {
     pub posts: HashMap<String, HttpResponse>,
     /// Every POST made, as `port path`.
     pub posted: std::cell::RefCell<Vec<String>>,
+    /// Every GET made, as `port path`.
+    pub gets: std::cell::RefCell<Vec<String>>,
+    /// Every command run, as its line.
+    pub ran: std::cell::RefCell<Vec<String>>,
     /// Keyed by path: the file's bytes (read_head cuts them) and its reported size.
     pub heads: HashMap<String, (Vec<u8>, u64)>,
     pub dirs: HashMap<String, Vec<String>>,
@@ -97,12 +101,14 @@ impl Host for FakeHost {
             .chain(args.iter().copied())
             .collect::<Vec<_>>()
             .join(" ");
+        self.ran.borrow_mut().push(line.clone());
         self.commands
             .get(&line)
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
     fn http_get(&self, port: u16, path: &str, _t: Duration) -> io::Result<HttpResponse> {
+        self.gets.borrow_mut().push(format!("{port} {path}"));
         self.http
             .get(&format!("{port} {path}"))
             .cloned()

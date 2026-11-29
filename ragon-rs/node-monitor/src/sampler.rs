@@ -4,6 +4,7 @@
 //! parameter, so the tests need no clock.
 
 use crate::host::Host;
+use crate::metrics::{self, Collector};
 use crate::store::Store;
 use crate::{Config, Item, disk, memory, server, units};
 use std::io;
@@ -48,6 +49,9 @@ impl Group {
 pub struct Sampler {
     due: [i64; 4],
     last_maintain: i64,
+    /// The once-a-minute metrics sample (`crate::metrics`).
+    metrics_due: i64,
+    collector: Collector,
 }
 
 impl Sampler {
@@ -56,10 +60,13 @@ impl Sampler {
         Sampler {
             due: [start; 4],
             last_maintain: start,
+            metrics_due: start,
+            collector: Collector::default(),
         }
     }
 
-    /// Runs what is due at `now`, records it, and does the hourly pass. Returns the items sampled.
+    /// Runs what is due at `now`, records it and the minute's metrics, and does the hourly pass.
+    /// Returns the items sampled.
     pub fn tick(
         &mut self,
         now: i64,
@@ -77,6 +84,11 @@ impl Sampler {
         }
         if !items.is_empty() {
             store.record(now, &items)?;
+        }
+        if now >= self.metrics_due {
+            self.metrics_due = now + metrics::INTERVAL_SECS;
+            let sample = self.collector.sample(now, host, config);
+            metrics::record(store.conn(), &sample)?;
         }
         if now - self.last_maintain >= 3600 {
             self.last_maintain = now;

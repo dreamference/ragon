@@ -1,11 +1,14 @@
 use ragon_node_monitor::{
-    Config, collect, host::RealHost, sampler::Sampler, status_json, status_text, store::Store,
+    Config, collect, host::RealHost, metrics, sampler::Sampler, status_json, status_text,
+    store::Store,
 };
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: ragon-node-monitor status [--json] [--port N] [--engine-port N] [--root DIR]
+const USAGE: &str =
+    "usage: ragon-node-monitor status [--json] [--port N] [--engine-port N] [--root DIR]
        ragon-node-monitor history [--db FILE] [--hours N]
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
+       ragon-node-monitor metrics [--days N] [--db FILE]
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
 fn main() {
@@ -20,6 +23,7 @@ fn run(args: Vec<String>) -> i32 {
             return run_history(args);
         }
         Some("history") => return history(args),
+        Some("metrics") => return metrics_history(args),
         _ => return usage(),
     }
     let mut config = Config::default();
@@ -91,6 +95,41 @@ fn history(args: Vec<String>) -> i32 {
     }
     println!("{}", serde_json::json!({ "series": series }));
     0
+}
+
+/// `metrics`: the 30-day numbers (row A7) as JSON: a chart of the last days, at most 120 points,
+/// and the energy per day. Reads the local file only. No store yet is empty lists, not an error.
+fn metrics_history(args: Vec<String>) -> i32 {
+    let mut db: Option<PathBuf> = None;
+    let mut days: i64 = 30;
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match (arg.as_str(), rest.next()) {
+            ("--db", Some(v)) => db = Some(PathBuf::from(v)),
+            ("--days", Some(v)) => match v.parse::<i64>() {
+                Ok(n) if (1..=30).contains(&n) => days = n,
+                _ => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    let empty = serde_json::json!({
+        "keep_days": metrics::KEEP_SECS / 86400, "series": [], "energy_per_day": [],
+    });
+    let Some(db) = db.or_else(default_db).filter(|p| p.exists()) else {
+        println!("{empty}");
+        return 0;
+    };
+    match Store::open(&db).and_then(|store| metrics::document(store.conn(), now(), days)) {
+        Ok(doc) => {
+            println!("{doc}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cannot read metrics: {e}");
+            1
+        }
+    }
 }
 
 fn usage() -> i32 {

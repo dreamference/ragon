@@ -1,6 +1,7 @@
 //! The node watcher (specs/DREAMFERENCE_MONITORING.md §3, §4, §11). `collect` runs every probe once;
 //! `tracker` adds the hysteresis of §4.2 over a series of samples and `liveness` the §3.3 decision
-//! (O3), both on a clock the caller supplies. `status --json` is still one sample, no history.
+//! (O3), both on a clock the caller supplies. `status --json` is still one sample, no history;
+//! `metrics` keeps the 30-day numbers of Admin mode (row A7).
 
 pub mod disk;
 pub mod fleet_config;
@@ -9,6 +10,7 @@ pub mod gpu;
 pub mod host;
 pub mod liveness;
 pub mod memory;
+pub mod metrics;
 pub mod modelfiles;
 pub mod nvme;
 pub mod power;

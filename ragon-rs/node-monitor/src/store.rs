@@ -53,10 +53,16 @@ impl Store {
                  PRIMARY KEY(item, ts)) WITHOUT ROWID;",
         )
         .map_err(err)?;
+        conn.execute_batch(crate::metrics::SCHEMA).map_err(err)?;
         Ok(Store {
             conn,
             cap_bytes: CAP_BYTES,
         })
+    }
+
+    /// The connection, for the metrics history (`crate::metrics`), which shares the file.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     /// Replaces the size cap (tests).
@@ -148,6 +154,7 @@ impl Store {
         cut("samples", RAW_KEEP_SECS, &self.conn).map_err(err)?;
         cut("rollup_1m", MINUTE_KEEP_SECS, &self.conn).map_err(err)?;
         cut("rollup_1h", HOUR_KEEP_SECS, &self.conn).map_err(err)?;
+        crate::metrics::prune(&self.conn, now)?;
         // Over the cap: the oldest raw samples first, then the oldest minute rollups, a tenth of
         // the rows at a time.
         for table in ["samples", "rollup_1m"] {
