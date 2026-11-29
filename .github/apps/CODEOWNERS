@@ -183,6 +183,9 @@
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
+/scripts/auth_e2e_discord.py                     @dreamference/nodes @dreamference/security
+/scripts/discord_gate_setup.sh                   @dreamference/nodes @dreamference/security
+/tests/test_auth_e2e_discord.py                  @dreamference/nodes @dreamference/security
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-monitor/                          @dreamference/nodes
