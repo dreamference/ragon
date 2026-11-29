@@ -29,6 +29,10 @@ STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.]+)\}\}"
 NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
 NEXT_DIR: Final[str] = "next"
 SWITCH_ON: Final[str] = "1"
+# The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
+NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
+NEXT_I18N_DIR: Final[Path] = WEBSITE_DIR / "i18n" / "next"
+SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
 RIGHT_TO_LEFT: Final[str] = "rtl"
 ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
 
@@ -203,10 +207,122 @@ class WebsiteBuilder:
         return os.environ.get(NEXT_SWITCH, "") == SWITCH_ON
 
     @classmethod
+    def merge_strings(cls, sources: list[tuple[str, dict[str, str]]]) -> dict[str, str]:
+        """Merge string files, refusing a key that two of them define.
+
+        Args:
+            sources: ``(name, values)`` pairs; the name appears in the error.
+
+        Returns:
+            One mapping of every key to its value.
+
+        Raises:
+            ValueError: When a key is defined in two sources; the message names the key.
+        """
+        merged: dict[str, str] = {}
+        origin: dict[str, str] = {}
+        for name, values in sources:
+            for key, value in values.items():
+                if key in merged:
+                    raise ValueError(
+                        f"string key {key!r} is defined twice: in {origin[key]} and in {name}"
+                    )
+                merged[key] = value
+                origin[key] = name
+        return merged
+
+    @classmethod
+    def next_strings(cls, code: str) -> dict[str, str]:
+        """Return the strings of the new page: the old language file plus every ``i18n/next/<section>/<code>.json``.
+
+        A section without a file for ``code`` takes its English strings, so every language builds.
+
+        Args:
+            code: The language code.
+
+        Returns:
+            The merged key to string mapping.
+        """
+        sources = [(f"i18n/{code}.json", cls.strings(code))]
+        for section_dir in sorted(p for p in NEXT_I18N_DIR.iterdir() if p.is_dir()):
+            english = json.loads(
+                (section_dir / f"{DEFAULT_LANGUAGE}.json").read_text(encoding="utf-8")
+            )
+            own = section_dir / f"{code}.json"
+            if own.exists():
+                english.update(json.loads(own.read_text(encoding="utf-8")))
+            sources.append((f"i18n/next/{section_dir.name}/{code}.json", english))
+        return cls.merge_strings(sources)
+
+    @classmethod
+    def concat_files(cls, directory: Path, suffix: str) -> str:
+        """Join every ``*<suffix>`` file of a directory, in name order.
+
+        Args:
+            directory: The directory to read.
+            suffix: The file suffix, such as ``".css"``.
+
+        Returns:
+            The files' texts, one after another, ending in a newline.
+        """
+        parts = [
+            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted(directory.glob(f"*{suffix}"))
+        ]
+        return "\n".join(parts) + "\n"
+
+    @classmethod
+    def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
+        """Render one page of the new front page from ``website/src/next/page.html``.
+
+        Each ``[[section:<id>]]`` token is replaced by ``sections/<id>.html``; then the strings are filled in.
+
+        Args:
+            language: The language to render.
+            languages: The language list.
+
+        Returns:
+            The page HTML.
+
+        Raises:
+            KeyError: When a section names a string no language file has.
+        """
+        code = language["code"]
+        strings = cls.next_strings(code)
+        page = (NEXT_SRC_DIR / "page.html").read_text(encoding="utf-8")
+        page = SECTION_TOKEN.sub(
+            lambda m: (
+                (NEXT_SRC_DIR / "sections" / f"{m.group(1)}.html")
+                .read_text(encoding="utf-8")
+                .rstrip("\n")
+            ),
+            page,
+        )
+
+        def substitute(match: re.Match[str]) -> str:
+            key = match.group(1)
+            value = strings[key]
+            return (
+                html.escape(value, quote=True) if key.startswith(ATTRIBUTE_KEY_PREFIXES) else value
+            )
+
+        text = STRING_PLACEHOLDER.sub(substitute, page)
+        values = {
+            "[[lang]]": cls.html_lang(language),
+            "[[dir]]": language["dir"],
+            "[[canonical]]": f"{SITE_URL}{cls.page_path(code)}",
+            "[[alternates]]": cls.alternates(languages),
+        }
+        for token, value in values.items():
+            text = text.replace(token, value)
+        return text
+
+    @classmethod
     def build_next(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
         """Write the new front page beside the old one, under ``<out_dir>/next/``.
 
-        Nothing outside ``next/`` is written, and the old pages do not link to it.
+        Writes ``next.css`` and ``next.js`` (the concatenated sources) and one ``index.html`` per language,
+        the English one also at ``next/index.html``. Nothing outside ``next/`` is written, and the old pages
+        do not link to it.
 
         Args:
             out_dir: The site directory; defaults to ``website/``.
@@ -215,15 +331,21 @@ class WebsiteBuilder:
             The paths written.
         """
         languages = cls.languages()
-        written = []
+        next_dir = out_dir / NEXT_DIR
+        next_dir.mkdir(parents=True, exist_ok=True)
+        css = next_dir / "next.css"
+        css.write_text(cls.concat_files(NEXT_SRC_DIR / "css", ".css"), encoding="utf-8")
+        js = next_dir / "next.js"
+        js.write_text(cls.concat_files(NEXT_SRC_DIR / "js", ".js"), encoding="utf-8")
+        written = [css, js]
         for language in languages:
             code = language["code"]
-            targets = [(out_dir / NEXT_DIR / code / "index.html", False)]
+            targets = [next_dir / code / "index.html"]
             if code == DEFAULT_LANGUAGE:
-                targets.append((out_dir / NEXT_DIR / "index.html", True))
-            for path, is_root in targets:
+                targets.append(next_dir / "index.html")
+            for path in targets:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(cls.render(language, languages, is_root), encoding="utf-8")
+                path.write_text(cls.render_next(language, languages), encoding="utf-8")
                 written.append(path)
         return written
 
