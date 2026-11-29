@@ -932,3 +932,13 @@ def test_adapter_train_generate_detect_returns_none_when_the_window_closes_at_th
 
     with mock.patch.object(NightShiftTaskRun, "_run_tests", fake_run_tests):
         assert generate.detect(spec) is None
+
+
+def test_adapter_train_generate_is_item_flags_only_response_item_lines(setup):
+    """A rollout line is an item only when it parses to a dict of type `response_item`."""
+    generate = stage(setup, [setup["tasks"]["fix"]])
+    item = json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user"}})
+    assert generate.is_item(item) is True
+    assert generate.is_item(json.dumps({"type": "session_meta", "payload": {}})) is False
+    assert generate.is_item(json.dumps([item])) is False
+    assert generate.is_item("not json") is False
