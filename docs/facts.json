@@ -1,0 +1,174 @@
+{
+  "facts": [
+    {
+      "id": "egress_phone_home_connections",
+      "question": "Q1",
+      "value": "0",
+      "unit": "phone-home connections",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "Counted by `ragon-admin audit egress`, which runs a real `ragon exec` under strace and passes only if every connection is a listed loopback port and no DNS query left the machine.",
+      "evidence": "README.md"
+    },
+    {
+      "id": "gb10_unified_memory",
+      "question": "Q3",
+      "value": "128 GB",
+      "unit": "unified memory",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The memory every GB10 machine listed in the README shares; one installer covers them all.",
+      "evidence": "README.md"
+    },
+    {
+      "id": "gb10_machine_tested_daily",
+      "question": "Q3",
+      "value": "ASUS Ascent GX10",
+      "unit": "machine tested daily",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "Ragon is developed and tested daily on this machine; the other GB10 machines are covered by tests.",
+      "evidence": "README.md"
+    },
+    {
+      "id": "speed_one_stream_ragon_serve",
+      "question": "Q6",
+      "value": "54.6",
+      "unit": "tokens per second",
+      "date": "2026-11-17",
+      "release": "0.9.7",
+      "method": "One stream, warm decode on one GB10, the 0.9.7 engine image against production's SGLang image with the same checkpoint and drafter, two runs per cell in the order A-B-B-A.",
+      "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md"
+    },
+    {
+      "id": "speed_one_stream_sglang",
+      "question": "Q6",
+      "value": "44.1",
+      "unit": "tokens per second",
+      "date": "2026-11-17",
+      "release": "0.9.7",
+      "method": "One stream, warm decode on one GB10, production's SGLang image against the 0.9.7 engine image with the same checkpoint and drafter, two runs per cell in the order A-B-B-A.",
+      "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md"
+    },
+    {
+      "id": "speed_one_stream_ratio",
+      "question": "Q6",
+      "value": "1.24",
+      "unit": "times (ragon-serve over SGLang)",
+      "date": "2026-11-17",
+      "release": "0.9.7",
+      "method": "The one-stream ragon-serve figure divided by the SGLang figure of the same table; the rows that favour SGLang are in the same table.",
+      "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md"
+    },
+    {
+      "id": "context_max",
+      "question": "Q7",
+      "value": "262,144",
+      "unit": "tokens of context (up to 262K; 196,608 in the default setup)",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The model's full context length, as set in the served configuration.",
+      "evidence": "docs/models.md"
+    },
+    {
+      "id": "context_default",
+      "question": "Q7",
+      "value": "196,608",
+      "unit": "tokens of context per conversation (up to 262K; 196,608 in the default setup)",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The default setup serves four conversations at once, each with this context.",
+      "evidence": "docs/models.md"
+    },
+    {
+      "id": "cost_per_token",
+      "question": "Q8",
+      "value": "$0",
+      "unit": "per token",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The model runs on the user's own machine; the cost is the machine and its power.",
+      "evidence": "README.md"
+    },
+    {
+      "id": "license",
+      "question": "Q8",
+      "value": "GNU AFFERO GENERAL PUBLIC LICENSE",
+      "unit": "licence (version 3 or later)",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The licence text shipped in the repository.",
+      "evidence": "LICENSE"
+    },
+    {
+      "id": "model",
+      "question": "Q10",
+      "value": "Qwen3.8-27B",
+      "unit": "model, in NVFP4",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The one model Ragon serves, `qwen3.8-27b-nvfp4-dflash2`, read from the model documentation.",
+      "evidence": "docs/models.md"
+    },
+    {
+      "id": "drafter_tokens",
+      "question": "Q10",
+      "value": "12 tokens",
+      "unit": "drafted per step",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The DFlash2 drafter proposes this many tokens at a time and the model checks them in one pass.",
+      "evidence": "docs/models.md"
+    },
+    {
+      "id": "weights_size",
+      "question": "Q10",
+      "value": "20 GB",
+      "unit": "of weights (about)",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The size of the model's weights as downloaded by the installer.",
+      "evidence": "README.md"
+    },
+    {
+      "id": "memory_free_while_serving",
+      "question": "Q10",
+      "value": "38 GB",
+      "unit": "of memory free while serving (about)",
+      "date": "2026-11-29",
+      "release": "0.9.9",
+      "method": "The machine's memory that stays free while the model server serves.",
+      "evidence": "README.md"
+    },
+    {
+      "id": "swe_bench_verified_solved",
+      "question": "Q11",
+      "value": "241",
+      "unit": "tasks solved, four-slice set (spread 232-248); not a leaderboard score",
+      "date": "2026-11-17",
+      "release": "0.9.7",
+      "method": "SWE-bench Verified on the project's own harness, the four-slice set of validated tasks on the 0.9.7 image, two session slots, 60-minute task limit.",
+      "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md"
+    },
+    {
+      "id": "terminal_bench_solved",
+      "question": "Q11",
+      "value": "43 of 89",
+      "unit": "tasks = 48.3 %; a single attempt per task, not a leaderboard score",
+      "date": "2026-11-24",
+      "release": "0.9.8",
+      "method": "Terminal-Bench 2.1, 89 tasks, offline, on arm64 with the harness `scripts/industry_evals/tbench.py`; the figure was given by the owner on 2026-11-24 (D13), when 0.9.8 was the latest release and its result file is added by row aeo-28.",
+      "evidence": "specs/DREAMFERENCE_AEO.md"
+    },
+    {
+      "id": "rbrb_share",
+      "question": "Q12",
+      "value": "10.15 %",
+      "unit": "of generated development tokens, week 2026-W47",
+      "date": "2026-11-22",
+      "release": "0.9.8",
+      "method": "RBRB: the share of development tokens generated by Ragon over all work on the repository and its engine in the closed ISO week, from each landed commit's `Ragon-Tokens` trailer. The week closed on 2026-11-22, when 0.9.8 was the latest release.",
+      "evidence": "README.md"
+    }
+  ]
+}
