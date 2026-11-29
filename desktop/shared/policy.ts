@@ -120,6 +120,8 @@ export interface Policy {
   windowTools: ReadonlyMap<string, unknown>;
   /** The desktop window's account messages to its main process (`desktopAccount`), each with the fields it carries and their kinds. */
   desktopAccount: ReadonlyMap<string, ReadonlyMap<string, AccountField>>;
+  /** Admin mode's action catalogue (`adminActions`), checked as policy.rs and the runner check it. */
+  adminActions: AdminCatalogue;
 }
 
 /** What one field of an account message may hold: one of the listed values, short text, or a secret. */
@@ -203,6 +205,7 @@ export function parsePolicy(value: unknown): Policy {
     windowToolsField: string(value, "windowToolsField"),
     windowTools: new Map(Object.entries(isObject(value.windowTools) ? value.windowTools : (() => { throw new Error("policy.json: `windowTools` must be an object"); })()) as [string, unknown][]),
     desktopAccount: accountMessages(value.desktopAccount),
+    adminActions: adminCatalogue(value.adminActions),
   };
   for (const [name, spec] of policy.windowTools) {
     if (!isObject(spec) || spec.name !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
@@ -231,9 +234,6 @@ export function parsePolicy(value: unknown): Policy {
   return policy;
 }
 
-/** The compiled-in policy. */
-export const POLICY: Policy = parsePolicy(policyFile);
-
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
@@ -259,6 +259,376 @@ export function vetDesktopAccount(message: unknown, policy: Policy = POLICY): Js
   }
   return message;
 }
+
+// Admin mode (specs/DREAMFERENCE_RAGON_ADMIN_UI.md §6, §7): the action catalogue `adminActions`,
+// checked here as in `ragon-rs/web/src/policy.rs` and `dreamference/admin/catalogue.py`, against
+// the cases of `ragon-rs/web/vectors/admin.json`. A refusal names the message, the action and the
+// field, never what a field held.
+
+/** The `adminActions` section, checked at parse time. */
+export interface AdminCatalogue {
+  messages: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  pickLists: Readonly<JsonObject>;
+  noPage: Readonly<JsonObject>;
+  actions: Readonly<Record<string, AdminAction>>;
+}
+
+/** One action of the catalogue, as `policy.json` writes it. */
+export interface AdminAction {
+  inputs: Readonly<Record<string, unknown>>;
+  risk: AdminRisk;
+  long: boolean;
+  root: string;
+  network: boolean;
+  cuts: boolean;
+  wave: number;
+  fleet?: boolean;
+  planned?: string;
+  oneOf?: readonly (readonly string[])[];
+  atMostOne?: readonly (readonly string[])[];
+  inherit?: string;
+  when?: readonly AdminRule[];
+}
+
+interface AdminRule { field: string; equals?: unknown; present?: boolean; risk?: AdminRisk; long?: boolean; network?: boolean; cuts?: boolean }
+
+export type AdminRisk = "read" | "change" | "risky" | "danger";
+export const ADMIN_RISKS: readonly AdminRisk[] = ["read", "change", "risky", "danger"];
+const ADMIN_ROOTS = ["none", "helper", "manual"];
+export const ADMIN_LIST_MAX = 64;
+export const ADMIN_TEXT_MAX = 256;
+export const ADMIN_SECRET_MAX = 1024;
+const ADMIN_PICK_MAX = 256;
+const ADMIN_SETTINGS_MAX = 64;
+const ADMIN_DURATION_MAX_S = 30 * 86400;
+
+/** A refused admin message or action input; the text never holds a field's value. */
+export class AdminRefusal extends Error {}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ADMIN_PATTERNS: Readonly<Record<string, RegExp>> = {
+  name: /^[a-z0-9][a-z0-9-]{0,62}$/,
+  username: /^[A-Za-z0-9._-]{1,32}$/,
+  nodeId: UUID,
+  uuid: UUID,
+  jobId: UUID,
+  hash: /^[0-9a-f]{64}$/,
+  phone: /^\+[0-9]{6,15}$/,
+  memory: /^[1-9][0-9]{0,3}G$/,
+  sweInstance: /^[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,100}-[0-9]{1,7}$/,
+  id: /^[A-Za-z0-9._-]{1,128}$/,
+};
+const DURATION = /^([1-9][0-9]{0,5})([smhd])$/;
+const UNIT_S: Readonly<Record<string, number>> = { s: 1, m: 60, h: 3600, d: 86400 };
+const TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+const DATE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+const LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const PART = /^[A-Za-z0-9._-]{1,100}$/;
+const SHARD = /^([1-9][0-9]?)\/([1-9][0-9]?)$/;
+const INT_KIND = /^int:(-?[0-9]+)\.\.(-?[0-9]+)$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+const DIGITS = /^[0-9]{1,9}$/;
+const PLAIN_KINDS = new Set(["bool", "port", "duration", "model", "text", "secret", "time", "timeRange", "date", "hostname", "hostPort", "repo", "shard", "action", "action:fleet", "action:safe", "inputs", "settings", ...Object.keys(ADMIN_PATTERNS)]);
+
+const own = (table: object, key: string): boolean => Object.hasOwn(table, key);
+const codePoints = (value: string): number => [...value].length;
+
+function adminField(spec: unknown): [string | readonly string[], boolean] {
+  if (Array.isArray(spec)) {
+    if (spec.length === 0 || !spec.every((item) => typeof item === "string")) throw new Error("policy.json: a field's values must be strings");
+    return [spec as string[], false];
+  }
+  if (typeof spec !== "string" || spec === "") throw new Error("policy.json: a field must be a kind or a list of values");
+  return spec.endsWith("?") ? [spec.slice(0, -1), true] : [spec, false];
+}
+
+function durationSeconds(value: string): number | null {
+  const match = DURATION.exec(value);
+  return match ? Number(match[1]) * UNIT_S[match[2]] : null;
+}
+
+function checkAdminKind(kind: string, section: AdminCatalogue): void {
+  if (PLAIN_KINDS.has(kind)) return;
+  if (kind.startsWith("list:")) {
+    const inner = kind.slice(5);
+    if (inner.startsWith("list:") || ["inputs", "settings", "bool"].includes(inner)) throw new Error(`policy.json: \`${kind}\`: a list cannot hold that kind`);
+    checkAdminKind(inner, section);
+    return;
+  }
+  const range = INT_KIND.exec(kind);
+  if (range) {
+    if (Number(range[1]) > Number(range[2])) throw new Error(`policy.json: \`${kind}\`: an empty range`);
+    return;
+  }
+  if (kind.startsWith("duration:")) {
+    if (durationSeconds(kind.slice(9)) === null) throw new Error(`policy.json: \`${kind}\`: a duration cap out of form`);
+    return;
+  }
+  if (kind.startsWith("text:") && DIGITS.test(kind.slice(5)) && Number(kind.slice(5)) > 0) return;
+  if (kind.startsWith("one:") && kind.slice(4).split("|").every((item) => item !== "")) return;
+  if (kind.startsWith("upload:")) {
+    const parts = kind.split(":");
+    if (parts.length === 3 && parts[1] !== "" && DIGITS.test(parts[2])) return;
+  }
+  if (kind.startsWith("pick:")) {
+    const source = kind.slice(5);
+    if (own(section.pickLists, source) || (own(section.actions, source) && section.actions[source].risk === "read")) return;
+    throw new Error(`policy.json: \`${kind}\` names neither a picker list nor a read action`);
+  }
+  throw new Error(`policy.json: \`${kind}\` is not a field kind`);
+}
+
+function checkAdminFields(fields: unknown, owner: string, section: AdminCatalogue): void {
+  if (!isObject(fields)) throw new Error(`policy.json: the fields of \`${owner}\` must be an object`);
+  for (const spec of Object.values(fields)) {
+    const [kind] = adminField(spec);
+    if (typeof kind === "string") checkAdminKind(kind, section);
+  }
+}
+
+/** Parses and checks `adminActions`, as policy.rs and the runner do. */
+export function adminCatalogue(value: unknown): AdminCatalogue {
+  if (!isObject(value) || !isObject(value.actions) || !isObject(value.pickLists) || !isObject(value.messages) || !isObject(value.noPage)) {
+    throw new Error("policy.json: `adminActions` must carry messages, pickLists, noPage and actions");
+  }
+  const section = value as unknown as AdminCatalogue;
+  for (const [type, fields] of Object.entries(section.messages)) checkAdminFields(fields, type, section);
+  for (const [name, action] of Object.entries(section.actions)) {
+    if (!isObject(action) || !ADMIN_RISKS.includes(action.risk) || !ADMIN_ROOTS.includes(action.root)) {
+      throw new Error(`policy.json: \`${name}\`: a risk or root the catalogue does not define`);
+    }
+    checkAdminFields(action.inputs, name, section);
+    const named = [...(action.oneOf ?? []).flat(), ...(action.atMostOne ?? []).flat(), ...(action.when ?? []).map((rule) => rule.field)];
+    if (action.inherit !== undefined) named.push(action.inherit);
+    if (named.some((field) => !own(action.inputs, field))) throw new Error(`policy.json: \`${name}\`: a rule names a field the action does not take`);
+    if ((action.when ?? []).some((rule) => !ADMIN_RISKS.includes(rule.risk ?? "read"))) throw new Error(`policy.json: \`${name}\`: a rule raises to an unknown risk`);
+  }
+  return section;
+}
+
+function isAdminText(value: unknown, longest: number, shortest = 1): value is string {
+  if (typeof value !== "string") return false;
+  const length = codePoints(value);
+  return shortest <= length && length <= longest && !CONTROL.test(value);
+}
+
+function isDate(value: string): boolean {
+  const match = DATE.exec(value);
+  if (!match) return false;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1];
+}
+
+const isHostname = (value: string): boolean => value.length > 0 && value.length <= 253 && value.split(".").every((label) => LABEL.test(label));
+const isPathPart = (value: string): boolean => PART.test(value) && value !== "." && value !== "..";
+const isWhole = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value);
+const count = (value: string, char: string): number => value.split(char).length - 1;
+
+/** A field counts as given when present, and a bool only when true. */
+const present = (inputs: JsonObject, field: string): boolean => own(inputs, field) && inputs[field] !== false;
+
+class AdminVetter {
+  constructor(private readonly section: AdminCatalogue, private readonly lists: Readonly<Record<string, readonly string[]>>) {}
+
+  value(kind: string | readonly string[], value: unknown, siblings: JsonObject): string | null {
+    if (typeof kind !== "string") return typeof value === "string" && kind.includes(value) ? null : "not one of its values";
+    if (kind.startsWith("list:")) return this.listValue(kind.slice(5), value, siblings);
+    if (kind === "bool") return typeof value === "boolean" ? null : "not true or false";
+    if (kind === "port" || kind.startsWith("int:")) {
+      const [low, high] = kind === "port" ? [1024, 65535] : kind.slice(4).split("..").map(Number);
+      return isWhole(value) && low <= value && value <= high ? null : `not a whole number in ${low}..${high}`;
+    }
+    if (kind === "inputs") return this.inputsValue(value, siblings);
+    if (kind === "settings") return settingsValue(value);
+    if (kind.startsWith("upload:")) return uploadValue(kind, value);
+    if (typeof value !== "string") return "not a string";
+    return this.stringValue(kind, value);
+  }
+
+  private listValue(inner: string, value: unknown, siblings: JsonObject): string | null {
+    if (!Array.isArray(value) || value.length < 1 || value.length > ADMIN_LIST_MAX) return `not a list of 1 to ${ADMIN_LIST_MAX} values`;
+    if (new Set(value.map((item) => JSON.stringify(item))).size !== value.length) return "a list with a value twice";
+    for (const item of value) {
+      const why = this.value(inner, item, siblings);
+      if (why) return `a list item is ${why}`;
+    }
+    return null;
+  }
+
+  private stringValue(kind: string, value: string): string | null {
+    if (own(ADMIN_PATTERNS, kind)) return ADMIN_PATTERNS[kind].test(value) ? null : `not a ${kind}`;
+    if (kind === "secret") {
+      const length = codePoints(value);
+      return length >= 1 && length <= ADMIN_SECRET_MAX ? null : `not a secret of 1 to ${ADMIN_SECRET_MAX} characters`;
+    }
+    if (kind === "text" || kind.startsWith("text:")) {
+      const longest = kind === "text" ? ADMIN_TEXT_MAX : Number(kind.slice(5));
+      return isAdminText(value, longest) ? null : `not text of 1 to ${longest} characters`;
+    }
+    if (kind === "duration" || kind.startsWith("duration:")) {
+      const seconds = durationSeconds(value);
+      const limit = kind === "duration" ? ADMIN_DURATION_MAX_S : durationSeconds(kind.slice(9)) ?? 0;
+      if (seconds === null) return "not a duration: out of form";
+      return seconds <= limit ? null : "not a duration: longer than allowed";
+    }
+    if (kind.startsWith("one:")) return kind.slice(4).split("|").includes(value) ? null : "not one of its values";
+    if (kind.startsWith("pick:")) return this.pickValue(kind.slice(5), value);
+    if (kind.startsWith("action")) return this.actionValue(kind, value);
+    let ok: boolean;
+    switch (kind) {
+      case "model": ok = value.length <= 200 && count(value, "/") <= 1 && value.split("/").every(isPathPart); break;
+      case "time": ok = TIME.test(value); break;
+      case "timeRange": ok = count(value, "-") === 1 && value.split("-").every((part) => TIME.test(part)); break;
+      case "date": ok = isDate(value); break;
+      case "hostname": ok = isHostname(value); break;
+      case "hostPort": ok = hostPort(value); break;
+      case "repo": ok = count(value, "/") === 1 && value.split("/").every(isPathPart); break;
+      case "shard": ok = shard(value); break;
+      default: ok = false;
+    }
+    return ok ? null : `not a ${kind}`;
+  }
+
+  private pickValue(source: string, value: string): string | null {
+    if (!isAdminText(value, ADMIN_PICK_MAX) || value.includes("/") || value.includes("\\") || value === "." || value === "..") return "not a value a list returns";
+    const known = own(this.lists, source) ? this.lists[source] : undefined;
+    return known !== undefined && !known.includes(value) ? "not in its list" : null;
+  }
+
+  private actionValue(kind: string, value: string): string | null {
+    if (!own(this.section.actions, value)) return "not an action of the catalogue";
+    const action = this.section.actions[value];
+    if (kind === "action:fleet" && action.fleet !== true) return "not an action that runs on a fleet";
+    if (kind === "action:safe" && action.risk === "danger") return "a danger action";
+    return null;
+  }
+
+  private inputsValue(value: unknown, siblings: JsonObject): string | null {
+    const name = siblings.action;
+    if (typeof name !== "string" || !own(this.section.actions, name)) return "inputs of an unknown action";
+    try {
+      this.inputs(name, value);
+    } catch (refusal) {
+      if (refusal instanceof AdminRefusal) return `[${refusal.message}]`;
+      throw refusal;
+    }
+    return null;
+  }
+
+  /** Checks `given` against `specs`: no unknown field, every required one present, each of its kind. */
+  fields(owner: string, specs: Readonly<Record<string, unknown>>, given: JsonObject): void {
+    for (const key of Object.keys(given)) {
+      if (!own(specs, key)) throw new AdminRefusal(`\`${owner}\` carries ${FIELD_NAME.test(key) ? `\`${key}\`` : "a field"}, which the catalogue does not name`);
+    }
+    for (const [key, spec] of Object.entries(specs)) {
+      const [kind, optional] = adminField(spec);
+      if (!own(given, key)) {
+        if (optional || kind === "bool") continue;
+        throw new AdminRefusal(`\`${owner}\`: \`${key}\` is missing`);
+      }
+      const why = this.value(kind, given[key], given);
+      if (why) throw new AdminRefusal(`\`${owner}\`: \`${key}\` is ${why}`);
+    }
+  }
+
+  /** Checks an action's inputs, the field kinds and then the one-of rules. */
+  inputs(name: string, inputs: unknown): void {
+    if (!isObject(inputs)) throw new AdminRefusal(`\`${name}\`: the inputs are not an object`);
+    const action = this.section.actions[name];
+    this.fields(name, action.inputs, inputs);
+    if (action.oneOf && action.oneOf.length > 0) {
+      const hits = action.oneOf.filter((group) => group.some((field) => present(inputs, field))).length;
+      if (hits !== 1) throw new AdminRefusal(`\`${name}\`: needs exactly one of ${action.oneOf.map((group) => "`" + group.join("`+`") + "`").join(" or ")}`);
+    }
+    for (const group of action.atMostOne ?? []) {
+      if (group.filter((field) => present(inputs, field)).length > 1) throw new AdminRefusal(`\`${name}\`: takes at most one of ${group.map((field) => `\`${field}\``).join(", ")}`);
+    }
+  }
+}
+
+function hostPort(value: string): boolean {
+  const colon = value.indexOf(":");
+  if (colon < 0) return isHostname(value);
+  const port = value.slice(colon + 1);
+  return isHostname(value.slice(0, colon)) && DIGITS.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+}
+
+function shard(value: string): boolean {
+  const match = SHARD.exec(value);
+  return match !== null && Number(match[1]) <= Number(match[2]) && Number(match[2]) <= ADMIN_LIST_MAX;
+}
+
+function settingsValue(value: unknown): string | null {
+  if (!isObject(value) || Object.keys(value).length > ADMIN_SETTINGS_MAX) return `not an object of at most ${ADMIN_SETTINGS_MAX} settings`;
+  for (const [key, item] of Object.entries(value)) {
+    if (!FIELD_NAME.test(key)) return "a setting with a name out of form";
+    if (!(typeof item === "boolean" || isWhole(item) || isAdminText(item, ADMIN_TEXT_MAX, 0))) return "a setting that is not true, false, a whole number or short text";
+  }
+  return null;
+}
+
+function uploadValue(kind: string, value: unknown): string | null {
+  const [, wanted, most] = kind.split(":");
+  const keys = isObject(value) ? Object.keys(value).sort().join(",") : "";
+  if (!isObject(value) || keys !== "data,name,size,type") return "not an upload of name, type, size and data";
+  const { name, size, data } = value;
+  if (!isAdminText(name, ADMIN_TEXT_MAX) || name.includes("/") || name.includes("\\") || name === "." || name === ".." || value.type !== wanted) {
+    return `not a ${wanted} upload with a plain file name`;
+  }
+  if (!isWhole(size) || size < 0 || size > Number(most)) return `an upload over ${most} bytes`;
+  if (typeof data !== "string" || data.length % 4 !== 0 || !BASE64.test(data)) return "an upload whose data is not base64";
+  const padding = data.length - data.replace(/=+$/, "").length;
+  return (data.length / 4) * 3 - padding === size ? null : "an upload whose data does not match its size";
+}
+
+/**
+ * Checks one Admin mode message against the catalogue. `lists` are the picker lists known so far:
+ * a `pick:` value is checked against its list when the list is there, and only for its form
+ * otherwise. Returns the message unchanged; throws `AdminRefusal`, whose text never holds a value.
+ */
+export function vetAdminMessage(message: unknown, lists: Readonly<Record<string, readonly string[]>> = {}, policy: Policy = POLICY): JsonObject {
+  if (!isObject(message) || typeof message.type !== "string") throw new AdminRefusal("an admin message must name its type");
+  const section = policy.adminActions;
+  if (!own(section.messages, message.type)) throw new AdminRefusal("not an admin message the catalogue names");
+  const { type, ...body } = message;
+  new AdminVetter(section, lists).fields(type as string, section.messages[type as string], body);
+  return message;
+}
+
+/** Checks one action's inputs, as the host does again before it forwards the action. */
+export function vetAdminInputs(action: string, inputs: unknown, lists: Readonly<Record<string, readonly string[]>> = {}, policy: Policy = POLICY): void {
+  if (!own(policy.adminActions.actions, action)) throw new AdminRefusal("not an action of the catalogue");
+  new AdminVetter(policy.adminActions, lists).inputs(action, inputs);
+}
+
+/** What an action is for these (checked) inputs: its `when` rules applied, and `fleet.run` raised to the action it runs. */
+export function adminEffective(action: string, inputs: JsonObject, policy: Policy = POLICY): { risk: AdminRisk; long: boolean; network: boolean; cuts: boolean } {
+  const entry = policy.adminActions.actions[action];
+  const result = { risk: entry.risk, long: entry.long, network: entry.network, cuts: entry.cuts };
+  const higher = (left: AdminRisk, right: AdminRisk): AdminRisk => (ADMIN_RISKS.indexOf(right) > ADMIN_RISKS.indexOf(left) ? right : left);
+  if (entry.inherit !== undefined) {
+    const inner = adminEffective(inputs[entry.inherit] as string, isObject(inputs.inputs) ? inputs.inputs : {}, policy);
+    result.risk = higher(result.risk, inner.risk);
+    result.long ||= inner.long;
+    result.network ||= inner.network;
+    result.cuts ||= inner.cuts;
+  }
+  for (const rule of entry.when ?? []) {
+    const hit = rule.present ? present(inputs, rule.field) : own(inputs, rule.field) && inputs[rule.field] === rule.equals;
+    if (!hit) continue;
+    if (rule.risk !== undefined) result.risk = higher(result.risk, rule.risk);
+    result.long ||= rule.long === true;
+    result.network ||= rule.network === true;
+    result.cuts ||= rule.cuts === true;
+  }
+  return result;
+}
+
+/** The compiled-in policy, parsed once the admin kinds above are defined. */
+export const POLICY: Policy = parsePolicy(policyFile);
 
 /**
  * The prompt a message names, when the policy will need its composed text: a prompt opener naming

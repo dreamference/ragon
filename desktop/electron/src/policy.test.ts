@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { POLICY, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
+import { AdminRefusal, POLICY, adminEffective, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetAdminInputs, vetAdminMessage, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 
@@ -267,6 +267,77 @@ describe("the desktop window's account messages (desktopAccount)", () => {
     expect(() => parsePolicy(withFields({ mode: [1] }))).toThrow(/text, secret or a list/);
     expect(() => parsePolicy(withFields({ type: "text" }))).toThrow(/cannot name `type`/);
     expect(parsePolicy(withFields({ mode: ["a"], name: "text", key: "secret" })).desktopAccount.get("account/x")?.size).toBe(3);
+  });
+});
+
+interface AdminCase { name: string; message: Record<string, unknown>; accept: boolean; risk?: string; long?: boolean; network?: boolean; cuts?: boolean }
+
+/** Every string a message carries, keys included. */
+function carriedStrings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(carriedStrings);
+  if (value && typeof value === "object") return Object.entries(value).flatMap(([key, item]) => [key, ...carriedStrings(item)]);
+  return [];
+}
+
+describe("Admin mode's action catalogue (adminActions)", () => {
+  const vectors = JSON.parse(fs.readFileSync(path.join(WEB, "vectors", "admin.json"), "utf8")) as { lists: Record<string, string[]>; cases: AdminCase[] };
+  const named = new Set([...Object.keys(POLICY.adminActions.actions), ...Object.keys(POLICY.adminActions.messages)]);
+
+  it("holds every case of vectors/admin.json, and no refusal repeats what the message carried", () => {
+    expect(vectors.cases.length).toBeGreaterThanOrEqual(100);
+    for (const testCase of vectors.cases) {
+      let refusal: unknown = null;
+      try {
+        vetAdminMessage(testCase.message, vectors.lists);
+      } catch (error) {
+        refusal = error;
+      }
+      if (testCase.accept) {
+        expect(refusal, testCase.name).toBeNull();
+        if (testCase.message.type !== "admin/run") continue;
+        const got = adminEffective(testCase.message.action as string, testCase.message.inputs as Record<string, unknown>);
+        for (const key of ["risk", "long", "network", "cuts"] as const) {
+          if (testCase[key] !== undefined) expect(got[key], `${testCase.name}: ${key}`).toBe(testCase[key]);
+        }
+        continue;
+      }
+      expect(refusal, testCase.name).toBeInstanceOf(AdminRefusal);
+      const text = (refusal as Error).message;
+      for (const value of carriedStrings(testCase.message)) {
+        if (value.length >= 8 && !named.has(value) && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+          expect(text.includes(value), `${testCase.name}: the refusal repeats a value`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("carries every action of the newer areas (\u00a77.17)", () => {
+    for (const name of ["dashboard.summary", "metrics.history", "alerts.list", "alerts.set", "fleet.tag.set", "fleet.run", "placement.show", "placement.set", "maintenance.on", "maintenance.off", "audit.search", "audit.export", "admin.key.mint", "admin.key.list", "backup.status", "backup.set", "backup.now", "backup.restore", "storage.usage", "storage.clean", "settings.get", "settings.set", "cert.list", "cert.renew", "cert.revoke", "labs.list", "energy.show", "quiet-hours.set", "services.restart", "diag.bundle", "fleet.export", "fleet.import"]) {
+      expect(Object.hasOwn(POLICY.adminActions.actions, name), name).toBe(true);
+    }
+  });
+
+  it("checks a pick value without its list for form only, and an inherited name is not an action", () => {
+    const inputs = { name: "charlie", offSeconds: 20, waitMinutes: 10 };
+    expect(() => vetAdminInputs("node.power-cycle", inputs)).not.toThrow();
+    expect(() => vetAdminInputs("node.power-cycle", { ...inputs, name: "a/b" })).toThrow(AdminRefusal);
+    expect(() => vetAdminInputs("constructor", {})).toThrow(AdminRefusal);
+    expect(() => vetAdminMessage({ type: "toString" })).toThrow(AdminRefusal);
+  });
+
+  it("refuses a malformed catalogue at load", () => {
+    const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
+    const broken = (change: (start: Record<string, unknown>) => void) => {
+      const copy = structuredClone(file);
+      change(copy.adminActions.actions["server.start"]);
+      return () => parsePolicy(copy);
+    };
+    expect(broken((start) => { (start.inputs as Record<string, unknown>).port = "port:big"; })).toThrow(/not a field kind/);
+    expect(broken((start) => { (start.inputs as Record<string, unknown>).engine = "pick:no.such.list"; })).toThrow(/picker list/);
+    expect(broken((start) => { start.when = [{ field: "absent", equals: true, risk: "danger" }]; })).toThrow(/a rule names/);
+    expect(broken((start) => { start.risk = "scary"; })).toThrow(/risk or root/);
+    expect(() => parsePolicy({ ...file, adminActions: undefined })).toThrow(/adminActions/);
   });
 });
 
