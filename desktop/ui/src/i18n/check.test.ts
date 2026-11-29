@@ -1,0 +1,118 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import websiteLanguages from "../../../../website/src/languages.json";
+import english from "../../i18n/en.json";
+import {
+  adminLocaleAttributes,
+  adminLocales,
+  checkTranslationRow,
+  createAdminI18n,
+  resolveAdminLocale,
+} from "./index";
+
+const rows = import.meta.glob<Record<string, unknown>>("../../i18n/*.json", {
+  eager: true,
+  import: "default",
+});
+
+describe("Admin translation rows (T18)", () => {
+  it("uses the website's exact language set, HTML tags and directions", () => {
+    expect(adminLocales).toEqual(websiteLanguages.map(({ code }) => code));
+    expect(adminLocales.map(adminLocaleAttributes)).toEqual(
+      websiteLanguages.map(({ code, html, dir }) => ({ lang: html ?? code, dir })),
+    );
+  });
+
+  it("checks English and every locale shipped with the UI", () => {
+    expect(rows["../../i18n/en.json"]).toEqual(english);
+    for (const [path, row] of Object.entries(rows)) {
+      const locale = adminLocales.find((code) => path === `../../i18n/${code}.json`);
+      if (!locale) throw new Error(`Unexpected translation row: ${path}`);
+      expect(checkTranslationRow(locale, row), locale).toEqual([]);
+    }
+  });
+
+  it("fails a planted missing key", () => {
+    const row: Record<string, unknown> = { ...english };
+    delete row["admin.pageTitle"];
+    expect(checkTranslationRow("en", row)).toEqual([
+      { key: "admin.pageTitle", issue: "missing" },
+    ]);
+  });
+
+  it.each(["Open {area}", "{area} on {node} {node}", "{area} on {node"])(
+    "fails a dropped, duplicated or malformed placeholder: %s",
+    (title) => {
+      expect(checkTranslationRow("en", { ...english, "admin.pageTitle": title })).toEqual([
+        { key: "admin.pageTitle", issue: "placeholders" },
+      ]);
+    },
+  );
+
+  it("allows placeholders to be reordered", () => {
+    const row = { ...english, "admin.pageTitle": "{node}: {area}" };
+    expect(checkTranslationRow("en", row)).toEqual([]);
+  });
+
+  it("fails invalid values, unexpected keys and copy beyond the label limit", () => {
+    const row = {
+      ...english,
+      "mode.admin": "𐐀".repeat(41),
+      "admin.cancel": " ",
+      "admin.close": null,
+      "admin.unknown": "Unknown",
+    };
+    expect(checkTranslationRow("en", row)).toEqual([
+      { key: "admin.unknown", issue: "unknown" },
+      { key: "mode.admin", issue: "too-long" },
+      { key: "admin.cancel", issue: "empty" },
+      { key: "admin.close", issue: "invalid" },
+    ]);
+    expect(checkTranslationRow("en", { ...english, "mode.admin": "𐐀".repeat(40) })).toEqual([]);
+  });
+
+  it("fails an untranslated value unless the row explicitly shares that text", () => {
+    const key = "admin.area.forge";
+    const row = { ...english, [key]: ` ${english[key]} ` };
+    expect(checkTranslationRow("fr", row)).toContainEqual({ key, issue: "untranslated" });
+    expect(checkTranslationRow("fr", row, [key])).not.toContainEqual({ key, issue: "untranslated" });
+  });
+});
+
+describe("Admin browser language and layout (T18)", () => {
+  it.each([
+    [{ languages: ["it-IT", "AR-eg"], language: "en-US" }, "ar"],
+    [{ languages: ["en-GB", "ar"] }, "en"],
+    [{ languages: ["zh-Hans-CN"] }, "zh"],
+    [{ languages: [], language: "pt_BR" }, "pt"],
+    [{ language: "pcm-NG" }, "pcm"],
+    [{ languages: ["it-IT", "ko"], language: "it-IT" }, "en"],
+    [{}, "en"],
+  ] as const)("uses the first supported browser preference: %j", (browser, expected) => {
+    expect(resolveAdminLocale(browser)).toBe(expected);
+  });
+
+  it("marks the same container right-to-left for Arabic and Urdu", () => {
+    const render = (language: string) => {
+      const i18n = createAdminI18n(resolveAdminLocale({ language }));
+      return renderToStaticMarkup(createElement("section", i18n.attributes));
+    };
+    expect(render("ar-EG")).toMatchInlineSnapshot(`"<section lang="ar" dir="rtl"></section>"`);
+    expect(render("ur-PK")).toMatchInlineSnapshot(`"<section lang="ur" dir="rtl"></section>"`);
+    expect(render("pt-BR")).toMatchInlineSnapshot(`"<section lang="pt" dir="ltr"></section>"`);
+  });
+
+  it("formats plain text in one pass, checks arguments and falls back to English", () => {
+    const { t } = createAdminI18n("en");
+    expect(t("admin.pageTitle", { area: "Server", node: "Node {area} $&" })).toBe(
+      "Server on Node {area} $&",
+    );
+    expect(() => t("admin.pageTitle", { area: "Server" })).toThrow(
+      "Missing placeholder node for admin.pageTitle",
+    );
+
+    const missingLocale = adminLocales.find((code) => !Object.hasOwn(rows, `../../i18n/${code}.json`));
+    if (missingLocale) expect(createAdminI18n(missingLocale).t("mode.admin")).toBe("Admin");
+  });
+});
