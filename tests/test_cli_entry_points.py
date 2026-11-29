@@ -338,3 +338,103 @@ def test_dreamference_cli_controller_inspect_print_capabilities_reports_a_stream
     DreamferenceCLIController._inspect_print_capabilities(out, capabilities)
     lines = [c.args[0] for c in out.print.call_args_list]
     assert any("Streaming:[/cyan]   No" in line for line in lines)
+
+
+def _mock_main_model_session(monkeypatch, model: str):
+    """A stand-in server: it names the model, every chat request fails, HF answers 404.
+
+    Returns the session, its recorded posts and the mock `requests` module.
+    """
+    from unittest.mock import MagicMock
+
+    import requests
+
+    session = MagicMock()
+    session.get.return_value.status_code = 200
+    session.get.return_value.json.return_value = {"data": [{"id": model}]}
+    posts: list = []
+
+    def post(*args, **kwargs):
+        posts.append((args, kwargs))
+        raise requests.exceptions.ConnectionError("down")
+
+    session.post.side_effect = post
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: MagicMock(status_code=404))
+    return session, posts, requests
+
+
+def _mock_server_with_no_model(monkeypatch):
+    """An unreachable server and a session whose posts record their payloads."""
+    from unittest.mock import MagicMock
+
+    import requests
+
+    session = MagicMock()
+    session.get.return_value.status_code = 500
+    session.post.return_value.status_code = 503
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: MagicMock(status_code=404))
+    return session
+
+
+def test_dreamference_cli_controller_inspect_main_model_reports_the_model_and_runs_the_samples(
+    monkeypatch, capsys
+):
+    # The report's middle: the header block after the capabilities (including the canary
+    # heading), the deep sections when `--deep` is passed, and the sample prompts.
+    import argparse
+    import subprocess
+    import time
+
+    import pytest
+
+    from dreamference.cli import model_deep_inspector as deep_inspector
+    from dreamference.config import DreamferenceConfig
+
+    _, posts, _ = _mock_main_model_session(monkeypatch, "org/m")
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "", "")
+    )
+    monkeypatch.setattr(time, "time", lambda: 0.0)
+    for name in ("quantization_map", "kv_geometry", "sampling_provenance", "graph_coverage"):
+        monkeypatch.setattr(
+            deep_inspector.ModelDeepInspector, name, classmethod(lambda cls, *a, **k: {})
+        )
+    monkeypatch.setattr(
+        deep_inspector.ModelDeepInspector,
+        "profile_acceptance_by_workload",
+        classmethod(lambda cls, *a, **k: []),
+    )
+    monkeypatch.setattr(
+        deep_inspector.ModelDeepInspector, "_spec_counters", classmethod(lambda cls, *a, **k: None)
+    )
+    config = DreamferenceConfig(vllm_host="http://localhost:8000", model="org/m")
+    args = argparse.Namespace(deep=True)
+    with pytest.raises(SystemExit) as exit_info:
+        DreamferenceCLIController._inspect_main_model(args, config)
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out
+    assert "org/m" in out and "http://localhost:8000/v1/chat/completions" in out
+    assert "🧪 Correctness Canary" in out and "Canary: arithmetic" in out
+    assert out.count("▶ Running Prompt") == 4
+    assert len(posts) >= 12
+    assert any("stream" in str(kwargs) for args_, kwargs in posts)
+
+
+def test_dreamference_cli_controller_inspect_main_model_exits_when_the_server_has_no_model(
+    monkeypatch, capsys
+):
+    # No model configured and an unreachable server: the report refuses instead of probing.
+    import argparse
+
+    import pytest
+
+    from dreamference.config import DreamferenceConfig
+
+    _mock_server_with_no_model(monkeypatch)
+    config = DreamferenceConfig(vllm_host="http://localhost:8000", model="")
+    with pytest.raises(SystemExit) as exit_info:
+        DreamferenceCLIController._inspect_main_model(argparse.Namespace(deep=False), config)
+    assert exit_info.value.code == 1
+    assert "No main model set in configuration and server is unreachable" in capsys.readouterr().out
