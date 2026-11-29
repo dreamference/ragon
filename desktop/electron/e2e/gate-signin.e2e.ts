@@ -1,0 +1,110 @@
+// The release gate's E7 (scripts/auth_e2e.sh): the PACKAGED app's sign-in form against a test node,
+// on a client machine with a virtual display (`xvfb-run`), with no person at the screen. The app
+// signs in as the gate's own test user (made by `ragon-admin node user add`, never an admin, never
+// created from here: the form is used in its "sign in" mode only), signs out, and its version (what
+// the About panel shows: `app.getVersion()`, which `Ragon --version` prints) is the release's.
+//
+// The packaged app's fuses turn off Node's inspector, so Playwright's `_electron.launch` cannot drive
+// it: the app is started with Chromium's `--remote-debugging-port=0` and its window is reached over
+// the DevTools protocol (`chromium.connectOverCDP`). HOME and CODEX_HOME are fresh, so the client is
+// no node and remembers none; `RAGON_NODE` pins the test node by name (never an address).
+//
+// Skipped unless the gate sets RAGON_GATE_E7_DIR: a mode-700 folder holding `user` and `pass` (the
+// password is read from the file, never from an argument or the environment, and never printed).
+//   RAGON_GATE_NODE     the test node's name (required)
+//   RAGON_GATE_VERSION  the release version the app must report (required)
+//   RAGON_GATE_APP      the packaged executable (default: `ragon-app` on PATH, the installed app)
+import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const dir = process.env.RAGON_GATE_E7_DIR ?? "";
+test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
+
+/** The packaged executable: RAGON_GATE_APP, else the installed `ragon-app` with its links resolved. */
+function packagedApp(): string {
+  const named = process.env.RAGON_GATE_APP;
+  if (named) return named;
+  const found = execFileSync("sh", ["-c", "command -v ragon-app"], { encoding: "utf8" }).trim();
+  return fs.realpathSync(found);
+}
+
+/** Waits for the line Chromium prints once its DevTools endpoint listens, and returns the endpoint. */
+function devtoolsEndpoint(child: ChildProcess, ms: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let seen = "";
+    const timer = setTimeout(() => reject(new Error("the app printed no DevTools endpoint")), ms);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      seen = (seen + chunk.toString("utf8")).slice(-8192);
+      const match = /DevTools listening on (ws:\/\/\S+)/.exec(seen);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`the app exited (${code}) before its DevTools endpoint listened`));
+    });
+  });
+}
+
+/** The app window (app://-/index.html): already open, or the next page that is it. */
+async function appWindow(browser: Browser, ms: number): Promise<Page> {
+  const isApp = (page: Page) => page.url().startsWith("app://-/");
+  const context = browser.contexts()[0];
+  if (!context) throw new Error("the app has no browser context");
+  const page = context.pages().find(isApp) ?? context.pages()[0] ?? (await context.waitForEvent("page", { timeout: ms }));
+  // A window may open on about:blank before it loads the app's page.
+  await page.waitForURL(/^app:\/\/-\//, { timeout: ms });
+  return page;
+}
+
+test("E7: the packaged app signs in on the test node, signs out, and reports the release version", async () => {
+  test.setTimeout(180_000);
+  const node = process.env.RAGON_GATE_NODE ?? "";
+  const version = process.env.RAGON_GATE_VERSION ?? "";
+  expect(node, "RAGON_GATE_NODE").not.toBe("");
+  expect(version, "RAGON_GATE_VERSION").not.toBe("");
+  const user = fs.readFileSync(path.join(dir, "user"), "utf8").trim();
+  const password = fs.readFileSync(path.join(dir, "pass"), "utf8").replace(/\n$/, "");
+  const exe = packagedApp();
+
+  // The version the About panel shows is app.getVersion(), which `--version` prints first.
+  const versionLine = execFileSync(exe, ["--version"], { encoding: "utf8", timeout: 30_000 }).split("\n")[0].trim();
+  expect(versionLine).toBe(`Ragon ${version}`);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gate-e7-"));
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), RAGON_NODE: node, LANG: "en_US.UTF-8", LANGUAGE: "en" };
+  delete env.RAGON_GATE_E7_DIR;
+  const child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
+  let browser: Browser | null = null;
+  try {
+    browser = await chromium.connectOverCDP(await devtoolsEndpoint(child, 60_000));
+    const page = await appWindow(browser, 60_000);
+    // The sign-in face: accounts on, nobody signed in, this machine is not the node.
+    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 90_000 });
+    await page.locator("#account-username").fill(user);
+    await page.locator("#account-password").fill(password);
+    await page.locator(".account-gate button[type=submit]").click();
+    // Signed in: the header's chip names the user, and the dialog is gone.
+    await expect(page.locator(".account-chip .account-name")).toContainText(user, { timeout: 60_000 });
+    await expect(page.locator(".account-gate")).toHaveCount(0);
+    // Sign out: the sign-in face comes back.
+    await page.locator(".account-chip button").click();
+    await expect(page.locator(".account-gate #account-username")).toBeVisible({ timeout: 60_000 });
+  } finally {
+    await browser?.close().catch(() => undefined);
+    // Ended by its pid: SIGTERM, and SIGKILL if it has not exited within five seconds.
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      child.kill("SIGTERM");
+      const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
+      await exited;
+      clearTimeout(timer);
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
