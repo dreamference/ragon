@@ -283,3 +283,18 @@ def test_what_github_already_has_is_not_checked_again(work, monkeypatch):
         work, [f"{tip}:refs/heads/main"], "https://github.com/o/r.git", mirror_settings(), {}
     )
     assert result == {"ok": True} and pushed == [[f"{tip}:refs/heads/main"]]
+
+
+def test_forge_mirror_push_cause_prefers_remote_then_git_error_then_tail() -> None:
+    """Remote lines win; without them the cause is git's first error, else the tail, else a default."""
+    assert (
+        ForgeGithubMirror.push_cause("To origin\nerror: failed to push some refs\nfatal: gone\n")
+        == "error: failed to push some refs"
+    )
+    assert ForgeGithubMirror.push_cause("To origin\n ! [rejected] main\n") == "! [rejected] main"
+    assert ForgeGithubMirror.push_cause("remote: hook said no\nerror: x\n") == "hook said no"
+    assert ForgeGithubMirror.push_cause("\n  \n") == "git push failed"
+    assert (
+        ForgeGithubMirror.push_cause("remote:   \n" + "fatal: " + "x" * 400)
+        == "fatal: " + "x" * 293
+    )
