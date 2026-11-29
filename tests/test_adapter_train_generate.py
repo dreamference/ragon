@@ -932,3 +932,49 @@ def test_adapter_train_generate_detect_returns_none_when_the_window_closes_at_th
 
     with mock.patch.object(NightShiftTaskRun, "_run_tests", fake_run_tests):
         assert generate.detect(spec) is None
+
+
+def test_adapter_train_generate_keep_rollout_copies_the_session_rollout(setup, monkeypatch):
+    """_keep_rollout copies a session's rollout into generate/rollouts, and keeps nothing without one."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest import mock
+
+    import dreamference.hardware.adapter_train_generate as generate_module
+
+    generate = stage(setup, [setup["tasks"]["fix"]])
+    session = "session-1"
+    today = datetime(2026, 11, 22, 12, 0, 0)
+    monkeypatch.setattr(generate_module, "datetime", SimpleNamespace(now=lambda: today))
+    home = setup["out"] / "codex-home"
+    folder = home / "sessions" / today.strftime("%Y/%m/%d")
+    folder.mkdir(parents=True)
+    found = folder / f"rollout-{today:%Y-%m-%dT%H-%M-%S}-{session}.jsonl"
+    found.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "session_meta", "payload": {}}),
+                json.dumps({"type": "response_item", "payload": {"type": "message"}}),
+                json.dumps({"type": "response_item", "payload": {"type": "message"}}),
+                json.dumps({"type": "turn_context", "payload": {}}),
+            ]
+        )
+        + "\n"
+    )
+
+    def fake_find_rollout(cls, session_id):
+        assert session_id == session
+        return found
+
+    with mock.patch.object(
+        generate_module.AdapterTrainGenerate, "_find_rollout", fake_find_rollout
+    ):
+        # No session: nothing to find, nothing kept.
+        assert generate._keep_rollout(None, "fix-a0") == {"rollout": None}
+        # With a session: the rollout is copied and its items counted.
+        result = generate._keep_rollout(session, "fix-a1")
+
+    kept = setup["out"] / "generate/rollouts/fix-a1.jsonl"
+    assert result == {"rollout": "generate/rollouts/fix-a1.jsonl", "items": 2}
+    assert kept.is_file()
+    assert kept.read_text() == found.read_text()
