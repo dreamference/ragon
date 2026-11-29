@@ -25,8 +25,13 @@ setup(
     ],
     packages=find_packages(),
     # Data a release install needs at run time, which a wheel carries only when named here:
-    # the code index's pinned tools and npm lockfile (`ragon-admin code setup`).
-    package_data={"dreamference.cli": ["code_index_pins/*"], "dreamference.swe_bench": ["image_digests/*"]},
+    # the code index's pinned tools and npm lockfile (`ragon-admin code setup`), the SWE-bench image
+    # digests, and the admin action catalogue the runner checks requests against.
+    package_data={
+        "dreamference.cli": ["code_index_pins/*"],
+        "dreamference.swe_bench": ["image_digests/*"],
+        "dreamference.admin": ["admin_actions.json"],
+    },
     # Floors for requests, sentence-transformers, sqlite-vec and Pillow are the first
     # releases without a published advisory (specs/DREAMFERENCE_RAGON_DEPENDENCY_AUDIT.md).
     install_requires=[
