@@ -228,6 +228,74 @@ async fn the_stop_and_answer_buttons_disable_their_buttons_and_reach_the_hub() {
     );
 }
 
+/// The release gate's test peer: bot 111 in channel 222 of home server 78, read like a DM.
+fn peer_message(author: &str, channel: &str, guild: &str, content: &str) -> Value {
+    let mut message = dm(author, channel, content);
+    message["guild_id"] = json!(guild);
+    message["author"]["bot"] = json!(true);
+    message
+}
+
+#[tokio::test]
+async fn the_test_peer_is_read_like_a_dm_in_its_channel_only() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("test-peer");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let peer = ragon_chat::discord::TestPeer { bot: "111".to_string(), channel: "222".to_string() };
+    let mut events = Events::new(api, dir, tx, None).with_home_server(Some("78".to_string())).with_test_peer(Some(peer));
+    // Its mention of the bridge is dropped; a button's id presses the button.
+    events.handle("MESSAGE_CREATE", &peer_message("111", "222", "78", "<@999> what is 2+2?")).await;
+    events.handle("MESSAGE_CREATE", &peer_message("111", "222", "78", "<@!999> a:a1b2:1")).await;
+    events.handle("MESSAGE_CREATE", &peer_message("111", "222", "78", "<@999> stop")).await;
+    // Another bot, another channel, another server, or a person in the channel: never read.
+    events.handle("MESSAGE_CREATE", &peer_message("333", "222", "78", "<@999> hi")).await;
+    events.handle("MESSAGE_CREATE", &peer_message("111", "444", "78", "<@999> hi")).await;
+    events.handle("MESSAGE_CREATE", &peer_message("111", "222", "79", "<@999> hi")).await;
+    let mut person = peer_message("111", "222", "78", "<@999> hi");
+    person["author"]["bot"] = json!(false);
+    events.handle("MESSAGE_CREATE", &person).await;
+    assert_eq!(
+        drained(&mut rx),
+        vec![
+            Inbound::Text { chat: "discord:222".to_string(), text: "what is 2+2?".to_string() },
+            Inbound::Answer { chat: "discord:222".to_string(), approval: "a1b2".to_string(), choice: 1 },
+            Inbound::Stop { chat: "discord:222".to_string() },
+        ]
+    );
+    assert!(stand.calls().is_empty(), "{:?}", stand.calls());
+}
+
+#[tokio::test]
+async fn the_test_peers_pair_drops_its_last_pairing() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("test-peer-pair");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let peer = ragon_chat::discord::TestPeer { bot: "111".to_string(), channel: "222".to_string() };
+    let mut events = Events::new(api, dir.clone(), tx, None).with_home_server(Some("78".to_string())).with_test_peer(Some(peer));
+    events.handle("MESSAGE_CREATE", &peer_message("111", "222", "78", "<@999> /pair")).await;
+    // The last run's binding is gone, so it is not "already paired": an empty code asks for one.
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "111").is_none());
+    let replies = stand.bodies("POST /channels/222/messages");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["content"], ragon_chat::discord::escape(&ragon_chat::bindings::instruction("discord")));
+}
+
+#[tokio::test]
+async fn without_a_home_server_the_test_peer_is_never_read() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("test-peer-off");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let peer = ragon_chat::discord::TestPeer { bot: "111".to_string(), channel: "222".to_string() };
+    let mut events = Events::new(api, dir, tx, None).with_test_peer(Some(peer));
+    events.handle("MESSAGE_CREATE", &peer_message("111", "222", "78", "<@999> hi")).await;
+    // In a DM the test bot is a bot like any other: a button's id is plain text there.
+    let mut in_dm = dm("111", "222", "a:a1b2:1");
+    in_dm["author"]["bot"] = json!(true);
+    events.handle("MESSAGE_CREATE", &in_dm).await;
+    assert!(drained(&mut rx).is_empty());
+    assert!(stand.calls().is_empty(), "{:?}", stand.calls());
+}
+
 fn notice(kind: RepoNoticeKind) -> RepoNotice {
     RepoNotice {
         seq: 1,

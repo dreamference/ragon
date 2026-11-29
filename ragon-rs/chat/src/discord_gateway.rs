@@ -24,6 +24,11 @@ use crate::store::GatewayStatus;
 
 /// `GUILDS` (1) and `DIRECT_MESSAGES` (4096).
 pub const INTENTS: u64 = 1 | (1 << 12);
+/// [`INTENTS`] and `GUILD_MESSAGES` (512): only with the release gate's test peer set
+/// (`[chat] discord_test_peer`, `discord::TestPeer`), so that its messages in the one test channel
+/// arrive. Not the privileged message-content intent: the test bot mentions this bot, and a message
+/// that mentions the bot carries its content without it.
+pub const INTENTS_WITH_TEST_PEER: u64 = INTENTS | (1 << 9);
 const IDENTIFY_LIMIT_MARK: &str = "connections in 24 hours";
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
 /// Close codes after which reconnecting cannot help: authentication failed, an invalid shard,
@@ -46,6 +51,11 @@ pub enum Ended {
 /// Runs the Gateway until a fatal close or the identify limit; events go to `events` as
 /// `(name, data)`.
 pub async fn run(api: DiscordApi, dir: PathBuf, events: mpsc::UnboundedSender<(String, Value)>, identify_limit: usize) {
+    run_with_intents(api, dir, events, identify_limit, INTENTS).await;
+}
+
+/// [`run`] asking for `intents` ([`INTENTS`], or [`INTENTS_WITH_TEST_PEER`]).
+pub async fn run_with_intents(api: DiscordApi, dir: PathBuf, events: mpsc::UnboundedSender<(String, Value)>, identify_limit: usize, intents: u64) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -57,7 +67,7 @@ pub async fn run(api: DiscordApi, dir: PathBuf, events: mpsc::UnboundedSender<(S
         }
         let started = Instant::now();
         GatewayStatus::Reconnecting.save(&dir);
-        match connect_once(&api, &dir, &events, identify_limit).await {
+        match connect_once_with_intents(&api, &dir, &events, identify_limit, intents).await {
             Ended::Fatal(reason) => {
                 eprintln!("ragon chat: Discord stopped: {reason}");
                 let status = if reason.contains(IDENTIFY_LIMIT_MARK) { GatewayStatus::IdentifyLimit(reason) } else { GatewayStatus::Stopped(reason) };
@@ -95,6 +105,11 @@ fn jitter_ms(limit: u32) -> u32 {
 
 /// One connection, from the URL to its end.
 pub async fn connect_once(api: &DiscordApi, dir: &PathBuf, events: &mpsc::UnboundedSender<(String, Value)>, identify_limit: usize) -> Ended {
+    connect_once_with_intents(api, dir, events, identify_limit, INTENTS).await
+}
+
+/// [`connect_once`] asking for `intents`.
+pub async fn connect_once_with_intents(api: &DiscordApi, dir: &PathBuf, events: &mpsc::UnboundedSender<(String, Value)>, identify_limit: usize, intents: u64) -> Ended {
     let mut state = DiscordState::load(dir);
     let resuming = state.session_id.is_some() && state.resume_url.is_some();
     let base = match &state.resume_url {
@@ -142,7 +157,7 @@ pub async fn connect_once(api: &DiscordApi, dir: &PathBuf, events: &mpsc::Unboun
         }
         state.identifies.push(store::now_secs());
         let _ = state.save(dir);
-        Ok(json!({ "op": 2, "d": { "token": api.token(), "intents": INTENTS, "properties": { "os": std::env::consts::OS, "browser": "ragon", "device": "ragon" } } }))
+        Ok(json!({ "op": 2, "d": { "token": api.token(), "intents": intents, "properties": { "os": std::env::consts::OS, "browser": "ragon", "device": "ragon" } } }))
     };
     let opening = if resuming {
         json!({ "op": 6, "d": { "token": api.token(), "session_id": state.session_id, "seq": state.seq } })
@@ -251,6 +266,7 @@ mod tests {
         assert_eq!(closed(Some(4000)), Ended::Resume);
         assert_eq!(closed(None), Ended::Resume);
         assert_eq!(INTENTS, 4097);
+        assert_eq!(INTENTS_WITH_TEST_PEER, 4097 | 512);
     }
 
     fn scratch(tag: &str) -> PathBuf {
