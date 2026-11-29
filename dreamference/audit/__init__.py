@@ -4,6 +4,7 @@
 (specs/DREAMFERENCE_RAGON_EGRESS.md).
 """
 
+from dreamference.audit.admin_audit import AdminAudit, AdminAuditError, AuditEvent
 from dreamference.audit.compat_print_session import CompatPrintSession
 from dreamference.audit.docs_egress_audit import DocsEgressAudit
 from dreamference.audit.egress_audit import EgressAudit
@@ -15,6 +16,9 @@ from dreamference.audit.sync_egress_audit import SyncEgressAudit
 from dreamference.audit.tui_session import TuiSession
 
 __all__ = [
+    "AdminAudit",
+    "AdminAuditError",
+    "AuditEvent",
     "CompatPrintSession",
     "DocsEgressAudit",
     "EgressAudit",

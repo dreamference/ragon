@@ -110,7 +110,13 @@ class AccountsAdmin:
         home.add_argument("--port", type=int, required=True, help="Its ragon web's loopback port")
         home.add_argument("--install", type=Path, default=None, help="Default: the ragon on PATH")
         home.add_argument("--out", type=Path, default=None, help="Default: accounts/homes/<id>")
-        sub.add_parser("log", help="The audit lines from the journal")
+        log = sub.add_parser("log", help="The audit lines from the journal")
+        log.add_argument(
+            "--admin",
+            action="store_true",
+            help="The admin audit instead: every Admin mode action of this node",
+        )
+        log.add_argument("--days", type=int, default=90, help="With --admin: how many days back")
         usage = sub.add_parser("usage", help="Requests and tokens per user per day and client kind")
         usage.add_argument("--days", type=int, default=7)
         usage.add_argument(
@@ -176,6 +182,8 @@ class AccountsAdmin:
             cls._say("❌ Say what to do: " + ", ".join(COMMANDS))
             return 2
         if command == CMD_LOG:
+            if getattr(args, "admin", False):
+                return cls._admin_log(getattr(args, "days", 90))
             return cls._log()
         from dreamference.node.node_settings import NodeSettings
 
@@ -470,6 +478,14 @@ class AccountsAdmin:
             f'base_url = "{node}/v1"\nwire_api = "responses"\nenv_key = "OPENAI_API_KEY"\n\n'
             f"export OPENAI_BASE_URL={node}/v1\nexport OPENAI_API_KEY={key}"
         )
+
+    @classmethod
+    def _admin_log(cls, days: int) -> int:
+        from dreamference.audit.admin_audit import AdminAudit
+
+        for line in AdminAudit().report(days):
+            cls._say(line)
+        return 0
 
     @classmethod
     def _log(cls) -> int:
