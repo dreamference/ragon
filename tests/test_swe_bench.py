@@ -4634,6 +4634,15 @@ def test_what_counts_as_a_runnable_example():
     assert SweBenchIssueTargets.examples("```console\n$ git clone x\n$ cd x\n```") == []
 
 
+def test_swe_bench_issue_targets_examples_skip_a_block_in_another_language():
+    # Code in a block of neither a Python nor a shell language is not an example, even when it
+    # would parse and call something; a Python block beside it still is.
+    text = "```text\nresult = compute(1)\nprint(result)\n```\n```python\nx = f(1)\ng(x)\n```"
+    [example] = SweBenchIssueTargets.examples(text)
+    assert example["kind"] == "python" and example["first"] == "x = f(1)"
+    assert SweBenchIssueTargets.examples("```yaml\nkey: run(1)\nother: go(2)\n```") == []
+
+
 def test_the_light_index_runs_against_the_repository(tmp_path):
     git(tmp_path, "init", "-q")
     (tmp_path / "pkg").mkdir()
