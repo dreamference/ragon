@@ -562,3 +562,21 @@ def test_log_line_formatter_url_brackets_an_ipv6_host():
         LogLineFormatter.url("http://[::1]:8000/p?q=1", "info", LogRedactor())
         == "http://[::1]:8000/p"
     )
+
+
+def test_log_writer_write_without_a_sink_writes_nothing():
+    writer = LogWriter(clock=lambda: EPOCH)
+    writer.sink = None
+    writer._write(EPOCH, 2, "hello", ())
+    assert writer.io_drops == 0
+
+
+def test_log_writer_write_keeps_the_drop_count_when_the_notice_fails():
+    writer, sink = _writer("info")
+    sink.fail = True
+    writer.queue_drops = 3
+    writer._write(EPOCH, 2, "hello", ())
+    assert writer.queue_drops == 3
+    assert writer.io_drops == 1
+    assert writer.retry_at == EPOCH + 1.0
+    assert sink.lines == []
