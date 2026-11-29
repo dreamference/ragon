@@ -5,7 +5,7 @@
     "default_engine": "ragon",
     "engines": {
       "ragon": {
-        "batch": 4,
+        "batch": 8,
         "container_headroom_gb": 24.0,
         "docker_image": "ghcr.io/dreamference/ragon-serve@sha256:f4391e2e189b24574e71a93db07bcefe1e96d9cce9f65adb00db8d933dc57dff",
         "engine": "ragon",
@@ -28,15 +28,17 @@
         ],
         "extra_args": [
           "--graphs",
-          "--pdl"
+          "--pdl",
+          "--kv-pool-mb",
+          "49152"
         ],
         "fair_pairing": false,
         "gpu_memory_utilization": 0.5,
-        "kv_pages": false,
+        "kv_pages": true,
         "max_model_len": 196608,
         "reasoning_parser": "qwen3",
         "revision": "52d1adc5f38aa5ebf099c29ed7025ba34cfbb854",
-        "sessions": 4,
+        "sessions": 10,
         "speculative_config": {
           "method": "DFLASH",
           "model": "dreamference/qwen3.8-27b-dflash2-nvfp4-scalesearch",

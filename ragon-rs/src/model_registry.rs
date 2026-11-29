@@ -128,7 +128,8 @@ mod tests {
         assert_eq!(r.default_model, "qwen3.8-27b-nvfp4-dflash2");
         assert_eq!(r.model.default_engine, "ragon");
         let p = r.default_recipe().unwrap();
-        assert_eq!((p.sessions, p.batch, p.max_model_len), (Some(4), Some(4), 196608));
+        assert_eq!(p.kv_pages, Some(true));
+        assert_eq!((p.sessions, p.batch, p.max_model_len), (Some(10), Some(8), 196608));
         assert_eq!(p.vision, Some(true));
         assert!(p.engine_features.iter().any(|f| f == "sparse-head"));
         let d = p.speculative_config.as_ref().unwrap();
