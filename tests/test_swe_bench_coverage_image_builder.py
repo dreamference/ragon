@@ -104,3 +104,15 @@ def test_an_instance_without_a_dockerfile_in_the_pinned_repository_is_not_built(
     outcome = SweBenchImageBuilder.build(DATASET, ["a__a-1"], swe_bench_settings.SweBenchSettings())
     assert "no Dockerfile in the task repository" in outcome["a__a-1"]
     assert not any(call[0] == "buildx" and "build" in call for call in docker_calls)
+
+
+def test_image_builder_image_size_is_none_when_docker_prints_no_number(monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "not-a-number\n", "")
+
+    monkeypatch.setattr(SweBenchDocker, "run", staticmethod(run))
+    assert SweBenchImageBuilder.image_size("img:latest") is None
+    assert calls == [["image", "inspect", "img:latest", "--format", "{{.Size}}"]]
