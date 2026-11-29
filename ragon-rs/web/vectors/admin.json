@@ -1,0 +1,1853 @@
+{
+  "comment": "Admin mode vectors (spec T3): policy.rs, policy.ts and dreamference/admin/catalogue.py must give each case the same answer. `lists` are the picker lists the checkers know; a pick: value whose list is absent is checked for form only. For an accepted admin/run case, `risk`, `long`, `network` and `cuts`, when present, are the action's effective values for its inputs. A refusal must not repeat any string of eight or more characters the message carried, apart from action names.",
+  "lists": {
+    "node.list": [
+      "alpha",
+      "bravo"
+    ],
+    "model.list": [
+      "main-model-a",
+      "small-model-b"
+    ],
+    "node.user.list": [
+      "user-one",
+      "user-two"
+    ],
+    "node.user.keys": [
+      "key-one"
+    ],
+    "swe-bench.files": [
+      "hooks.py",
+      "rules.md"
+    ],
+    "swe-bench.runs": [
+      "run-2026-11-01"
+    ],
+    "swe-bench.lists": [
+      "slice-a.txt"
+    ],
+    "server.engines": [
+      "ragon"
+    ],
+    "backup.destinations": [
+      "backup-share"
+    ],
+    "power.plugs": [
+      "plug-one"
+    ]
+  },
+  "cases": [
+    {
+      "name": "the catalogue",
+      "message": {
+        "type": "admin/catalogue"
+      },
+      "accept": true
+    },
+    {
+      "name": "the nodes",
+      "message": {
+        "type": "admin/nodes"
+      },
+      "accept": true
+    },
+    {
+      "name": "a message that is not an object",
+      "message": [
+        "admin/catalogue"
+      ],
+      "accept": false
+    },
+    {
+      "name": "a message with no type",
+      "message": {
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e"
+      },
+      "accept": false
+    },
+    {
+      "name": "a type the catalogue does not name",
+      "message": {
+        "type": "admin/shell"
+      },
+      "accept": false
+    },
+    {
+      "name": "an unknown field on a message",
+      "message": {
+        "type": "admin/catalogue",
+        "extra": 1
+      },
+      "accept": false
+    },
+    {
+      "name": "a field name out of form is not repeated",
+      "message": {
+        "type": "admin/catalogue",
+        "bad\u0007name": 1
+      },
+      "accept": false
+    },
+    {
+      "name": "step-up",
+      "message": {
+        "type": "admin/stepUp",
+        "action": "node.remove",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "inputsHash": "abababababababababababababababababababababababababababababababab",
+        "password": "Quiet-Secret-Value-1234"
+      },
+      "accept": true
+    },
+    {
+      "name": "step-up with an empty password",
+      "message": {
+        "type": "admin/stepUp",
+        "action": "node.remove",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "inputsHash": "abababababababababababababababababababababababababababababababab",
+        "password": ""
+      },
+      "accept": false
+    },
+    {
+      "name": "step-up with a short hash",
+      "message": {
+        "type": "admin/stepUp",
+        "action": "node.remove",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "inputsHash": "ab12",
+        "password": "Quiet-Secret-Value-1234"
+      },
+      "accept": false
+    },
+    {
+      "name": "step-up with an unknown action",
+      "message": {
+        "type": "admin/stepUp",
+        "action": "node.format",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "inputsHash": "abababababababababababababababababababababababababababababababab",
+        "password": "Quiet-Secret-Value-1234"
+      },
+      "accept": false
+    },
+    {
+      "name": "jobs of every node",
+      "message": {
+        "type": "admin/jobs",
+        "state": "running"
+      },
+      "accept": true
+    },
+    {
+      "name": "jobs of one node",
+      "message": {
+        "type": "admin/jobs",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "state": "all"
+      },
+      "accept": true
+    },
+    {
+      "name": "jobs in a state that does not exist",
+      "message": {
+        "type": "admin/jobs",
+        "state": "paused"
+      },
+      "accept": false
+    },
+    {
+      "name": "jobs with a null node",
+      "message": {
+        "type": "admin/jobs",
+        "node": null,
+        "state": "all"
+      },
+      "accept": false
+    },
+    {
+      "name": "one job",
+      "message": {
+        "type": "admin/job",
+        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+      },
+      "accept": true
+    },
+    {
+      "name": "a job id in upper case",
+      "message": {
+        "type": "admin/job",
+        "job": "7A6B5C4D-3E2F-4A1B-8C9D-0E1F2A3B4C5D"
+      },
+      "accept": false
+    },
+    {
+      "name": "cancel",
+      "message": {
+        "type": "admin/cancel",
+        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "cancel with no nonce",
+      "message": {
+        "type": "admin/cancel",
+        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+      },
+      "accept": false
+    },
+    {
+      "name": "a log ticket",
+      "message": {
+        "type": "admin/logTicket",
+        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+      },
+      "accept": true
+    },
+    {
+      "name": "the audit of 90 days",
+      "message": {
+        "type": "admin/audit",
+        "days": 90
+      },
+      "accept": true
+    },
+    {
+      "name": "the audit of 91 days",
+      "message": {
+        "type": "admin/audit",
+        "days": 91
+      },
+      "accept": false
+    },
+    {
+      "name": "the audit of no days",
+      "message": {
+        "type": "admin/audit",
+        "days": 0
+      },
+      "accept": false
+    },
+    {
+      "name": "the audit of 1.5 days",
+      "message": {
+        "type": "admin/audit",
+        "days": 1.5
+      },
+      "accept": false
+    },
+    {
+      "name": "a picker list",
+      "message": {
+        "type": "admin/pick",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "list": "node.list"
+      },
+      "accept": true
+    },
+    {
+      "name": "a picker list with a slash",
+      "message": {
+        "type": "admin/pick",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "list": "../node.list"
+      },
+      "accept": false
+    },
+    {
+      "name": "run with no nonce",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "status",
+        "inputs": {}
+      },
+      "accept": false
+    },
+    {
+      "name": "run on a node id out of form",
+      "message": {
+        "type": "admin/run",
+        "node": "alpha",
+        "action": "status",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "run with a step-up secret",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.disable",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f",
+        "stepUp": "Quiet-Secret-Value-1234"
+      },
+      "accept": true
+    },
+    {
+      "name": "status",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "status",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read"
+    },
+    {
+      "name": "an unknown action",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.format",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "inputs that are not an object",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "status",
+        "inputs": [],
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "an unknown input",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "status",
+        "inputs": {
+          "verbose": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "port": 8000,
+          "engine": "ragon",
+          "hfToken": "Quiet-Secret-Value-1234",
+          "tensorize": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "long": true,
+      "cuts": true
+    },
+    {
+      "name": "server start on a port below 1024",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "port": 80
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start with the port as text",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "port": "8000"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start with a null port",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "port": null
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start with a bool as a number",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "noGate": 1
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start with an engine not in its list",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "engine": "other"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start with a typed image path",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "dockerImage": "/srv/images/engine.tar"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server start with a secret too long",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.start",
+        "inputs": {
+          "hfToken": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "server logs, lines out of range",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "server.logs",
+        "inputs": {
+          "lines": 6000
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "logs of the server",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "logs",
+        "inputs": {
+          "which": "server",
+          "lines": 200
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "logs of a value not offered",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "logs",
+        "inputs": {
+          "which": "kernel",
+          "lines": 200
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "model download by name",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "model.download",
+        "inputs": {
+          "model": "owner/name-7B.v2"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "change",
+      "network": true
+    },
+    {
+      "name": "model download of everything",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "model.download",
+        "inputs": {
+          "all": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "model download of both",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "model.download",
+        "inputs": {
+          "model": "owner/name",
+          "all": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "model download of neither",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "model.download",
+        "inputs": {
+          "all": false
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "model download with a path",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "model.download",
+        "inputs": {
+          "model": "../../etc"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "model download with three parts",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "model.download",
+        "inputs": {
+          "model": "a/b/c"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "inspect, deep is long",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "main-model.inspect",
+        "inputs": {
+          "deep": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read",
+      "long": true
+    },
+    {
+      "name": "inspect, quick is not",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "main-model.inspect",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read",
+      "long": false
+    },
+    {
+      "name": "power cycle",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.power-cycle",
+        "inputs": {
+          "name": "alpha",
+          "offSeconds": 20,
+          "waitMinutes": 10
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "power cycle with force is danger",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.power-cycle",
+        "inputs": {
+          "name": "alpha",
+          "offSeconds": 20,
+          "waitMinutes": 10,
+          "force": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "power cycle of a node not in the list",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.power-cycle",
+        "inputs": {
+          "name": "charlie",
+          "offSeconds": 20,
+          "waitMinutes": 10
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "power cycle of a typed path",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.power-cycle",
+        "inputs": {
+          "name": "..",
+          "offSeconds": 20,
+          "waitMinutes": 10
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "join code for 45 minutes",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.join-code",
+        "inputs": {
+          "ttl": "45m"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "join code for two hours",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.join-code",
+        "inputs": {
+          "ttl": "2h"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "invite a user",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "7d",
+          "note": "for the lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "change"
+    },
+    {
+      "name": "invite an admin is danger",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "admin",
+          "expires": "7d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "invite for 31 days",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "31d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "invite with a duration out of form",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "10x"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "invite with a role that does not exist",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "owner",
+          "expires": "1d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "invite with a control character in the note",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d",
+          "note": "line\u0007bell"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "invite with a note too long",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.invite",
+        "inputs": {
+          "role": "user",
+          "expires": "1d",
+          "note": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key is danger",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.key",
+        "inputs": {
+          "name": "user-one",
+          "keyName": "laptop"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "revoke a key is risky",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.key",
+        "inputs": {
+          "name": "user-one",
+          "revoke": "key-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "mint and revoke at once",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.key",
+        "inputs": {
+          "name": "user-one",
+          "keyName": "laptop",
+          "revoke": "key-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "stop a device",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.stop",
+        "inputs": {
+          "name": "user-one",
+          "device": "device-1"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "stop nothing",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.stop",
+        "inputs": {
+          "name": "user-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "usage on a leap day",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.usage",
+        "inputs": {
+          "from": "2024-02-29",
+          "to": "2024-03-31",
+          "by": "day"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "usage on a day that does not exist",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.usage",
+        "inputs": {
+          "from": "2023-02-29",
+          "to": "2023-03-31",
+          "by": "day"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "import users",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.import",
+        "inputs": {
+          "file": {
+            "name": "users.json",
+            "type": "json",
+            "size": 13,
+            "data": "eyJ1c2VycyI6IFtdfQ=="
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "import with a size that does not match",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.import",
+        "inputs": {
+          "file": {
+            "name": "users.json",
+            "type": "json",
+            "size": 3,
+            "data": "eyJ1c2VycyI6IFtdfQ=="
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "import over a megabyte",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.import",
+        "inputs": {
+          "file": {
+            "name": "users.json",
+            "type": "json",
+            "size": 1048577,
+            "data": ""
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "import with a path as its name",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.import",
+        "inputs": {
+          "file": {
+            "name": "../users.json",
+            "type": "json",
+            "size": 13,
+            "data": "eyJ1c2VycyI6IFtdfQ=="
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "import of another type",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.import",
+        "inputs": {
+          "file": {
+            "name": "users.json",
+            "type": "csv",
+            "size": 3,
+            "data": "YSxi"
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "import named two dots",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.import",
+        "inputs": {
+          "file": {
+            "name": "..",
+            "type": "json",
+            "size": 13,
+            "data": "eyJ1c2VycyI6IFtdfQ=="
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "remote setup with a relay port in other digits",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.setup",
+        "inputs": {
+          "dnsName": "relay.example.net",
+          "relayAddress": "relay.example.net:\u0664\u0664\u0663"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "remote setup with a relay port",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.setup",
+        "inputs": {
+          "dnsName": "relay.example.net",
+          "relayAddress": "relay.example.net:443"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "remote setup",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.setup",
+        "inputs": {
+          "dnsName": "ragon.example.net",
+          "relayAddress": "relay.example.net:2222",
+          "relayKey": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "network": true
+    },
+    {
+      "name": "remote setup with a port out of range",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.setup",
+        "inputs": {
+          "dnsName": "ragon.example.net",
+          "relayAddress": "relay.example.net:70000"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "remote setup with a host name out of form",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.setup",
+        "inputs": {
+          "dnsName": "-bad-.example.net"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "signal setup with a number",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "signal.setup",
+        "inputs": {
+          "number": "+15550100"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "change"
+    },
+    {
+      "name": "signal setup with a number without plus",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "signal.setup",
+        "inputs": {
+          "number": "15550100"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "telegram setup",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "chat.telegram.setup",
+        "inputs": {
+          "botToken": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "network": true
+    },
+    {
+      "name": "restart the web is cuts",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "update.restart",
+        "inputs": {
+          "which": "web"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "cuts": true
+    },
+    {
+      "name": "restart the server is not",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "update.restart",
+        "inputs": {
+          "which": "server"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "cuts": false
+    },
+    {
+      "name": "roll some nodes",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "update.roll",
+        "inputs": {
+          "nodes": [
+            "alpha",
+            "bravo"
+          ]
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "roll a node twice",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "update.roll",
+        "inputs": {
+          "nodes": [
+            "alpha",
+            "alpha"
+          ]
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "roll an empty list",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "update.roll",
+        "inputs": {
+          "nodes": []
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "roll 65 nodes",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "update.roll",
+        "inputs": {
+          "nodes": [
+            "node-0",
+            "node-1",
+            "node-2",
+            "node-3",
+            "node-4",
+            "node-5",
+            "node-6",
+            "node-7",
+            "node-8",
+            "node-9",
+            "node-10",
+            "node-11",
+            "node-12",
+            "node-13",
+            "node-14",
+            "node-15",
+            "node-16",
+            "node-17",
+            "node-18",
+            "node-19",
+            "node-20",
+            "node-21",
+            "node-22",
+            "node-23",
+            "node-24",
+            "node-25",
+            "node-26",
+            "node-27",
+            "node-28",
+            "node-29",
+            "node-30",
+            "node-31",
+            "node-32",
+            "node-33",
+            "node-34",
+            "node-35",
+            "node-36",
+            "node-37",
+            "node-38",
+            "node-39",
+            "node-40",
+            "node-41",
+            "node-42",
+            "node-43",
+            "node-44",
+            "node-45",
+            "node-46",
+            "node-47",
+            "node-48",
+            "node-49",
+            "node-50",
+            "node-51",
+            "node-52",
+            "node-53",
+            "node-54",
+            "node-55",
+            "node-56",
+            "node-57",
+            "node-58",
+            "node-59",
+            "node-60",
+            "node-61",
+            "node-62",
+            "node-63",
+            "node-64"
+          ]
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "night window",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.enable",
+        "inputs": {
+          "window": "22:00-06:00"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "night window past midnight",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.enable",
+        "inputs": {
+          "window": "24:00-06:00"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "night run until",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.run",
+        "inputs": {
+          "until": "06:30"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "long": true
+    },
+    {
+      "name": "night schedule weekly",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.every.add",
+        "inputs": {
+          "weekly": "mon",
+          "task": "tidy the docs"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "night schedule twice",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.every.add",
+        "inputs": {
+          "weekly": "mon",
+          "daily": true,
+          "task": "tidy"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "codex test",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "codex.test",
+        "inputs": {
+          "filter": "test(foo)",
+          "memoryMax": "24G"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "codex test with memory in bytes",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "codex.test",
+        "inputs": {
+          "memoryMax": "24000000"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "swe-bench run",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.run",
+        "inputs": {
+          "dataset": "verified",
+          "instances": [
+            "astropy__astropy-12907"
+          ],
+          "shard": "2/4",
+          "hooks": "hooks.py",
+          "codeIndex": "exact"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "long": true
+    },
+    {
+      "name": "swe-bench run with a shard past its count",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.run",
+        "inputs": {
+          "shard": "5/4"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "swe-bench run with a typed hook path",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.run",
+        "inputs": {
+          "hooks": "/home/x/hooks.py"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "swe-bench run with a hook not in the list",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.run",
+        "inputs": {
+          "hooks": "other.py"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "swe-bench run with an instance out of form",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.run",
+        "inputs": {
+          "instances": [
+            "astropy-12907"
+          ]
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "swe-bench clean images is danger",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.clean",
+        "inputs": {
+          "images": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "swe-bench clean a run is risky",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "swe-bench.clean",
+        "inputs": {
+          "run": "run-2026-11-01"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "install a third-party adapter is risky",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "adapter.install",
+        "inputs": {
+          "repo": "owner/adapter",
+          "thirdParty": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "network": true
+    },
+    {
+      "name": "install an adapter from a bad repo",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "adapter.install",
+        "inputs": {
+          "repo": "owner/../x"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "available adapters reach the network",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "adapter.list",
+        "inputs": {
+          "available": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read",
+      "network": true
+    },
+    {
+      "name": "installed adapters do not",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "adapter.list",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read",
+      "network": false
+    },
+    {
+      "name": "fleet update",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "update.run",
+          "inputs": {},
+          "nodes": [
+            "alpha",
+            "bravo"
+          ]
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "long": true,
+      "network": true,
+      "cuts": true
+    },
+    {
+      "name": "fleet check by tag",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "host.check",
+          "inputs": {},
+          "tag": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read"
+    },
+    {
+      "name": "fleet run of an action not for fleets",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "node.remove",
+          "inputs": {
+            "name": "alpha"
+          },
+          "tag": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "fleet run with inputs refused",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "update.restart",
+          "inputs": {
+            "which": "kernel"
+          },
+          "tag": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "fleet run with neither tag nor nodes",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "host.check",
+          "inputs": {}
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "placement for a group",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "placement.set",
+        "inputs": {
+          "node": "alpha",
+          "accepts": true,
+          "reservedGroup": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "placement for a group and a user",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "placement.set",
+        "inputs": {
+          "node": "alpha",
+          "accepts": true,
+          "reservedGroup": "lab",
+          "reservedUser": "user-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "audit search",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "audit.search",
+        "inputs": {
+          "from": "2026-11-01",
+          "to": "2026-11-29",
+          "result": "any",
+          "action": "node.remove",
+          "who": "user-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "audit search for an action that does not exist",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "audit.search",
+        "inputs": {
+          "from": "2026-11-01",
+          "to": "2026-11-29",
+          "result": "any",
+          "action": "node.format"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint an admin key",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "status",
+            "node.list"
+          ],
+          "expires": "90d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "mint an admin key for a danger action",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "clear.model-cache"
+          ],
+          "expires": "90d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint an admin key for 91 days",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "status"
+          ],
+          "expires": "91d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint an admin key with a name in capitals",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "Monitor",
+          "actions": [
+            "status"
+          ],
+          "expires": "1d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "backup schedule",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.set",
+        "inputs": {
+          "destination": "backup-share",
+          "every": "week",
+          "at": "03:30"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "backup to a typed folder",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.set",
+        "inputs": {
+          "destination": "/mnt/share",
+          "every": "week",
+          "at": "03:30"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "settings",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "settings.set",
+        "inputs": {
+          "section": "server",
+          "values": {
+            "maxSessions": 8,
+            "gate": true,
+            "note": "short"
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "settings with a nested value",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "settings.set",
+        "inputs": {
+          "section": "server",
+          "values": {
+            "deep": {
+              "a": 1
+            }
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "settings with a key out of form",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "settings.set",
+        "inputs": {
+          "section": "server",
+          "values": {
+            "no-dash": 1
+          }
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "fleet import",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.import",
+        "inputs": {
+          "file": {
+            "name": "fleet.json",
+            "type": "json",
+            "size": 2,
+            "data": "e30="
+          },
+          "passphrase": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger",
+      "long": true
+    }
+  ]
+}

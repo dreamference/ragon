@@ -154,6 +154,8 @@ pub struct Policy {
     /// The desktop window's account messages to its main process (`desktopAccount`), each with
     /// the fields it carries; `ragon web` has none, the desktop app vets them with the same cases.
     pub desktop_account: BTreeMap<String, BTreeMap<String, AccountField>>,
+    /// Admin mode's action catalogue (`adminActions`), checked at parse time.
+    pub admin_actions: AdminCatalogue,
 }
 
 /// What one field of an account message may hold (policy.json `desktopAccount`).
@@ -299,6 +301,7 @@ impl Policy {
                 .map(|(name, spec)| (name.clone(), spec.clone()))
                 .collect(),
             desktop_account: account_messages(value.get("desktopAccount"))?,
+            admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
         for (name, spec) in &policy.window_tools {
             if spec.get("name").and_then(Value::as_str) != Some(name.as_str()) {
@@ -732,6 +735,540 @@ impl BusyTracker {
     }
 }
 
+// Admin mode (specs/DREAMFERENCE_RAGON_ADMIN_UI.md §6, §7): the action catalogue `adminActions`,
+// checked here as in `desktop/electron/src/policy.ts` and `dreamference/admin/catalogue.py`,
+// against the cases of `vectors/admin.json`. A refusal names the message, the action and the
+// field, never what a field held. Lengths are counted in characters, as the other two count them.
+
+/// The risks an admin action may carry, lowest first.
+pub const ADMIN_RISKS: [&str; 4] = ["read", "change", "risky", "danger"];
+const ADMIN_ROOTS: [&str; 3] = ["none", "helper", "manual"];
+pub const ADMIN_LIST_MAX: usize = 64;
+pub const ADMIN_TEXT_MAX: usize = 256;
+pub const ADMIN_SECRET_MAX: usize = 1024;
+const ADMIN_PICK_MAX: usize = 256;
+const ADMIN_SETTINGS_MAX: usize = 64;
+const ADMIN_DURATION_MAX_S: u64 = 30 * 86400;
+
+fn admin_regex(pattern: &str) -> regex::Regex {
+    regex::Regex::new(pattern).expect("a fixed pattern compiles")
+}
+
+macro_rules! admin_pattern {
+    ($name:ident, $pattern:literal) => {
+        static $name: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| admin_regex($pattern));
+    };
+}
+
+admin_pattern!(UUID, r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+admin_pattern!(NAME, r"^[a-z0-9][a-z0-9-]{0,62}$");
+admin_pattern!(USERNAME, r"^[A-Za-z0-9._-]{1,32}$");
+admin_pattern!(HASH, r"^[0-9a-f]{64}$");
+admin_pattern!(PHONE, r"^\+[0-9]{6,15}$");
+admin_pattern!(MEMORY, r"^[1-9][0-9]{0,3}G$");
+admin_pattern!(SWE_INSTANCE, r"^[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,100}-[0-9]{1,7}$");
+admin_pattern!(ID, r"^[A-Za-z0-9._-]{1,128}$");
+admin_pattern!(DURATION, r"^([1-9][0-9]{0,5})([smhd])$");
+admin_pattern!(TIME, r"^([01][0-9]|2[0-3]):[0-5][0-9]$");
+admin_pattern!(DATE, r"^([0-9]{4})-([0-9]{2})-([0-9]{2})$");
+admin_pattern!(LABEL, r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$");
+admin_pattern!(PART, r"^[A-Za-z0-9._-]{1,100}$");
+admin_pattern!(SHARD, r"^([1-9][0-9]?)/([1-9][0-9]?)$");
+admin_pattern!(INT_KIND, r"^int:(-?[0-9]+)\.\.(-?[0-9]+)$");
+admin_pattern!(BASE64, r"^[A-Za-z0-9+/]*={0,2}$");
+admin_pattern!(FIELD_NAME, r"^[A-Za-z][A-Za-z0-9]{0,63}$");
+admin_pattern!(DIGITS, r"^[0-9]{1,9}$");
+
+/// The patterned string kinds.
+fn admin_pattern_of(kind: &str) -> Option<&'static std::sync::LazyLock<regex::Regex>> {
+    Some(match kind {
+        "name" => &NAME,
+        "username" => &USERNAME,
+        "nodeId" | "uuid" | "jobId" => &UUID,
+        "hash" => &HASH,
+        "phone" => &PHONE,
+        "memory" => &MEMORY,
+        "sweInstance" => &SWE_INSTANCE,
+        "id" => &ID,
+        _ => return None,
+    })
+}
+
+const ADMIN_PLAIN_KINDS: [&str; 18] = [
+    "bool", "port", "duration", "model", "text", "secret", "time", "timeRange", "date", "hostname", "hostPort", "repo", "shard", "action",
+    "action:fleet", "action:safe", "inputs", "settings",
+];
+
+/// What an action is for given inputs, after its `when` rules (and, for `fleet.run`, the action it runs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminEffective {
+    pub risk: String,
+    pub long: bool,
+    pub network: bool,
+    pub cuts: bool,
+}
+
+/// The `adminActions` section, checked at parse time: every field kind known, every `pick:` list
+/// defined, every rule naming a field its action takes.
+#[derive(Clone, Debug)]
+pub struct AdminCatalogue {
+    section: Value,
+}
+
+/// The picker lists known so far, by list name.
+pub type AdminLists = BTreeMap<String, Vec<String>>;
+
+fn admin_field(spec: &Value) -> Result<(Result<&str, &Vec<Value>>, bool), String> {
+    match spec {
+        Value::Array(values) if !values.is_empty() && values.iter().all(Value::is_string) => Ok((Err(values), false)),
+        Value::String(kind) if !kind.is_empty() => Ok(match kind.strip_suffix('?') {
+            Some(kind) => (Ok(kind), true),
+            None => (Ok(kind.as_str()), false),
+        }),
+        _ => Err("policy.json: a field must be a kind or a list of values".to_string()),
+    }
+}
+
+fn duration_seconds(value: &str) -> Option<u64> {
+    let captures = DURATION.captures(value)?;
+    let unit = match &captures[2] {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => 86400,
+    };
+    Some(captures[1].parse::<u64>().ok()? * unit)
+}
+
+fn risk_rank(risk: &str) -> usize {
+    ADMIN_RISKS.iter().position(|known| *known == risk).unwrap_or(0)
+}
+
+fn char_count(value: &str) -> usize {
+    value.chars().count()
+}
+
+fn is_admin_str(text: &str, longest: usize, shortest: usize) -> bool {
+    (shortest..=longest).contains(&char_count(text)) && !text.chars().any(char::is_control)
+}
+
+fn is_admin_text(value: &Value, longest: usize, shortest: usize) -> bool {
+    value.as_str().is_some_and(|text| is_admin_str(text, longest, shortest))
+}
+
+fn is_date(value: &str) -> bool {
+    let Some(captures) = DATE.captures(value) else {
+        return false;
+    };
+    let number = |index: usize| captures[index].parse::<u32>().unwrap_or(0);
+    let (year, month, day) = (number(1), number(2), number(3));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    (1..=12).contains(&month) && day >= 1 && day <= days[month as usize - 1]
+}
+
+fn is_hostname(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 253 && value.split('.').all(|label| LABEL.is_match(label))
+}
+
+fn is_path_part(value: &str) -> bool {
+    PART.is_match(value) && value != "." && value != ".."
+}
+
+fn is_host_port(value: &str) -> bool {
+    match value.split_once(':') {
+        None => is_hostname(value),
+        Some((host, port)) => is_hostname(host) && DIGITS.is_match(port) && port.parse::<u32>().is_ok_and(|port| (1..=65535).contains(&port)),
+    }
+}
+
+fn is_shard(value: &str) -> bool {
+    SHARD.captures(value).is_some_and(|captures| {
+        let (index, count) = (captures[1].parse::<usize>().unwrap_or(0), captures[2].parse::<usize>().unwrap_or(0));
+        index <= count && count <= ADMIN_LIST_MAX
+    })
+}
+
+/// A field counts as given when present, and a bool only when true.
+fn admin_present(inputs: &Map<String, Value>, field: &str) -> bool {
+    inputs.get(field).is_some_and(|value| *value != Value::Bool(false))
+}
+
+fn settings_value(value: &Value) -> Option<String> {
+    let Some(object) = value.as_object().filter(|object| object.len() <= ADMIN_SETTINGS_MAX) else {
+        return Some(format!("not an object of at most {ADMIN_SETTINGS_MAX} settings"));
+    };
+    for (key, item) in object {
+        if !FIELD_NAME.is_match(key) {
+            return Some("a setting with a name out of form".to_string());
+        }
+        if !(item.is_boolean() || item.is_i64() || item.is_u64() || is_admin_text(item, ADMIN_TEXT_MAX, 0)) {
+            return Some("a setting that is not true, false, a whole number or short text".to_string());
+        }
+    }
+    None
+}
+
+fn upload_value(kind: &str, value: &Value) -> Option<String> {
+    let mut parts = kind.splitn(3, ':').skip(1);
+    let (wanted, most) = (parts.next().unwrap_or(""), parts.next().and_then(|most| most.parse::<i64>().ok()).unwrap_or(0));
+    let Some(object) = value.as_object().filter(|object| {
+        object.len() == 4 && ["name", "type", "size", "data"].iter().all(|key| object.contains_key(*key))
+    }) else {
+        return Some("not an upload of name, type, size and data".to_string());
+    };
+    let name = &object["name"];
+    let plain = is_admin_text(name, ADMIN_TEXT_MAX, 1)
+        && name.as_str().is_some_and(|name| !name.contains(['/', '\\']) && name != "." && name != "..");
+    if !plain || object["type"].as_str() != Some(wanted) {
+        return Some(format!("not a {wanted} upload with a plain file name"));
+    }
+    let Some(size) = object["size"].as_i64().filter(|size| (0..=most).contains(size)) else {
+        return Some(format!("an upload over {most} bytes"));
+    };
+    let Some(data) = object["data"].as_str().filter(|data| data.len() % 4 == 0 && BASE64.is_match(data)) else {
+        return Some("an upload whose data is not base64".to_string());
+    };
+    let padding = data.len() - data.trim_end_matches('=').len();
+    if (data.len() / 4 * 3) as i64 - padding as i64 == size {
+        None
+    } else {
+        Some("an upload whose data does not match its size".to_string())
+    }
+}
+
+impl AdminCatalogue {
+    /// Parses and checks `adminActions`, as policy.ts and the runner do.
+    pub fn parse(value: Option<&Value>) -> Result<AdminCatalogue, String> {
+        let section = value.cloned().unwrap_or(Value::Null);
+        if !["actions", "pickLists", "messages", "noPage"].iter().all(|key| section.get(key).is_some_and(Value::is_object)) {
+            return Err("policy.json: `adminActions` must carry messages, pickLists, noPage and actions".to_string());
+        }
+        let catalogue = AdminCatalogue { section };
+        for (owner, fields) in catalogue.messages() {
+            catalogue.check_fields(owner, fields)?;
+        }
+        for (name, action) in catalogue.actions() {
+            let known = |key: &str, values: &[&str]| action.get(key).and_then(Value::as_str).is_some_and(|value| values.contains(&value));
+            if !known("risk", &ADMIN_RISKS) || !known("root", &ADMIN_ROOTS) {
+                return Err(format!("policy.json: `{name}`: a risk or root the catalogue does not define"));
+            }
+            catalogue.check_fields(name, action.get("inputs").unwrap_or(&Value::Null))?;
+            let inputs = &action["inputs"];
+            let mut named: Vec<&Value> = Vec::new();
+            for key in ["oneOf", "atMostOne"] {
+                for group in action.get(key).and_then(Value::as_array).into_iter().flatten() {
+                    named.extend(group.as_array().into_iter().flatten());
+                }
+            }
+            let rules: Vec<&Value> = action.get("when").and_then(Value::as_array).into_iter().flatten().collect();
+            named.extend(rules.iter().map(|rule| &rule["field"]));
+            if let Some(inherit) = action.get("inherit") {
+                named.push(inherit);
+            }
+            if named.iter().any(|field| field.as_str().is_none_or(|field| inputs.get(field).is_none())) {
+                return Err(format!("policy.json: `{name}`: a rule names a field the action does not take"));
+            }
+            if rules.iter().any(|rule| !ADMIN_RISKS.contains(&rule.get("risk").and_then(Value::as_str).unwrap_or("read"))) {
+                return Err(format!("policy.json: `{name}`: a rule raises to an unknown risk"));
+            }
+        }
+        Ok(catalogue)
+    }
+
+    /// The actions, by name.
+    pub fn actions(&self) -> &Map<String, Value> {
+        self.section["actions"].as_object().expect("checked at parse")
+    }
+
+    /// The admin messages, by type, each with its fields.
+    pub fn messages(&self) -> &Map<String, Value> {
+        self.section["messages"].as_object().expect("checked at parse")
+    }
+
+    fn check_fields(&self, owner: &str, fields: &Value) -> Result<(), String> {
+        let fields = fields.as_object().ok_or_else(|| format!("policy.json: the fields of `{owner}` must be an object"))?;
+        for spec in fields.values() {
+            if let (Ok(kind), _) = admin_field(spec)? {
+                self.check_kind(kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_kind(&self, kind: &str) -> Result<(), String> {
+        if ADMIN_PLAIN_KINDS.contains(&kind) || admin_pattern_of(kind).is_some() {
+            return Ok(());
+        }
+        if let Some(inner) = kind.strip_prefix("list:") {
+            if inner.starts_with("list:") || ["inputs", "settings", "bool"].contains(&inner) {
+                return Err(format!("policy.json: `{kind}`: a list cannot hold that kind"));
+            }
+            return self.check_kind(inner);
+        }
+        if let Some(captures) = INT_KIND.captures(kind) {
+            let low = captures[1].parse::<i64>().map_err(|_| format!("policy.json: `{kind}`: a bound out of range"))?;
+            let high = captures[2].parse::<i64>().map_err(|_| format!("policy.json: `{kind}`: a bound out of range"))?;
+            return if low > high { Err(format!("policy.json: `{kind}`: an empty range")) } else { Ok(()) };
+        }
+        if let Some(cap) = kind.strip_prefix("duration:") {
+            return duration_seconds(cap).map(|_| ()).ok_or_else(|| format!("policy.json: `{kind}`: a duration cap out of form"));
+        }
+        if kind.strip_prefix("text:").is_some_and(|longest| DIGITS.is_match(longest) && longest.parse::<usize>().is_ok_and(|n| n > 0)) {
+            return Ok(());
+        }
+        if kind.strip_prefix("one:").is_some_and(|values| values.split('|').all(|value| !value.is_empty())) {
+            return Ok(());
+        }
+        if kind.starts_with("upload:") {
+            let parts: Vec<&str> = kind.split(':').collect();
+            if parts.len() == 3 && !parts[1].is_empty() && DIGITS.is_match(parts[2]) {
+                return Ok(());
+            }
+        }
+        if let Some(source) = kind.strip_prefix("pick:") {
+            let read_action = self.actions().get(source).is_some_and(|action| action["risk"] == "read");
+            return if self.section["pickLists"].get(source).is_some() || read_action {
+                Ok(())
+            } else {
+                Err(format!("policy.json: `{kind}` names neither a picker list nor a read action"))
+            };
+        }
+        Err(format!("policy.json: `{kind}` is not a field kind"))
+    }
+
+    /// Checks one Admin mode message. `lists` are the picker lists known so far: a `pick:` value
+    /// is checked against its list when the list is there, and only for its form otherwise.
+    pub fn vet_message(&self, message: &Value, lists: &AdminLists) -> Result<(), String> {
+        let Some((object, kind)) = message.as_object().and_then(|object| Some((object, object.get("type")?.as_str()?))) else {
+            return Err("an admin message must name its type".to_string());
+        };
+        let Some(specs) = self.messages().get(kind).and_then(Value::as_object) else {
+            return Err("not an admin message the catalogue names".to_string());
+        };
+        let mut body = object.clone();
+        body.remove("type");
+        AdminVetter { catalogue: self, lists }.fields(kind, specs, &body)
+    }
+
+    /// Checks one action's inputs, as the server does again before it forwards the action.
+    pub fn vet_inputs(&self, action: &str, inputs: &Value, lists: &AdminLists) -> Result<(), String> {
+        if !self.actions().contains_key(action) {
+            return Err("not an action of the catalogue".to_string());
+        }
+        AdminVetter { catalogue: self, lists }.inputs(action, inputs)
+    }
+
+    /// What an action is for these (checked) inputs: its `when` rules applied, and `fleet.run`
+    /// raised to the action it runs.
+    pub fn effective(&self, action: &str, inputs: &Value) -> AdminEffective {
+        let entry = &self.actions()[action];
+        let flag = |value: &Value, key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let mut result = AdminEffective {
+            risk: entry["risk"].as_str().unwrap_or("read").to_string(),
+            long: flag(entry, "long"),
+            network: flag(entry, "network"),
+            cuts: flag(entry, "cuts"),
+        };
+        let empty = Map::new();
+        let given = inputs.as_object().unwrap_or(&empty);
+        let raise = |result: &mut AdminEffective, risk: &str, long: bool, network: bool, cuts: bool| {
+            if risk_rank(risk) > risk_rank(&result.risk) {
+                result.risk = risk.to_string();
+            }
+            result.long |= long;
+            result.network |= network;
+            result.cuts |= cuts;
+        };
+        if let Some(inherit) = entry.get("inherit").and_then(Value::as_str) {
+            let inner_name = given.get(inherit).and_then(Value::as_str).unwrap_or_default();
+            if self.actions().contains_key(inner_name) {
+                let inner = self.effective(inner_name, given.get("inputs").unwrap_or(&Value::Object(Map::new())));
+                raise(&mut result, &inner.risk, inner.long, inner.network, inner.cuts);
+            }
+        }
+        for rule in entry.get("when").and_then(Value::as_array).into_iter().flatten() {
+            let field = rule["field"].as_str().unwrap_or_default();
+            let hit = if flag(rule, "present") { admin_present(given, field) } else { given.get(field).is_some_and(|value| Some(value) == rule.get("equals")) };
+            if hit {
+                raise(&mut result, rule.get("risk").and_then(Value::as_str).unwrap_or("read"), flag(rule, "long"), flag(rule, "network"), flag(rule, "cuts"));
+            }
+        }
+        result
+    }
+}
+
+struct AdminVetter<'a> {
+    catalogue: &'a AdminCatalogue,
+    lists: &'a AdminLists,
+}
+
+impl AdminVetter<'_> {
+    fn value(&self, kind: Result<&str, &Vec<Value>>, value: &Value, siblings: &Map<String, Value>) -> Option<String> {
+        let kind = match kind {
+            Err(values) => return if value.is_string() && values.contains(value) { None } else { Some("not one of its values".to_string()) },
+            Ok(kind) => kind,
+        };
+        if let Some(inner) = kind.strip_prefix("list:") {
+            return self.list_value(inner, value, siblings);
+        }
+        if kind == "bool" {
+            return if value.is_boolean() { None } else { Some("not true or false".to_string()) };
+        }
+        if kind == "port" || kind.starts_with("int:") {
+            let (low, high) = match INT_KIND.captures(kind) {
+                Some(captures) => (captures[1].parse::<i64>().unwrap_or(0), captures[2].parse::<i64>().unwrap_or(0)),
+                None => (1024, 65535),
+            };
+            return if value.as_i64().is_some_and(|number| (low..=high).contains(&number)) { None } else { Some(format!("not a whole number in {low}..{high}")) };
+        }
+        if kind == "inputs" {
+            return self.inputs_value(value, siblings);
+        }
+        if kind == "settings" {
+            return settings_value(value);
+        }
+        if kind.starts_with("upload:") {
+            return upload_value(kind, value);
+        }
+        match value.as_str() {
+            Some(text) => self.string_value(kind, text),
+            None => Some("not a string".to_string()),
+        }
+    }
+
+    fn list_value(&self, inner: &str, value: &Value, siblings: &Map<String, Value>) -> Option<String> {
+        let Some(items) = value.as_array().filter(|items| (1..=ADMIN_LIST_MAX).contains(&items.len())) else {
+            return Some(format!("not a list of 1 to {ADMIN_LIST_MAX} values"));
+        };
+        if items.iter().map(Value::to_string).collect::<HashSet<_>>().len() != items.len() {
+            return Some("a list with a value twice".to_string());
+        }
+        items.iter().find_map(|item| self.value(Ok(inner), item, siblings).map(|why| format!("a list item is {why}")))
+    }
+
+    fn string_value(&self, kind: &str, value: &str) -> Option<String> {
+        let refuse = |ok: bool, why: String| if ok { None } else { Some(why) };
+        if let Some(pattern) = admin_pattern_of(kind) {
+            return refuse(pattern.is_match(value), format!("not a {kind}"));
+        }
+        if kind == "secret" {
+            return refuse((1..=ADMIN_SECRET_MAX).contains(&char_count(value)), format!("not a secret of 1 to {ADMIN_SECRET_MAX} characters"));
+        }
+        if kind == "text" || kind.starts_with("text:") {
+            let longest = kind.strip_prefix("text:").and_then(|longest| longest.parse().ok()).unwrap_or(ADMIN_TEXT_MAX);
+            return refuse(is_admin_str(value, longest, 1), format!("not text of 1 to {longest} characters"));
+        }
+        if kind == "duration" || kind.starts_with("duration:") {
+            let limit = kind.strip_prefix("duration:").map_or(Some(ADMIN_DURATION_MAX_S), duration_seconds).unwrap_or(0);
+            return match duration_seconds(value) {
+                None => Some("not a duration: out of form".to_string()),
+                Some(seconds) => refuse(seconds <= limit, "not a duration: longer than allowed".to_string()),
+            };
+        }
+        if let Some(values) = kind.strip_prefix("one:") {
+            return refuse(values.split('|').any(|item| item == value), "not one of its values".to_string());
+        }
+        if let Some(source) = kind.strip_prefix("pick:") {
+            return self.pick_value(source, value);
+        }
+        if kind.starts_with("action") {
+            return self.action_value(kind, value);
+        }
+        let ok = match kind {
+            "model" => value.len() <= 200 && value.matches('/').count() <= 1 && value.split('/').all(is_path_part),
+            "time" => TIME.is_match(value),
+            "timeRange" => value.matches('-').count() == 1 && value.split('-').all(|part| TIME.is_match(part)),
+            "date" => is_date(value),
+            "hostname" => is_hostname(value),
+            "hostPort" => is_host_port(value),
+            "repo" => value.matches('/').count() == 1 && value.split('/').all(is_path_part),
+            "shard" => is_shard(value),
+            _ => false,
+        };
+        refuse(ok, format!("not a {kind}"))
+    }
+
+    fn pick_value(&self, source: &str, value: &str) -> Option<String> {
+        let form = is_admin_str(value, ADMIN_PICK_MAX, 1) && !value.contains(['/', '\\']) && value != "." && value != "..";
+        if !form {
+            return Some("not a value a list returns".to_string());
+        }
+        match self.lists.get(source) {
+            Some(known) if !known.iter().any(|item| item == value) => Some("not in its list".to_string()),
+            _ => None,
+        }
+    }
+
+    fn action_value(&self, kind: &str, value: &str) -> Option<String> {
+        let Some(action) = self.catalogue.actions().get(value) else {
+            return Some("not an action of the catalogue".to_string());
+        };
+        if kind == "action:fleet" && action.get("fleet") != Some(&Value::Bool(true)) {
+            return Some("not an action that runs on a fleet".to_string());
+        }
+        if kind == "action:safe" && action["risk"] == "danger" {
+            return Some("a danger action".to_string());
+        }
+        None
+    }
+
+    fn inputs_value(&self, value: &Value, siblings: &Map<String, Value>) -> Option<String> {
+        let Some(name) = siblings.get("action").and_then(Value::as_str).filter(|name| self.catalogue.actions().contains_key(*name)) else {
+            return Some("inputs of an unknown action".to_string());
+        };
+        self.inputs(name, value).err().map(|refusal| format!("[{refusal}]"))
+    }
+
+    /// Checks `given` against `specs`: no unknown field, every required one present, each of its kind.
+    fn fields(&self, owner: &str, specs: &Map<String, Value>, given: &Map<String, Value>) -> Result<(), String> {
+        if let Some(key) = given.keys().find(|key| !specs.contains_key(*key)) {
+            let label = if FIELD_NAME.is_match(key) { format!("`{key}`") } else { "a field".to_string() };
+            return Err(format!("`{owner}` carries {label}, which the catalogue does not name"));
+        }
+        for (key, spec) in specs {
+            let (kind, optional) = admin_field(spec)?;
+            let Some(item) = given.get(key) else {
+                if optional || kind == Ok("bool") {
+                    continue;
+                }
+                return Err(format!("`{owner}`: `{key}` is missing"));
+            };
+            if let Some(why) = self.value(kind, item, given) {
+                return Err(format!("`{owner}`: `{key}` is {why}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks an action's inputs, the field kinds and then the one-of rules.
+    fn inputs(&self, name: &str, inputs: &Value) -> Result<(), String> {
+        let Some(given) = inputs.as_object() else {
+            return Err(format!("`{name}`: the inputs are not an object"));
+        };
+        let action = &self.catalogue.actions()[name];
+        let specs = action["inputs"].as_object().expect("checked at parse");
+        self.fields(name, specs, given)?;
+        let groups = |key: &str| -> Vec<Vec<String>> {
+            action.get(key).and_then(Value::as_array).into_iter().flatten()
+                .map(|group| group.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
+                .collect()
+        };
+        let one_of = groups("oneOf");
+        if !one_of.is_empty() && one_of.iter().filter(|group| group.iter().any(|field| admin_present(given, field))).count() != 1 {
+            let choices: Vec<String> = one_of.iter().map(|group| format!("`{}`", group.join("`+`"))).collect();
+            return Err(format!("`{name}`: needs exactly one of {}", choices.join(" or ")));
+        }
+        for group in groups("atMostOne") {
+            if group.iter().filter(|field| admin_present(given, field)).count() > 1 {
+                let fields: Vec<String> = group.iter().map(|field| format!("`{field}`")).collect();
+                return Err(format!("`{name}`: takes at most one of {}", fields.join(", ")));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1120,5 +1657,114 @@ mod tests {
         assert!(busy.observe("turn/started", Some(&t1)));
         assert!(busy.observe("thread/closed", Some(&t1)));
         assert!(!busy.is_busy());
+    }
+
+    /// Every string a message carries, keys included.
+    fn admin_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+        match value {
+            Value::String(text) => out.push(text),
+            Value::Array(items) => items.iter().for_each(|item| admin_strings(item, out)),
+            Value::Object(object) => {
+                for (key, item) in object {
+                    out.push(key);
+                    admin_strings(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn admin_lists(vectors: &Value) -> AdminLists {
+        serde_json::from_value(vectors["lists"].clone()).unwrap()
+    }
+
+    #[test]
+    fn every_admin_vector_holds_and_no_refusal_repeats_a_value() {
+        let vectors: Value = serde_json::from_str(include_str!("../vectors/admin.json")).unwrap();
+        let catalogue = &Policy::embedded().admin_actions;
+        let lists = admin_lists(&vectors);
+        let identifier = regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").unwrap();
+        let cases = vectors["cases"].as_array().unwrap();
+        assert!(cases.len() >= 100);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let message = &case["message"];
+            let result = catalogue.vet_message(message, &lists);
+            if !case["accept"].as_bool().unwrap() {
+                let err = result.err().unwrap_or_else(|| panic!("{name}: accepted"));
+                let mut carried = Vec::new();
+                admin_strings(message, &mut carried);
+                for value in carried {
+                    let named = catalogue.actions().contains_key(value) || catalogue.messages().contains_key(value);
+                    if value.chars().count() >= 8 && !named && !identifier.is_match(value) {
+                        assert!(!err.contains(value), "{name}: the refusal repeats a value");
+                    }
+                }
+                continue;
+            }
+            result.unwrap_or_else(|err| panic!("{name}: refused: {err}"));
+            if message["type"] == "admin/run" {
+                let got = catalogue.effective(message["action"].as_str().unwrap(), &message["inputs"]);
+                if let Some(risk) = case.get("risk") {
+                    assert_eq!(got.risk, risk.as_str().unwrap(), "{name}: risk");
+                }
+                for (key, flag) in [("long", got.long), ("network", got.network), ("cuts", got.cuts)] {
+                    if let Some(wanted) = case.get(key) {
+                        assert_eq!(flag, wanted.as_bool().unwrap(), "{name}: {key}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_area_action_is_in_the_admin_catalogue() {
+        let catalogue = &Policy::embedded().admin_actions;
+        for name in [
+            "dashboard.summary", "metrics.history", "alerts.list", "alerts.set", "fleet.tag.set", "fleet.run", "placement.show",
+            "placement.set", "maintenance.on", "maintenance.off", "audit.search", "audit.export", "admin.key.mint", "admin.key.list",
+            "backup.status", "backup.set", "backup.now", "backup.restore", "storage.usage", "storage.clean", "settings.get",
+            "settings.set", "cert.list", "cert.renew", "cert.revoke", "labs.list", "energy.show", "quiet-hours.set",
+            "services.restart", "diag.bundle", "fleet.export", "fleet.import",
+        ] {
+            assert!(catalogue.actions().contains_key(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_admin_pick_without_its_list_is_checked_for_form_only() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let none = AdminLists::new();
+        let inputs = serde_json::json!({"name": "charlie", "offSeconds": 20, "waitMinutes": 10});
+        catalogue.vet_inputs("node.power-cycle", &inputs, &none).unwrap();
+        for bad in ["a/b", "..", "constructor\u{7}"] {
+            let mut inputs = inputs.clone();
+            inputs["name"] = Value::from(bad);
+            assert!(catalogue.vet_inputs("node.power-cycle", &inputs, &none).is_err(), "{bad:?}");
+        }
+        assert_eq!(catalogue.effective("node.power-cycle", &serde_json::json!({"force": true})).risk, "danger");
+        assert_eq!(catalogue.effective("node.power-cycle", &serde_json::json!({"force": 1})).risk, "risky");
+    }
+
+    #[test]
+    fn a_malformed_admin_catalogue_is_refused_at_parse() {
+        for (key, broken, wanted) in [
+            ("port", serde_json::json!("port:big"), "is not a field kind"),
+            ("engine", serde_json::json!("pick:no.such.list"), "neither a picker list"),
+        ] {
+            let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+            file["adminActions"]["actions"]["server.start"]["inputs"][key] = broken;
+            let err = Policy::parse(&file.to_string()).unwrap_err();
+            assert!(err.contains(wanted), "{err}");
+        }
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        file["adminActions"]["actions"]["server.start"]["when"] = serde_json::json!([{"field": "absent", "equals": true, "risk": "danger"}]);
+        assert!(Policy::parse(&file.to_string()).unwrap_err().contains("a field the action does not take"));
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        file["adminActions"]["actions"]["server.start"]["risk"] = Value::from("scary");
+        assert!(Policy::parse(&file.to_string()).unwrap_err().contains("risk or root"));
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        file.as_object_mut().unwrap().remove("adminActions");
+        assert!(Policy::parse(&file.to_string()).is_err());
     }
 }

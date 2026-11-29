@@ -228,5 +228,2820 @@
       },
       "account/signOut": {}
     }
+  },
+  "adminActions": {
+    "comment": "Admin mode: every action the page may ask for, with its inputs. Checked by policy.rs, policy.ts and the runner (dreamference/admin/catalogue.py); the wheel carries a byte copy in dreamference/admin/admin_actions.json. A field is a kind string, a trailing ? making it optional (absent, never null), or an array of allowed values (required). A bool field may be absent and then means false. Unknown fields are refused, and a refusal names the action and the field, never the value. Kinds: int:A..B a whole number in the range; bool; port 1024..65535; duration a number and s, m, h or d, at most 30 d, duration:<max> a lower cap or 90d; name ^[a-z0-9][a-z0-9-]{0,62}$; username ^[A-Za-z0-9._-]{1,32}$; nodeId, uuid and jobId a lower-case UUID; hash 64 lower-case hex digits; model owner/name or a local name of [A-Za-z0-9._-], at most 200; text 1..256 characters without control characters, text:N up to N; secret 1..1024 characters, never logged; pick:<list> one value from a picker list or a read action, 1..256 characters, no / or \\, not . or .., no control characters, and in the list when the list is known; upload:<type>:<bytes> an object {name, type, size, data} with data in base64 and size at most <bytes>; one:a|b|c one of the values; list:<kind> a JSON array of 1..64 distinct values of the kind; time HH:MM; timeRange HH:MM-HH:MM; date YYYY-MM-DD; hostname a DNS host name; hostPort a host name with an optional :port; phone + and 6..15 digits; repo owner/name; memory a whole number and G; shard I/K with 1 <= I <= K <= 64; sweInstance owner__repo-number; id [A-Za-z0-9._-]{1,128}; action an action name of this catalogue, action:fleet one marked fleet, action:safe one whose risk is not danger; inputs an object checked against the action named by the sibling field action; settings an object of at most 64 keys of [A-Za-z][A-Za-z0-9]{0,63} with bool, whole number or text:256 values (ranges per section come with the settings page). An action has risk (read, change, risky, danger; danger needs step-up), long (a job), root (none, helper, manual), network (refused on an air-gapped node), cuts, wave, and optionally fleet (may run through fleet.run), planned (the spec that adds its command), oneOf (exactly one group present; a bool counts only when true), atMostOne, inherit (fleet.run takes the risk of the action it runs) and when (a field equal to a value, or present, raises risk, long, network or cuts).",
+    "messages": {
+      "admin/catalogue": {},
+      "admin/nodes": {},
+      "admin/run": {
+        "node": "nodeId",
+        "action": "action",
+        "inputs": "inputs",
+        "nonce": "uuid",
+        "stepUp": "secret?"
+      },
+      "admin/stepUp": {
+        "action": "action",
+        "node": "nodeId",
+        "inputsHash": "hash",
+        "password": "secret"
+      },
+      "admin/jobs": {
+        "node": "nodeId?",
+        "state": [
+          "running",
+          "ended",
+          "all"
+        ]
+      },
+      "admin/job": {
+        "job": "jobId"
+      },
+      "admin/cancel": {
+        "job": "jobId",
+        "nonce": "uuid"
+      },
+      "admin/logTicket": {
+        "job": "jobId"
+      },
+      "admin/audit": {
+        "days": "int:1..90"
+      },
+      "admin/pick": {
+        "node": "nodeId",
+        "list": "id"
+      }
+    },
+    "pickLists": {
+      "server.engines": "the engines the node's server start accepts",
+      "server.images": "the engine images already on the node, the pinned one first",
+      "server.quantization": "the quantization choices of the node's engine",
+      "server.attention-backend": "the attention backends of the node's engine",
+      "server.kv-cache-dtype": "the cache data types of the node's engine",
+      "server.moe-backend": "the expert-layer backends of the node's engine",
+      "server.tool-call-parser": "the tool-call parsers of the node's engine",
+      "server.reasoning-parser": "the reasoning parsers of the node's engine",
+      "server.guided-decoding-backend": "the guided-decoding backends of the node's engine",
+      "adapter.available": "the adapters the node can install from its configured sources",
+      "adapter.trainers": "the trainer hosts configured on the node (sending data there is the admin's choice)",
+      "forge.inbox": "the bundles waiting in the forge inbox",
+      "forge.local-repos": "the repositories the forge keeps locally",
+      "forge.repos": "the repositories the forge serves",
+      "index.dirs": "the folders already indexed or offered for indexing",
+      "monitor.items": "the monitored items the monitor knows",
+      "node.user.keys": "the API keys of one account (ids and names, never the keys)",
+      "node.user.devices": "the signed-in devices of one account",
+      "node.user.sessions": "the running sessions of one account",
+      "node.user.removed": "the removed accounts whose data is still kept",
+      "power.plugs": "the configured power plugs",
+      "signal.instances": "the configured signal bridge instances",
+      "signal.untrusted": "the contacts whose safety number changed",
+      "swe-bench.files": "the hook, rule and prompt files in the node's SWE-bench folder",
+      "swe-bench.images": "the instance images on the node",
+      "swe-bench.lists": "the task lists in the SWE-bench folder",
+      "swe-bench.runs": "the run folders, newest first",
+      "admin.keys": "the admin API keys (names, never the keys)",
+      "backup.list": "the backups the node can restore",
+      "backup.destinations": "the folders and mounted shares offered as backup destinations",
+      "cert.list": "the certificates of the fleet",
+      "node.services": "the services of the node that may be restarted"
+    },
+    "noPage": {
+      "run": "a prompt is not an admin action; Ask and Work mode are the place",
+      "node run": "a free command line (answer 4)",
+      "profile": "the profiler takes free arguments",
+      "forge import": "repository management stays in the forge (answer 50)",
+      "forge archive": "repository management stays in the forge (answer 50)",
+      "forge mirrors": "repository management stays in the forge (answer 50)",
+      "forge github-mirror": "repository management stays in the forge (answer 50)",
+      "forge key": "repository management stays in the forge (answer 50)",
+      "node askpass": "internal plumbing",
+      "node job-exec": "internal plumbing",
+      "node authorize": "internal plumbing",
+      "node serve-job": "internal plumbing",
+      "forge run": "internal plumbing",
+      "forge tick": "internal plumbing",
+      "mcp": "internal plumbing",
+      "images mcp": "the tool server other parts start",
+      "chat serve": "the daemon the chat unit runs",
+      "desktop run": "opens a window on the node's own screen",
+      "benchmark_server": "retired",
+      "web": "Admin mode replaces it",
+      "clear-tensorize-cache": "the old spelling of clear.tensorize-cache"
+    },
+    "actions": {
+      "status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "fleet": true
+      },
+      "endpoints": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "server.options": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "server.start": {
+        "inputs": {
+          "model": "model?",
+          "port": "port?",
+          "engine": "pick:server.engines?",
+          "noGate": "bool",
+          "draftModel": "model?",
+          "numSpeculativeTokens": "int:1..16?",
+          "hfToken": "secret?",
+          "apiKey": "secret?",
+          "tensorize": "bool",
+          "dockerImage": "pick:server.images?",
+          "diffusionModel": "model?",
+          "diffusionPort": "port?",
+          "noDiffusion": "bool",
+          "quantization": "pick:server.quantization?",
+          "attentionBackend": "pick:server.attention-backend?",
+          "kvCacheDtype": "pick:server.kv-cache-dtype?",
+          "moeBackend": "pick:server.moe-backend?",
+          "toolCallParser": "pick:server.tool-call-parser?",
+          "reasoningParser": "pick:server.reasoning-parser?",
+          "guidedDecodingBackend": "pick:server.guided-decoding-backend?",
+          "numSchedulerSteps": "int:1..64?",
+          "maxNumBatchedTokens": "int:256..1048576?",
+          "enableAutoToolChoice": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "server.stop": {
+        "inputs": {
+          "port": "port?",
+          "diffusionPort": "port?"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "server.remove": {
+        "inputs": {
+          "port": "port?",
+          "diffusionPort": "port?"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "server.logs": {
+        "inputs": {
+          "port": "port?",
+          "lines": "int:10..5000"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "logs": {
+        "inputs": {
+          "which": [
+            "server",
+            "mcp"
+          ],
+          "port": "port?",
+          "lines": "int:10..5000"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "model.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "model.download": {
+        "inputs": {
+          "model": "model?",
+          "all": "bool",
+          "tensorize": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "model"
+          ],
+          [
+            "all"
+          ]
+        ],
+        "fleet": true
+      },
+      "main-model.set": {
+        "inputs": {
+          "modelName": "pick:model.list"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "main-model.inspect": {
+        "inputs": {
+          "deep": "bool"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "when": [
+          {
+            "field": "deep",
+            "equals": true,
+            "long": true
+          }
+        ]
+      },
+      "diffusion-model.set": {
+        "inputs": {
+          "name": "pick:model.list"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "clear.model-cache": {
+        "inputs": {},
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "clear.tensorize-cache": {
+        "inputs": {},
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.status": {
+        "inputs": {
+          "name": "pick:node.list?"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.id": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.enable": {
+        "inputs": {
+          "noWeb": "bool",
+          "noForge": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.disable": {
+        "inputs": {},
+        "risk": "danger",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "node.join-code": {
+        "inputs": {
+          "ttl": "duration:1h",
+          "model": "pick:model.list?"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.add": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.remove": {
+        "inputs": {
+          "name": "pick:node.list",
+          "wipe": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.reboot": {
+        "inputs": {
+          "name": "pick:node.list",
+          "force": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "node.shutdown": {
+        "inputs": {
+          "name": "pick:node.list",
+          "force": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "node.set": {
+        "inputs": {
+          "name": "pick:node.list",
+          "model": "model"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.start": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.stop": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.jobs": {
+        "inputs": {
+          "name": "pick:node.list?"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.logs": {
+        "inputs": {
+          "job": "pick:node.jobs"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.cancel": {
+        "inputs": {
+          "job": "pick:node.jobs"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.fetch": {
+        "inputs": {
+          "job": "pick:node.jobs"
+        },
+        "risk": "read",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.sync-model": {
+        "inputs": {
+          "name": "pick:node.list",
+          "model": "pick:model.list"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.power-cycle": {
+        "inputs": {
+          "name": "pick:node.list",
+          "offSeconds": "int:5..300",
+          "waitMinutes": "int:1..60",
+          "force": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "when": [
+          {
+            "field": "force",
+            "equals": true,
+            "risk": "danger"
+          }
+        ]
+      },
+      "node.power-config.plug": {
+        "inputs": {
+          "plug": "name",
+          "host": "pick:power.plugs",
+          "kind": [
+            "shelly"
+          ],
+          "channel": "int:0..7",
+          "generation": "int:1..3"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.power-config.node": {
+        "inputs": {
+          "name": "pick:node.list",
+          "plug": "pick:power.plugs",
+          "via": "pick:node.list?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.power-config.show": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.provision": {
+        "inputs": {
+          "nodes": "list:pick:node.list?",
+          "all": "bool",
+          "model": "model?",
+          "role": "one:night|engine?",
+          "modelSource": "one:copy|hf?",
+          "restart": "bool",
+          "osUpdate": "bool",
+          "noStart": "bool",
+          "noForge": "bool",
+          "web": "bool",
+          "mesh": "bool",
+          "dryRun": "bool"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "manual",
+        "network": true,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "nodes"
+          ],
+          [
+            "all"
+          ]
+        ]
+      },
+      "node.prepare": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "manual",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.primary": {
+        "inputs": {
+          "primaryId": "pick:node.list?",
+          "self": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": true,
+        "wave": 1,
+        "oneOf": [
+          [
+            "primaryId"
+          ],
+          [
+            "self"
+          ]
+        ]
+      },
+      "node.migrate": {
+        "inputs": {
+          "secondary": "list:pick:node.list"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "node.balancer.add": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.balancer.remove": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.balancer.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.balancer.sessions": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.drain": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.undrain": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.service-key.rotate": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "planned": "AUTH"
+      },
+      "node.promote": {
+        "inputs": {
+          "name": "pick:node.list"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": true,
+        "wave": 4,
+        "planned": "SINGLE_ENDPOINT"
+      },
+      "node.user.list": {
+        "inputs": {
+          "sessions": "bool"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.invite": {
+        "inputs": {
+          "role": [
+            "user",
+            "admin"
+          ],
+          "expires": "duration",
+          "group": "pick:node.group.list?",
+          "note": "text?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "when": [
+          {
+            "field": "role",
+            "equals": "admin",
+            "risk": "danger"
+          }
+        ]
+      },
+      "node.user.invites": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.invite-revoke": {
+        "inputs": {
+          "invite": "pick:node.user.invites"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.reset": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.remove": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.restore": {
+        "inputs": {
+          "name": "pick:node.user.removed"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.purge": {
+        "inputs": {
+          "name": "pick:node.user.removed"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.stop": {
+        "inputs": {
+          "name": "pick:node.user.list",
+          "device": "pick:node.user.devices?",
+          "key": "pick:node.user.keys?",
+          "session": "pick:node.user.sessions?"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "device"
+          ],
+          [
+            "key"
+          ],
+          [
+            "session"
+          ]
+        ]
+      },
+      "node.user.limits": {
+        "inputs": {
+          "name": "pick:node.user.list",
+          "sessions": "int:0..64?",
+          "tokensPerDay": "int:0..100000000?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.group.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.group.set": {
+        "inputs": {
+          "group": "name",
+          "members": "list:pick:node.user.list?",
+          "sessions": "int:0..64?",
+          "tokensPerDay": "int:0..100000000?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.group.remove": {
+        "inputs": {
+          "group": "pick:node.group.list"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.promote": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.demote": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.key": {
+        "inputs": {
+          "name": "pick:node.user.list",
+          "keyName": "name?",
+          "revoke": "pick:node.user.keys?"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "keyName"
+          ],
+          [
+            "revoke"
+          ]
+        ],
+        "when": [
+          {
+            "field": "keyName",
+            "present": true,
+            "risk": "danger"
+          }
+        ]
+      },
+      "node.user.log": {
+        "inputs": {
+          "days": "int:1..90"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.usage": {
+        "inputs": {
+          "from": "date",
+          "to": "date",
+          "by": [
+            "user",
+            "group",
+            "day"
+          ]
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.export": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "node.user.import": {
+        "inputs": {
+          "file": "upload:json:1048576"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.setup": {
+        "inputs": {
+          "dnsName": "hostname",
+          "relayAddress": "hostPort?",
+          "relayKey": "secret?",
+          "staging": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "helper",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.peers": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.code": {
+        "inputs": {
+          "ttl": "duration",
+          "join": "bool",
+          "name": "name?",
+          "sshUser": "username?"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.revoke": {
+        "inputs": {
+          "peer": "pick:remote.peers"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.remove": {
+        "inputs": {
+          "purge": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "remote.certificate.issue": {
+        "inputs": {
+          "staging": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.certificate.relay": {
+        "inputs": {
+          "staging": "bool",
+          "name": "name?"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.certificate.relay-off": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.certificate.renew": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "remote.certificate.off": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": true,
+        "wave": 1
+      },
+      "signal.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.setup": {
+        "inputs": {
+          "name": "name?",
+          "number": "phone?",
+          "voice": "bool",
+          "refresh": "bool",
+          "dryRun": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "helper",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.start": {
+        "inputs": {
+          "name": "pick:signal.instances?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "helper",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.stop": {
+        "inputs": {
+          "name": "pick:signal.instances?"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "helper",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.trust": {
+        "inputs": {
+          "name": "pick:signal.instances?",
+          "identity": "pick:signal.untrusted"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.remove": {
+        "inputs": {
+          "name": "pick:signal.instances?"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.delivery": {
+        "inputs": {
+          "name": "pick:signal.instances?",
+          "mode": [
+            "edit",
+            "messages"
+          ]
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.start": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.stop": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.telegram.setup": {
+        "inputs": {
+          "botToken": "secret"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.telegram.off": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.telegram.users": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.telegram.pair": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "signal.pair-code": {
+        "inputs": {
+          "user": "pick:node.user.list",
+          "ttl": "duration:1h"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.pair-code": {
+        "inputs": {
+          "user": "pick:node.user.list",
+          "ttl": "duration:1h"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.telegram.remove": {
+        "inputs": {
+          "id": "pick:chat.telegram.users"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.discord.setup": {
+        "inputs": {
+          "botToken": "secret"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.discord.off": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "chat.repos.full-access": {
+        "inputs": {
+          "on": "bool"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "matrix.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "matrix.start": {
+        "inputs": {
+          "network": [
+            "overlay",
+            "tailscale"
+          ]
+        },
+        "risk": "change",
+        "long": true,
+        "root": "helper",
+        "network": true,
+        "cuts": false,
+        "wave": 1
+      },
+      "matrix.stop": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "matrix.add-user": {
+        "inputs": {
+          "user": "pick:node.user.list"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "matrix.push": {
+        "inputs": {
+          "on": "bool"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "matrix.remove": {
+        "inputs": {},
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "update.check": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1,
+        "fleet": true
+      },
+      "update.run": {
+        "inputs": {},
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": true,
+        "wave": 1,
+        "fleet": true
+      },
+      "update.restart": {
+        "inputs": {
+          "which": [
+            "server",
+            "web",
+            "bridges"
+          ]
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "when": [
+          {
+            "field": "which",
+            "equals": "web",
+            "cuts": true
+          }
+        ],
+        "fleet": true
+      },
+      "update.roll": {
+        "inputs": {
+          "nodes": "list:pick:node.list?"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": true,
+        "wave": 1
+      },
+      "update.rollback": {
+        "inputs": {
+          "nodes": "list:pick:node.list?"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": true,
+        "wave": 1
+      },
+      "update.full": {
+        "inputs": {
+          "nodes": "list:pick:node.list?",
+          "all": "bool"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "manual",
+        "network": true,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "nodes"
+          ],
+          [
+            "all"
+          ]
+        ]
+      },
+      "host.check": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "host.setup": {
+        "inputs": {},
+        "risk": "risky",
+        "long": true,
+        "root": "helper",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "host.root-helper.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "host.root-helper.install": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "manual",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "host.root-helper.remove": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "manual",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.enable": {
+        "inputs": {
+          "window": "timeRange?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "night.disable": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "night.run": {
+        "inputs": {
+          "until": "time?",
+          "minutes": "int:1..720?",
+          "idleMinutes": "int:0..120?",
+          "ignoreOpenSessions": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.every.add": {
+        "inputs": {
+          "daily": "bool",
+          "weekly": "one:mon|tue|wed|thu|fri|sat|sun?",
+          "days": "list:one:mon|tue|wed|thu|fri|sat|sun?",
+          "every": "int:1..365?",
+          "monthly": "int:1..28?",
+          "test": "bool",
+          "task": "text:4000"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "oneOf": [
+          [
+            "daily"
+          ],
+          [
+            "weekly"
+          ],
+          [
+            "days"
+          ],
+          [
+            "every"
+          ],
+          [
+            "monthly"
+          ]
+        ]
+      },
+      "night.every.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.every.drop": {
+        "inputs": {
+          "id": "pick:night.every.list"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.archive": {
+        "inputs": {
+          "weeks": "int:1..520"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.autofill": {
+        "inputs": {
+          "dryRun": "bool",
+          "max": "int:1..5"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "night.pause": {
+        "inputs": {
+          "for": "duration"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "night.resume": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "forge.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.on": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.off": {
+        "inputs": {},
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.move": {
+        "inputs": {
+          "node": "pick:node.list?",
+          "back": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": true,
+        "wave": 2,
+        "atMostOne": [
+          [
+            "node",
+            "back"
+          ]
+        ]
+      },
+      "forge.promote": {
+        "inputs": {
+          "node": "pick:node.list?"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.backup": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.restore": {
+        "inputs": {
+          "check": "bool"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.password": {
+        "inputs": {},
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "forge.storage": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "monitor.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "monitor.history": {
+        "inputs": {
+          "window": "duration",
+          "item": "pick:monitor.items?"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "audit.egress": {
+        "inputs": {
+          "surface": [
+            "tui",
+            "app",
+            "web",
+            "compat",
+            "docs",
+            "sync"
+          ],
+          "prompt": "text?"
+        },
+        "risk": "read",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "searxng.start": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "searxng.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "google.start": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "google.stop": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "google.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "images.start": {
+        "inputs": {
+          "noSiglip": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "images.stop": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "images.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "voice.start": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "voice.stop": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "voice.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "codex.build": {
+        "inputs": {
+          "force": "bool",
+          "noAudit": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "codex.start": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "codex.stop": {
+        "inputs": {},
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "codex.test": {
+        "inputs": {
+          "filter": "text?",
+          "testThreads": "int:1..64?",
+          "jobs": "int:1..64?",
+          "memoryMax": "memory?",
+          "acceptSnapshots": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "code.setup": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "docs.setup": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "desktop.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "desktop.install": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "helper",
+        "network": true,
+        "cuts": false,
+        "wave": 2
+      },
+      "desktop.build": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.setup": {
+        "inputs": {
+          "dataset": "one:verified|lite|full|multilingual?",
+          "validate": "bool",
+          "instances": "list:sweInstance?",
+          "limit": "int:1..5000?",
+          "force": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.build-images": {
+        "inputs": {
+          "dataset": "one:verified|lite|full|multilingual?",
+          "instances": "list:sweInstance?",
+          "subset": "pick:swe-bench.lists?",
+          "languages": "list:one:c|cpp|rust|go|java|js|ruby|php?",
+          "limit": "int:1..5000?",
+          "force": "bool",
+          "validate": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.smoke": {
+        "inputs": {
+          "idleMinutes": "int:0..120?",
+          "ignoreOpenSessions": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.run": {
+        "inputs": {
+          "dataset": "one:verified|lite|full|multilingual?",
+          "instances": "list:sweInstance?",
+          "subset": "pick:swe-bench.lists?",
+          "limit": "int:1..5000?",
+          "name": "name?",
+          "eval": "bool",
+          "codeIndex": "one:off|universal|exact?",
+          "prompt": "pick:swe-bench.files?",
+          "mask": "one:off|on?",
+          "stripNames": "bool",
+          "refine": "bool",
+          "refineVersion": "one:v1|v2?",
+          "taskRules": "pick:swe-bench.files?",
+          "hooks": "pick:swe-bench.files?",
+          "until": "time?",
+          "idleMinutes": "int:0..120?",
+          "ignoreOpenSessions": "bool",
+          "label": "name?",
+          "restartAfterCompactions": "int:0..20?",
+          "turnEndCompaction": "one:on|off?",
+          "applyPatch": "one:off|freeform?",
+          "execTool": "one:function|freeform?",
+          "compat": "bool",
+          "dropOldOutputs": "bool",
+          "digestInside": "bool",
+          "hideOld": "bool",
+          "loopGuard": "bool",
+          "outputBudget": "int:256..1000000?",
+          "sampling": "one:default|nonthinking?",
+          "testGuard": "bool",
+          "finishCheck": "bool",
+          "reviewTurn": "bool",
+          "strategyHint": "int:0..16?",
+          "removeImages": "bool",
+          "imageChunk": "int:1..500?",
+          "shard": "shard?"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3,
+        "atMostOne": [
+          [
+            "instances",
+            "subset"
+          ]
+        ]
+      },
+      "swe-bench.eval": {
+        "inputs": {
+          "run": "pick:swe-bench.runs",
+          "dropTestHunks": "bool",
+          "removeImages": "bool",
+          "imageChunk": "int:1..500?"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.report": {
+        "inputs": {
+          "run": "pick:swe-bench.runs",
+          "against": "pick:swe-bench.runs?",
+          "dropTestHunks": "bool"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.clean": {
+        "inputs": {
+          "run": "pick:swe-bench.runs?",
+          "images": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3,
+        "when": [
+          {
+            "field": "images",
+            "equals": true,
+            "risk": "danger"
+          }
+        ]
+      },
+      "swe-bench.pin-images": {
+        "inputs": {
+          "accept": "list:pick:swe-bench.images?",
+          "new": "bool"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3,
+        "oneOf": [
+          [
+            "accept"
+          ],
+          [
+            "new"
+          ]
+        ]
+      },
+      "swe-bench.shard": {
+        "inputs": {
+          "list": "pick:swe-bench.lists",
+          "shards": "int:2..64",
+          "dataset": "one:verified|lite|full|multilingual?",
+          "balanceBy": "list:pick:swe-bench.lists?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "swe-bench.merge": {
+        "inputs": {
+          "name": "name",
+          "runs": "list:pick:swe-bench.runs"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "adapter.list": {
+        "inputs": {
+          "available": "bool"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "when": [
+          {
+            "field": "available",
+            "equals": true,
+            "network": true
+          }
+        ]
+      },
+      "adapter.install": {
+        "inputs": {
+          "name": "pick:adapter.available?",
+          "repo": "repo?",
+          "thirdParty": "bool",
+          "hfToken": "secret?"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "name"
+          ],
+          [
+            "repo"
+          ]
+        ],
+        "when": [
+          {
+            "field": "thirdParty",
+            "equals": true,
+            "risk": "risky"
+          }
+        ],
+        "fleet": true
+      },
+      "adapter.remove": {
+        "inputs": {
+          "name": "pick:adapter.list"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "adapter.verify": {
+        "inputs": {
+          "name": "pick:adapter.list?"
+        },
+        "risk": "read",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "fleet": true
+      },
+      "adapter.train": {
+        "inputs": {
+          "name": "name",
+          "repo": "pick:forge.local-repos",
+          "language": "one:python|rust|go|c|cpp|java|js|ts|ruby|php?",
+          "trainer": "pick:adapter.trainers?",
+          "budgetHours": "int:1..72?",
+          "rank": "int:1..256?",
+          "epochs": "int:1..20?",
+          "stage": "one:data|generate|train|eval|install?",
+          "resume": "bool",
+          "dryRun": "bool"
+        },
+        "risk": "risky",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "gmail.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 3
+      },
+      "gmail.search": {
+        "inputs": {
+          "query": "text",
+          "n": "int:1..100?"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "gmail.read": {
+        "inputs": {
+          "id": "id",
+          "maxChars": "int:100..50000?"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": true,
+        "cuts": false,
+        "wave": 3
+      },
+      "index.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "index": {
+        "inputs": {
+          "dir": "pick:index.dirs?",
+          "force": "bool"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "index.pause": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "index.resume": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "fleet": true
+      },
+      "index.budget": {
+        "inputs": {
+          "memory": "int:256..65536?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "init": {
+        "inputs": {},
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "dashboard.summary": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "metrics.history": {
+        "inputs": {
+          "node": "pick:node.list",
+          "period": "duration",
+          "kinds": "list:one:sessions|speed|memory|temperature|disk|watts?"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "alerts.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "alerts.set": {
+        "inputs": {
+          "nodeDown": "one:dashboard|dashboardAndPhone?",
+          "diskFull": "one:dashboard|dashboardAndPhone?",
+          "memoryPressure": "one:dashboard|dashboardAndPhone?",
+          "backupFailed": "one:dashboard|dashboardAndPhone?",
+          "updateFailed": "one:dashboard|dashboardAndPhone?",
+          "quietFrom": "time?",
+          "quietTo": "time?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "fleet.tag.set": {
+        "inputs": {
+          "node": "pick:node.list",
+          "tag": "name"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "fleet.tag.remove": {
+        "inputs": {
+          "node": "pick:node.list",
+          "tag": "name"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "fleet.run": {
+        "inputs": {
+          "action": "action:fleet",
+          "inputs": "inputs",
+          "tag": "name?",
+          "nodes": "list:pick:node.list?"
+        },
+        "risk": "read",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "inherit": "action",
+        "oneOf": [
+          [
+            "tag"
+          ],
+          [
+            "nodes"
+          ]
+        ]
+      },
+      "placement.show": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "placement.set": {
+        "inputs": {
+          "node": "pick:node.list",
+          "accepts": "bool",
+          "reservedGroup": "pick:node.group.list?",
+          "reservedUser": "username?"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "atMostOne": [
+          [
+            "reservedGroup",
+            "reservedUser"
+          ]
+        ]
+      },
+      "maintenance.on": {
+        "inputs": {
+          "message": "text",
+          "countdown": "duration:1d?"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "maintenance.off": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "audit.search": {
+        "inputs": {
+          "who": "username?",
+          "action": "action?",
+          "node": "pick:node.list?",
+          "from": "date",
+          "to": "date",
+          "result": [
+            "ok",
+            "failed",
+            "refused",
+            "any"
+          ]
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "audit.export": {
+        "inputs": {
+          "from": "date",
+          "to": "date"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "admin.key.mint": {
+        "inputs": {
+          "name": "name",
+          "actions": "list:action:safe",
+          "expires": "duration:90d"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "admin.key.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "admin.key.revoke": {
+        "inputs": {
+          "key": "pick:admin.keys"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1
+      },
+      "backup.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "backup.set": {
+        "inputs": {
+          "destination": "pick:backup.destinations",
+          "every": [
+            "day",
+            "week"
+          ],
+          "at": "time"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "backup.now": {
+        "inputs": {
+          "nodes": "list:pick:node.list?"
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "backup.restore": {
+        "inputs": {
+          "backup": "pick:backup.list"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "storage.usage": {
+        "inputs": {
+          "node": "pick:node.list"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "storage.clean": {
+        "inputs": {
+          "node": "pick:node.list",
+          "kind": [
+            "caches",
+            "rotatedLogs",
+            "unusedImages"
+          ]
+        },
+        "risk": "change",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "settings.get": {
+        "inputs": {
+          "section": [
+            "server",
+            "web",
+            "nightShift",
+            "indexes",
+            "sidecars"
+          ]
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "settings.set": {
+        "inputs": {
+          "section": [
+            "server",
+            "web",
+            "nightShift",
+            "indexes",
+            "sidecars"
+          ],
+          "values": "settings"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "cert.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "cert.renew": {
+        "inputs": {
+          "cert": "pick:cert.list"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "cert.revoke": {
+        "inputs": {
+          "cert": "pick:cert.list"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "labs.list": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "labs.set": {
+        "inputs": {
+          "switch": "pick:labs.list",
+          "on": "bool"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "energy.show": {
+        "inputs": {
+          "node": "pick:node.list",
+          "period": "duration"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "quiet-hours.set": {
+        "inputs": {
+          "node": "pick:node.list",
+          "from": "time",
+          "to": "time"
+        },
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "services.restart": {
+        "inputs": {
+          "node": "pick:node.list",
+          "service": "pick:node.services"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "diag.bundle": {
+        "inputs": {
+          "node": "pick:node.list"
+        },
+        "risk": "read",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "fleet.export": {
+        "inputs": {
+          "passphrase": "secret",
+          "accounts": "bool"
+        },
+        "risk": "risky",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "fleet.import": {
+        "inputs": {
+          "file": "upload:json:16777216",
+          "passphrase": "secret"
+        },
+        "risk": "danger",
+        "long": true,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      }
+    }
   }
 }
