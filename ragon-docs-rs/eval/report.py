@@ -8,8 +8,13 @@ import json
 import os
 import subprocess
 import sys
+from typing import Final
 
 D = os.path.dirname(os.path.abspath(__file__))
+
+# Chunk set every row in the report's tables is filtered on.
+PDFIUM_CHUNKS: Final = "pdfium-512"
+
 rows = []
 for chunks in sorted(glob.glob(f"{D}/chunks/*.json")):
     tag = os.path.splitext(os.path.basename(chunks))[0]
@@ -46,7 +51,11 @@ print("| model | dim | chunks/s (4 cores) | query embed p50/p95 ms | peak RSS MB
 print("|---|---|---|---|---|")
 seen = set()
 for r in rows:
-    if r["chunks"] == "pdfium-512" and r["method"].startswith("dense:") and r["method"] not in seen:
+    if (
+        r["chunks"] == PDFIUM_CHUNKS
+        and r["method"].startswith("dense:")
+        and r["method"] not in seen
+    ):
         seen.add(r["method"])
         print(
             f"| {r['method'][6:]} | | {r['embed_chunks_per_second']} | {r['query_embed_ms_p50']}/"
@@ -54,5 +63,5 @@ for r in rows:
         )
 print()
 for r in rows:
-    if r["chunks"] == "pdfium-512":
+    if r["chunks"] == PDFIUM_CHUNKS:
         print(r["method"], "by format:", {k: v for k, v in r["by_format"].items()})
