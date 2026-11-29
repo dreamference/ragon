@@ -1057,3 +1057,17 @@ def test_adapter_train_generate_find_rollout_falls_back_to_an_older_day(
     generate = stage(setup, [setup["tasks"]["fix"]])
     with mock.patch("dreamference.hardware.adapter_train_generate.datetime", FrozenDatetime):
         assert generate._find_rollout("abcd1234") == found
+
+
+def test_adapter_train_generate_render_best_reports_every_failed_attempt(setup, monkeypatch):
+    """When each passing attempt's rollout fails to render, the errors are joined and no record is chosen."""
+    generate = stage(setup, [setup["tasks"]["fix"]])
+    attempts = {
+        "1": {"passed": True, "rollout": "missing-1.jsonl", "attempt": 1, "items": 2},
+        "2": {"passed": True, "rollout": "missing-2.jsonl", "attempt": 2, "items": 1},
+    }
+    result, problems = generate._render_best(attempts, TEMPLATE, _ByteTokenizer())
+    assert result is None
+    # The records are sorted by (items, attempt): the lower-items attempt 2 is tried first.
+    assert problems.count("attempt ") == 2
+    assert "No such file or directory" in problems
