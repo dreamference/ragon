@@ -46,6 +46,7 @@ Range: `git log v0.9.8.1..v0.9.9-rc.6` (302 commits). There is no new engine ima
 
 ### Coming in 0.9.10
 
+A secondary asked for a new API key will pass the request to the primary, so keys can be made on any node.
 
 ### Known issues
 

@@ -2,6 +2,15 @@
 
 The full notes of each release are in `specs/DREAMFERENCE_RELEASE_<version>.md`.
 
+## 0.9.9 "Bakunawa" (2026-11-29)
+
+- User accounts on the node, on by default: the first account is made on the node, launchers sign in once with `ragon login`, and each user has their own API keys.
+- A secondary node signs people in through its primary's accounts; clients sign in over HTTPS only.
+- The web page serves HTTPS from the first start.
+- Every session runs with feedback uploads off and the realtime address pointed at the node, so nothing leaves for the Codex vendor's servers.
+- `--version`, the session header and the node's advertisement print the release's own number.
+- Phones must be paired again after the update.
+
 ## 0.9.8.1 "Illuyanka" (2026-11-21)
 
 - 0.9.8's chat bridge dropped every Telegram and Discord pairing at its first start and then accepted only pairings to a Ragon account, which a node without accounts cannot make, so paired phones were refused and `ragon pair` answered "Not signed in".
