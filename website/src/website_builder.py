@@ -23,6 +23,26 @@ WEBSITE_DIR: Final[Path] = Path(__file__).resolve().parent.parent
 SITE_URL: Final[str] = "https://ragon.dreamference.ai"
 # The MkDocs documentation is served under this path (see .github/workflows/docs.yml).
 DOCS_PATH: Final[str] = "/docs/"
+# specs/DREAMFERENCE_AEO.md §5.2: crawlers named in robots.txt groups of their own.
+NAMED_CRAWLERS: Final[tuple[str, ...]] = (
+    "OAI-SearchBot",
+    "GPTBot",
+    "ChatGPT-User",
+    "ClaudeBot",
+    "Claude-SearchBot",
+    "Claude-User",
+    "PerplexityBot",
+    "Perplexity-User",
+    "Googlebot",
+    "Google-Extended",
+    "Applebot",
+    "Applebot-Extended",
+    "Amazonbot",
+    "Amzn-SearchBot",
+    "MistralAI-User",
+    "DuckAssistBot",
+    "CCBot",
+)
 DEFAULT_LANGUAGE: Final[str] = "en"
 STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.-]+)\}\}")
 # The new front page is built into ``website/next/`` only when this environment variable is "1" (default off).
@@ -703,15 +723,14 @@ class WebsiteBuilder:
     def robots(cls) -> str:
         """Build ``robots.txt``: every crawler may fetch everything; both sitemaps are named.
 
+        Each crawler of ``NAMED_CRAWLERS`` gets a group of its own after the catch-all one.
+
         Returns:
             The robots.txt text.
         """
+        groups = "".join(f"User-agent: {agent}\nAllow: /\n\n" for agent in ("*", *NAMED_CRAWLERS))
         return (
-            "User-agent: *\n"
-            "Allow: /\n"
-            "\n"
-            f"Sitemap: {SITE_URL}/sitemap.xml\n"
-            f"Sitemap: {SITE_URL}{DOCS_PATH}sitemap.xml\n"
+            groups + f"Sitemap: {SITE_URL}/sitemap.xml\nSitemap: {SITE_URL}{DOCS_PATH}sitemap.xml\n"
         )
 
     @classmethod
