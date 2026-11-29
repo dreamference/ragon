@@ -201,3 +201,21 @@ def test_adapter_command_train_says_when_every_stage_is_done(
     ):
         assert AdapterCommand.run(parse("mine", "--repo", str(repo), "--resume"), CONFIG) == 0  # type: ignore[arg-type]
     assert "Every stage" in capsys.readouterr().out
+
+
+def test_adapter_command_preflight_refuses_a_directory_that_is_not_a_git_repository(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert AdapterCommand._preflight(parse("mine", "--repo", str(tmp_path))) == 2
+    assert "is not a git repository" in capsys.readouterr().out
+
+
+def test_adapter_command_preflight_stops_when_the_tasks_cannot_be_collected(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with patch(
+        "dreamference.cli.adapter_command.AdapterTrainTasks.collect",
+        side_effect=RuntimeError("no usable commits"),
+    ):
+        assert AdapterCommand._preflight(parse("mine", "--repo", str(repo))) == 1
+    assert "no usable commits" in capsys.readouterr().out
