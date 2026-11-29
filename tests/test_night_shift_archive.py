@@ -205,3 +205,36 @@ def test_night_shift_archive_archive_tasks_skips_a_missing_dir_and_misnamed_file
     assert misnamed.exists()
     assert (night / "tasks" / "misnamed.lock").exists()
     assert not (night / "tasks" / "20150901-0100-abc.lock").exists()
+
+
+def test_night_shift_archive_finished_at_uses_the_last_history_time_else_the_file(
+    tmp_path: Path,
+) -> None:
+    old = NOW - timedelta(weeks=8)
+    night = tmp_path / "night"
+    (night / "tasks").mkdir(parents=True)
+
+    # A history whose last time parses: its stamp, made aware, is the answer.
+    path = _task(night, "20150901-0100-aaa", "done", old)
+    assert (
+        NightShiftArchive.finished_at(NightShiftQueue.read(night, "20150901-0100-aaa"), path) == old
+    )
+
+    # A last history time that does not parse falls back to the file's modification time.
+    broken = _task(night, "20150901-0200-bbb", "done", old)
+    record = NightShiftQueue.read(night, "20150901-0200-bbb")
+    record["history"].append({"at": "not-a-time", "status": "done"})
+    broken.write_text(json.dumps(record))
+    os.utime(broken, (NOW.timestamp(), NOW.timestamp()))
+    assert NightShiftArchive.finished_at(record, broken) == NOW
+
+    # No history times at all: the file's modification time.
+    bare = night / "tasks" / "20150901-0300-ccc.json"
+    _file(
+        bare,
+        json.dumps({"id": "20150901-0300-ccc", "status": "done", "history": []}),
+        NOW - timedelta(days=20),
+    )
+    assert NightShiftArchive.finished_at(
+        NightShiftQueue.read(night, "20150901-0300-ccc"), bare
+    ) == NOW - timedelta(days=20)
