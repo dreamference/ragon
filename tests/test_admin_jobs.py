@@ -6,6 +6,7 @@ keeps the units it was asked to start, and conftest gives every test its own hom
 
 import importlib
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -179,7 +180,7 @@ def test_a_failing_function_ends_the_job_failed(manager):
 
 
 def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
-    record = start()
+    record = start(cancellable=True)
     unit = AdminJobs.unit_name(record["id"])
 
     def function(inputs, progress, log):
@@ -196,7 +197,7 @@ def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
 
 
 def test_cancel_before_the_unit_ran_keeps_the_function_from_running(manager):
-    record = start()
+    record = start(cancellable=True)
     AdminJobs.cancel(record["id"], ADMIN)
     ran = []
     assert (
@@ -211,13 +212,100 @@ def test_cancel_is_refused_without_a_cancel_button_or_after_the_end(manager):
     with pytest.raises(ValueError, match="no cancel"):
         AdminJobs.cancel(fixed["id"], ADMIN)
     assert AdminJobs.read(fixed["id"])["state"] == "queued"
-    ended = start()
+    ended = start(cancellable=True)
     AdminJobs.execute(ended["id"], lambda inputs, progress, log: {"ok": True})
     with pytest.raises(ValueError, match="already ended"):
         AdminJobs.cancel(ended["id"], ADMIN)
     with pytest.raises(ValueError, match="no such job"):
         AdminJobs.cancel("0123456789abcdef", ADMIN)
     assert not AdminJobs.job_dir("0123456789abcdef").exists()
+
+
+def test_a_start_that_leaves_cancellable_out_gets_no_cancel(manager):
+    record = start()
+    assert record["cancellable"] is False
+    with pytest.raises(ValueError, match="no cancel"):
+        AdminJobs.cancel(record["id"], ADMIN)
+
+
+SECRET = "hf_PlantedSecret0123456789"
+
+
+def private_files(directory):
+    """Every file and folder of a job, with its mode."""
+    found = {directory: directory.stat().st_mode & 0o777}
+    for path in directory.iterdir():
+        found[path] = path.stat().st_mode & 0o777
+    return found
+
+
+def every_text(home):
+    """Every byte written under the test home, as text, but the 0600 secrets kept until the start."""
+    return "".join(
+        path.read_bytes().decode("utf-8", "replace")
+        for path in home.rglob("*")
+        if path.is_file() and path.name != ".secrets.json"
+    )
+
+
+def test_t12_a_secret_in_an_exception_reaches_neither_the_log_nor_the_record(manager):
+    record = start(inputs={"model": "m1", "hfToken": SECRET}, secret_fields=("hfToken",))
+
+    def function(inputs, progress, log):
+        argv = ["hf", "download", "m1", "--token", inputs["hfToken"]]
+        raise subprocess.CalledProcessError(1, argv)
+
+    assert AdminJobs.execute(record["id"], function) == 1
+    stored = AdminJobs.read(record["id"])
+    assert stored["state"] == "failed"
+    assert "'--token', '<secret>'" in stored["result"]["error"]
+    log, _ = AdminJobs.read_log(record["id"])
+    assert "CalledProcessError" in log and "<secret>" in log
+    assert SECRET not in every_text(Path.home())
+
+
+def test_t12_a_secret_in_a_log_line_stage_or_result_is_scrubbed(manager):
+    record = start(inputs={"model": "m1", "botToken": SECRET})
+
+    def function(inputs, progress, log):
+        log(f"running with {inputs['botToken']}")
+        progress(50, f"stage {inputs['botToken']}")
+        assert SECRET not in AdminJobs.read(record["id"])["stage"]
+        return {"ok": True, "summary": f"used {inputs['botToken']}", "items": [inputs["botToken"]]}
+
+    assert AdminJobs.execute(record["id"], function) == 0
+    stored = AdminJobs.read(record["id"])
+    assert stored["inputs"]["botToken"] == "<secret>"
+    assert stored["result"] == {"ok": True, "summary": "used <secret>", "items": ["<secret>"]}
+    assert "running with <secret>" in AdminJobs.read_log(record["id"])[0]
+    assert SECRET not in every_text(Path.home())
+
+
+def test_fields_named_like_a_secret_are_hidden_when_the_caller_leaves_them_out(manager):
+    record = start(inputs={"model": "m1", "password": "pw-1", "backupPassphrase": "pp-1"})
+    assert record["inputs"] == {
+        "model": "m1",
+        "password": "<secret>",
+        "backupPassphrase": "<secret>",
+    }
+    assert "pw-1" not in every_text(Path.home())
+
+
+def test_the_store_folders_and_files_are_private_whatever_the_umask(manager):
+    previous = os.umask(0o002)
+    try:
+        record = start(inputs={"model": "m1", "token": SECRET}, cancellable=True)
+        AdminJobs.execute(record["id"], lambda inputs, progress, log: log("line") or {"ok": True})
+        AdminJobs.index_record(AdminJobs.read(record["id"]))
+    finally:
+        os.umask(previous)
+    directory = AdminJobs.job_dir(record["id"])
+    assert AdminJobs.jobs_dir().stat().st_mode & 0o777 == 0o700
+    modes = private_files(directory)
+    assert modes.pop(directory) == 0o700
+    assert {path.name for path in modes} >= {"record.json", "log.txt", ".lock"}
+    assert set(modes.values()) == {0o600}
+    assert AdminJobs.index_path().stat().st_mode & 0o777 == 0o600
 
 
 def test_a_job_id_never_builds_a_path_outside_the_store():

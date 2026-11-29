@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeVar, cast
 
 from dreamference.config.file_lock import FileLock
 
@@ -75,6 +75,23 @@ INDEX_FIELDS: Final[tuple[str, ...]] = (
     "state",
 )
 PRIVATE_MODE: Final[int] = 0o600
+Scrubbed = TypeVar("Scrubbed")
+# The job store and every job folder: only the Ragon user reads inputs, results and logs.
+PRIVATE_DIR_MODE: Final[int] = 0o700
+# A backstop for callers that leave `secret_fields` out: the same name rule as the audit store.
+SECRET_FIELDS: Final[frozenset[str]] = frozenset({"password", "hfToken", "apiKey", "botToken"})
+SECRET_NAME: Final[re.Pattern[str]] = re.compile(
+    r"(password|passphrase|token|secret|apikey|privatekey)$", re.IGNORECASE
+)
+# Every user-facing line of the job store, in one place for the translation table (row A3).
+TEXT: Final[dict[str, str]] = {
+    "start_failed": "could not start the job's unit: {reason}",
+    "interrupted": "the job's unit ended without a result: the node restarted, or the job passed "
+    "its time limit or its memory cap",
+    "no_cancel": "{action} must not stop half-way and has no cancel",
+    "already_ended": "the job already ended ({state})",
+    "no_such_job": "no such job on this node",
+}
 
 
 class AdminJobs:
@@ -101,6 +118,31 @@ class AdminJobs:
     def unit_dir(cls) -> Path:
         """Returns: Path: The user's systemd unit folder."""
         return Path.home() / ".config" / "systemd" / "user"
+
+    @classmethod
+    def private_dir(cls, directory: Path) -> Path:
+        """Creates a job folder (and the store above it) readable by the Ragon user only.
+
+        Args:
+            directory: The job folder, or the store itself.
+
+        Returns:
+            Path: The folder, mode 0700 whatever the umask.
+        """
+        store = cls.jobs_dir()
+        for folder in (store, directory) if directory != store else (store,):
+            folder.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+            folder.chmod(PRIVATE_DIR_MODE)
+        return directory
+
+    @staticmethod
+    def private_open(path: Path, flags: int) -> int:
+        """Args: path: A file of a job, flags: `os.open` flags.
+
+        Returns:
+            int: A descriptor; a file it creates is 0600 whatever the umask.
+        """
+        return os.open(path, flags, PRIVATE_MODE)
 
     @classmethod
     def job_dir(cls, job_id: object) -> Path:
@@ -248,9 +290,9 @@ class AdminJobs:
         Yields:
             None: While the lock is held.
         """
-        directory = cls.job_dir(job_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        with (directory / LOCK_FILE).open("a") as handle:
+        directory = cls.private_dir(cls.job_dir(job_id))
+        descriptor = cls.private_open(directory / LOCK_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        with os.fdopen(descriptor, "a") as handle:
             FileLock.lock(handle)
             try:
                 yield
@@ -277,10 +319,12 @@ class AdminJobs:
         Args:
             record: The job's record.
         """
-        directory = cls.job_dir(record["id"])
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = cls.private_dir(cls.job_dir(record["id"]))
         staging = directory / f".{RECORD_FILE}.{os.getpid()}.tmp"
-        staging.write_text(json.dumps(record, indent=2) + "\n")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        with os.fdopen(cls.private_open(staging, flags), "w") as handle:
+            handle.write(json.dumps(record, indent=2) + "\n")
+        staging.chmod(PRIVATE_MODE)
         staging.replace(directory / RECORD_FILE)
 
     @classmethod
@@ -324,7 +368,8 @@ class AdminJobs:
 
         Args:
             inputs: The action's checked inputs.
-            secret_fields: The names of its `secret` fields (from the catalogue).
+            secret_fields: The names of its `secret` fields (from the catalogue); fields named
+                like a secret (`SECRET_FIELDS`, `SECRET_NAME`) are hidden even when left out.
 
         Returns:
             Tuple[Dict[str, Any], Dict[str, Any]]: The inputs with each secret as `"<secret>"`,
@@ -332,11 +377,47 @@ class AdminJobs:
         """
         shown = dict(inputs)
         hidden = {}
-        for name in secret_fields:
-            if name in shown:
+        for name in list(shown):
+            if name in secret_fields or name in SECRET_FIELDS or SECRET_NAME.search(name):
                 hidden[name] = shown[name]
                 shown[name] = SECRET_PLACEHOLDER
         return shown, hidden
+
+    @classmethod
+    def scrub(cls, value: Scrubbed, hidden: Mapping[str, Any]) -> Scrubbed:
+        """Replaces every secret input's value inside text with `"<secret>"`.
+
+        What the function writes (log lines, the stage, the error, the result) may quote its own
+        arguments, for example a failed command's argv; none of it reaches a file unscrubbed.
+
+        Args:
+            value: Text, or a mapping or list holding text, at any depth (a tuple comes back as
+                a list).
+            hidden: The job's secret inputs.
+
+        Returns:
+            Scrubbed: The value with each secret replaced; other types as they were.
+        """
+        needles = sorted(
+            {str(secret) for secret in hidden.values() if secret is not None and str(secret)},
+            key=len,
+            reverse=True,
+        )
+        if not needles:
+            return value
+        if isinstance(value, str):
+            text: str = value
+            for needle in needles:
+                text = text.replace(needle, SECRET_PLACEHOLDER)
+            return cast(Scrubbed, text)
+        if isinstance(value, Mapping):
+            return cast(
+                Scrubbed,
+                {cls.scrub(key, hidden): cls.scrub(item, hidden) for key, item in value.items()},
+            )
+        if isinstance(value, (list, tuple)):
+            return cast(Scrubbed, [cls.scrub(item, hidden) for item in value])
+        return value
 
     @classmethod
     def new_id(cls) -> str:
@@ -354,7 +435,7 @@ class AdminJobs:
         inputs: Mapping[str, Any],
         admin: Mapping[str, str],
         secret_fields: Sequence[str] = (),
-        cancellable: bool = True,
+        cancellable: bool = False,
     ) -> dict[str, Any]:
         """Writes a queued job's record, its empty log and, when it has any, its private secrets.
 
@@ -364,7 +445,8 @@ class AdminJobs:
             inputs: The action's checked inputs.
             admin: `{"id": ..., "username": ...}` of the admin who started it.
             secret_fields: The names of the action's `secret` fields.
-            cancellable: False for actions that must not stop half-way (§5.3).
+            cancellable: True only for actions the catalogue gives a cancel (§5.3); absent means
+                no cancel, so an action that must not stop half-way never gets one by omission.
 
         Returns:
             Dict[str, Any]: The record.
@@ -391,14 +473,16 @@ class AdminJobs:
             "cancellable": bool(cancellable),
         }
         directory = cls.job_dir(job_id)
-        directory.mkdir(parents=True)
+        cls.private_dir(cls.jobs_dir())
+        directory.mkdir(mode=PRIVATE_DIR_MODE)
+        directory.chmod(PRIVATE_DIR_MODE)
         if hidden:
-            descriptor = os.open(
-                directory / SECRETS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE
+            descriptor = cls.private_open(
+                directory / SECRETS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL
             )
             with os.fdopen(descriptor, "w") as handle:
                 json.dump(hidden, handle)
-        (directory / LOG_FILE).touch()
+        os.close(cls.private_open(directory / LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
         cls.write(record)
         return record
 
@@ -429,7 +513,7 @@ class AdminJobs:
         Args:
             request: `node`, `action`, `inputs`, `admin` (`{"id": ..., "username": ...}`), and
                 optionally `secret_fields` (the action's `secret` field names) and `cancellable`
-                (False for actions that must not stop half-way), as `create` takes them.
+                (True only when the catalogue gives the action a cancel), as `create` takes them.
             admin_bin: This node's `ragon-admin`, by absolute path.
 
         Returns:
@@ -442,7 +526,7 @@ class AdminJobs:
             request.get("inputs", {}),
             request["admin"],
             request.get("secret_fields", ()),
-            request.get("cancellable", True),
+            request.get("cancellable", False),
         )
         # After the new record, so the 200 the history keeps count the new job too.
         cls.prune()
@@ -450,7 +534,7 @@ class AdminJobs:
         started = cls.systemctl(["start", "--no-block", cls.unit_name(record["id"])])
         if started.returncode == 0:
             return record
-        note = f"could not start the job's unit: {started.stderr.strip()[-ERROR_MAX:]}"
+        note = TEXT["start_failed"].format(reason=started.stderr.strip()[-ERROR_MAX:])
         cls.forget_secrets(record["id"])
         return cls.finish(record["id"], STATE_FAILED, note=note) or record
 
@@ -487,11 +571,14 @@ class AdminJobs:
         return cls.update(job_id, change)
 
     @classmethod
-    def progress_hook(cls, job_id: str) -> Callable[[int | None, str], None]:
+    def progress_hook(
+        cls, job_id: str, hidden: Mapping[str, Any] | None = None
+    ) -> Callable[[int | None, str], None]:
         """The hook a function that knows its progress is given.
 
         Args:
             job_id: The job's id.
+            hidden: The job's secret inputs, scrubbed from the stage.
 
         Returns:
             Callable[[Optional[int], str], None]: `hook(percent, stage)`; percent is clamped to
@@ -504,7 +591,8 @@ class AdminJobs:
                     return False
                 if percent is not None:
                     record["progress"] = max(0, min(100, int(percent)))
-                record["stage"] = " ".join(str(stage).split())[:STAGE_MAX]
+                line = cls.scrub(" ".join(str(stage).split()), hidden or {})
+                record["stage"] = line[:STAGE_MAX]
                 return True
 
             cls.update(job_id, change)
@@ -513,16 +601,20 @@ class AdminJobs:
         return hook
 
     @classmethod
-    def log_hook(cls, job_id: str) -> Callable[[str], None]:
-        """Args: job_id: The job's id.
+    def log_hook(
+        cls, job_id: str, hidden: Mapping[str, Any] | None = None
+    ) -> Callable[[str], None]:
+        """Args: job_id: The job's id, hidden: The job's secret inputs, scrubbed from every line.
 
         Returns:
             Callable[[str], None]: Appends one line to the job's log, keeping it under its cap.
         """
 
         def hook(line: str) -> None:
-            with (cls.job_dir(job_id) / LOG_FILE).open("a") as handle:
-                handle.write(line.rstrip("\n") + "\n")
+            text = cls.scrub(str(line).rstrip("\n"), hidden or {})
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            with os.fdopen(cls.private_open(cls.job_dir(job_id) / LOG_FILE, flags), "a") as handle:
+                handle.write(text + "\n")
             cls.cap_log(job_id)
 
         return hook
@@ -533,7 +625,10 @@ class AdminJobs:
 
         The runner's job mode calls this with the action's function. The function gets the
         inputs (secrets restored), the progress hook and the log hook, and returns the result
-        envelope; `ok: false` or an exception make the job `failed`.
+        envelope; `ok: false` or an exception make the job `failed`. Every secret input's value
+        is scrubbed from the log, the stage, the error and the result before they are written.
+        The unit's own stdout and stderr also append to the log unfiltered: functions report
+        through the log hook and never print their inputs.
 
         Args:
             job_id: The job's id.
@@ -554,14 +649,15 @@ class AdminJobs:
         if record is None or record.get("state") != STATE_RUNNING:
             return 1
         inputs = {**record.get("inputs", {}), **hidden}
+        log = cls.log_hook(job_id, hidden)
         try:
-            result = dict(
-                function(inputs, progress=cls.progress_hook(job_id), log=cls.log_hook(job_id))
-            )
+            result = dict(function(inputs, progress=cls.progress_hook(job_id, hidden), log=log))
         except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
-            cls.log_hook(job_id)(f"error: {type(error).__name__}: {error}")
-            cls.finish(job_id, STATE_FAILED, {"ok": False, "error": str(error)[:ERROR_MAX]})
+            message = cls.scrub(str(error), hidden)
+            log(f"error: {type(error).__name__}: {message}")
+            cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
             return 1
+        result = cls.scrub(result, hidden)
         state = STATE_DONE if result.get("ok", True) else STATE_FAILED
         ended = cls.finish(job_id, state, result)
         cls.cap_log(job_id)
@@ -670,8 +766,7 @@ class AdminJobs:
             record.update(
                 state=STATE_INTERRUPTED,
                 ended=cls.stamp(),
-                note="the job's unit ended without a result: the node restarted, or the job passed "
-                "its time limit or its memory cap",
+                note=TEXT["interrupted"],
             )
             return True
 
@@ -712,11 +807,11 @@ class AdminJobs:
         refused: list[str] = []
 
         def change(record: dict[str, Any]) -> bool:
-            if not record.get("cancellable", True):
-                refused.append(f"{record.get('action')} must not stop half-way and has no cancel")
+            if not record.get("cancellable", False):
+                refused.append(TEXT["no_cancel"].format(action=record.get("action")))
                 return False
             if record.get("state") not in OPEN_STATES:
-                refused.append(f"the job already ended ({record.get('state')})")
+                refused.append(TEXT["already_ended"].format(state=record.get("state")))
                 return False
             record.update(
                 state=STATE_CANCELLED,
@@ -727,7 +822,7 @@ class AdminJobs:
 
         record = cls.update(job_id, change)
         if record is None:
-            raise ValueError("no such job on this node")
+            raise ValueError(TEXT["no_such_job"])
         if refused:
             raise ValueError(refused[0])
         cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)])
@@ -784,13 +879,19 @@ class AdminJobs:
         """
         path = cls.index_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.with_name(f".{INDEX_FILE}.lock").open("a") as handle:
+        lock = cls.private_open(
+            path.with_name(f".{INDEX_FILE}.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        )
+        with os.fdopen(lock, "a") as handle:
             FileLock.lock(handle)
             try:
                 entries = cls.index_entries()
                 yield entries
                 staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.tmp")
-                staging.write_text(json.dumps({"jobs": entries}, indent=1) + "\n")
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                with os.fdopen(cls.private_open(staging, flags), "w") as out:
+                    out.write(json.dumps({"jobs": entries}, indent=1) + "\n")
+                staging.chmod(PRIVATE_MODE)
                 staging.replace(path)
             finally:
                 FileLock.unlock(handle)
