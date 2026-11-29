@@ -1,0 +1,389 @@
+"""T10 of specs/DREAMFERENCE_RAGON_ADMIN_UI.md §11: the Admin mode job store, with a fake service manager.
+
+Nothing here reaches the real `systemctl`: `AdminJobs.systemctl` is replaced by a recorder that
+keeps the units it was asked to start, and conftest gives every test its own home.
+"""
+
+import importlib
+import json
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from dreamference.admin import jobs as jobs_module
+from dreamference.admin.jobs import AdminJobs
+
+ADMIN = {"id": "u-1", "username": "alex"}
+OTHER = {"id": "u-2", "username": "sam"}
+ADMIN_BIN = "/opt/ragon/bin/ragon-admin"
+
+
+class FakeServiceManager:
+    """Records every `systemctl --user` call and answers `is-active` from its own unit table."""
+
+    def __init__(self, start_code=0):
+        self.calls = []
+        self.active = set()
+        self.start_code = start_code
+
+    def __call__(self, arguments):
+        arguments = list(arguments)
+        self.calls.append(arguments)
+        verb, unit = arguments[0], arguments[-1]
+        if verb == "start" and self.start_code == 0:
+            self.active.add(unit)
+        if verb == "stop":
+            self.active.discard(unit)
+        if verb == "is-active":
+            answer = "active" if unit in self.active else "inactive"
+            return subprocess.CompletedProcess(arguments, 0, answer + "\n", "")
+        code = self.start_code if verb == "start" else 0
+        return subprocess.CompletedProcess(arguments, code, "", "Unit failed." if code else "")
+
+    def restart_node(self):
+        """A node restart ends every unit."""
+        self.active.clear()
+
+
+@pytest.fixture
+def manager(monkeypatch):
+    fake = FakeServiceManager()
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+    return fake
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = {"t": datetime(2026, 11, 29, 12, 0, tzinfo=UTC)}
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda cls: now["t"]))
+    return now
+
+
+def start(action="models.download", inputs=None, **options):
+    request = {
+        "node": "node-a",
+        "action": action,
+        "inputs": inputs or {"model": "m1"},
+        "admin": ADMIN,
+        **options,
+    }
+    return AdminJobs.start(request, ADMIN_BIN)
+
+
+def test_the_store_lives_under_the_test_home():
+    assert AdminJobs.jobs_dir() == Path("~/.local/state/dreamference/admin-jobs").expanduser()
+
+
+def test_start_writes_the_record_and_starts_the_template_unit(manager):
+    record = start()
+    assert len(record["id"]) == 16 and int(record["id"], 16) >= 0
+    assert record["state"] == "queued"
+    assert record["admin"] == ADMIN and record["node"] == "node-a"
+    assert AdminJobs.read(record["id"]) == record
+    assert (AdminJobs.job_dir(record["id"]) / "log.txt").is_file()
+    unit = f"ragon-admin-job@{record['id']}.service"
+    assert ["start", "--no-block", unit] in manager.calls
+    assert ["daemon-reload"] in manager.calls
+    template = (AdminJobs.unit_dir() / "ragon-admin-job@.service").read_text()
+    assert f"ExecStart={ADMIN_BIN} admin-exec --job %i" in template
+    assert f"StandardOutput=append:{AdminJobs.jobs_dir()}/%i/log.txt" in template
+    for cap in ("MemoryMax=8G", "MemorySwapMax=0", "RuntimeMaxSec=28800", "TasksMax=4096"):
+        assert cap in template
+    assert "{" not in template
+
+
+def test_the_template_is_written_once(manager):
+    start()
+    start()
+    assert manager.calls.count(["daemon-reload"]) == 1
+
+
+def test_a_unit_path_that_could_break_the_file_is_refused(manager):
+    with pytest.raises(ValueError):
+        AdminJobs.render_unit("ragon-admin")
+    with pytest.raises(ValueError):
+        AdminJobs.render_unit("/opt/x\nExecStartPre=/bin/sh")
+
+
+def test_a_unit_that_cannot_start_leaves_a_failed_record(monkeypatch):
+    fake = FakeServiceManager(start_code=1)
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+    record = start(inputs={"token": "s3cret"}, secret_fields=("token",))
+    assert record["state"] == "failed"
+    assert "could not start" in record["note"]
+    assert not (AdminJobs.job_dir(record["id"]) / ".secrets.json").exists()
+
+
+def test_secrets_never_reach_the_record_but_reach_the_function(manager):
+    record = start(inputs={"model": "m1", "token": "s3cret"}, secret_fields=("token",))
+    directory = AdminJobs.job_dir(record["id"])
+    assert record["inputs"] == {"model": "m1", "token": "<secret>"}
+    assert "s3cret" not in (directory / "record.json").read_text()
+    assert oct((directory / ".secrets.json").stat().st_mode & 0o777) == "0o600"
+    seen = {}
+
+    def function(inputs, progress, log):
+        seen.update(inputs)
+        return {"ok": True, "once": "a-token-shown-once", "summary": "done"}
+
+    assert AdminJobs.execute(record["id"], function) == 0
+    assert seen == {"model": "m1", "token": "s3cret"}
+    assert not (directory / ".secrets.json").exists()
+    stored = AdminJobs.read(record["id"])
+    assert stored["state"] == "done"
+    assert stored["result"] == {"ok": True, "summary": "done"}
+    every_file = "".join(path.read_text() for path in directory.iterdir())
+    assert "s3cret" not in every_file and "a-token-shown-once" not in every_file
+
+
+def test_progress_is_clamped_and_the_stage_is_one_line(manager):
+    record = start()
+    states = []
+
+    def function(inputs, progress, log):
+        progress(40, "fetching\nshard 2 of 5")
+        states.append(AdminJobs.read(record["id"]))
+        progress(250, "verifying")
+        states.append(AdminJobs.read(record["id"]))
+        log("all shards verified")
+        return {"ok": True}
+
+    AdminJobs.execute(record["id"], function)
+    assert states[0]["state"] == "running"
+    assert states[0]["progress"] == 40 and states[0]["stage"] == "fetching shard 2 of 5"
+    assert states[1]["progress"] == 100
+    assert AdminJobs.read_log(record["id"])[0] == "all shards verified\n"
+
+
+def test_a_job_without_progress_has_none(manager):
+    record = start()
+    AdminJobs.execute(record["id"], lambda inputs, progress, log: {"ok": True})
+    assert "progress" not in AdminJobs.read(record["id"])
+
+
+def test_a_failing_function_ends_the_job_failed(manager):
+    record = start()
+
+    def function(inputs, progress, log):
+        raise RuntimeError("disk full")
+
+    assert AdminJobs.execute(record["id"], function) == 1
+    stored = AdminJobs.read(record["id"])
+    assert stored["state"] == "failed" and stored["result"]["error"] == "disk full"
+    assert "RuntimeError: disk full" in AdminJobs.read_log(record["id"])[0]
+    second = start()
+    assert AdminJobs.execute(second["id"], lambda inputs, progress, log: {"ok": False}) == 1
+    assert AdminJobs.read(second["id"])["state"] == "failed"
+
+
+def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
+    record = start()
+    unit = AdminJobs.unit_name(record["id"])
+
+    def function(inputs, progress, log):
+        AdminJobs.cancel(record["id"], OTHER)
+        progress(90, "late")
+        return {"ok": True}
+
+    assert AdminJobs.execute(record["id"], function) == 1
+    stored = AdminJobs.read(record["id"])
+    assert stored["state"] == "cancelled"
+    assert stored["cancelled_by"] == OTHER and stored["ended"]
+    assert "progress" not in stored
+    assert ["stop", "--no-block", unit] in manager.calls
+
+
+def test_cancel_before_the_unit_ran_keeps_the_function_from_running(manager):
+    record = start()
+    AdminJobs.cancel(record["id"], ADMIN)
+    ran = []
+    assert (
+        AdminJobs.execute(record["id"], lambda inputs, progress, log: ran.append(1) or {"ok": True})
+        == 1
+    )
+    assert not ran and AdminJobs.read(record["id"])["state"] == "cancelled"
+
+
+def test_cancel_is_refused_without_a_cancel_button_or_after_the_end(manager):
+    fixed = start(action="forge.restore", cancellable=False)
+    with pytest.raises(ValueError, match="no cancel"):
+        AdminJobs.cancel(fixed["id"], ADMIN)
+    assert AdminJobs.read(fixed["id"])["state"] == "queued"
+    ended = start()
+    AdminJobs.execute(ended["id"], lambda inputs, progress, log: {"ok": True})
+    with pytest.raises(ValueError, match="already ended"):
+        AdminJobs.cancel(ended["id"], ADMIN)
+    with pytest.raises(ValueError, match="no such job"):
+        AdminJobs.cancel("0123456789abcdef", ADMIN)
+    assert not AdminJobs.job_dir("0123456789abcdef").exists()
+
+
+def test_a_job_id_never_builds_a_path_outside_the_store():
+    for bad in ("../../etc", "0123456789ABCDEF", "abc", None):
+        with pytest.raises(ValueError):
+            AdminJobs.job_dir(bad)
+
+
+def test_a_restart_marks_running_jobs_interrupted(manager, clock):
+    running = start()
+    manager.active.add(AdminJobs.unit_name(running["id"]))
+    AdminJobs.update(running["id"], lambda record: record.update(state="running") or True)
+    fresh = start()
+    manager.restart_node()
+    # A queued job whose unit has had no time to come up is left alone.
+    assert AdminJobs.mark_interrupted() == [running["id"]]
+    stored = AdminJobs.read(running["id"])
+    assert stored["state"] == "interrupted" and stored["ended"] == "2026-11-29T12:00:00Z"
+    assert AdminJobs.read(fresh["id"])["state"] == "queued"
+    clock["t"] += timedelta(minutes=6)
+    assert AdminJobs.status(fresh["id"])["state"] == "interrupted"
+
+
+def test_the_next_start_settles_interrupted_jobs(manager):
+    first = start()
+    AdminJobs.update(first["id"], lambda record: record.update(state="running") or True)
+    manager.restart_node()
+    start()
+    assert AdminJobs.read(first["id"])["state"] == "interrupted"
+
+
+def test_status_leaves_a_live_job_alone(manager):
+    record = start()
+    AdminJobs.update(record["id"], lambda r: r.update(state="running") or True)
+    assert AdminJobs.status(record["id"])["state"] == "running"
+
+
+def finished_job(clock, minutes_ago=0):
+    record = start()
+    clock["t"] -= timedelta(minutes=minutes_ago)
+    AdminJobs.execute(record["id"], lambda inputs, progress, log: {"ok": True})
+    clock["t"] += timedelta(minutes=minutes_ago)
+    return record
+
+
+def test_history_keeps_200_jobs_and_prunes_when_a_new_job_starts(manager, clock):
+    ids = []
+    for _ in range(205):
+        clock["t"] += timedelta(seconds=1)
+        ids.append(finished_job(clock)["id"])
+    clock["t"] += timedelta(seconds=1)
+    newest = start()
+    kept = {record["id"] for record in AdminJobs.records()}
+    # The new job counts as one of the 200, so the 6 oldest go.
+    assert len(kept) == 200 and newest["id"] in kept
+    assert not kept & set(ids[:6]) and set(ids[6:]) <= kept
+    assert not any(AdminJobs.job_dir(job_id).exists() for job_id in ids[:6])
+
+
+def test_history_drops_jobs_older_than_90_days_but_never_an_open_one(manager, clock):
+    old = finished_job(clock)
+    stuck = start()
+    manager.active.add(AdminJobs.unit_name(stuck["id"]))
+    clock["t"] += timedelta(days=91)
+    recent = finished_job(clock)
+    start()
+    assert AdminJobs.read(old["id"]) is None
+    assert AdminJobs.read(stuck["id"])["state"] == "queued"
+    assert AdminJobs.read(recent["id"])["state"] == "done"
+
+
+def test_the_log_keeps_its_end_under_the_cap(manager):
+    record = start()
+    path = AdminJobs.job_dir(record["id"]) / "log.txt"
+    path.write_text("".join(f"line {n:06d}\n" for n in range(1000)))
+    assert AdminJobs.cap_log(record["id"], cap=1000)
+    text = path.read_text()
+    assert len(text) <= 1000 and text.endswith("line 000999\n") and text.startswith("line ")
+    assert not AdminJobs.cap_log(record["id"], cap=1000)
+    assert jobs_module.LOG_CAP_BYTES == 5 * 1024 * 1024
+
+
+def test_the_log_hook_applies_the_five_megabyte_cap(manager, monkeypatch):
+    monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 2048)
+    record = start()
+
+    def function(inputs, progress, log):
+        for n in range(500):
+            log(f"downloaded chunk {n}")
+        return {"ok": True}
+
+    AdminJobs.execute(record["id"], function)
+    text, _ = AdminJobs.read_log(record["id"])
+    assert len(text.encode()) <= 2048 and text.endswith("downloaded chunk 499\n")
+
+
+def test_read_log_follows_from_an_offset_and_restarts_after_a_cut(manager):
+    record = start()
+    log = AdminJobs.log_hook(record["id"])
+    log("one")
+    _, offset = AdminJobs.read_log(record["id"])
+    log("two")
+    assert AdminJobs.read_log(record["id"], offset) == ("two\n", offset + 4)
+    assert AdminJobs.read_log(record["id"], 10_000)[0] == "one\ntwo\n"
+
+
+def test_records_and_the_index_survive_a_restart_of_the_web_server(manager):
+    record = start()
+    AdminJobs.index_record(record)
+    reloaded = importlib.reload(jobs_module).AdminJobs
+    assert reloaded.read(record["id"])["action"] == "models.download"
+    assert [entry["id"] for entry in reloaded.index_list()] == [record["id"]]
+    importlib.reload(jobs_module)
+
+
+def test_the_index_lists_running_jobs_first_and_filters(manager, clock):
+    done = finished_job(clock)
+    clock["t"] += timedelta(minutes=1)
+    running = start(action="update.apply")
+    member = dict(AdminJobs.read(finished_job(clock)["id"]), node="node-b")
+    for record in (AdminJobs.read(done["id"]), running, member):
+        AdminJobs.index_record(record)
+    listed = AdminJobs.index_list()
+    assert listed[0]["id"] == running["id"]
+    assert set(listed[0]) == {"id", "node", "action", "admin", "started", "ended", "state"}
+    assert [entry["id"] for entry in AdminJobs.index_list(node="node-b")] == [member["id"]]
+    assert [entry["id"] for entry in AdminJobs.index_list(action="update.apply")] == [running["id"]]
+    assert len(AdminJobs.index_list(admin="alex")) == 3
+    assert AdminJobs.index_list(admin="sam") == []
+    assert [entry["id"] for entry in AdminJobs.index_list(state="done")] == [
+        member["id"],
+        done["id"],
+    ]
+
+
+def test_the_index_marks_a_lost_node_unknown_until_its_next_read(manager):
+    record = dict(start(), node="node-b")
+    AdminJobs.index_record(record)
+    assert AdminJobs.index_unknown("node-b") == 1
+    assert AdminJobs.index_list()[0]["unknown"] is True
+    AdminJobs.index_record(dict(record, state="running"))
+    entry = AdminJobs.index_list()[0]
+    assert entry["state"] == "running" and "unknown" not in entry
+
+
+def test_the_index_prunes_per_node(manager, clock):
+    for _ in range(3):
+        AdminJobs.index_record(
+            dict(finished_job(clock), node="node-b", state="done", ended=AdminJobs.stamp())
+        )
+    old = dict(finished_job(clock), node="node-c", state="done", ended=AdminJobs.stamp())
+    AdminJobs.index_record(old)
+    clock["t"] += timedelta(days=91)
+    fresh = dict(finished_job(clock), node="node-c", state="done", ended=AdminJobs.stamp())
+    AdminJobs.index_record(fresh)
+    nodes = [entry["node"] for entry in AdminJobs.index_list()]
+    # node-c's old entry went with node-c's next update; node-b's wait for theirs.
+    assert nodes.count("node-c") == 1 and nodes.count("node-b") == 3
+
+
+def test_the_index_refuses_entries_that_are_not_well_formed(manager):
+    with pytest.raises(ValueError):
+        AdminJobs.index_record({"id": "../x", "node": "node-a"})
+    with pytest.raises(ValueError):
+        AdminJobs.index_record({"id": "0123456789abcdef", "node": "bad node\n"})
+    AdminJobs.index_path().parent.mkdir(parents=True, exist_ok=True)
+    AdminJobs.index_path().write_text("not json")
+    assert AdminJobs.index_list() == []
+    assert json.loads(json.dumps(AdminJobs.index_entries())) == []

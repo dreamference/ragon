@@ -1,0 +1,18 @@
+# One long Admin mode action (specs/DREAMFERENCE_RAGON_ADMIN_UI.md §5.2), installed by
+# AdminJobs.install_unit with {admin} replaced by this node's ragon-admin and {state} by the job folder.
+# The caps are a node job's ceilings (dreamference/node/node_job.py): the unit, not the page or
+# the connection that asked for it, holds the job, so it survives both.
+[Unit]
+Description=Ragon admin job %i
+
+[Service]
+Type=exec
+ExecStart={admin} admin-exec --job %i
+StandardOutput=append:{state}/%i/log.txt
+StandardError=append:{state}/%i/log.txt
+MemoryMax=8G
+MemorySwapMax=0
+RuntimeMaxSec=28800
+CPUQuota=800%
+TasksMax=4096
+Nice=5

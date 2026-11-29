@@ -189,6 +189,10 @@
 # Nodes & Remote Access
 /dreamference/node/                             @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
+/dreamference/admin/__init__.py                  @dreamference/nodes
+/dreamference/admin/jobs.py                      @dreamference/nodes
+/dreamference/admin/units/                       @dreamference/nodes
+/tests/test_admin_jobs.py                       @dreamference/nodes
 /tests/test_service_key_callers.py             @dreamference/nodes
 /tests/test_accounts_service_start.py          @dreamference/nodes
 /tests/test_account_invites.py                   @dreamference/nodes @dreamference/security
