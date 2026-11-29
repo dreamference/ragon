@@ -932,3 +932,33 @@ def test_adapter_train_generate_detect_returns_none_when_the_window_closes_at_th
 
     with mock.patch.object(NightShiftTaskRun, "_run_tests", fake_run_tests):
         assert generate.detect(spec) is None
+
+
+def test_adapter_train_generate_find_rollout_falls_back_to_an_older_day(
+    setup, tmp_path, monkeypatch
+):
+    """A rollout older than the day and the day before it is found under CODEX_HOME by rglob."""
+    from datetime import datetime
+    from unittest import mock
+
+    codex_home = tmp_path / "codex_home"
+    sessions = codex_home / "sessions"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    found_day = sessions / "2026" / "11" / "27"
+    found_day.mkdir(parents=True)
+    found = found_day / "rollout-2026-11-27T00-00-00-abcd1234.jsonl"
+    found.write_text('{"type": "response_item", "payload": {}}\n')
+    other = sessions / "2026" / "11" / "01"
+    other.mkdir(parents=True)
+    (other / "rollout-2026-11-01T00-00-00-abcd1234.jsonl").write_text("{}\n")
+
+    class FrozenDatetime(datetime):
+        """A datetime pinned to one day so both recent folders miss the rollout."""
+
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 1)
+
+    generate = stage(setup, [setup["tasks"]["fix"]])
+    with mock.patch("dreamference.hardware.adapter_train_generate.datetime", FrozenDatetime):
+        assert generate._find_rollout("abcd1234") == found
