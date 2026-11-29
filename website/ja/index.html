@@ -132,15 +132,15 @@
 </div>
 <div class="news-cards">
 <article class="news-card">
-<div class="news-meta"><span class="tag">v0.9.0</span></div>
-<h3>ragon-serve エンジン、ScaleSearch ドラフタ、ノード毎の Forgejo</h3>
-<p><code>ragon-serve</code> が GB10 上で Qwen3.8-27B を 262K コンテキストで提供し、各ノードに非公開 Forgejo を構成、Telegram ミニアプリから直接リポジトリで作業できます。</p>
-<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
+<div class="news-meta"><span class="tag">v0.9.9</span></div>
+<h3>ノード上のユーザーアカウント、既定で有効</h3>
+<p>最初のアカウントはノード上で作成し、どのマシンからでも <code>ragon login</code> で一度サインインすれば、自分の API キーを作成できます。セカンダリノードはプライマリのアカウントでサインインさせ、通信は HTTPS のみです。</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.9">v0.9.9 →</a>
 </article>
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
-<h3>ホスト制御ソケットの遮断、ローカルファイル索引、LoRA アダプタ</h3>
-<p>コマンドサンドボックス内の Docker、containerd、D-Bus、systemd ソケットを閉じ、<code>ragon-docs</code> に OCR とオフィス文書を追加し、署名付き LoRA アダプタを提供します。</p>
+<h3>ragon-serve エンジン、ScaleSearch ドラフタ、ノード毎の Forgejo</h3>
+<p><code>ragon-serve</code> が GB10 上で Qwen3.8-27B を 262K コンテキストで提供し、各ノードに非公開 Forgejo を構成、Telegram ミニアプリから直接リポジトリで作業できます。</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -267,7 +267,7 @@
 <div class="pillar">
 <h3>Linux</h3>
 <p>GB10 では、<code>ragon_&lt;version&gt;_arm64.deb</code> がアプリ本体、ランチャーのエントリ、<code>ragon-app</code> コマンド、そして必要なサンドボックスのプロファイルをインストールします：</p>
-<div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.0_arm64.deb</pre></div>
+<div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>そのあとはアプリケーションメニューから、または <code>ragon app</code> で開きます。<a href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run">詳細</a>。</p>
 </div>
 <div class="pillar">
