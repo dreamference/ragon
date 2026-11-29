@@ -77,6 +77,7 @@ describe("managed worktrees", () => {
     expect((await worktree.list(source, root)).map((entry) => [entry.root, entry.owner])).toEqual([[created.root, "thread-1"]]);
   });
 
+  // Creating several real Git worktrees can exceed 5 s on macOS x64 CI.
   it("start from a branch, or from the current HEAD with the uncommitted changes applied", async () => {
     const { source, root } = repo();
     run(source, "checkout", "-q", "-b", "feature");
@@ -93,8 +94,9 @@ describe("managed worktrees", () => {
     expect(run(source, "status", "--porcelain")).toContain("src/new.py");
     await expect(worktree.create({ sourceCwd: source, base: "--upload-pack=x", withChanges: false, worktreeRoot: root })).resolves.toBeTruthy();
     await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: "relative" })).rejects.toThrow("absolute");
-  });
+  }, 45_000);
 
+  // Creating, snapshotting, and restoring real Git worktrees can exceed 5 s on macOS x64 CI.
   it("are snapshotted before removal, and Restore brings the work back in a new one", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
@@ -111,7 +113,7 @@ describe("managed worktrees", () => {
     // Only the source's own managed worktrees can be removed.
     await expect(worktree.remove(source, source, root, null)).rejects.toThrow("not a managed worktree");
     await expect(worktree.remove(source, path.join(root, "abcd", "app"), root, null)).rejects.toThrow("is not a worktree of");
-  });
+  }, 45_000);
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("are not left behind when a file .worktreeinclude names cannot be copied", async () => {
     const { source, root } = repo();

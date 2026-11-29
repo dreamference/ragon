@@ -126,6 +126,7 @@ else if (args[1] === "create") console.log("https://github.example/acme/fetcher/
     for (const bad of ["-x", "a b", "a..b", "a;b", "main.lock", "", 3]) expect(() => branchName(bad)).toThrow();
   });
 
+  // Sequential Git and mock gh calls can exceed 5 s on macOS x64 CI.
   it.skipIf(scriptOnly)("handles pr/list across all inboxes, pr/view, pr/diff, pr/review, auth status and missing gh", async () => {
     const off = gate("off");
     expect((await handle({ type: "pr/list", root: dir, inbox: "review", thread: "w1" }, off) as unknown[]).length).toBe(1);
@@ -148,7 +149,7 @@ else if (args[1] === "create") console.log("https://github.example/acme/fetcher/
     }
     process.env.RAGON_GH = path.join(dir, "no-such-gh");
     expect(await status(dir, offline)).toContain("not installed");
-  });
+  }, 45_000);
 });
 
 // A hostile repository opened in Work: a `gh` at its top level is not the GitHub CLI, whatever PATH says.
