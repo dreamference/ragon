@@ -512,11 +512,26 @@ pub struct Events {
     /// Whether the node has accounts: then a DM pairs to a signed-in user through `ragon pair`;
     /// without, through `ragon chat discord pair`'s local code as in 0.9.7.
     accounts: bool,
+    /// The release gate's test peer, when the node's config names one: see [`TestPeer`].
+    test_peer: Option<TestPeer>,
+}
+
+/// The release gate's E11 (scripts/auth_e2e.sh): a test bot plays the phone. Discord lets no bot DM
+/// another bot and no bot press a button, so this one bot, and only in this one channel of the home
+/// server, is read like a DM: its messages mention the bridge (`<@bridge> text`, so the privileged
+/// message-content intent stays off), and a message whose text is a button's id presses that button.
+/// Off unless `[chat] discord_test_peer` and `discord_test_channel` are both set with a home server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestPeer {
+    /// The test bot's user id.
+    pub bot: String,
+    /// The home server's channel it writes in.
+    pub channel: String,
 }
 
 impl Events {
     pub fn new(api: DiscordApi, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, front_url: Option<String>) -> Events {
-        Events { api, dir, hub, pending: Pending::default(), front_url, home_server: None, wrong_codes: 0, strangers: HashMap::new(), accounts: true }
+        Events { api, dir, hub, pending: Pending::default(), front_url, home_server: None, wrong_codes: 0, strangers: HashMap::new(), accounts: true, test_peer: None }
     }
 
     /// Sets whether the node has accounts (default: yes).
@@ -534,6 +549,22 @@ impl Events {
     pub fn with_home_server(mut self, home_server: Option<String>) -> Events {
         self.home_server = home_server;
         self
+    }
+
+    /// Reads the release gate's test peer (only with a home server; see [`TestPeer`]).
+    #[must_use]
+    pub fn with_test_peer(mut self, test_peer: Option<TestPeer>) -> Events {
+        self.test_peer = test_peer;
+        self
+    }
+
+    /// Whether a message is the test peer's, in its channel of the home server.
+    fn from_test_peer(&self, data: &Value) -> bool {
+        let (Some(peer), Some(home)) = (&self.test_peer, &self.home_server) else { return false };
+        data.get("guild_id").and_then(Value::as_str) == Some(home.as_str())
+            && data.get("channel_id").and_then(Value::as_str) == Some(peer.channel.as_str())
+            && data.pointer("/author/id").and_then(Value::as_str) == Some(peer.bot.as_str())
+            && data.pointer("/author/bot") == Some(&Value::Bool(true))
     }
 
     fn with_pending(mut self, pending: Pending) -> Events {
@@ -581,8 +612,10 @@ impl Events {
     }
 
     async fn on_message(&mut self, data: &Value) {
-        // A DM has no server; a bot (this one included) and a system message are never read.
-        if data.get("guild_id").is_some_and(|id| !id.is_null()) || data.pointer("/author/bot") == Some(&Value::Bool(true)) || data.pointer("/author/system") == Some(&Value::Bool(true)) {
+        // A DM has no server; a bot (this one included) and a system message are never read, but
+        // the release gate's test peer in its channel.
+        let test_peer = self.from_test_peer(data);
+        if !test_peer && (data.get("guild_id").is_some_and(|id| !id.is_null()) || data.pointer("/author/bot") == Some(&Value::Bool(true)) || data.pointer("/author/system") == Some(&Value::Bool(true))) {
             return;
         }
         if !matches!(data.get("type").and_then(Value::as_u64), Some(0 | 19)) {
@@ -592,8 +625,18 @@ impl Events {
         if !is_snowflake(user) || !is_snowflake(channel) {
             return;
         }
-        let text = data.get("content").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let mut text = data.get("content").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        if test_peer {
+            text = strip_mention(&text).to_string();
+        }
         if let Some(code) = text.strip_prefix("/pair").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
+            // Each gate run pairs the test peer to that run's new test user: the last run's binding goes.
+            if test_peer && self.accounts {
+                let mut bindings = crate::bindings::Bindings::load(&self.dir);
+                if bindings.remove("discord", user) && bindings.save(&self.dir).is_err() {
+                    eprintln!("ragon chat: Discord: could not drop the test peer's last pairing");
+                }
+            }
             let reply = self.pair(user, channel, code.trim()).await;
             let _ = self.api.send(channel, message(&escape(&reply))).await;
             return;
@@ -603,6 +646,17 @@ impl Events {
             return;
         }
         let key = chat_key(channel);
+        // The test peer cannot press a button: a message that is a button's id presses it.
+        if test_peer {
+            if text == STOP_ID {
+                let _ = self.hub.send(Inbound::Stop { chat: key });
+                return;
+            }
+            if let Some((approval, choice)) = approval_callback(&text) {
+                let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
+                return;
+            }
+        }
         let mut dropped = Vec::new();
         if data.get("sticker_items").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
             dropped.push("a sticker".to_string());
@@ -754,6 +808,16 @@ impl Events {
             self.wrong_codes = 0;
         }
         "That code is not valid. Run `ragon chat discord pair` on the machine for a new one.".to_string()
+    }
+}
+
+/// A message's text without the leading user mention (`<@id>` or `<@!id>`) the test peer starts with.
+fn strip_mention(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("<@") else { return text };
+    let rest = rest.strip_prefix('!').unwrap_or(rest);
+    match rest.split_once('>') {
+        Some((id, after)) if is_snowflake(id) => after.trim_start(),
+        _ => text,
     }
 }
 
@@ -1011,11 +1075,14 @@ pub struct Options {
     pub home_server: Option<String>,
     /// Whether the node has accounts (default yes); without, 0.9.7's local pairing.
     pub accounts: bool,
+    /// `[chat] discord_test_peer` and `discord_test_channel`: the release gate's test bot, read only
+    /// with a home server (see [`TestPeer`]).
+    pub test_peer: Option<TestPeer>,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { front_url: None, status_interval: Duration::from_secs(15), identify_limit: 100, home_server: None, accounts: true }
+        Options { front_url: None, status_interval: Duration::from_secs(15), identify_limit: 100, home_server: None, accounts: true, test_peer: None }
     }
 }
 
@@ -1046,14 +1113,36 @@ pub async fn start(
             .run(outbound),
     );
     let (events_tx, events_rx) = mpsc::unbounded_channel();
-    tokio::spawn(Events::new(api.clone(), dir.clone(), hub, options.front_url.clone()).with_home_server(options.home_server.clone()).with_accounts(options.accounts).with_pending(pending).run(events_rx));
-    tokio::spawn(crate::discord_gateway::run(api, dir, events_tx, options.identify_limit));
+    // The test peer's server messages need the server-messages intent; nothing else does.
+    let test_peer = options.test_peer.clone().filter(|_| options.home_server.is_some());
+    let intents = if test_peer.is_some() { crate::discord_gateway::INTENTS_WITH_TEST_PEER } else { crate::discord_gateway::INTENTS };
+    if test_peer.is_some() {
+        eprintln!("ragon chat: Discord: the release gate's test peer is on");
+    }
+    tokio::spawn(
+        Events::new(api.clone(), dir.clone(), hub, options.front_url.clone())
+            .with_home_server(options.home_server.clone())
+            .with_accounts(options.accounts)
+            .with_test_peer(test_peer)
+            .with_pending(pending)
+            .run(events_rx),
+    );
+    tokio::spawn(crate::discord_gateway::run_with_intents(api, dir, events_tx, options.identify_limit, intents));
     Ok(me.get("username").and_then(Value::as_str).unwrap_or_default().to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_test_peers_leading_mention_is_dropped() {
+        assert_eq!(strip_mention("<@123> hi"), "hi");
+        assert_eq!(strip_mention("<@!123>  /pair 42"), "/pair 42");
+        assert_eq!(strip_mention("<@12a> hi"), "<@12a> hi");
+        assert_eq!(strip_mention("hi <@123>"), "hi <@123>");
+        assert_eq!(strip_mention("<@123"), "<@123");
+    }
 
     #[test]
     fn markdown_becomes_discord_markdown_with_the_rest_escaped() {

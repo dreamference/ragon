@@ -451,7 +451,15 @@ pub fn discord_options(text: &str) -> discord::Options {
         identify_limit: chat_setting(text, "discord_identify_limit").map_or(defaults.identify_limit, |n| n.clamp(1, 900) as usize),
         home_server: chat_text(text, "discord_home_server").filter(|id| discord::is_snowflake(id)),
         accounts: defaults.accounts,
+        test_peer: discord_test_peer(text),
     }
+}
+
+/// `[chat] discord_test_peer` (the test bot's id) and `discord_test_channel`: both, or no test peer.
+fn discord_test_peer(text: &str) -> Option<discord::TestPeer> {
+    let bot = chat_text(text, "discord_test_peer").filter(|id| discord::is_snowflake(id))?;
+    let channel = chat_text(text, "discord_test_channel").filter(|id| discord::is_snowflake(id))?;
+    Some(discord::TestPeer { bot, channel })
 }
 
 #[cfg(unix)]
@@ -824,6 +832,11 @@ mod tests {
         assert_eq!(defaults.home_server, None);
         assert_eq!(defaults.identify_limit, 100);
         assert!(DISCORD_WARNING.contains("least private") && DISCORD_WARNING.contains("token"));
+        assert_eq!(options.test_peer, None);
+        let peer = discord_options("[chat]\ndiscord_test_peer = \"111\"\ndiscord_test_channel = \"222\"\n").test_peer;
+        assert_eq!(peer, Some(discord::TestPeer { bot: "111".to_string(), channel: "222".to_string() }));
+        assert_eq!(discord_options("[chat]\ndiscord_test_peer = \"111\"\n").test_peer, None);
+        assert_eq!(discord_options("[chat]\ndiscord_test_peer = \"bot\"\ndiscord_test_channel = \"222\"\n").test_peer, None);
     }
 
     #[test]
