@@ -1,0 +1,56 @@
+{
+  "series": [
+    {
+      "id": "engine-comparison",
+      "date": "2026-11-17",
+      "date_basis": "release cut",
+      "release": "0.9.7",
+      "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md",
+      "method": "One GB10 and one GPU, same checkpoint and drafter, sparse head confirmed for ragon-serve, two runs per cell in A-B-B-A order. Spread is the difference between the two runs over their mean.",
+      "columns": ["ragon-serve", "SGLang"],
+      "rows": [
+        {"label": "One stream, warm decode tok/s", "unit": "tok/s", "values": [54.6, 44.1], "spreads_pct": [0.2, 1.8], "comparison": "1.24x"},
+        {"label": "Two streams, pooled tok/s", "unit": "tok/s", "values": [40.2, 32.6], "spreads_pct": [0.5, 3.6], "comparison": "1.23x"},
+        {"label": "Four warm streams, slowest stream tok/s", "unit": "tok/s", "values": [36.9, 32.1], "spreads_pct": [1.5, 22.4], "comparison": "1.15x"},
+        {"label": "Four warm streams, pooled tok/s", "unit": "tok/s", "values": [42.2, 38.9], "spreads_pct": [0.8, 4.3], "comparison": "1.08x"},
+        {"label": "32 forks x 32K, wall tok/s, SGLang launched for equal concurrency (33 running requests)", "unit": "tok/s", "values": [241.5, 162.9], "spreads_pct": [1.7, 7.5], "comparison": "1.48x"},
+        {"label": "32 forks x 32K, wall tok/s, SGLang's production launch (8 running requests)", "unit": "tok/s", "values": [241.5, 100.8], "spreads_pct": [1.7, 10.3], "comparison": "2.40x"},
+        {"label": "One stream at 25.7K tokens, step time (ms, lower is better)", "unit": "ms", "values": [98.1, 107.5], "spreads_pct": [0.0, 0.0], "comparison": "9 % shorter"},
+        {"label": "One stream at 25.7K tokens, decode tok/s", "unit": "tok/s", "values": [44.0, 33.9], "spreads_pct": [0.0, 0.0], "comparison": "1.30x"},
+        {"label": "Four streams, worst time to first token", "unit": "s", "values": [57, 25], "approximate": [true, false]},
+        {"label": "Four streams, turns served warm", "unit": "turns", "values": [12, 15], "total": 16}
+      ]
+    },
+    {
+      "id": "fan-out-policy",
+      "date": "2026-11-17",
+      "date_basis": "release cut",
+      "release": "0.9.7",
+      "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md",
+      "method": "One session, same box and shape: 32 forks x 32K, with byte-identical greedy output.",
+      "columns": ["ragon-serve 0.9.6", "ragon-serve 0.9.7"],
+      "rows": [
+        {"label": "Decode span", "unit": "tok/s", "values": [192, 287], "comparison": "1.49x"},
+        {"label": "Wall-clock throughput", "unit": "tok/s", "values": [171, 242], "comparison": "1.41x"},
+        {"label": "Wall-clock time", "unit": "s", "values": [18.7, 13.3]},
+        {"label": "Time to first token", "unit": "s", "values": [2.24, 2.20]}
+      ]
+    },
+    {
+      "id": "sglang-single-stream",
+      "date": "2026-11-01",
+      "date_basis": "first recorded in repository",
+      "release": "0.9.0",
+      "evidence": "docs/models.md",
+      "method": "Measured on a GB10, single-stream, with 12 draft tokens (scripts/decode_speed.py).",
+      "columns": ["SGLang"],
+      "rows": [
+        {"label": "Prose", "unit": "tok/s", "values": [32.0]},
+        {"label": "Code", "unit": "tok/s", "values": [68.6]},
+        {"label": "JSON", "unit": "tok/s", "values": [84.1]},
+        {"label": "Reading a 13K-token prompt in 7.3 s", "unit": "tok/s", "values": [1800], "approximate": [true]},
+        {"label": "Reading a 116K-token prompt", "unit": "tok/s", "values": [1000], "approximate": [true]}
+      ]
+    }
+  ]
+}
