@@ -338,3 +338,41 @@ def test_dreamference_cli_controller_inspect_print_capabilities_reports_a_stream
     DreamferenceCLIController._inspect_print_capabilities(out, capabilities)
     lines = [c.args[0] for c in out.print.call_args_list]
     assert any("Streaming:[/cyan]   No" in line for line in lines)
+
+
+def test_setup_logging_setup_logging_versions_the_package_that_is_not_installed(
+    tmp_path, monkeypatch
+):
+    # No package metadata for `dreamference` (a wheel-less checkout): the `start` line must say
+    # `version=unknown`, not raise and leave the writer unconfigured.
+    from importlib import metadata
+
+    import dreamference.config.setup_logging as setup_logging_module
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("JOURNAL_STREAM", raising=False)
+    monkeypatch.delenv("RAGON_LOG_SINK", raising=False)
+    with patch.object(
+        metadata, "version", side_effect=metadata.PackageNotFoundError("dreamference")
+    ):
+        writer = setup_logging_module.setup_logging(
+            "admin", "info", environ=dict(__import__("os").environ)
+        )
+    assert writer is setup_logging_module.ragon_log
+    writer.finish()
+    text = (tmp_path / "state" / "dreamference" / "logs" / "admin.log").read_text()
+    assert "admin INFO start version=unknown" in text
+
+
+def test_setup_logging_setup_logging_never_raises_when_configuration_fails():
+    # `setup_logging` wraps its whole body in `except Exception: pass`: a broken spec must not
+    # stop an entry point, it must leave the writer to its previous configuration.
+    import dreamference.config.setup_logging as setup_logging_module
+    from dreamference.config.log_level_spec import LogLevelSpec
+
+    def broken_parse(spec: str) -> LogLevelSpec:
+        raise ValueError("unparseable spec")
+
+    with patch.object(LogLevelSpec, "parse", side_effect=broken_parse):
+        writer = setup_logging_module.setup_logging("admin")
+    assert writer is setup_logging_module.ragon_log
