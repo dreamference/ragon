@@ -800,3 +800,20 @@ def test_an_existing_homeserver_cannot_switch_network_until_removed(overlay, cap
 def test_the_default_start_says_which_network_it_chose(overlay, capsys):
     assert MatrixHomeserver.start() == 0
     assert "remote-access overlay" in capsys.readouterr().out
+
+
+def test_matrix_homeserver_existing_name_refuses_a_network_its_name_contradicts(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(MatrixHomeserver, "overlay_name", classmethod(lambda cls: OVERLAY_NAME))
+    monkeypatch.setattr(
+        MatrixHomeserver, "tailscale_name", classmethod(lambda cls: "node.tail1234.ts.net")
+    )
+    tailnet = {"server_name": "node.tail1234.ts.net"}
+    assert MatrixHomeserver._existing_name(tailnet, mh.NETWORK_OVERLAY) is None
+    assert "--network overlay" in capsys.readouterr().out
+    on_overlay = {"server_name": OVERLAY_NAME}
+    assert MatrixHomeserver._existing_name(on_overlay, mh.NETWORK_TAILSCALE) is None
+    assert "--network tailscale" in capsys.readouterr().out
+    assert MatrixHomeserver._existing_name(on_overlay, None) == OVERLAY_NAME
+    assert MatrixHomeserver._existing_name(tailnet, mh.NETWORK_TAILSCALE) == "node.tail1234.ts.net"
