@@ -1,5 +1,6 @@
 """The Google service's state-changing POSTs refuse pages from other origins (security review)."""
 
+import contextlib
 import json
 import socket
 import threading
@@ -286,3 +287,45 @@ def test_the_shared_secret_is_compared_in_constant_time(service_port, monkeypatc
         urllib.request.urlopen(request, timeout=5)
     assert refused.value.code == 401
     assert compared
+
+
+def test_gmail_search_service_parse_request_refuses_before_any_route(monkeypatch):
+    # `parse_request` runs before any `do_*` method, so a refused Host must be answered there, not
+    # by a route. Stub the base-class request reader so only the service's `parse_request` and its
+    # Host check can answer; a well-formed GET is parsed, then refused by the Host.
+    from http.server import BaseHTTPRequestHandler
+
+    def fake_handle_one_request(self) -> None:
+        self.raw_requestline = self.rfile.readline(65537)
+        if not self.raw_requestline:
+            self.close_connection = True
+            return
+        if not self.parse_request():
+            return
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "handle_one_request", fake_handle_one_request)
+    port = _free_port()
+    thread = threading.Thread(
+        target=GmailSearchService.serve, kwargs={"port": port, "secret": "s3cret"}, daemon=True
+    )
+    thread.start()
+    for _ in range(50):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                break
+        except OSError:
+            time.sleep(0.05)
+    # A malformed request line makes the base-class `parse_request` fail; the service's
+    # `parse_request` must return `False` without touching the Host check.
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as raw:
+        raw.sendall(b"\x00\x00 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        raw.settimeout(2)
+        with contextlib.suppress(OSError):
+            raw.recv(4096)
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/status?x=1", headers={"Host": "evil.example:8767"}
+    )
+    with pytest.raises(urllib.error.HTTPError) as err:
+        urllib.request.urlopen(request, timeout=5)
+    assert err.value.code == 403
+    assert "requests for evil.example:8767 are not accepted" in err.value.read().decode()
