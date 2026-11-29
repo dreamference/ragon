@@ -1628,6 +1628,16 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     doc["model_provider"] = value(PROVIDER);
     doc["chatgpt_base_url"] = value(format!("{gate}/backend-api/"));
     doc.remove("ragon_issuer");
+    // The gate serves Ragon accounts, but has no hosted Apps MCP endpoint. Codex carries a
+    // disabled server name through both its built-in and hosted plugin runtime registrations.
+    // Keep the Apps feature available for Ragon's own /apps and its separate MCP servers.
+    let mcp_servers = table(doc.as_table_mut(), "mcp_servers");
+    mcp_servers.set_implicit(true);
+    let hosted_apps = table(mcp_servers, "codex_apps");
+    if !hosted_apps.contains_key("command") && !hosted_apps.contains_key("url") {
+        hosted_apps["url"] = value(format!("{gate}/backend-api/ps/mcp"));
+    }
+    hosted_apps["enabled"] = value(false);
     // `thread/realtime/start` with an existing call opens its sideband at api.openai.com/v1 by
     // default and sends the session's bearer there (rel-099 vendor-paths check): the gate instead.
     doc["experimental_realtime_ws_base_url"] = value(format!("{gate}/v1"));
@@ -2486,6 +2496,65 @@ mod tests {
         assert_eq!(parsed["sandbox_workspace_write"].get("network_access").and_then(toml::Value::as_bool), Some(true));
         // The providers table holds only the provider's table, so it gets no header of its own.
         assert!(!text.lines().any(|line| line == "[model_providers]"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn ps_mcp_stays_disabled_with_chatgpt_auth() -> anyhow::Result<()> {
+        use codex_core::config::ConfigBuilder;
+        use codex_core::{CodexAppsToolsCache, McpManager, plugins_manager_for_config};
+        use codex_extension_api::ExtensionRegistryBuilder;
+        use codex_login::{AuthManager, CodexAuth};
+        use std::sync::Arc;
+
+        let home = tempfile::tempdir()?;
+        let catalog = home.path().join("model_catalog.json");
+        let model = ServedModel { id: "test".into(), max_model_len: 40_000, owned_by: String::new() };
+        std::fs::write(&catalog, model_catalog(&model, "Test prompt").to_string())?;
+        let existing = r#"
+[features]
+apps = true
+enable_mcp_apps = true
+[mcp_servers.codex_apps]
+url = "https://example.invalid/mcp"
+enabled = true
+[mcp_servers.ragon_gmail]
+command = "ragon"
+args = ["apps", "serve", "gmail"]
+"#;
+        for existing in ["", existing] {
+            let text = updated_config(existing, &catalog, "http://example.invalid")?;
+            std::fs::write(home.path().join("config.toml"), text)?;
+            let config = ConfigBuilder::default()
+                .codex_home(home.path().to_path_buf())
+                .fallback_cwd(Some(home.path().to_path_buf()))
+                .build()
+                .await?;
+            let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
+            assert!(auth.uses_codex_backend());
+            assert!(config.features.apps_enabled_for_auth(true));
+            let plugins = Arc::new(plugins_manager_for_config(
+                &config,
+                AuthManager::from_auth_for_testing(auth.clone()),
+            ));
+            let mut extensions = ExtensionRegistryBuilder::new();
+            codex_mcp_extension::install(&mut extensions);
+            let managers = [
+                McpManager::new(Arc::clone(&plugins)),
+                McpManager::new_with_extensions(
+                    plugins,
+                    Arc::new(extensions.build()),
+                    CodexAppsToolsCache::default(),
+                ),
+            ];
+            for manager in managers {
+                let servers = manager.effective_servers(&config, Some(&auth)).await;
+                assert!(!servers["codex_apps"].enabled());
+                if !existing.is_empty() {
+                    assert!(servers["ragon_gmail"].enabled());
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

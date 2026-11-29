@@ -121,6 +121,9 @@ ferrisetw = "1.2"
 
 [dev-dependencies]
 clap = { workspace = true, features = ["derive"] }
+# Exercise both Codex MCP runtime projections of the written launcher config.
+codex-core = { workspace = true }
+codex-mcp-extension = { workspace = true }
 # The loop guard's tests run its stream to the end without a runtime.
 futures = { workspace = true, features = ["executor"] }
 # Codex's own hook types, to check the trust hashes the launcher computes (refine.rs's tests).
@@ -133,5 +136,6 @@ codex-agent-roles = { workspace = true }
 codex-protocol = { workspace = true }
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 zip = { workspace = true }
