@@ -40,6 +40,9 @@ body {
   --transition-slow: 300ms;
 }
 
+/* Breakpoints (spec §2): desktop 1440 px, tablet 768 px, phone 390 px. A tablet sheet query stops at
+   767 px (max-width: 767px) and a phone query at 389 px (max-width: 389px). */
+
 [data-theme=light] {
   --color-bg: #ffffff;
   --color-bg-soft: #f4f6f9;
