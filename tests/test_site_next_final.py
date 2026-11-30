@@ -195,3 +195,51 @@ def test_site_next_final_skip_link_reduced_motion_disables_transitions_and_smoot
         css,
     )
     assert smooth is not None
+
+
+def _next_css() -> str:
+    """All section stylesheets of the new page, concatenated the way the page loads them."""
+    return "".join(p.read_text(encoding="utf-8") for p in sorted((NEXT_SRC / "css").glob("*.css")))
+
+
+def test_site_next_final_responsive_breakpoints_are_spec_section_2() -> None:
+    """Spec section 2 breakpoints are named in base.css.
+
+    Desktop 1440 px, tablet 768 px and phone 390 px; the tablet query edge in the sections is
+    767 px (below 768 px).
+    """
+    base = (NEXT_SRC / "css" / "base.css").read_text(encoding="utf-8")
+    assert "desktop 1440 px, tablet 768 px, phone 390 px" in base
+    assert "max-width: 767px" in base
+    assert "max-width: 389px" in base
+    css = _next_css()
+    assert "@media (max-width: 767px)" in css
+
+
+def test_site_next_final_responsive_reference_values_are_spec_section_1() -> None:
+    """The spec section 1 values are in the stylesheets.
+
+    Header 57 px, header background 95 % with blur 8 px, radii 6 px and 8 px, transitions
+    150/200/300 ms, no shadows, dropdown panel 700 px wide at 44 px from the top and flat, phone
+    menu 410 px, and the hero headline clamp.
+    """
+    css = _next_css()
+    base = (NEXT_SRC / "css" / "base.css").read_text(encoding="utf-8")
+    assert "--header-height: 57px" in base
+    assert "rgba(15, 20, 28, 0.95)" in base
+    assert "--header-blur: 8px" in base
+    assert "--radius-button: 6px" in base
+    assert "--radius-card: 8px" in base
+    assert "--transition-fast: 150ms" in base
+    assert "--transition-base: 200ms" in base
+    assert "--transition-slow: 300ms" in base
+    assert "--shadow: none" in base
+    menu = re.search(r"\.top-menu-list\s*\{([^}]*)\}", css)
+    assert menu is not None
+    assert "width: 700px" in menu.group(1)
+    assert "top: 44px" in menu.group(1)
+    assert "border-radius: 0" in menu.group(1)
+    assert "transition: none" in menu.group(1)
+    assert "height: 410px" in css
+    assert "font-size: clamp(48px, 5.25vw, 75.6px)" in css
+    assert "line-height: 0.96" in css
