@@ -1,14 +1,13 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="de" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon – Spitzen-KI auf deiner eigenen Hardware</title>
 <meta name="description" content="Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen GB10 laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/de/">
-<meta property="og:image" content="https://ragon.dreamference.ai/assets/og/main.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
 <link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/">
@@ -30,352 +29,417 @@
 <link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/">
 <link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/">
 <link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/">
-<link rel="stylesheet" href="/next/next.css">
-<script src="/next/next.js" defer></script>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f141c" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ragon">
+<meta property="og:title" content="Ragon – Spitzen-KI auf deiner eigenen Hardware.">
+<meta property="og:description" content="Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen GB10 laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.">
+<meta property="og:url" content="https://ragon.dreamference.ai/de/">
+<meta property="og:locale" content="de_DE">
+<meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/init.js"></script>
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<a class="skip-link" href="#main">Zum Inhalt springen</a>
-<header id="top" class="top"><a class="top-logo" href="/"><img alt="" height="28" src="/assets/favicon.svg" width="28">Ragon</a><p class="top-tagline">Nichts verlässt den Rechner.</p><nav class="top-nav" aria-label="Anfang"><details class="top-menu"><summary class="top-btn">Funktionen</summary><div class="top-menu-list"><a href="#features">Funktionen</a><a href="#surfaces">Einsatzweisen</a></div></details><details class="top-menu"><summary class="top-btn">Plattformen</summary><div class="top-menu-list"><a href="#platforms">Plattformen</a></div></details><details class="top-menu"><summary class="top-btn">Ressourcen</summary><div class="top-menu-list"><a href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Erste Schritte</a><a href="https://github.com/dreamference/ragon/blob/main/docs/privacy.md">Datenschutz</a></div></details><a class="top-btn top-plain" href="/docs/">Dokumentation</a><button type="button" class="top-btn top-theme" aria-pressed="false">Hell</button><select class="top-btn top-lang" aria-label="Sprache"><option value="/en/" lang="en">English</option><option value="/zh/" lang="zh-Hans">简体中文</option><option value="/hi/" lang="hi">हिन्दी</option><option value="/es/" lang="es">Español</option><option value="/ar/" lang="ar" dir="rtl">العربية</option><option value="/fr/" lang="fr">Français</option><option value="/bn/" lang="bn">বাংলা</option><option value="/pt/" lang="pt">Português</option><option value="/id/" lang="id">Bahasa Indonesia</option><option value="/ur/" lang="ur" dir="rtl">اردو</option><option value="/ru/" lang="ru">Русский</option><option value="/de/" lang="de">Deutsch</option><option value="/ja/" lang="ja">日本語</option><option value="/pcm/" lang="pcm">Naijá</option><option value="/mr/" lang="mr">मराठी</option><option value="/vi/" lang="vi">Tiếng Việt</option><option value="/te/" lang="te">తెలుగు</option><option value="/sw/" lang="sw">Kiswahili</option><option value="/ha/" lang="ha">Hausa</option><option value="/tr/" lang="tr">Türkçe</option></select><a class="top-btn top-star" href="https://github.com/dreamference/ragon" aria-label="Ragon auf GitHub mit einem Stern versehen"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg>Stern</a></nav></header>
-<main id="main" tabindex="-1">
-<section id="hero"><a class="pill" href="#hero-demo">Live-Vorführung</a><h1>Spitzen-KI auf Hardware, die Ihnen gehört.</h1><p class="lede">Nichts verlässt den Rechner.</p>
-<div class="hero-actions">
-<div class="hero-cmd"><button class="copy hero-btn-solid" data-done="Kopiert" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Installieren</button><code class="hero-install-line">curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></div>
-<a class="hero-btn-solid" href="/docs/">Dokumentation</a>
+<header class="top" id="top">
+<div class="wrap">
+<a class="brand" href="#"><img alt="" height="34" src="/assets/favicon.svg" width="34"/>Ragon</a>
+<nav class="links">
+<a class="opt" href="#new">Desktop-App</a>
+<a class="opt" href="#workflows">Probier zuerst diese</a>
+<a class="opt" href="#surfaces">Was du bekommst</a>
+<a class="opt" href="#proof">Nachweis</a>
+<a class="opt" href="#faq">FAQ</a>
+<a href="https://github.com/dreamference/ragon">GitHub</a>
+</nav>
+<div class="header-end">
+<a class="btn primary sm" href="#install">Installation</a>
+<div class="controls"><details class="lang"><summary aria-label="Sprache" title="Sprache"><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span class="cur">Deutsch</span><span class="cc">de</span></summary><ul><li><a href="/en/" hreflang="en" lang="en" data-lang="en">English</a></li><li><a href="/zh/" hreflang="zh-Hans" lang="zh-Hans" data-lang="zh">简体中文</a></li><li><a href="/hi/" hreflang="hi" lang="hi" data-lang="hi">हिन्दी</a></li><li><a href="/es/" hreflang="es" lang="es" data-lang="es">Español</a></li><li><a href="/ar/" hreflang="ar" lang="ar" dir="rtl" data-lang="ar">العربية</a></li><li><a href="/fr/" hreflang="fr" lang="fr" data-lang="fr">Français</a></li><li><a href="/bn/" hreflang="bn" lang="bn" data-lang="bn">বাংলা</a></li><li><a href="/pt/" hreflang="pt" lang="pt" data-lang="pt">Português</a></li><li><a href="/id/" hreflang="id" lang="id" data-lang="id">Bahasa Indonesia</a></li><li><a href="/ur/" hreflang="ur" lang="ur" dir="rtl" data-lang="ur">اردو</a></li><li><a href="/ru/" hreflang="ru" lang="ru" data-lang="ru">Русский</a></li><li><a href="/de/" hreflang="de" lang="de" data-lang="de" aria-current="true">Deutsch</a></li><li><a href="/ja/" hreflang="ja" lang="ja" data-lang="ja">日本語</a></li><li><a href="/pcm/" hreflang="pcm" lang="pcm" data-lang="pcm">Naijá</a></li><li><a href="/mr/" hreflang="mr" lang="mr" data-lang="mr">मराठी</a></li><li><a href="/vi/" hreflang="vi" lang="vi" data-lang="vi">Tiếng Việt</a></li><li><a href="/te/" hreflang="te" lang="te" data-lang="te">తెలుగు</a></li><li><a href="/sw/" hreflang="sw" lang="sw" data-lang="sw">Kiswahili</a></li><li><a href="/ha/" hreflang="ha" lang="ha" data-lang="ha">Hausa</a></li><li><a href="/tr/" hreflang="tr" lang="tr" data-lang="tr">Türkçe</a></li></ul></details><button class="theme" type="button" hidden data-mode="system" aria-label="Design" title="Design" data-theme-label="Design" data-label-system="System" data-label-light="Hell" data-label-dark="Dunkel"><svg class="ico ico-system" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><svg class="ico ico-light" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="ico ico-dark" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 13.5A9 9 0 1 1 10.5 3a7 7 0 0 0 10.5 10.5z"/></svg><span class="tl">System</span></button></div>
 </div>
-<script src="/copy.js"></script>
-</section>
-<section id="hero-machines"><p class="machines-caption">Läuft auf jeder GB10</p><ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul></section>
-<section id="hero-demo" data-src="/demo/session.json">
-<div class="demo-window">
-<div class="demo-titlebar" aria-hidden="true"><span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-title">ragon</span></div>
-<pre class="demo-screen" data-demo-screen></pre>
 </div>
-<script src="/demo/player.js" defer></script>
-</section>
-<section id="features" class="features">
-<h2>Was Sie bekommen</h2>
-<div class="feature-cards">
-<article class="feature-card" id="feature-1">
-<img src="/assets/svg/feature-1.svg" alt="Schnell: zwei Agenten antworten gleichzeitig" width="280" height="180" loading="lazy">
-<h3>Schnell, ohne Ratenlimit und ohne Rechnung</h3>
-<p>Ein kleiner drafter schlägt jeweils 12 Token vor, und das Modell prüft sie in einem Durchgang, mit einem Kontext von 262K Token.</p>
-<p>Starten Sie vier Agenten gleichzeitig, und sie laufen alle weiter: kein Kontingent, kein „Bitte warten“, nichts, was pro Token bezahlt werden muss, niemals.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/models.md">Dokumentation: Modelle</a>
+</header>
+<main>
+<div class="wrap">
+<div class="hero" id="hero">
+<img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
+<img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
+<h1>Spitzen-KI auf deiner eigenen Hardware.</h1>
+<p class="lede">Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen GB10 laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.</p>
+<div class="buttons hero-btns">
+<a class="btn primary" href="#install">Installation</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Doku</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/releases/latest">Neuestes Release</a>
+</div>
+<div class="surface-strip">
+<a href="#surface-terminal">🖥️ <code>ragon</code>, der Terminal-Agent</a>
+<a href="#surface-desktop">🪟 Desktop-App <span class="tag">Vorschau</span></a>
+<a href="#surface-web">💬 Ask, im Browser</a>
+<a href="#surface-editor">🧩 JetBrains &amp; VS Code (MCP)</a>
+<a href="#surface-phone">📱 Signal, Telegram &amp; Matrix</a>
+</div>
+<div class="mock-window" id="demo">
+<div class="mock-bar">
+<div class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+<div class="mock-title">Ragon — Work · ~/project</div>
+<div class="mock-badges">
+<span class="mock-pill">Qwen3.8-27B NVFP4 · 127.0.0.1:8000</span>
+<span class="mock-pill ok">/airgapped on</span>
+</div>
+</div>
+<div class="mock-body">
+<aside class="mock-side">
+<div class="mock-modes"><span class="active">Work</span><span>Ask</span></div>
+<ul class="mock-threads">
+<li class="active">E-Mail-Prüfung beim Signup reparieren</li>
+<li>Night Shift · 3 Branches bereit</li>
+<li>Repository-Architektur erklären</li>
+<li>Host-Sockets in bwrap maskieren</li>
+</ul>
+<div class="mock-node">GB10 · 0 egress</div>
+</aside>
+<div class="mock-main">
+<div class="mock-msg user">Die Signup-Tests schlagen bei leeren E-Mail-Adressen fehl. Finde heraus warum und behebe es.</div>
+<div class="mock-tools">
+<div class="mock-tool"><span class="ok">✔</span> <code>ragon-code def validate_signup</code> <span class="c">→ src/auth/signup.py:42</span></div>
+<div class="mock-tool"><span class="ok">✔</span> <code>pytest tests/test_signup.py -q</code> <span class="c">→ 1 failed, 14 passed</span></div>
+<div class="mock-tool"><span class="ok">✔</span> <code>apply_patch src/auth/signup.py</code> <span class="diff-add">+12</span> <span class="diff-del">-2</span> · <code>tests/test_signup.py</code> <span class="diff-add">+8</span></div>
+<div class="mock-tool"><span class="ok">✔</span> <code>pytest tests/test_signup.py -q</code> <span class="c">→ 15 passed in 0.41s</span></div>
+</div>
+<div class="mock-msg agent">Strings nur aus Leerzeichen umgingen die Prüfung vor der Normalisierung. Eingabe in <code>src/auth/signup.py</code> zuerst getrimmt und einen Regressionstest ergänzt.</div>
+<div class="mock-composer">
+<span class="mock-files">src/auth/signup.py (+12 -2) · tests/test_signup.py (+8 -0)</span>
+</div>
+</div>
+</div>
+</div>
+<div class="numbers">
+<div><b>0</b><span>Verbindungen nach Hause, bestätigt durch das Egress-Audit</span></div>
+<div><b>$0</b><span>pro Token, für immer</span></div>
+</div>
+</div>
+</div>
+<section id="new">
+<div class="wrap">
+<div class="sec-head">
+<h2>Die Desktop-App für Mac, Linux und Windows</h2>
+<a class="sec-more" href="https://github.com/dreamference/ragon/releases">Neuestes Release →</a>
+</div>
+<div class="news-cards">
+<article class="news-card">
+<div class="news-meta"><span class="tag">v0.9.9</span></div>
+<h3>Benutzerkonten auf dem Node, standardmäßig an</h3>
+<p>Du legst das erste Konto auf dem Node an, meldest dich von jedem Rechner einmal mit <code>ragon login</code> an und erstellst deine eigenen API-Schlüssel. Ein sekundärer Node meldet Nutzer über die Konten seines primären Nodes an, nur über HTTPS.</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.9">v0.9.9 →</a>
 </article>
-<article class="feature-card" id="feature-2">
-<img src="/assets/svg/feature-2.svg" alt="Nichts verlässt den Rechner" width="280" height="180" loading="lazy">
-<h3>Nichts verlässt den Rechner</h3>
-<p>Das Modell läuft auf Ihrer GB10, und Ragon schickt Ihren Quellcode nirgendwohin.</p>
-<p>Ragon meldet sich nirgends: keine Nutzungsanalysen, keine Metriken, keine Anmeldung.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/privacy.md">Dokumentation: Datenschutz</a>
+<article class="news-card">
+<div class="news-meta"><span class="tag">v0.9.0</span></div>
+<h3>ragon-serve-Engine, ScaleSearch-Drafter und Forgejo pro Node</h3>
+<p><code>ragon-serve</code> bedient Qwen3.8-27B auf dem GB10 mit 262K Kontext, jeder Node erhält ein privates Forgejo und die Telegram Mini App arbeitet direkt auf deinen Repositories.</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
-<article class="feature-card" id="feature-3">
-<img src="/assets/svg/feature-3.svg" alt="Night Shift: Aufgaben vor dem Schlafengehen, jede auf eigenem Branch" width="280" height="180" loading="lazy">
-<h3>Night Shift</h3>
-<p>Geben Sie vor dem Schlafengehen <code>/night add &lt;task&gt;</code> ein; am Morgen ist jede Aufgabe auf ihrem eigenen Git-Branch erledigt.</p>
-<p>Ohne Ihre Zustimmung wird nichts zusammengeführt oder hochgeladen.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/night-shift.md">Dokumentation: Night Shift</a>
-</article>
-<article class="feature-card" id="feature-4">
-<img src="/assets/svg/feature-4.svg" alt="Websuche: eine Anfrage geht über eine private Suche auf Ihrem Rechner hinaus" width="280" height="180" loading="lazy">
-<h3>Websuche und Abruf</h3>
-<p>Die Suche läuft über eine private Suchmaschine auf Ihrem Rechner: kein Suchkonto, kein API-Schlüssel.</p>
-<p>Die Fragen selbst gehen trotzdem ins Netz, damit sie beantwortet werden können.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/web.md">Dokumentation: Web</a>
-</article>
-<article class="feature-card" id="feature-5">
-<img src="/assets/svg/feature-5.svg" alt="Ein Code-Index: Definitionen und Aufrufer in einer Liste" width="280" height="180" loading="lazy">
-<h3>Ein Code-Index</h3>
-<p>Definitionen, Aufrufer und Auswirkungen in Ihrem ganzen Repository, damit der Agent Code findet, statt ihn zu durchsuchen.</p>
-<p>Eine Liste, wo Dinge definiert sind und wer sie nutzt, hält den Helfer vom Raten ab.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/ragon.md">Dokumentation: Terminal-Agent</a>
-</article>
-<article class="feature-card" id="feature-6">
-<img src="/assets/svg/feature-6.svg" alt="Desktop-App: ein eigenes Fenster für Agentensitzungen" width="280" height="180" loading="lazy">
-<h3>Desktop-Anwendung</h3>
-<p>Ask and Work in einem eigenen Fenster, mit Freigaben, Diffs und Rückgängigmachen für Agentensitzungen.</p>
-<p>Dieselben Sitzungen gibt es im Browser mit ragon web, auf diesem Rechner oder auf einem gekoppelten Telefon.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md">Dokumentation: Desktop</a>
+<article class="news-card">
+<div class="news-meta"><span class="tag">v0.9.0</span></div>
+<h3>Desktop-App für macOS, Linux und Windows sowie Night Shift best-of-N</h3>
+<p>Ask und Work teilen sich ein Fenster mit Review-Bereich, Worktrees und Terminal-Tabs; <code>/night add --best-of N</code> führt eine Aufgabe N-mal aus und behält den besten Versuch.</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 </div>
-</section>
-<section id="surfaces" class="surfaces">
-<h2>5 Arten, Ragon zu nutzen</h2>
-<div class="terminal-row">
-<div class="terminal" data-terminal>
-<div class="terminal-tabs" role="tablist" aria-label="Arbeitsabläufe im Terminal">
-<button type="button" role="tab" id="terminal-tab-1" aria-controls="terminal-panel-1" aria-selected="true" tabindex="0">Einen Agenten starten</button>
-<button type="button" role="tab" id="terminal-tab-2" aria-controls="terminal-panel-2" aria-selected="false" tabindex="-1">Eine einzelne Antwort</button>
-<button type="button" role="tab" id="terminal-tab-3" aria-controls="terminal-panel-3" aria-selected="false" tabindex="-1">Erster Lauf</button>
-<button type="button" role="tab" id="terminal-tab-4" aria-controls="terminal-panel-4" aria-selected="false" tabindex="-1">Die Nacht anhalten</button>
-</div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-1" aria-labelledby="terminal-tab-1">
-<p><span class="terminal-prompt">$</span> <code>ragon</code></p>
-<p class="terminal-out">Verbindet sich mit dem lokalen Modell und startet dann die Agentensitzung.</p>
-</div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-2" aria-labelledby="terminal-tab-2" hidden>
-<p><span class="terminal-prompt">$</span> <code>ragon exec "Reply with the single word: ready"</code></p>
-<p class="terminal-out">Führt einen einzigen Durchgang am Modell aus und gibt die Antwort aus.</p>
-</div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-3" aria-labelledby="terminal-tab-3" hidden>
-<p><span class="terminal-prompt">$</span> <code>ragon-admin init</code></p>
-<p class="terminal-out">Schreibt die Konfiguration, indiziert den Ordner und führt die 4 Erststart-Schritte der Reihe nach aus.</p>
-</div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-4" aria-labelledby="terminal-tab-4" hidden>
-<p><span class="terminal-prompt">$</span> <code>ragon-admin night pause</code></p>
-<p class="terminal-out">Hält das Modell 1 Stunde für Sie frei; night resume gibt es dem Benchmark zurück.</p>
-</div>
-</div>
-</div>
-<div class="surface-row" data-side="left">
-<figure class="surface-pic term-pic" role="img" aria-label="Ein Terminal, in dem ragon eine Aufgabe in einem Repository bearbeitet">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i></div>
-<pre class="term-body"><span class="prompt">$</span> ragon "the tests are failing: find out why and fix them"
-<span class="dim anim d1">Repository wird gelesen</span>
-<span class="dim anim d2">Tests laufen</span>
-<span class="anim d3">Nachfrage vor einem riskanten Befehl</span></pre>
-</div>
-</figure>
-<div class="surface-text"><h3>Agent im Terminal</h3><p>ragon liest Ihren Code, führt Befehle und Tests aus und ändert Dinge in Ihrem Repository; vor jedem riskanten Schritt fragt es nach. Sein Modell läuft auf Ihrem Rechner.</p></div>
-</div>
-<div class="surface-row" data-side="right">
-<figure class="surface-pic web-pic" role="img" aria-label="Eine Browserseite mit einer Frage und den Zeilen der Antwort">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i><span class="addr"></span></div>
-<div class="page">
-<div class="ask anim d1"></div>
-<div class="line w80 anim d2"></div>
-<div class="line w60 anim d3"></div>
-<div class="line w90 anim d4"></div>
-</div>
-</div>
-</figure>
-<div class="surface-text"><h3>Web-Oberfläche</h3><p>Ask and Work im Browser mit ragon web: Fragen mit Websuche, Bildsuche und Diktat sowie Agentensitzungen für Ihre Projekte, alles beantwortet vom selben lokalen Modell.</p></div>
-</div>
-<div class="surface-row" data-side="left">
-<figure class="surface-pic desk-pic" role="img" aria-label="Ein Desktop-Fenster mit einer Liste von Sitzungen und einem Diff">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i></div>
-<div class="panes">
-<div class="list">
-<div class="item anim d1"></div>
-<div class="item anim d2"></div>
-<div class="item anim d3"></div>
-</div>
-<pre class="diff"><span class="del anim d2">- retry = 0</span>
-<span class="add anim d3">+ retry = 3</span>
-<span class="anim d4">  run = tests()</span></pre>
-</div>
-</div>
-</figure>
-<div class="surface-text"><h3>Desktop-Anwendung</h3><p>Dieselben Ask and Work in einem eigenen Fenster, mit Freigaben, Diffs und Rückgängigmachen für Agentensitzungen.</p></div>
-</div>
-<div class="surface-row" data-side="right">
-<figure class="surface-pic phone-pic" role="img" aria-label="Ein Telefonchat mit einer Frage und einer Statuszeile vom Rechner">
-<object class="phone" type="image/svg+xml" data="/assets/svg/phone-status.svg" aria-label="Ein Telefonchat mit einer Frage und einer Statuszeile vom Rechner"></object>
-</figure>
-<div class="surface-text"><h3>Messenger am Telefon</h3><p>Schicken Sie eine Frage vom Telefon über einen Messenger, den Sie selbst einschalten. Die Antwort kommt im selben Chat zurück. Jeder Messenger ist aus, bis Sie ihn einrichten.</p></div>
-</div>
-<div class="surface-row" data-side="left">
-<figure class="surface-pic remote-pic" role="img" aria-label="Ein Laptop, der über eine Leitung mit der GB10 verbunden ist">
-<svg viewBox="0 0 320 160" aria-hidden="true">
-<rect class="box" x="10" y="40" width="100" height="72" rx="8"/>
-<text x="60" y="82" text-anchor="middle">Notebook</text>
-<rect class="box box-accent" x="210" y="40" width="100" height="72" rx="8"/>
-<text x="260" y="82" text-anchor="middle">GB10</text>
-<line class="link anim d2" x1="110" y1="76" x2="210" y2="76"/>
-<circle class="dot anim d3" cx="110" cy="76" r="5"/>
-</svg>
-</figure>
-<div class="surface-text"><h3>Ein anderer Computer</h3><p>Ihre anderen Computer können das Modell auf Ihrer GB10 nutzen, sobald Sie ihnen erlauben, sie im lokalen Netzwerk zu finden.</p></div>
 </div>
 </section>
-<section id="docs-map" class="docs-map">
-<h2 class="docs-map-title">Alles in der Dokumentation</h2>
-<div class="docs-map-columns">
-<div class="docs-map-col" id="docs-map-start">
-<h3>Einstieg</h3>
+<section id="install">
+<div class="wrap">
+<h2>Installation</h2>
+<div class="install">
+<div class="cmd has-copy"><button class="copy" data-done="Kopiert" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Kopieren</button>
+<pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
+<div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># lädt das Modell einmalig herunter (~20 GB) und stellt es bereit</span>
+<span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># das war's</span></pre></div>
+<p class="note">Läuft auf dem NVIDIA DGX Spark und jedem GB10-Rechner. Das Skript prüft jeden Download gegen die Prüfsummen des Releases und zeigt jeden <code>sudo</code>-Befehl an, bevor es ihn ausführt. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Lies es vorher durch</a>, wenn du magst.</p>
+<div class="clients">
+<div class="client">
+<h3>Mac- und Linux-Clients</h3>
+<p>Deine anderen Rechner nutzen das Modell des GB10 über das lokale Netzwerk. Auf einem Mac oder einem anderen Linux-Rechner installiert derselbe Befehl von oben den Client <code>ragon</code>; er findet den GB10 von selbst.</p>
+</div>
+<div class="client">
+<h3>Windows-Client <span class="tag">Vorschau</span></h3>
+<div class="cmd has-copy"><button class="copy" data-done="Kopiert" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Kopieren</button>
+<pre><span class="p">&gt; </span>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</pre></div>
+<p>In PowerShell. Die Installation braucht keine Administratorrechte; danach fragt Windows einmal, ob die Sandbox des Agenten eingerichtet werden soll. Noch nicht signiert, daher muss die intelligente App-Steuerung (Smart App Control) ausgeschaltet sein. <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">Skript lesen</a>.</p>
+</div>
+</div>
+<details class="other"><summary>Weitere Installationswege</summary>
+<p>Auf der Release-Seite liegen außerdem das Mac-dmg (<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>, für Intel <code>x64</code>) und der Windows-Installer (<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>, oder <code>arm64</code>). Es sind unsignierte Vorschauen: Im Browser heruntergeladen, werden sie beim ersten Mal blockiert. Prüfe jede Datei vorher gegen die signierte <code>SHA256SUMS</code> des Releases.</p>
 <ul>
-<li><a href="/docs/getting-started/">Erste Schritte</a></li>
-<li><a href="/docs/accounts/">Konten</a></li>
-<li><a href="/docs/desktop/">Desktop-Anwendung</a></li>
-<li><a href="/docs/privacy/">Datenschutz und Sicherheit</a></li>
+<li>macOS 15 und neuer: Ziehe Ragon in Programme und öffne es einmal, dann Systemeinstellungen › Datenschutz & Sicherheit › <b>Trotzdem öffnen</b>. Unter macOS 14 und älter: App mit gedrückter Control-Taste anklicken › Öffnen.</li>
+<li>Windows: SmartScreen › <b>Weitere Informationen</b> › <b>Trotzdem ausführen</b>. Die intelligente App-Steuerung muss ausgeschaltet sein.</li>
 </ul>
+</details>
 </div>
-<div class="docs-map-col" id="docs-map-use">
-<h3>Nutzung</h3>
+<div class="machines-block" id="machines">
+<h3>Läuft auf jedem GB10</h3>
+<ul class="machines">
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
+</ul>
+<p class="sub flush">Sie teilen sich den Chip, die 128 GB Unified Memory und DGX OS 7, deshalb deckt ein Installer alle ab. Ragon wird täglich auf dem ASUS Ascent GX10 entwickelt und getestet; die anderen sind durch Tests abgedeckt.</p>
+</div>
+</div>
+</section>
+<section id="workflows">
+<div class="wrap">
+<h2>Probier zuerst diese</h2>
+<p class="sub">Oder stell Arbeit für heute Nacht in die Warteschlange mit <code>/night add &lt;task&gt;</code>: Ragon arbeitet die Warteschlange ab, während du schläfst, jede Aufgabe auf einem eigenen Git-Branch, und du prüfst die Branches bei einem Kaffee.</p>
+<div class="tabs-box">
+<div class="tab-bar" role="tablist">
+<button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="tab-onboard">Codebasis verstehen</button>
+<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-fix">Fehlgeschlagene Tests beheben</button>
+<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-night">Night Shift einreihen</button>
+</div>
+<div class="cmd tab-panel active" id="tab-onboard" role="tabpanel"><pre><span class="p">$ </span>ragon "explain this repository to me like I'm new on the team"
+<span class="c"># reads the code index (ragon-code outline, def, refs, callers) instead of grepping,</span>
+<span class="c"># then walks you through the layout, the entry points and how they connect</span></pre></div>
+<div class="cmd tab-panel" id="tab-fix" role="tabpanel" hidden><pre><span class="p">$ </span>ragon "the tests are failing: find out why and fix them"
+<span class="c"># runs the tests, reads the failure, edits the code and runs the tests again,</span>
+<span class="c"># asking before anything risky</span></pre></div>
+<div class="cmd tab-panel" id="tab-night" role="tabpanel" hidden><pre><span class="p">&gt; </span>/night add --best-of 3 add input validation to the signup form, with tests
+<span class="c"># tonight: three attempts, each in its own git worktree; the one the chooser picks</span>
+<span class="c"># is committed on its own branch, and nothing is merged or pushed</span>
+<span class="p">$ </span>ragon-admin night status      <span class="c"># the timer, the window and the queue</span>
+<span class="p">&gt; </span>/night apply &lt;id&gt;            <span class="c"># in the morning: bring the branch back as uncommitted changes</span></pre></div>
+</div>
+<div class="pillars workflow-cards">
+<div class="pillar">
+<h3>🧭 Ein Code-Index</h3>
+<p>Definitionen, Aufrufer und Auswirkungen über dein ganzes Repository, damit der Agent Code findet, statt danach zu greppen.</p>
+</div>
+<div class="pillar">
+<h3>🔎 Websuche und Abruf</h3>
+<p>Über ein privates SearXNG auf deinem eigenen Rechner: kein Suchkonto, kein API-Schlüssel.</p>
+</div>
+<div class="pillar">
+<h3>🌙 Night Shift</h3>
+<p><code>/night add &lt;task&gt;</code> vor dem Schlafengehen; bis zum Morgen ist jede Aufgabe auf einem eigenen Git-Branch erledigt. Ohne dich wird nichts gemergt oder gepusht.</p>
+</div>
+</div>
+</div>
+</section>
+<section id="surfaces">
+<div class="wrap">
+<h2>Was du bekommst</h2>
+<p class="sub">Die Desktop-App von Ragon vereint Ask und Work in einem Fenster. Work ist eine vollständige Werkbank für Agentensitzungen: ein Eingabefeld mit Dateien, Skills und Befehlen, ein Review-Bereich zum Stagen, Zurücksetzen und Committen, Worktrees, Terminal-Tabs sowie Dateibaum und Datei-Tabs neben dem Thread. Auf deinen anderen Rechnern ist sie ein Client deines GB10, den sie im lokalen Netzwerk findet.</p>
+<div class="surface-rows">
+<div class="surface-row" id="surface-terminal">
+<div class="surf-copy">
+<div class="eyebrow"><code>ragon</code> · <code>ragon-code</code> · <code>ragon-docs</code></div>
+<h3>🖥️ <code>ragon</code>, der Terminal-Agent</h3>
+<p>Liest dein Repository, führt Befehle und Tests aus, bearbeitet Code und fragt nach, bevor etwas riskant wird.</p>
+<div class="surf-actions"><a class="btn ghost sm" href="#install">Installation →</a></div>
+</div>
+<div class="surf-media">
+<div class="cmd"><pre><span class="p">$ </span>ragon worktree on   <span class="c"># new sessions start in their own worktree</span>
+<span class="p">$ </span>cd ~/your-project &amp;&amp; ragon
+<span class="p">&gt; </span>/airgapped on      <span class="c"># no network for any command it runs</span>
+<span class="p">&gt; </span>/worktree apply    <span class="c"># bring the changes back to your checkout</span></pre></div>
+<div class="feature single-feature"><h3>🧩 Deine vorhandenen Skills</h3><p>Skills, die du bereits für Claude Code, Gemini CLI, OpenClaw oder Hermes geschrieben hast, funktionieren unverändert.</p></div>
+</div>
+</div>
+<div class="surface-row reverse" id="surface-desktop">
+<div class="surf-copy">
+<span id="surface-web"></span>
+<div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
+<h3>🪟 Desktop-App <span class="tag">Vorschau</span></h3>
+<p>Ask und Work in einem Fenster, auf dem GB10, einem Mac, Linux oder Windows: Agentensitzungen mit Freigaben, Review-Bereich, Worktrees und Rückgängig.</p>
+<p>Fragen mit Websuche, Bildersuche und Diktat sowie deine Agentensitzungen, von diesem Rechner oder einem gekoppelten Smartphone, auf demselben lokalen Modell.</p>
+<div class="surf-actions"><a class="btn ghost sm" href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run">Doku →</a></div>
+</div>
+<div class="surf-media">
+<div class="pillars os-cards">
+<div class="pillar">
+<h3>macOS <span class="tag">Vorschau</span></h3>
+<p><a href="#install">Der Installationsbefehl</a> legt Ragon neben <code>ragon</code> in Programme, und es öffnet sich wie jede andere App. Apple Silicon und Intel, ab macOS 12. <code>ragon update</code> aktualisiert es.</p>
+</div>
+<div class="pillar">
+<h3>Linux</h3>
+<p>Auf dem GB10 installiert <code>ragon_&lt;version&gt;_arm64.deb</code> die App, ihren Starter-Eintrag und den Befehl <code>ragon-app</code>, samt dem Sandbox-Profil, das sie braucht:</p>
+<div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
+<p>Öffne sie dann über das Anwendungsmenü oder mit <code>ragon app</code>. <a href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run">Mehr</a>.</p>
+</div>
+<div class="pillar">
+<h3>Windows 11 <span class="tag">Vorschau</span></h3>
+<p><a href="#install">Die PowerShell-Zeile</a> installiert auch die App, nur für dich und ohne Administratorrechte, mit Eintrag im Startmenü; unter Einstellungen → Apps wird sie wieder entfernt; <code>ragon update</code> aktualisiert sie. Die intelligente App-Steuerung muss ausgeschaltet sein.</p>
+</div>
+</div>
+</div>
+</div>
+<div class="surface-row" id="surface-editor">
+<div class="surf-copy">
+<span id="surface-phone"></span>
+<div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
+<h3>JetBrains, VS Code und dein Telefon</h3>
+<p>Verbinde JetBrains oder VS Code über stdio-MCP (<code>ragon-admin mcp</code>) oder schreibe deinem GB10 über Signal (Notiz an mich), Telegram (mit Mini-App-Werkbank) und Matrix über Tailscale. Jede Telefonbrücke bleibt aus, bis du sie einschaltest.</p>
+<div class="surf-actions"><a class="btn ghost sm" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Doku →</a></div>
+</div>
+<div class="surf-media">
+<div class="cmd"><pre><span class="p">$ </span>ragon-admin mcp            <span class="c"># stdio MCP for JetBrains and VS Code</span>
+<span class="p">$ </span>ragon signal setup         <span class="c"># Note to Self only, off until linked</span>
+<span class="p">$ </span>ragon chat telegram setup  <span class="c"># topics and the Mini App</span></pre></div>
+<div class="feature single-feature"><h3>📬 Gmail, Drive, Calendar <span class="tag">Vorschau</span></h3><p>Nur lesend, über eine Anmeldung, die auf deinem Rechner bleibt. Bei <code>/airgapped on</code> komplett abgeschaltet.</p></div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<section class="band-full" id="proof">
+<div class="wrap">
+<h2>Dein Code verlässt nie deinen Schreibtisch – und du kannst es beweisen</h2>
+<p class="sub">Cloud-Coding-Agenten schicken deinen Quellcode an die Server anderer. Ragon schickt ihn nirgendwohin: Das Modell läuft auf deinem GB10, und nichts an Ragon telefoniert nach Hause. Keine Nutzungsanalyse, keine Metriken, keine Anmeldung, keine „anonymen“ Absturzberichte. Damit ist es auch für Code geeignet, den du nicht hochladen darfst: Kundenprojekte, regulierte Daten, unveröffentlichte Produkte.</p>
+<div class="proof">
+<div>
+<p>Ein Befehl startet eine echte Ragon-Sitzung unter <code>strace</code> und listet jede Netzwerkverbindung auf, die sie aufgebaut hat:</p>
+<div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
+<span class="ok">✔ Egress audit: pass</span>
+Network destinations:
+   127.0.0.1:8000     29x  model server
+   127.0.0.1:8767      1x  Gmail search service
+DNS queries: none
+Networked git commands: none</pre></div>
+<p>Alles blieb auf <code>127.0.0.1</code>. Keine einzige DNS-Abfrage.</p>
+</div>
+<div>
+<h3>Du brauchst eine harte Garantie?</h3>
+<p>Tippe <code>/airgapped on</code>, und jeder Befehl, den der Agent ausführt, bekommt vom Linux-Kernel einen leeren Netzwerk-Namespace. Das ist keine höfliche Bitte an das Modell: Es gibt schlicht kein Netzwerk, das sich erreichen ließe. Full Access, der die Sandbox umgehen würde, wird gleichzeitig abgelehnt.</p>
+<h3>Was hinaus darf, und wann</h3>
+<p>Nur, was du oder der Agent anfordert: eine Websuche (über ein privates SearXNG auf deinem eigenen Rechner), ein Seitenabruf, eine schreibgeschützte Anfrage an ein verbundenes Google-Konto oder eine Update-Prüfung. Bei <code>/airgapped on</code> nichts davon.</p>
+</div>
+</div>
+</div>
+</section>
+<section id="why">
+<div class="wrap">
+<h2>Warum Ragon</h2>
+<div class="pillars">
+<div class="pillar">
+<h3>🔒 Vertraulich</h3>
+<p>Das Modell, dein Code, deine Prompts und die Antworten bleiben auf dem Rechner, auf dem sie sind.</p>
 <ul>
-<li><a href="/docs/ragon/">Agent im Terminal</a></li>
-<li><a href="/docs/web/">Web-Oberfläche</a></li>
-<li><a href="/docs/documents/">Ihre Dokumente</a></li>
-<li><a href="/docs/messengers/">Messenger am Telefon</a></li>
-<li><a href="/docs/remote/">Unterwegs</a></li>
+<li>Kein Konto, keine Telemetrie</li>
+<li>Egress-Audit, das du wiederholen kannst</li>
+<li><code>/airgapped on</code>, vom Kernel durchgesetzt</li>
 </ul>
 </div>
-<div class="docs-map-col" id="docs-map-run">
-<h3>Betrieb</h3>
-<ul>
-<li><a href="/docs/night-shift/">Night Shift</a></li>
-<li><a href="/docs/admin/">ragon-admin</a></li>
-<li><a href="/docs/models/">Modelle</a></li>
-<li><a href="/docs/monitoring/">Knotenüberwachung</a></li>
-</ul>
-</div>
-<div class="docs-map-col" id="docs-map-build">
-<h3>Entwicklung</h3>
-<ul>
-<li><a href="/docs/architecture/">Architektur</a></li>
-<li><a href="/docs/benchmarks/">Messungen</a></li>
-<li><a href="/docs/benchmarks/swe-bench-history/">Verlauf der SWE-bench-Ergebnisse</a></li>
-<li><a href="/docs/roadmap/">Fahrplan</a></li>
-</ul>
-</div>
-</div>
-</section>
-<section id="editor">
-<h2>In Ihrem Editor verwenden</h2>
-<p>Ragon arbeitet mit den Editoren, die Sie bereits nutzen.</p>
-<ul class="editor-labels">
-<li>VS Code</li>
-<li>JetBrains</li>
-</ul>
-<pre class="editor-snippet"><code>cd ~/my-project
-ragon</code></pre>
-<p>Die Erweiterungen für VS Code und JetBrains arbeiten auf diesem Rechner mit Ragon zusammen. Starten Sie Ragon in Ihrem Projektordner: Der Agent bearbeitet Ihre Arbeitskopie direkt, sodass Ihr Editor jede Änderung sofort anzeigt.</p>
-</section>
-<section id="platforms">
-<h2>Auf Ihrer Plattform installieren</h2>
-<p>Jede Plattform hat einen einzigen Installationsbefehl. Es ist derselbe Befehl wie im Einstiegsleitfaden.</p>
-<ul class="platform-tiles">
-<li class="platform-tile">
-<h3>NVIDIA-GB10-Knoten</h3>
-<pre class="platform-install"><code>curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh
-bash install.sh</code></pre>
-</li>
-<li class="platform-tile">
-<h3>Linux-Laptop als Client</h3>
-<pre class="platform-install"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></pre>
-</li>
-<li class="platform-tile">
-<h3>Mac als Client</h3>
-<pre class="platform-install"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></pre>
-</li>
-<li class="platform-tile">
-<h3>Windows-11-Client (Vorschau)</h3>
-<pre class="platform-install"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
-</li>
-</ul>
-</section>
-<!-- Data: docs/rbrb.json, the points behind the README's RBRB figure (images/rbrb.svg, drawn by scripts/rbrb.py).
-The curve and the latest value are drawn from it by website/src/website_builder.py (WebsiteBuilder.rbrb_values). -->
-<section id="rbrb" class="rbrb">
-<h2 class="rbrb-headline">Wie viel von Ragons eigener Entwicklung Ragon erzeugt</h2>
-<div class="rbrb-text">
-<p class="rbrb-latest"><!-- rbrb:latest --><span class="rbrb-value">10.15 %</span></p>
-<p class="rbrb-sentence">Dies ist der Anteil der Entwicklungs-Token hinter unseren Commits, den Ragon selbst erzeugt hat, in der jüngsten abgeschlossenen Woche.</p>
-<p class="rbrb-week">Letzte abgeschlossene Woche: 2026-W47</p>
-</div>
-<figure class="rbrb-figure">
-<svg class="rbrb-chart" viewBox="0 0 640 320" role="img" aria-label="Ragons Anteil an den Entwicklungs-Token je ISO-Woche">
-<title id="rbrb-chart-title">Ragons Anteil an den Entwicklungs-Token je ISO-Woche</title>
-<line class="rbrb-grid" x1="48" x2="616" y1="284.0" y2="284.0"/><text class="rbrb-tick" x="40" y="288.0" text-anchor="end">0 %</text><line class="rbrb-grid" x1="48" x2="616" y1="230.4" y2="230.4"/><text class="rbrb-tick" x="40" y="234.4" text-anchor="end">10 %</text><line class="rbrb-grid" x1="48" x2="616" y1="176.8" y2="176.8"/><text class="rbrb-tick" x="40" y="180.8" text-anchor="end">20 %</text><line class="rbrb-grid" x1="48" x2="616" y1="123.2" y2="123.2"/><text class="rbrb-tick" x="40" y="127.2" text-anchor="end">30 %</text><line class="rbrb-grid" x1="48" x2="616" y1="69.6" y2="69.6"/><text class="rbrb-tick" x="40" y="73.6" text-anchor="end">40 %</text><line class="rbrb-grid" x1="48" x2="616" y1="16.0" y2="16.0"/><text class="rbrb-tick" x="40" y="20.0" text-anchor="end">50 %</text><polyline class="rbrb-line" points="48.0,284.0 190.0,221.2 332.0,229.6"/><circle class="rbrb-dot" cx="48.0" cy="284.0" r="4"/><text class="rbrb-tick" x="48.0" y="310" text-anchor="middle">W45</text><circle class="rbrb-dot" cx="190.0" cy="221.2" r="4"/><text class="rbrb-tick" x="190.0" y="310" text-anchor="middle">W46</text><circle class="rbrb-dot" cx="332.0" cy="229.6" r="4"/><text class="rbrb-tick" x="332.0" y="310" text-anchor="middle">W47</text><circle class="rbrb-dot-open" cx="474.0" cy="206.3" r="5"/><text class="rbrb-tick" x="474.0" y="310" text-anchor="middle">W48</text><circle class="rbrb-dot-open" cx="616.0" cy="117.0" r="5"/><text class="rbrb-tick" x="616.0" y="310" text-anchor="middle">W49</text>
-</svg>
-<figcaption class="rbrb-caption">Anteil der Entwicklungs-Token, die Ragon erzeugt hat, je ISO-Woche. Ein hohler Punkt ist eine Woche, die noch läuft.</figcaption>
-</figure>
-</section>
-<section id="proof" class="proof">
-<h2 class="proof-headline">Ihr Code bleibt auf Ihrem Schreibtisch.</h2>
-<p class="proof-summary">Die Egress-Prüfung, audit egress, zählt die ausgehenden Verbindungen des Knotens, und die Zahl ist null.</p>
-<ul class="proof-strip">
-<li class="proof-cell"><span class="proof-value">0</span><span class="proof-label">Verbindungen nach Hause</span></li>
-<li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">Token Kontext</span></li>
-<li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">pro Token</span></li>
-</ul>
-</section>
-<section id="comparison" class="comparison">
-<h2 class="comparison-headline">So schneidet es im Vergleich ab</h2>
-<div class="comparison-scroll">
-<table class="comparison-table">
-<thead>
-<tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Ollama</th><th scope="col">LM Studio</th><th scope="col">llama.cpp</th></tr>
-</thead>
-<tbody>
-<tr><th scope="row">Lizenz</th><td>laut LICENSE</td><td>MIT</td><td>nicht angegeben (App-Lizenz nicht geklärt)</td><td>MIT</td></tr>
-<tr><th scope="row">Wo es läuft</th><td>auf Ihrem Rechner</td><td>lokal oder in der Cloud</td><td>nativ lokal</td><td>lokal und in der Cloud</td></tr>
-<tr><th scope="row">Verbindungen nach Hause</th><td>0, per audit egress geprüft</td><td>nicht angegeben</td><td>nicht angegeben</td><td>nicht angegeben</td></tr>
-</tbody>
+<div class="pillar">
+<h3>⚡ Schnell, ohne Rechnung</h3>
+<table>
+<tr><td>Kontext</td><td class="num">262K</td></tr>
 </table>
 </div>
-<div class="comparison-sources">
-<p class="comparison-sources-heading">Quellen</p>
+<div class="pillar">
+<h3>✨ Nichts zu konfigurieren</h3>
 <ul>
-<li>Ollama: <a href="https://github.com/ollama/ollama">github.com/ollama/ollama</a> (MIT-Lizenz); <a href="https://ollama.com">ollama.com</a> (Formulierung der Startseite).</li>
-<li>llama.cpp: <a href="https://github.com/ggml-org/llama.cpp">github.com/ggml-org/llama.cpp</a> (MIT-Lizenz); Formulierung der README.</li>
-<li>LM Studio: <a href="https://lmstudio.ai">lmstudio.ai</a> (Formulierung der Startseite „Natively local“; App-Lizenz nicht geklärt).</li>
+<li><b>Kein Tuning:</b> Modell, Kontext, Kernel und spekulatives Decoding sind auf den GB10 abgestimmt.</li>
+<li><b>Es friert deinen Rechner nicht ein:</b> Der Host wird geprüft, und der Speicherdruck wird beim Laden überwacht.</li>
+<li><b>Deine anderen Rechner finden es</b> im lokalen Netzwerk.</li>
+<li><b>Updates sind ein Befehl:</b> <code>ragon update</code>.</li>
 </ul>
+</div>
+</div>
+<div class="compare-block" id="compare">
+<h3>Ragon und Cloud-Coding-Agenten</h3>
+<div class="tablewrap">
+<table>
+<tr><th></th><th>Cloud-Coding-Agenten</th><th>Ragon</th></tr>
+<tr><td>Wohin dein Code geht</td><td>Auf deren Server</td><td class="yes">Nirgendwohin</td></tr>
+<tr><td>Konto nötig</td><td>Ja</td><td class="yes">Nein</td></tr>
+<tr><td>Kosten pro Token</td><td>Nach Verbrauch</td><td class="yes">Null</td></tr>
+<tr><td>Rate Limits</td><td>Ja</td><td class="yes">Nein</td></tr>
+<tr><td>Funktioniert ohne Netzwerkkabel</td><td>Nein</td><td class="yes">Ja</td></tr>
+<tr><td>Du kannst prüfen, was hinausgeht</td><td>Nein</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+</table>
+</div>
+</div>
 </div>
 </section>
 <section id="faq">
-<h2>Häufige Fragen</h2>
-<details class="faq-item"><summary>Brauche ich eine GB10?</summary><p>Ja, um das Modell auszuführen. Ihre anderen Computer sind Clients, die es mitnutzen: Linux (Arm oder x86) und macOS mit demselben Installationsbefehl sowie Windows (Arm oder x86, Vorschau) mit <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">dem PowerShell-Installationsskript</a>.</p></details>
-<details class="faq-item"><summary>Kostet es wirklich nichts?</summary><p>Nichts für das Programm und nichts für das Modell. Ragon ist Open Source unter der AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">LICENSE auf GitHub lesen</a>), und die Modellgewichte sind kostenlos nutzbar. Sie bezahlen den Rechner und den Strom, den er verbraucht.</p></details>
-<details class="faq-item"><summary>Was brauche ich außer dem Rechner?</summary><p>Das Betriebssystem, das mit dem Gerät kommt (DGX OS 7 oder Ubuntu 24.04, wo NVIDIA es anbietet), Docker mit dem NVIDIA Container Toolkit, Python 3 und Git. Unter einem normalen Ubuntu zeigt <code>ragon-admin host check</code> was fehlt.</p></details>
-<details class="faq-item"><summary>Geht irgendetwas ins Internet?</summary><p>Nur, was Sie oder der Helfer anfordern: eine Websuche über einen Suchdienst, der auf Ihrem eigenen Rechner läuft, und die Downloads bei der ersten Verwendung. Mit <code>/airgapped on</code> ist all das aus.</p></details>
-<details class="faq-item"><summary>Welches Modell läuft?</summary><p>Qwen3.8-27B im 4-Bit-Format NVFP4 von NVIDIA, bereitgestellt von unserer eigenen Engine ragon-serve, mit einem kleinen Vorschlags-Helfer namens drafter. Wir haben alles für die GB10 ausgewählt und abgestimmt. Die Gewichte brauchen rund 20 GB, und während es läuft, bleiben rund 38 GB des Arbeitsspeichers frei.</p></details>
-</section>
-<section id="cta">
-<h2>Ihr Code bleibt auf Ihrem Schreibtisch, und Sie können das überprüfen</h2>
-<div class="cta-actions">
-<button class="btn primary" type="button" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Installieren</button>
-<a class="btn ghost" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Dokumentation</a>
+<div class="wrap">
+<h2>FAQ</h2>
+<details><summary>Brauche ich einen GB10?</summary>
+<p>Ja, um das Modell auszuführen. Deine anderen Rechner nutzen ihn als Clients: Linux (Arm oder x86) und macOS mit demselben Installationsbefehl, Windows (Arm oder x86, Vorschau) mit <a href="#install">der PowerShell-Zeile</a>.</p></details>
+<details><summary>Ist es wirklich kostenlos?</summary>
+<p>Ja. Ragon ist Open Source unter der AGPL, und die Gewichte des Modells sind frei. Deine einzigen laufenden Kosten sind der Strom.</p></details>
+<details><summary>Was brauche ich außer der Maschine?</summary>
+<p>Das mitgelieferte Betriebssystem (DGX OS 7 oder Ubuntu 24.04, wo der Hersteller es anbietet), Docker mit dem NVIDIA Container Toolkit, Python 3 und Git. Auf einem normalen Ubuntu sagt dir <code>ragon-admin host check</code>, was fehlt.</p></details>
+<details><summary>Gelangt jemals etwas ins Internet?</summary>
+<p>Nur, was du oder der Agent anfordert, etwa eine Websuche über SearXNG auf deinem eigenen Rechner, sowie die Downloads beim ersten Mal. <code>/airgapped on</code> schaltet alles davon ab.</p></details>
+<details><summary>Welches Modell läuft darauf?</summary>
+<p>Qwen3.8-27B im 4-Bit-Format NVFP4 von NVIDIA, bereitgestellt von unserer Engine ragon-serve mit einem DFlash2-Drafter (SGLang bleibt in 0.9.x der Fallback), für den GB10 ausgewählt und abgestimmt. Etwa 20 GB Gewichte; rund 38 GB des Maschinenspeichers bleiben frei, während es läuft.</p></details>
 </div>
-<pre class="cta-command"><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre>
+</section>
+<section class="cta">
+<div class="wrap">
+<h2>Behalte deinen Code auf deinem Schreibtisch</h2>
+<p class="sub centered">Wenn du glaubst, dass Code auf dem Schreibtisch bleiben sollte, an dem er entstanden ist, gib dem Repository einen Stern: So finden andere GB10-Besitzer Ragon.</p>
+<div class="cmd has-copy cta-cmd"><button class="copy" data-done="Kopiert" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Kopieren</button>
+<pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
+<div class="buttons">
+<a class="btn primary" href="https://github.com/dreamference/ragon">Stern auf GitHub</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/releases/latest">Neuestes Release</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Doku</a>
+</div>
+</div>
 </section>
 </main>
-<footer id="footer">
-<div class="footer-top">
+<footer>
+<div class="wrap">
+<div class="footer-grid">
 <div class="footer-brand">
-<a class="footer-logo" href="/"><img alt="" height="28" src="/assets/favicon.svg" width="28">Ragon</a>
-<p class="footer-line">Ragon von Dreamference: privates KI-System, das auf Ihrer eigenen Hardware läuft.</p>
+<a class="brand" href="#"><img alt="" height="28" src="/assets/favicon.svg" width="28"/>Ragon</a>
+<p><b>Ragon von Dreamference.</b> Dreamference baut vertrauliche KI, die auf deiner eigenen Hardware läuft.</p>
+<p>Diese Seite stellt keine Anfragen an Dritte: keine Tracker, keine Analysen, keine externen Schriftarten.</p>
 </div>
-<nav class="footer-cols" aria-label="Footer">
 <div class="footer-col">
-<h2>Produkt</h2>
+<h4>Was du bekommst</h4>
 <ul>
-<li><a href="#features">Funktionen</a></li>
-<li><a href="#surfaces">Einsatzweisen</a></li>
-<li><a href="#platforms">Plattformen</a></li>
-<li><a href="#cta">Installieren</a></li>
+<li><a href="#install">Installation</a></li>
+<li><a href="#new">Desktop-App</a></li>
+<li><a href="#workflows">Probier zuerst diese</a></li>
+<li><a href="#surfaces">Was du bekommst</a></li>
+<li><a href="#machines">Läuft auf jedem GB10</a></li>
 </ul>
 </div>
 <div class="footer-col">
-<h2>Dokumentation</h2>
-<ul>
-<li><a href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Erste Schritte</a></li>
-<li><a href="#docs-map">Dokumentationsübersicht</a></li>
-</ul>
-</div>
-<div class="footer-col">
-<h2>Projekt</h2>
+<h4>Nachweis</h4>
 <ul>
 <li><a href="#proof">Nachweis</a></li>
-<li><a href="#faq">Häufige Fragen</a></li>
-<li><a href="https://github.com/dreamference/ragon">GitHub</a></li>
-<li><a href="https://github.com/dreamference/ragon/releases/latest">Neueste Version</a></li>
+<li><a href="#why">Warum Ragon</a></li>
+<li><a href="#compare">Ragon und Cloud-Coding-Agenten</a></li>
 </ul>
 </div>
 <div class="footer-col">
-<h2>Rechtliches</h2>
+<h4>Doku</h4>
 <ul>
-<li><a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Lizenz</a></li>
-<li><a href="/en/privacy/">Datenschutz</a></li>
-<li><a href="/en/privacy/#cookies" data-needs="cookies" hidden>Cookie-Einstellungen</a></li>
+<li><a href="#faq">FAQ</a></li>
+<li><a href="https://github.com/dreamference/ragon">GitHub</a></li>
+<li><a href="https://github.com/dreamference/ragon/releases/latest">Neuestes Release</a></li>
+<li><a href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">Doku</a></li>
 </ul>
 </div>
-</nav>
 </div>
-<p class="footer-trademark">Open Source unter der GNU AGPL v3. NVIDIA, GB10, DGX und DGX Spark sind Marken der NVIDIA Corporation; andere Namen sind Marken ihrer Inhaber. Ragon und Dreamference stehen mit ihnen in keiner Verbindung.</p>
+<div class="row footer-bottom">
+<div>
+<p>Open Source unter der GNU AGPL v3. NVIDIA, GB10, DGX und DGX Spark sind Marken der NVIDIA Corporation; andere Namen sind Marken ihrer Inhaber. Ragon und Dreamference stehen in keiner Verbindung zu ihnen.</p>
+</div>
+<div>
+<p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Lizenz</a></p>
+</div>
+</div>
+</div>
 </footer>
+<script src="/copy.js"></script>
 </body>
 </html>

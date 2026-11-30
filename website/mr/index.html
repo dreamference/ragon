@@ -1,14 +1,13 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="mr" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — तुमच्या स्वतःच्या हार्डवेअरवर अत्याधुनिक AI</title>
 <meta name="description" content="एक कोडिंग एजंट, एक चॅट असिस्टंट आणि एक डेस्कटॉप ॲप, सगळे पूर्णपणे तुमच्या स्वतःच्या GB10 वर चालतात. क्लाउड नाही. अकाउंट नाही. API बिल नाही. टेलिमेट्री नाही.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/mr/">
-<meta property="og:image" content="https://ragon.dreamference.ai/assets/og/main.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
 <link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/">
@@ -30,352 +29,417 @@
 <link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/">
 <link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/">
 <link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/">
-<link rel="stylesheet" href="/next/next.css">
-<script src="/next/next.js" defer></script>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f141c" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ragon">
+<meta property="og:title" content="Ragon — तुमच्या स्वतःच्या हार्डवेअरवर अत्याधुनिक AI.">
+<meta property="og:description" content="एक कोडिंग एजंट, एक चॅट असिस्टंट आणि एक डेस्कटॉप ॲप, सगळे पूर्णपणे तुमच्या स्वतःच्या GB10 वर चालतात. क्लाउड नाही. अकाउंट नाही. API बिल नाही. टेलिमेट्री नाही.">
+<meta property="og:url" content="https://ragon.dreamference.ai/mr/">
+<meta property="og:locale" content="mr_IN">
+<meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<script src="/init.js"></script>
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<a class="skip-link" href="#main">मजकुराकडे जा</a>
-<header id="top" class="top"><a class="top-logo" href="/"><img alt="" height="28" src="/assets/favicon.svg" width="28">Ragon</a><p class="top-tagline">काहीही मशीनबाहेर जात नाही.</p><nav class="top-nav" aria-label="शीर्ष"><details class="top-menu"><summary class="top-btn">वैशिष्ट्ये</summary><div class="top-menu-list"><a href="#features">वैशिष्ट्ये</a><a href="#surfaces">पृष्ठभाग</a></div></details><details class="top-menu"><summary class="top-btn">प्लॅटफॉर्म</summary><div class="top-menu-list"><a href="#platforms">प्लॅटफॉर्म</a></div></details><details class="top-menu"><summary class="top-btn">संसाधने</summary><div class="top-menu-list"><a href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">सुरुवात</a><a href="https://github.com/dreamference/ragon/blob/main/docs/privacy.md">गोपनीयता</a></div></details><a class="top-btn top-plain" href="/docs/">दस्तऐवज</a><button type="button" class="top-btn top-theme" aria-pressed="false">फिकट</button><select class="top-btn top-lang" aria-label="भाषा"><option value="/en/" lang="en">English</option><option value="/zh/" lang="zh-Hans">简体中文</option><option value="/hi/" lang="hi">हिन्दी</option><option value="/es/" lang="es">Español</option><option value="/ar/" lang="ar" dir="rtl">العربية</option><option value="/fr/" lang="fr">Français</option><option value="/bn/" lang="bn">বাংলা</option><option value="/pt/" lang="pt">Português</option><option value="/id/" lang="id">Bahasa Indonesia</option><option value="/ur/" lang="ur" dir="rtl">اردو</option><option value="/ru/" lang="ru">Русский</option><option value="/de/" lang="de">Deutsch</option><option value="/ja/" lang="ja">日本語</option><option value="/pcm/" lang="pcm">Naijá</option><option value="/mr/" lang="mr">मराठी</option><option value="/vi/" lang="vi">Tiếng Việt</option><option value="/te/" lang="te">తెలుగు</option><option value="/sw/" lang="sw">Kiswahili</option><option value="/ha/" lang="ha">Hausa</option><option value="/tr/" lang="tr">Türkçe</option></select><a class="top-btn top-star" href="https://github.com/dreamference/ragon" aria-label="GitHub वर Ragon ला तारांकित करा"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg>तारांकित</a></nav></header>
-<main id="main" tabindex="-1">
-<section id="hero"><a class="pill" href="#hero-demo">थेट डेमो</a><h1>तुमच्या स्वतःच्या हार्डवेअरवर फ्रंटियर AI.</h1><p class="lede">काहीही मशीनबाहेर जात नाही.</p>
-<div class="hero-actions">
-<div class="hero-cmd"><button class="copy hero-btn-solid" data-done="कॉपी झाले" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">इंस्टॉल करा</button><code class="hero-install-line">curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></div>
-<a class="hero-btn-solid" href="/docs/">दस्तऐवज</a>
+<header class="top" id="top">
+<div class="wrap">
+<a class="brand" href="#"><img alt="" height="34" src="/assets/favicon.svg" width="34"/>Ragon</a>
+<nav class="links">
+<a class="opt" href="#new">डेस्कटॉप ॲप</a>
+<a class="opt" href="#workflows">आधी हे करून पहा</a>
+<a class="opt" href="#surfaces">तुम्हाला काय मिळते</a>
+<a class="opt" href="#proof">पुरावा</a>
+<a class="opt" href="#faq">FAQ</a>
+<a href="https://github.com/dreamference/ragon">GitHub</a>
+</nav>
+<div class="header-end">
+<a class="btn primary sm" href="#install">इन्स्टॉल</a>
+<div class="controls"><details class="lang"><summary aria-label="भाषा" title="भाषा"><svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span class="cur">मराठी</span><span class="cc">mr</span></summary><ul><li><a href="/en/" hreflang="en" lang="en" data-lang="en">English</a></li><li><a href="/zh/" hreflang="zh-Hans" lang="zh-Hans" data-lang="zh">简体中文</a></li><li><a href="/hi/" hreflang="hi" lang="hi" data-lang="hi">हिन्दी</a></li><li><a href="/es/" hreflang="es" lang="es" data-lang="es">Español</a></li><li><a href="/ar/" hreflang="ar" lang="ar" dir="rtl" data-lang="ar">العربية</a></li><li><a href="/fr/" hreflang="fr" lang="fr" data-lang="fr">Français</a></li><li><a href="/bn/" hreflang="bn" lang="bn" data-lang="bn">বাংলা</a></li><li><a href="/pt/" hreflang="pt" lang="pt" data-lang="pt">Português</a></li><li><a href="/id/" hreflang="id" lang="id" data-lang="id">Bahasa Indonesia</a></li><li><a href="/ur/" hreflang="ur" lang="ur" dir="rtl" data-lang="ur">اردو</a></li><li><a href="/ru/" hreflang="ru" lang="ru" data-lang="ru">Русский</a></li><li><a href="/de/" hreflang="de" lang="de" data-lang="de">Deutsch</a></li><li><a href="/ja/" hreflang="ja" lang="ja" data-lang="ja">日本語</a></li><li><a href="/pcm/" hreflang="pcm" lang="pcm" data-lang="pcm">Naijá</a></li><li><a href="/mr/" hreflang="mr" lang="mr" data-lang="mr" aria-current="true">मराठी</a></li><li><a href="/vi/" hreflang="vi" lang="vi" data-lang="vi">Tiếng Việt</a></li><li><a href="/te/" hreflang="te" lang="te" data-lang="te">తెలుగు</a></li><li><a href="/sw/" hreflang="sw" lang="sw" data-lang="sw">Kiswahili</a></li><li><a href="/ha/" hreflang="ha" lang="ha" data-lang="ha">Hausa</a></li><li><a href="/tr/" hreflang="tr" lang="tr" data-lang="tr">Türkçe</a></li></ul></details><button class="theme" type="button" hidden data-mode="system" aria-label="थीम" title="थीम" data-theme-label="थीम" data-label-system="सिस्टम" data-label-light="लाइट" data-label-dark="डार्क"><svg class="ico ico-system" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><svg class="ico ico-light" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="ico ico-dark" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 13.5A9 9 0 1 1 10.5 3a7 7 0 0 0 10.5 10.5z"/></svg><span class="tl">सिस्टम</span></button></div>
 </div>
-<script src="/copy.js"></script>
-</section>
-<section id="hero-machines"><p class="machines-caption">प्रत्येक GB10 वर चालते</p><ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul></section>
-<section id="hero-demo" data-src="/demo/session.json">
-<div class="demo-window">
-<div class="demo-titlebar" aria-hidden="true"><span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-title">ragon</span></div>
-<pre class="demo-screen" data-demo-screen></pre>
 </div>
-<script src="/demo/player.js" defer></script>
+</header>
+<main>
+<div class="wrap">
+<div class="hero" id="hero">
+<img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
+<img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
+<h1>तुमच्या स्वतःच्या हार्डवेअरवर अत्याधुनिक AI.</h1>
+<p class="lede">एक कोडिंग एजंट, एक चॅट असिस्टंट आणि एक डेस्कटॉप ॲप, सगळे पूर्णपणे तुमच्या स्वतःच्या GB10 वर चालतात. क्लाउड नाही. अकाउंट नाही. API बिल नाही. टेलिमेट्री नाही.</p>
+<div class="buttons hero-btns">
+<a class="btn primary" href="#install">इन्स्टॉल</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">डॉक्स</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/releases/latest">नवीनतम रिलीझ</a>
+</div>
+<div class="surface-strip">
+<a href="#surface-terminal">🖥️ <code>ragon</code>, टर्मिनल एजंट</a>
+<a href="#surface-desktop">🪟 डेस्कटॉप ॲप <span class="tag">प्रिव्ह्यू</span></a>
+<a href="#surface-web">💬 Ask, ब्राउझरमध्ये</a>
+<a href="#surface-editor">🧩 JetBrains आणि VS Code (MCP)</a>
+<a href="#surface-phone">📱 Signal, Telegram आणि Matrix</a>
+</div>
+<div class="mock-window" id="demo">
+<div class="mock-bar">
+<div class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+<div class="mock-title">Ragon — Work · ~/project</div>
+<div class="mock-badges">
+<span class="mock-pill">Qwen3.8-27B NVFP4 · 127.0.0.1:8000</span>
+<span class="mock-pill ok">/airgapped on</span>
+</div>
+</div>
+<div class="mock-body">
+<aside class="mock-side">
+<div class="mock-modes"><span class="active">Work</span><span>Ask</span></div>
+<ul class="mock-threads">
+<li class="active">साइनअप ईमेल पडताळणी दुरुस्त करा</li>
+<li>Night Shift · 3 शाखा तयार</li>
+<li>रिपॉझिटरीची रचना स्पष्ट करा</li>
+<li>bwrap मध्ये होस्ट सॉकेट्स बंद करा</li>
+</ul>
+<div class="mock-node">GB10 · 0 egress</div>
+</aside>
+<div class="mock-main">
+<div class="mock-msg user">रिकाम्या ईमेल पत्त्यांवर साइनअप चाचण्या अयशस्वी होत आहेत. कारण शोधा आणि दुरुस्त करा.</div>
+<div class="mock-tools">
+<div class="mock-tool"><span class="ok">✔</span> <code>ragon-code def validate_signup</code> <span class="c">→ src/auth/signup.py:42</span></div>
+<div class="mock-tool"><span class="ok">✔</span> <code>pytest tests/test_signup.py -q</code> <span class="c">→ 1 failed, 14 passed</span></div>
+<div class="mock-tool"><span class="ok">✔</span> <code>apply_patch src/auth/signup.py</code> <span class="diff-add">+12</span> <span class="diff-del">-2</span> · <code>tests/test_signup.py</code> <span class="diff-add">+8</span></div>
+<div class="mock-tool"><span class="ok">✔</span> <code>pytest tests/test_signup.py -q</code> <span class="c">→ 15 passed in 0.41s</span></div>
+</div>
+<div class="mock-msg agent">फक्त स्पेस असलेल्या स्ट्रिंग्स नॉर्मलायझेशनपूर्वीची तपासणी चुकवत होत्या. <code>src/auth/signup.py</code> मध्ये आधी इनपुट ट्रिम केले आणि रिग्रेशन चाचणी जोडली.</div>
+<div class="mock-composer">
+<span class="mock-files">src/auth/signup.py (+12 -2) · tests/test_signup.py (+8 -0)</span>
+</div>
+</div>
+</div>
+</div>
+<div class="numbers">
+<div><b>0</b><span>फोन-होम कनेक्शन, egress ऑडिटने पडताळलेले</span></div>
+<div><b>$0</b><span>प्रति टोकन, कायमचे</span></div>
+</div>
+</div>
+</div>
+<section id="new">
+<div class="wrap">
+<div class="sec-head">
+<h2>Mac, Linux आणि Windows वर डेस्कटॉप ॲप</h2>
+<a class="sec-more" href="https://github.com/dreamference/ragon/releases">नवीनतम रिलीझ →</a>
+</div>
+<div class="news-cards">
+<article class="news-card">
+<div class="news-meta"><span class="tag">v0.9.9</span></div>
+<h3>नोडवर वापरकर्ता खाती, डीफॉल्टने चालू</h3>
+<p>पहिले खाते तुम्ही नोडवरच तयार करता, कोणत्याही मशीनवरून एकदा <code>ragon login</code> ने साइन इन करता, आणि स्वतःच्या API की तयार करता. दुय्यम नोड लोकांना आपल्या प्राथमिक नोडच्या खात्यांमधून साइन इन करतो, फक्त HTTPS वर.</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.9">v0.9.9 →</a>
+</article>
+<article class="news-card">
+<div class="news-meta"><span class="tag">v0.9.0</span></div>
+<h3>ragon-serve इंजिन, ScaleSearch ड्राफ्टर आणि नोड Forgejo</h3>
+<p><code>ragon-serve</code> GB10 वर 262K संदर्भासह Qwen3.8-27B चालवते, प्रत्येक नोडला खाजगी Forgejo मिळते आणि Telegram Mini App थेट तुमच्या रिपॉझिटरीवर काम करते.</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
+</article>
+<article class="news-card">
+<div class="news-meta"><span class="tag">v0.9.0</span></div>
+<h3>macOS, Linux आणि Windows वर डेस्कटॉप अ‍ॅप आणि Night Shift best-of-N</h3>
+<p>Ask आणि Work एकाच विंडोमध्ये रिव्ह्यू पेन, वर्क्री आणि टर्मिनल टॅबसह येतात; <code>/night add --best-of N</code> काम N वेळा चालवून सर्वोत्तम प्रयत्न ठेवते.</p>
+<a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
+</article>
+</div>
+</div>
 </section>
-<section id="features" class="features">
+<section id="install">
+<div class="wrap">
+<h2>इन्स्टॉल</h2>
+<div class="install">
+<div class="cmd has-copy"><button class="copy" data-done="कॉपी झाले" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">कॉपी करा</button>
+<pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
+<div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># मॉडेल एकदाच डाउनलोड होते (~20 GB), मग सुरू होते</span>
+<span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># झाले, एवढेच</span></pre></div>
+<p class="note">NVIDIA DGX Spark आणि प्रत्येक GB10 मशीनवर चालते. स्क्रिप्ट प्रत्येक डाउनलोड रिलीझच्या चेकसमशी पडताळते आणि प्रत्येक <code>sudo</code> कमांड चालवण्यापूर्वी ती दाखवते. हवे असल्यास आधी <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ती वाचा</a>.</p>
+<div class="clients">
+<div class="client">
+<h3>Mac आणि Linux क्लायंट</h3>
+<p>तुमचे इतर कॉम्प्युटर लोकल नेटवर्कवरून GB10 चे मॉडेल वापरतात. Mac किंवा दुसऱ्या Linux मशीनवर वरचीच कमांड <code>ragon</code> क्लायंट इन्स्टॉल करते; तो GB10 स्वतःहून शोधतो.</p>
+</div>
+<div class="client">
+<h3>Windows क्लायंट <span class="tag">प्रिव्ह्यू</span></h3>
+<div class="cmd has-copy"><button class="copy" data-done="कॉपी झाले" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">कॉपी करा</button>
+<pre><span class="p">&gt; </span>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</pre></div>
+<p>PowerShell मध्ये. प्रशासक अधिकारांशिवाय इन्स्टॉल होते, मग Windows एकदा एजंटचा सँडबॉक्स सेट करायला सांगते. अजून साइन केलेले नाही, म्हणून Smart App Control बंद असायला हवे. <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">स्क्रिप्ट वाचा</a>.</p>
+</div>
+</div>
+<details class="other"><summary>इन्स्टॉल करण्याचे इतर मार्ग</summary>
+<p>रिलीझ पेजवर Mac चे dmg (<code>Ragon-&lt;version&gt;-arm64-preview.dmg</code>, Intel साठी <code>x64</code>) आणि Windows इन्स्टॉलर (<code>Ragon-Setup-&lt;version&gt;-x64.exe</code>, किंवा <code>arm64</code>) देखील आहेत. हे साइन न केलेले प्रिव्ह्यू आहेत: ब्राउझरमधून डाउनलोड केल्यास पहिल्यांदा थांबवले जातात. आधी प्रत्येक फाइल रिलीझच्या साइन केलेल्या <code>SHA256SUMS</code> शी तपासा.</p>
+<ul>
+<li>macOS 15 आणि नंतरचे: Ragon ला Applications मध्ये ओढा आणि एकदा उघडा, मग System Settings › Privacy & Security › <b>Open Anyway</b>. macOS 14 आणि जुन्यामध्ये ॲपवर Control-क्लिक करा › Open.</li>
+<li>Windows: SmartScreen › <b>More info</b> › <b>Run anyway</b>. Smart App Control बंद असायला हवे.</li>
+</ul>
+</details>
+</div>
+<div class="machines-block" id="machines">
+<h3>प्रत्येक GB10 वर चालते</h3>
+<ul class="machines">
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
+</ul>
+<p class="sub flush">त्यांच्यात तीच चिप, 128 GB युनिफाइड मेमरी आणि DGX OS 7 आहे, म्हणून एकच इन्स्टॉलर सर्वांसाठी पुरेसा आहे. Ragon चा विकास आणि चाचणी रोज ASUS Ascent GX10 वर होते; इतरांसाठी टेस्टने खात्री केली जाते.</p>
+</div>
+</div>
+</section>
+<section id="workflows">
+<div class="wrap">
+<h2>आधी हे करून पहा</h2>
+<p class="sub">किंवा आज रात्रीसाठी काम रांगेत लावा: <code>/night add &lt;task&gt;</code>. तुम्ही झोपलेले असताना Ragon रांग संपवते, प्रत्येक टास्क स्वतःच्या git ब्रांचवर, आणि सकाळी चहा पिताना तुम्ही ब्रांच तपासता.</p>
+<div class="tabs-box">
+<div class="tab-bar" role="tablist">
+<button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="tab-onboard">कोडबेस समजून घ्या</button>
+<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-fix">अयशस्वी चाचण्या दुरुस्त करा</button>
+<button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-night">Night Shift रांगेत लावा</button>
+</div>
+<div class="cmd tab-panel active" id="tab-onboard" role="tabpanel"><pre><span class="p">$ </span>ragon "explain this repository to me like I'm new on the team"
+<span class="c"># reads the code index (ragon-code outline, def, refs, callers) instead of grepping,</span>
+<span class="c"># then walks you through the layout, the entry points and how they connect</span></pre></div>
+<div class="cmd tab-panel" id="tab-fix" role="tabpanel" hidden><pre><span class="p">$ </span>ragon "the tests are failing: find out why and fix them"
+<span class="c"># runs the tests, reads the failure, edits the code and runs the tests again,</span>
+<span class="c"># asking before anything risky</span></pre></div>
+<div class="cmd tab-panel" id="tab-night" role="tabpanel" hidden><pre><span class="p">&gt; </span>/night add --best-of 3 add input validation to the signup form, with tests
+<span class="c"># tonight: three attempts, each in its own git worktree; the one the chooser picks</span>
+<span class="c"># is committed on its own branch, and nothing is merged or pushed</span>
+<span class="p">$ </span>ragon-admin night status      <span class="c"># the timer, the window and the queue</span>
+<span class="p">&gt; </span>/night apply &lt;id&gt;            <span class="c"># in the morning: bring the branch back as uncommitted changes</span></pre></div>
+</div>
+<div class="pillars workflow-cards">
+<div class="pillar">
+<h3>🧭 कोड इंडेक्स</h3>
+<p>तुमच्या रिपॉझिटरीत डेफिनिशन्स, कॉलर आणि परिणाम, म्हणजे एजंट कोडसाठी grep करण्याऐवजी तो थेट शोधतो.</p>
+</div>
+<div class="pillar">
+<h3>🔎 वेब सर्च आणि फेच</h3>
+<p>तुमच्या स्वतःच्या मशीनवरील खाजगी SearXNG मार्फत: सर्च अकाउंट नाही, API की नाही.</p>
+</div>
+<div class="pillar">
+<h3>🌙 Night Shift</h3>
+<p>झोपण्यापूर्वी <code>/night add &lt;task&gt;</code>; सकाळपर्यंत प्रत्येक टास्क स्वतःच्या git ब्रांचवर पूर्ण. तुमच्याशिवाय काहीही मर्ज किंवा पुश होत नाही.</p>
+</div>
+</div>
+</div>
+</section>
+<section id="surfaces">
+<div class="wrap">
 <h2>तुम्हाला काय मिळते</h2>
-<div class="feature-cards">
-<article class="feature-card" id="feature-1">
-<img src="/assets/svg/feature-1.svg" alt="जलद: दोन एजंट एकाचवेळी उत्तर देत आहेत" width="280" height="180" loading="lazy">
-<h3>जलद, दर-मर्यादा नाही आणि बिल नाही</h3>
-<p>एक छोटा drafter एकावेळी 12 टोकन सुचवतो, आणि मॉडेल ते एका पासमध्ये तपासतो, 262K-टोकन संदर्भासह.</p>
-<p>चार एजंट एकाचवेळी चालवा आणि ते सर्व चालत राहतात: कोटा नाही, "कृपया प्रतीक्षा करा" नाही, प्रत्येक टोकनसाठी कधीही पैसे नाहीत.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/models.md">दस्तऐवज: मॉडेल</a>
-</article>
-<article class="feature-card" id="feature-2">
-<img src="/assets/svg/feature-2.svg" alt="काहीही मशीनबाहेर जात नाही" width="280" height="180" loading="lazy">
-<h3>काहीही मशीनबाहेर जात नाही</h3>
-<p>मॉडेल तुमच्या GB10 वर चालते, आणि Ragon तुमचा स्रोत कोड कुठेही पाठवत नाही.</p>
-<p>Ragon मधील काहीही फोन होम करत नाही: वापर विश्लेषण नाही, मेट्रिक्स नाहीत, साइन-इन नाही.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/privacy.md">दस्तऐवज: गोपनीयता</a>
-</article>
-<article class="feature-card" id="feature-3">
-<img src="/assets/svg/feature-3.svg" alt="Night Shift: झोपण्यापूर्वी रांगेत लावलेली कार्ये, प्रत्येक स्वतःच्या शाखेवर" width="280" height="180" loading="lazy">
-<h3>Night Shift</h3>
-<p>झोपण्यापूर्वी /night add &lt;task&gt; टाइप करा; सकाळी प्रत्येक कार्य स्वतःच्या git शाखेवर पूर्ण झालेले असते.</p>
-<p>तुमच्याशिवाय काहीही मर्ज किंवा पुश होत नाही.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/night-shift.md">दस्तऐवज: Night Shift</a>
-</article>
-<article class="feature-card" id="feature-4">
-<img src="/assets/svg/feature-4.svg" alt="वेब शोध: क्वेरी तुमच्या मशीनवरील खाजगी शोधामधून बाहेर जाते" width="280" height="180" loading="lazy">
-<h3>वेब शोध आणि आणणे</h3>
-<p>शोध तुमच्या मशीनवर चालणाऱ्या खाजगी शोध इंजिनद्वारे होतो: शोध खाते नाही, API की नाही.</p>
-<p>प्रश्नांची उत्तरे मिळवण्यासाठी तरीही प्रश्न वेबवर जातात.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/web.md">दस्तऐवज: वेब</a>
-</article>
-<article class="feature-card" id="feature-5">
-<img src="/assets/svg/feature-5.svg" alt="कोड निर्देशांक: व्याख्या आणि कॉलर एकाच यादीत" width="280" height="180" loading="lazy">
-<h3>कोड निर्देशांक</h3>
-<p>तुमच्या रिपॉझिटरीमधील व्याख्या, कॉलर आणि परिणाम, त्यामुळे एजंट कोड grep करण्याऐवजी तो शोधतो.</p>
-<p>गोष्टी कुठे व्याख्यित आहेत आणि त्या कोण वापरते याची यादी सहाय्यकाला अंदाज लावण्यापासून रोखते.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/ragon.md">दस्तऐवज: टर्मिनल एजंट</a>
-</article>
-<article class="feature-card" id="feature-6">
-<img src="/assets/svg/feature-6.svg" alt="डेस्कटॉप अॅप: एजंट सत्रांसाठी स्वतंत्र विंडो" width="280" height="180" loading="lazy">
-<h3>डेस्कटॉप अॅप</h3>
-<p>Ask आणि Work स्वतंत्र विंडोमध्ये, एजंट सत्रांसाठी मंजुरी, डिफ आणि पूर्ववत करण्याच्या सुविधेसह.</p>
-<p>तोच सत्रे ragon web सह ब्राउझरमध्ये आहेत, या मशीनवरून किंवा जोडलेल्या फोनवरून.</p>
-<a href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md">दस्तऐवज: डेस्कटॉप</a>
-</article>
+<p class="sub">Ragon चे डेस्कटॉप ॲप Ask आणि Work एकाच विंडोत ठेवते. Work म्हणजे एजंट सेशनसाठी पूर्ण वर्कबेंच: फाइल, स्किल आणि कमांड असलेला कंपोझर, स्टेज, रिव्हर्ट आणि कमिट करण्यासाठी रिव्ह्यू पेन, वर्कट्री, टर्मिनल टॅब, आणि थ्रेडच्या शेजारी फाइल ट्री व फाइल टॅब. तुमच्या इतर कॉम्प्युटरवर ते तुमच्या GB10 चे क्लायंट म्हणून चालते आणि त्याला लोकल नेटवर्कवर शोधते.</p>
+<div class="surface-rows">
+<div class="surface-row" id="surface-terminal">
+<div class="surf-copy">
+<div class="eyebrow"><code>ragon</code> · <code>ragon-code</code> · <code>ragon-docs</code></div>
+<h3>🖥️ <code>ragon</code>, टर्मिनल एजंट</h3>
+<p>तुमची रिपॉझिटरी वाचतो, कमांड आणि टेस्ट चालवतो, कोड एडिट करतो, आणि जोखमीच्या कोणत्याही गोष्टीआधी विचारतो.</p>
+<div class="surf-actions"><a class="btn ghost sm" href="#install">इन्स्टॉल →</a></div>
 </div>
-</section>
-<section id="surfaces" class="surfaces">
-<h2>Ragon वापरण्याचे 5 मार्ग</h2>
-<div class="terminal-row">
-<div class="terminal" data-terminal>
-<div class="terminal-tabs" role="tablist" aria-label="टर्मिनलमधील कार्यप्रवाह">
-<button type="button" role="tab" id="terminal-tab-1" aria-controls="terminal-panel-1" aria-selected="true" tabindex="0">एजंट सुरू करा</button>
-<button type="button" role="tab" id="terminal-tab-2" aria-controls="terminal-panel-2" aria-selected="false" tabindex="-1">एक उत्तर</button>
-<button type="button" role="tab" id="terminal-tab-3" aria-controls="terminal-panel-3" aria-selected="false" tabindex="-1">पहिली धाव</button>
-<button type="button" role="tab" id="terminal-tab-4" aria-controls="terminal-panel-4" aria-selected="false" tabindex="-1">रात्री थांबवा</button>
+<div class="surf-media">
+<div class="cmd"><pre><span class="p">$ </span>ragon worktree on   <span class="c"># new sessions start in their own worktree</span>
+<span class="p">$ </span>cd ~/your-project &amp;&amp; ragon
+<span class="p">&gt; </span>/airgapped on      <span class="c"># no network for any command it runs</span>
+<span class="p">&gt; </span>/worktree apply    <span class="c"># bring the changes back to your checkout</span></pre></div>
+<div class="feature single-feature"><h3>🧩 तुमच्या आधीच्या स्किल</h3><p>Claude Code, Gemini CLI, OpenClaw किंवा Hermes साठी तुम्ही आधीच लिहिलेल्या स्किल बदलाशिवाय चालतात.</p></div>
 </div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-1" aria-labelledby="terminal-tab-1">
-<p><span class="terminal-prompt">$</span> <code>ragon</code></p>
-<p class="terminal-out">स्थानिक मॉडेलशी जोडते, नंतर एजंट सत्र सुरू करते.</p>
 </div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-2" aria-labelledby="terminal-tab-2" hidden>
-<p><span class="terminal-prompt">$</span> <code>ragon exec "Reply with the single word: ready"</code></p>
-<p class="terminal-out">मॉडेलविरुद्ध एक फेरी चालवते आणि उत्तर छापते.</p>
+<div class="surface-row reverse" id="surface-desktop">
+<div class="surf-copy">
+<span id="surface-web"></span>
+<div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
+<h3>🪟 डेस्कटॉप ॲप <span class="tag">प्रिव्ह्यू</span></h3>
+<p>Ask आणि Work एका विंडोत, GB10, Mac, Linux किंवा Windows वर: मंजुरीसह एजंट सेशन, रिव्ह्यू पेन, वर्कट्री आणि अनडू.</p>
+<p>वेब सर्च, इमेज सर्च आणि डिक्टेशनसह प्रश्न, आणि तुमचे एजंट सेशन, याच मशीनवरून किंवा जोडलेल्या फोनवरून, त्याच लोकल मॉडेलवर.</p>
+<div class="surf-actions"><a class="btn ghost sm" href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run">डॉक्स →</a></div>
 </div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-3" aria-labelledby="terminal-tab-3" hidden>
-<p><span class="terminal-prompt">$</span> <code>ragon-admin init</code></p>
-<p class="terminal-out">कॉन्फिग लिहिते, फोल्डर इंडेक्स करते आणि पहिल्या धावेचे 4 टप्पे क्रमाने चालवते.</p>
+<div class="surf-media">
+<div class="pillars os-cards">
+<div class="pillar">
+<h3>macOS <span class="tag">प्रिव्ह्यू</span></h3>
+<p><a href="#install">इन्स्टॉल कमांड</a> Ragon ला <code>ragon</code> सोबत Applications मध्ये ठेवते, आणि ते इतर कोणत्याही ॲपप्रमाणे उघडते. Apple silicon आणि Intel, macOS 12 किंवा नंतरचे. <code>ragon update</code> ते अपडेट करते.</p>
 </div>
-<div class="terminal-panel" role="tabpanel" id="terminal-panel-4" aria-labelledby="terminal-tab-4" hidden>
-<p><span class="terminal-prompt">$</span> <code>ragon-admin night pause</code></p>
-<p class="terminal-out">तुम्ही काम करू शकावे म्हणून मॉडेल 1 तास थांबवते; night resume ते बेंचमार्ककडे परत करते.</p>
+<div class="pillar">
+<h3>Linux</h3>
+<p>GB10 वर <code>ragon_&lt;version&gt;_arm64.deb</code> ॲप, त्याची लाँचर एंट्री आणि <code>ragon-app</code> कमांड इन्स्टॉल करते, सोबत त्याला लागणारा सँडबॉक्स प्रोफाइल:</p>
+<div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
+<p>मग ते ॲप्लिकेशन मेनूमधून उघडा, किंवा <code>ragon app</code> ने. <a href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run">अधिक</a>.</p>
+</div>
+<div class="pillar">
+<h3>Windows 11 <span class="tag">प्रिव्ह्यू</span></h3>
+<p><a href="#install">PowerShell ची ओळ</a> ॲपही इन्स्टॉल करते, फक्त तुमच्यासाठी आणि प्रशासक अधिकारांशिवाय, Start मेनू एंट्रीसह; Settings → Apps मधून ते काढता येते; <code>ragon update</code> ते अपडेट करते. Smart App Control बंद असायला हवे.</p>
 </div>
 </div>
 </div>
-<div class="surface-row" data-side="left">
-<figure class="surface-pic term-pic" role="img" aria-label="रिपॉझिटरीमधील कामावर ragon चालणारे टर्मिनल">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i></div>
-<pre class="term-body"><span class="prompt">$</span> ragon "the tests are failing: find out why and fix them"
-<span class="dim anim d1">रिपॉझिटरी वाचत आहे</span>
-<span class="dim anim d2">चाचण्या चालवत आहे</span>
-<span class="anim d3">धोकादायक आज्ञेपूर्वी विचारत आहे</span></pre>
 </div>
-</figure>
-<div class="surface-text"><h3>टर्मिनल एजंट</h3><p>ragon तुमचा कोड वाचते, आज्ञा आणि चाचण्या चालवते, आणि तुमच्या रिपॉझिटरीमध्ये बदल करते, कोणत्याही धोकादायक कामापूर्वी विचारून. तिचे मॉडेल तुमच्या मशीनवर चालते.</p></div>
+<div class="surface-row" id="surface-editor">
+<div class="surf-copy">
+<span id="surface-phone"></span>
+<div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
+<h3>JetBrains, VS Code आणि तुमचा फोन</h3>
+<p>stdio MCP (<code>ragon-admin mcp</code>) द्वारे JetBrains किंवा VS Code जोडा, किंवा Signal (Note to Self), Telegram (Mini App रिपॉझिटरी वर्कबेंचसह) आणि Tailscale वरील Matrix वरून तुमच्या GB10 ला संदेश पाठवा. तुम्ही चालू करेपर्यंत प्रत्येक फोन ब्रिज बंद राहतो.</p>
+<div class="surf-actions"><a class="btn ghost sm" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">डॉक्स →</a></div>
 </div>
-<div class="surface-row" data-side="right">
-<figure class="surface-pic web-pic" role="img" aria-label="प्रश्न आणि उत्तराच्या ओळी असलेले ब्राउझर पृष्ठ">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i><span class="addr"></span></div>
-<div class="page">
-<div class="ask anim d1"></div>
-<div class="line w80 anim d2"></div>
-<div class="line w60 anim d3"></div>
-<div class="line w90 anim d4"></div>
+<div class="surf-media">
+<div class="cmd"><pre><span class="p">$ </span>ragon-admin mcp            <span class="c"># stdio MCP for JetBrains and VS Code</span>
+<span class="p">$ </span>ragon signal setup         <span class="c"># Note to Self only, off until linked</span>
+<span class="p">$ </span>ragon chat telegram setup  <span class="c"># topics and the Mini App</span></pre></div>
+<div class="feature single-feature"><h3>📬 Gmail, Drive, Calendar <span class="tag">प्रिव्ह्यू</span></h3><p>रीड-ओन्ली, तुमच्या मशीनवरच राहणाऱ्या साइन-इनमधून. <code>/airgapped on</code> वर पूर्णपणे बंद.</p></div>
 </div>
 </div>
-</figure>
-<div class="surface-text"><h3>वेब UI</h3><p>ragon web सह ब्राउझरमध्ये Ask आणि Work: वेब शोध, प्रतिमा शोध आणि डिक्टेशनसह प्रश्न, आणि तुमच्या प्रकल्पांवरील एजंट सत्रे, सर्व एकाच स्थानिक मॉडेलने उत्तरे दिलेली.</p></div>
 </div>
-<div class="surface-row" data-side="left">
-<figure class="surface-pic desk-pic" role="img" aria-label="सत्रांची यादी आणि डिफ असलेली डेस्कटॉप विंडो">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i></div>
-<div class="panes">
-<div class="list">
-<div class="item anim d1"></div>
-<div class="item anim d2"></div>
-<div class="item anim d3"></div>
-</div>
-<pre class="diff"><span class="del anim d2">- retry = 0</span>
-<span class="add anim d3">+ retry = 3</span>
-<span class="anim d4">  run = tests()</span></pre>
-</div>
-</div>
-</figure>
-<div class="surface-text"><h3>डेस्कटॉप अॅप</h3><p>तेच Ask आणि Work स्वतंत्र विंडोमध्ये, एजंट सत्रांसाठी मंजुरी, डिफ आणि पूर्ववत करण्याच्या सुविधेसह.</p></div>
-</div>
-<div class="surface-row" data-side="right">
-<figure class="surface-pic phone-pic" role="img" aria-label="फोन चॅट: एक प्रश्न आणि मशीनवरून स्थितीची ओळ">
-<object class="phone" type="image/svg+xml" data="/assets/svg/phone-status.svg" aria-label="फोन चॅट: एक प्रश्न आणि मशीनवरून स्थितीची ओळ"></object>
-</figure>
-<div class="surface-text"><h3>फोन मेसेंजर</h3><p>तुम्ही स्वतः सुरू केलेल्या मेसेंजरद्वारे फोनवरून प्रश्न पाठवा. उत्तर त्याच चॅटमध्ये परत येते. तुम्ही सेट करेपर्यंत प्रत्येक मेसेंजर बंद असतो.</p></div>
-</div>
-<div class="surface-row" data-side="left">
-<figure class="surface-pic remote-pic" role="img" aria-label="एका रेषेने GB10 ला जोडलेला लॅपटॉप">
-<svg viewBox="0 0 320 160" aria-hidden="true">
-<rect class="box" x="10" y="40" width="100" height="72" rx="8"/>
-<text x="60" y="82" text-anchor="middle">लॅपटॉप</text>
-<rect class="box box-accent" x="210" y="40" width="100" height="72" rx="8"/>
-<text x="260" y="82" text-anchor="middle">GB10</text>
-<line class="link anim d2" x1="110" y1="76" x2="210" y2="76"/>
-<circle class="dot anim d3" cx="110" cy="76" r="5"/>
-</svg>
-</figure>
-<div class="surface-text"><h3>दुसरा संगणक</h3><p>तुम्ही त्यांना स्थानिक नेटवर्कवर शोधू दिल्यावर, तुमचे इतर संगणक तुमच्या GB10 चे मॉडेल वापरू शकतात.</p></div>
 </div>
 </section>
-<section id="docs-map" class="docs-map">
-<h2 class="docs-map-title">दस्तऐवजांत सर्व काही</h2>
-<div class="docs-map-columns">
-<div class="docs-map-col" id="docs-map-start">
-<h3>सुरुवात</h3>
+<section class="band-full" id="proof">
+<div class="wrap">
+<h2>तुमचा कोड तुमच्या डेस्कबाहेर जात नाही, आणि तुम्ही ते सिद्ध करू शकता</h2>
+<p class="sub">क्लाउड कोडिंग एजंट तुमचा सोर्स कोड दुसऱ्याच्या सर्व्हरवर पाठवतात. Ragon तो कुठेही पाठवत नाही: मॉडेल तुमच्या GB10 वर चालते, आणि Ragon मधले काहीही बाहेर संपर्क साधत नाही. वापराचे विश्लेषण नाही, मेट्रिक्स नाहीत, साइन-इन नाही, "अनामिक" क्रॅश रिपोर्ट नाहीत. त्यामुळे अपलोड करण्याची परवानगी नसलेल्या कोडसाठी ते वापरता येते: क्लायंटचे काम, नियंत्रित डेटा, अप्रकाशित उत्पादने.</p>
+<div class="proof">
+<div>
+<p>एक कमांड <code>strace</code> खाली खऱ्या Ragon सेशनला चालवते आणि त्याने केलेल्या प्रत्येक नेटवर्क कनेक्शनची यादी देते:</p>
+<div class="cmd"><pre><span class="p">$ </span>ragon-admin audit egress
+<span class="ok">✔ Egress audit: pass</span>
+Network destinations:
+   127.0.0.1:8000     29x  model server
+   127.0.0.1:8767      1x  Gmail search service
+DNS queries: none
+Networked git commands: none</pre></div>
+<p>सगळे काही <code>127.0.0.1</code> वरच राहिले. एकही DNS लुकअप नाही.</p>
+</div>
+<div>
+<h3>पक्की हमी हवी?</h3>
+<p><code>/airgapped on</code> लिहा, आणि एजंट चालवत असलेल्या प्रत्येक कमांडला Linux कर्नलकडून रिकामा नेटवर्क नेमस्पेस मिळतो. ही मॉडेलला केलेली नम्र विनंती नाही: पोहोचायला नेटवर्कच नाही. सँडबॉक्स टाळणारे Full Access त्याच वेळी नाकारले जाते.</p>
+<h3>काय बाहेर जाऊ शकते, आणि कधी</h3>
+<p>फक्त तुम्ही किंवा एजंट जे मागतो तेच: वेब सर्च (तुमच्या स्वतःच्या मशीनवरील खाजगी SearXNG मार्फत), पेज फेच, तुम्ही जोडलेल्या Google अकाउंटला रीड-ओन्ली विनंती, किंवा अपडेट तपासणी. <code>/airgapped on</code> वर यापैकी काहीही नाही.</p>
+</div>
+</div>
+</div>
+</section>
+<section id="why">
+<div class="wrap">
+<h2>Ragon का</h2>
+<div class="pillars">
+<div class="pillar">
+<h3>🔒 गोपनीय</h3>
+<p>मॉडेल, तुमचा कोड, तुमचे प्रॉम्प्ट आणि तुमची उत्तरे ज्या मशीनवर आहेत त्याच मशीनवर राहतात.</p>
 <ul>
-<li><a href="/docs/getting-started/">सुरू करा</a></li>
-<li><a href="/docs/accounts/">खाती</a></li>
-<li><a href="/docs/desktop/">डेस्कटॉप अॅप</a></li>
-<li><a href="/docs/privacy/">गोपनीयता आणि सुरक्षा</a></li>
+<li>अकाउंट नाही, टेलिमेट्री नाही</li>
+<li>तुम्ही पुन्हा चालवू शकता असे egress ऑडिट</li>
+<li><code>/airgapped on</code>, कर्नलकडून लागू</li>
 </ul>
 </div>
-<div class="docs-map-col" id="docs-map-use">
-<h3>वापर</h3>
-<ul>
-<li><a href="/docs/ragon/">टर्मिनल एजंट</a></li>
-<li><a href="/docs/web/">वेब UI</a></li>
-<li><a href="/docs/documents/">तुमची कागदपत्रे</a></li>
-<li><a href="/docs/messengers/">फोन मेसेंजर</a></li>
-<li><a href="/docs/remote/">घराबाहेरून</a></li>
-</ul>
-</div>
-<div class="docs-map-col" id="docs-map-run">
-<h3>चालवणे</h3>
-<ul>
-<li><a href="/docs/night-shift/">Night Shift</a></li>
-<li><a href="/docs/admin/">ragon-admin</a></li>
-<li><a href="/docs/models/">मॉडेल</a></li>
-<li><a href="/docs/monitoring/">नोड निरीक्षण</a></li>
-</ul>
-</div>
-<div class="docs-map-col" id="docs-map-build">
-<h3>बांधणी</h3>
-<ul>
-<li><a href="/docs/architecture/">आर्किटेक्चर</a></li>
-<li><a href="/docs/benchmarks/">बेंचमार्क</a></li>
-<li><a href="/docs/benchmarks/swe-bench-history/">SWE-bench इतिहास</a></li>
-<li><a href="/docs/roadmap/">रोडमॅप</a></li>
-</ul>
-</div>
-</div>
-</section>
-<section id="editor">
-<h2>तुमच्या एडिटरमधून वापरा</h2>
-<p>Ragon तुम्ही आधीच वापरत असलेल्या एडिटरसोबत काम करते.</p>
-<ul class="editor-labels">
-<li>VS Code</li>
-<li>JetBrains</li>
-</ul>
-<pre class="editor-snippet"><code>cd ~/my-project
-ragon</code></pre>
-<p>VS Code आणि JetBrains विस्तार या मशीनवरील Ragon सोबत काम करतात. तुमच्या प्रोजेक्ट फोल्डरमध्ये Ragon सुरू करा: एजंट तुमची वर्किंग कॉपी थेट संपादित करतो, त्यामुळे तुमचा एडिटर प्रत्येक बदल लगेच दाखवतो.</p>
-</section>
-<section id="platforms">
-<h2>तुमच्या प्लॅटफॉर्मवर इंस्टॉल करा</h2>
-<p>प्रत्येक प्लॅटफॉर्मसाठी एक इंस्टॉल कमांड आहे. ती सुरुवात मार्गदर्शकातील कमांडच आहे.</p>
-<ul class="platform-tiles">
-<li class="platform-tile">
-<h3>NVIDIA GB10 नोड</h3>
-<pre class="platform-install"><code>curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh
-bash install.sh</code></pre>
-</li>
-<li class="platform-tile">
-<h3>Linux लॅपटॉप क्लायंट</h3>
-<pre class="platform-install"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></pre>
-</li>
-<li class="platform-tile">
-<h3>Mac क्लायंट</h3>
-<pre class="platform-install"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></pre>
-</li>
-<li class="platform-tile">
-<h3>Windows 11 क्लायंट (पूर्वावलोकन)</h3>
-<pre class="platform-install"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
-</li>
-</ul>
-</section>
-<!-- Data: docs/rbrb.json, the points behind the README's RBRB figure (images/rbrb.svg, drawn by scripts/rbrb.py).
-The curve and the latest value are drawn from it by website/src/website_builder.py (WebsiteBuilder.rbrb_values). -->
-<section id="rbrb" class="rbrb">
-<h2 class="rbrb-headline">Ragon च्या स्वतःच्या विकासाचा किती भाग Ragon स्वतः तयार करते</h2>
-<div class="rbrb-text">
-<p class="rbrb-latest"><!-- rbrb:latest --><span class="rbrb-value">10.15 %</span></p>
-<p class="rbrb-sentence">आमच्या commits मागील विकास टोकन्समधील, Ragon ने स्वतः तयार केलेला हा भाग आहे, सर्वात अलीकडील बंद आठवड्यात.</p>
-<p class="rbrb-week">नवीनतम बंद आठवडा: 2026-W47</p>
-</div>
-<figure class="rbrb-figure">
-<svg class="rbrb-chart" viewBox="0 0 640 320" role="img" aria-label="प्रत्येक ISO आठवड्यात विकास टोकन्समध्ये Ragon चा वाटा">
-<title id="rbrb-chart-title">प्रत्येक ISO आठवड्यात विकास टोकन्समध्ये Ragon चा वाटा</title>
-<line class="rbrb-grid" x1="48" x2="616" y1="284.0" y2="284.0"/><text class="rbrb-tick" x="40" y="288.0" text-anchor="end">0 %</text><line class="rbrb-grid" x1="48" x2="616" y1="230.4" y2="230.4"/><text class="rbrb-tick" x="40" y="234.4" text-anchor="end">10 %</text><line class="rbrb-grid" x1="48" x2="616" y1="176.8" y2="176.8"/><text class="rbrb-tick" x="40" y="180.8" text-anchor="end">20 %</text><line class="rbrb-grid" x1="48" x2="616" y1="123.2" y2="123.2"/><text class="rbrb-tick" x="40" y="127.2" text-anchor="end">30 %</text><line class="rbrb-grid" x1="48" x2="616" y1="69.6" y2="69.6"/><text class="rbrb-tick" x="40" y="73.6" text-anchor="end">40 %</text><line class="rbrb-grid" x1="48" x2="616" y1="16.0" y2="16.0"/><text class="rbrb-tick" x="40" y="20.0" text-anchor="end">50 %</text><polyline class="rbrb-line" points="48.0,284.0 190.0,221.2 332.0,229.6"/><circle class="rbrb-dot" cx="48.0" cy="284.0" r="4"/><text class="rbrb-tick" x="48.0" y="310" text-anchor="middle">W45</text><circle class="rbrb-dot" cx="190.0" cy="221.2" r="4"/><text class="rbrb-tick" x="190.0" y="310" text-anchor="middle">W46</text><circle class="rbrb-dot" cx="332.0" cy="229.6" r="4"/><text class="rbrb-tick" x="332.0" y="310" text-anchor="middle">W47</text><circle class="rbrb-dot-open" cx="474.0" cy="206.3" r="5"/><text class="rbrb-tick" x="474.0" y="310" text-anchor="middle">W48</text><circle class="rbrb-dot-open" cx="616.0" cy="117.0" r="5"/><text class="rbrb-tick" x="616.0" y="310" text-anchor="middle">W49</text>
-</svg>
-<figcaption class="rbrb-caption">प्रत्येक ISO आठवड्यात Ragon ने तयार केलेल्या विकास टोकन्सचा वाटा. रिकामा बिंदू चालू असलेल्या आठवड्याला दर्शवतो.</figcaption>
-</figure>
-</section>
-<section id="proof" class="proof">
-<h2 class="proof-headline">तुमचा कोड तुमच्या टेबलावर राहतो.</h2>
-<p class="proof-summary">egress तपासणी, egress ऑडिट, नोडच्या बाहेर जाणारी कनेक्शन्स मोजते, आणि मोजणी शून्य आहे.</p>
-<ul class="proof-strip">
-<li class="proof-cell"><span class="proof-value">0</span><span class="proof-label">फोन-होम कनेक्शन</span></li>
-<li class="proof-cell"><span class="proof-value">262K</span><span class="proof-label">संदर्भ टोकन</span></li>
-<li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">प्रति टोकन</span></li>
-</ul>
-</section>
-<section id="comparison" class="comparison">
-<h2 class="comparison-headline">याची तुलना कशी होते</h2>
-<div class="comparison-scroll">
-<table class="comparison-table">
-<thead>
-<tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Ollama</th><th scope="col">LM Studio</th><th scope="col">llama.cpp</th></tr>
-</thead>
-<tbody>
-<tr><th scope="row">परवाना</th><td>LICENSE नुसार</td><td>MIT</td><td>नमूद नाही (अॅपचा परवाना निश्चित नाही)</td><td>MIT</td></tr>
-<tr><th scope="row">कुठे चालते</th><td>तुमच्या मशीनवर</td><td>स्थानिक किंवा क्लाउडमध्ये</td><td>मूळतः स्थानिक</td><td>स्थानिक आणि क्लाउडमध्ये</td></tr>
-<tr><th scope="row">फोन-होम कनेक्शन</th><td>0, egress ऑडिटने पडताळलेले</td><td>नमूद नाही</td><td>नमूद नाही</td><td>नमूद नाही</td></tr>
-</tbody>
+<div class="pillar">
+<h3>⚡ वेगवान, आणि बिल नाही</h3>
+<table>
+<tr><td>कॉन्टेक्स्ट</td><td class="num">262K</td></tr>
 </table>
 </div>
-<div class="comparison-sources">
-<p class="comparison-sources-heading">स्रोत</p>
+<div class="pillar">
+<h3>✨ काहीही कॉन्फिगर करायचे नाही</h3>
 <ul>
-<li>Ollama: <a href="https://github.com/ollama/ollama">github.com/ollama/ollama</a> (MIT परवाना); <a href="https://ollama.com">ollama.com</a> (मुखपृष्ठावरील शब्दरचना).</li>
-<li>llama.cpp: <a href="https://github.com/ggml-org/llama.cpp">github.com/ggml-org/llama.cpp</a> (MIT परवाना); README मधील शब्दरचना.</li>
-<li>LM Studio: <a href="https://lmstudio.ai">lmstudio.ai</a> (मुखपृष्ठावरील "Natively local" शब्दरचना; अॅपचा परवाना निश्चित नाही).</li>
+<li><b>ट्यूनिंग नाही:</b> मॉडेल, कॉन्टेक्स्ट, कर्नल आणि स्पेक्युलेटिव्ह डिकोडिंग GB10 साठी निवडले आहेत.</li>
+<li><b>ते तुमची मशीन फ्रीज करणार नाही:</b> होस्ट तपासला जातो आणि लोड दरम्यान मेमरी प्रेशरवर लक्ष ठेवले जाते.</li>
+<li><b>तुमच्या इतर मशीन ते शोधतात</b>, लोकल नेटवर्कवर.</li>
+<li><b>अपडेट एका कमांडमध्ये:</b> <code>ragon update</code>.</li>
 </ul>
+</div>
+</div>
+<div class="compare-block" id="compare">
+<h3>Ragon आणि क्लाउड कोडिंग एजंट</h3>
+<div class="tablewrap">
+<table>
+<tr><th></th><th>क्लाउड कोडिंग एजंट</th><th>Ragon</th></tr>
+<tr><td>तुमचा कोड कुठे जातो</td><td>त्यांचे सर्व्हर</td><td class="yes">कुठेही नाही</td></tr>
+<tr><td>अकाउंट लागते</td><td>हो</td><td class="yes">नाही</td></tr>
+<tr><td>प्रति टोकन खर्च</td><td>वापरानुसार मोजलेला</td><td class="yes">शून्य</td></tr>
+<tr><td>रेट लिमिट</td><td>हो</td><td class="yes">नाही</td></tr>
+<tr><td>नेटवर्क काढलेले असतानाही चालते</td><td>नाही</td><td class="yes">हो</td></tr>
+<tr><td>काय बाहेर जाते ते तुम्ही पडताळू शकता</td><td>नाही</td><td class="yes"><code>ragon-admin audit egress</code></td></tr>
+</table>
+</div>
+</div>
 </div>
 </section>
 <section id="faq">
-<h2>वारंवार विचारले जाणारे प्रश्न</h2>
-<details class="faq-item"><summary>मला GB10 लागतो का?</summary><p>मॉडेल चालवण्यासाठी हो. तुमचे इतर संगणक क्लायंट आहेत जे ते उधार घेतात: Linux (Arm किंवा x86) आणि macOS त्याच इंस्टॉल कमांडने, आणि Windows (Arm किंवा x86, पूर्वावलोकन) <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell इंस्टॉल स्क्रिप्ट</a> सह.</p></details>
-<details class="faq-item"><summary>खरोखर काहीच खर्च होत नाही का?</summary><p>प्रोग्रामसाठी किंवा मॉडेलसाठी काहीच नाही. Ragon AGPL अंतर्गत खुल्या स्रोताचा आहे (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub वर LICENSE वाचा</a>), आणि मॉडेलची वजने वापरण्यास मोफत आहेत. तुम्ही मशीन आणि तिची वापरलेली वीज यासाठी पैसे देता.</p></details>
-<details class="faq-item"><summary>मशीनशिवाय मला आणखी काय लागेल?</summary><p>त्यासोबत येणारी ऑपरेटिंग सिस्टम (DGX OS 7, किंवा NVIDIA देते तिथे Ubuntu 24.04), NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. साध्या Ubuntu वर, <code>ragon-admin host check</code> सांगते की काय गहाळ आहे.</p></details>
-<details class="faq-item"><summary>काहीही इंटरनेटवर जाते का?</summary><p>फक्त तेच जे तुम्ही किंवा सहाय्यक मागतात: तुमच्या मशीनवर चालणाऱ्या खाजगी शोध सेवेद्वारे वेब शोध, आणि पहिल्या वापरावरील डाउनलोड. <code>/airgapped on</code> सह, हे सर्व बंद असते.</p></details>
-<details class="faq-item"><summary>कोणते मॉडेल चालते?</summary><p>Qwen3.8-27B, NVIDIA च्या 4-बिट स्वरूप NVFP4 मध्ये, आमचे स्वतःचे इंजिन ragon-serve सर्व्ह करते, सोबत drafter नावाचा एक छोटा अंदाज सहाय्यक. आम्ही ते GB10 साठी निवडले आणि ट्यून केले. वजने सुमारे 20 GB घेतात, आणि चालू असताना मशीनची सुमारे 38 GB मेमरी मोकळी राहते.</p></details>
-</section>
-<section id="cta">
-<h2>तुमचा कोड तुमच्या टेबलावर राहतो, आणि तुम्ही ते तपासू शकता</h2>
-<div class="cta-actions">
-<button class="btn primary" type="button" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">इंस्टॉल करा</button>
-<a class="btn ghost" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">दस्तऐवज</a>
+<div class="wrap">
+<h2>FAQ</h2>
+<details><summary>मला GB10 लागेल का?</summary>
+<p>हो, मॉडेल चालवण्यासाठी. तुमचे इतर कॉम्प्युटर त्याचे क्लायंट म्हणून चालतात: Linux (Arm किंवा x86) आणि macOS त्याच इन्स्टॉल कमांडने, Windows (Arm किंवा x86, प्रिव्ह्यू) <a href="#install">PowerShell च्या ओळीने</a>.</p></details>
+<details><summary>ते खरंच मोफत आहे का?</summary>
+<p>हो. Ragon AGPL अंतर्गत ओपन सोर्स आहे, आणि मॉडेलचे वेट्स मोफत आहेत. तुमचा एकमेव चालू खर्च वीज आहे.</p></details>
+<details><summary>मशीनशिवाय आणखी काय लागते?</summary>
+<p>त्यासोबत येणारी OS (DGX OS 7, किंवा जिथे विक्रेता देतो तिथे Ubuntu 24.04), NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. साध्या Ubuntu वर <code>ragon-admin host check</code> काय कमी आहे ते सांगते.</p></details>
+<details><summary>काही कधी इंटरनेटपर्यंत पोहोचते का?</summary>
+<p>फक्त तुम्ही किंवा एजंट जे मागता तेच, जसे तुमच्या स्वतःच्या मशीनवरील SearXNG मार्फत वेब सर्च, आणि पहिल्यांदाचे डाउनलोड. <code>/airgapped on</code> हे सगळे बंद करते.</p></details>
+<details><summary>ते कोणते मॉडेल चालवते?</summary>
+<p>NVIDIA च्या 4-बिट NVFP4 फॉरमॅटमधील Qwen3.8-27B, आमच्या इंजिन ragon-serve वर DFlash2 ड्राफ्टरसह (संपूर्ण 0.9.x मध्ये SGLang फॉलबॅक म्हणून राहते), GB10 साठी निवडलेले आणि ट्यून केलेले. सुमारे 20 GB चे वेट्स; सर्व्ह करताना मशीनची सुमारे 38 GB मेमरी मोकळी राहते.</p></details>
 </div>
-<pre class="cta-command"><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre>
+</section>
+<section class="cta">
+<div class="wrap">
+<h2>तुमचा कोड तुमच्या डेस्कवरच ठेवा</h2>
+<p class="sub centered">कोड ज्या डेस्कवर लिहिला गेला तिथेच राहिला पाहिजे असे तुम्हाला वाटत असेल, तर रिपॉझिटरीला स्टार द्या: अशा प्रकारे इतर GB10 मालकांना Ragon सापडते.</p>
+<div class="cmd has-copy cta-cmd"><button class="copy" data-done="कॉपी झाले" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">कॉपी करा</button>
+<pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
+<div class="buttons">
+<a class="btn primary" href="https://github.com/dreamference/ragon">GitHub वर स्टार द्या</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/releases/latest">नवीनतम रिलीझ</a>
+<a class="btn ghost" href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">डॉक्स</a>
+</div>
+</div>
 </section>
 </main>
-<footer id="footer">
-<div class="footer-top">
+<footer>
+<div class="wrap">
+<div class="footer-grid">
 <div class="footer-brand">
-<a class="footer-logo" href="/"><img alt="" height="28" src="/assets/favicon.svg" width="28">Ragon</a>
-<p class="footer-line">Dreamference चे Ragon: तुमच्या स्वतःच्या हार्डवेअरवर चालणारी खाजगी AI.</p>
+<a class="brand" href="#"><img alt="" height="28" src="/assets/favicon.svg" width="28"/>Ragon</a>
+<p><b>Dreamference चे Ragon.</b> Dreamference तुमच्या स्वतःच्या हार्डवेयरवर चालणारे गोपनीय AI बनवते.</p>
+<p>ही साइट कोणतीही तृतीय-पक्ष विनंती करत नाही: ट्रॅकर नाहीत, ॲनालिटिक्स नाही, बाह्य फॉन्ट नाहीत.</p>
 </div>
-<nav class="footer-cols" aria-label="Footer">
 <div class="footer-col">
-<h2>उत्पादन</h2>
+<h4>तुम्हाला काय मिळते</h4>
 <ul>
-<li><a href="#features">वैशिष्ट्ये</a></li>
-<li><a href="#surfaces">वापराची ठिकाणे</a></li>
-<li><a href="#platforms">प्लॅटफॉर्म</a></li>
-<li><a href="#cta">इंस्टॉल</a></li>
+<li><a href="#install">इन्स्टॉल</a></li>
+<li><a href="#new">डेस्कटॉप ॲप</a></li>
+<li><a href="#workflows">आधी हे करून पहा</a></li>
+<li><a href="#surfaces">तुम्हाला काय मिळते</a></li>
+<li><a href="#machines">प्रत्येक GB10 वर चालते</a></li>
 </ul>
 </div>
 <div class="footer-col">
-<h2>दस्तऐवज</h2>
-<ul>
-<li><a href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">सुरुवात</a></li>
-<li><a href="#docs-map">दस्तऐवज नकाशा</a></li>
-</ul>
-</div>
-<div class="footer-col">
-<h2>प्रकल्प</h2>
+<h4>पुरावा</h4>
 <ul>
 <li><a href="#proof">पुरावा</a></li>
-<li><a href="#faq">वारंवार विचारले जाणारे प्रश्न</a></li>
-<li><a href="https://github.com/dreamference/ragon">GitHub</a></li>
-<li><a href="https://github.com/dreamference/ragon/releases/latest">नवीनतम प्रकाशन</a></li>
+<li><a href="#why">Ragon का</a></li>
+<li><a href="#compare">Ragon आणि क्लाउड कोडिंग एजंट</a></li>
 </ul>
 </div>
 <div class="footer-col">
-<h2>कायदेशीर</h2>
+<h4>डॉक्स</h4>
 <ul>
-<li><a href="https://github.com/dreamference/ragon/blob/main/LICENSE">परवाना</a></li>
-<li><a href="/en/privacy/">गोपनीयता</a></li>
-<li><a href="/en/privacy/#cookies" data-needs="cookies" hidden>कुकी सेटिंग्ज</a></li>
+<li><a href="#faq">FAQ</a></li>
+<li><a href="https://github.com/dreamference/ragon">GitHub</a></li>
+<li><a href="https://github.com/dreamference/ragon/releases/latest">नवीनतम रिलीझ</a></li>
+<li><a href="https://github.com/dreamference/ragon/blob/main/docs/getting-started.md">डॉक्स</a></li>
 </ul>
 </div>
-</nav>
 </div>
-<p class="footer-trademark">GNU AGPL v3 अंतर्गत खुला स्रोत. NVIDIA, GB10, DGX आणि DGX Spark हे NVIDIA Corporation चे ट्रेडमार्क आहेत; इतर नावे त्यांच्या मालकांचे ट्रेडमार्क आहेत. Ragon आणि Dreamference यांचा त्यांच्याशी संबंध नाही.</p>
+<div class="row footer-bottom">
+<div>
+<p>GNU AGPL v3 अंतर्गत ओपन सोर्स. NVIDIA, GB10, DGX आणि DGX Spark हे NVIDIA Corporation चे ट्रेडमार्क आहेत; इतर नावे त्यांच्या मालकांचे ट्रेडमार्क आहेत. Ragon आणि Dreamference यांचा त्यांच्याशी संबंध नाही.</p>
+</div>
+<div>
+<p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">परवाना</a></p>
+</div>
+</div>
+</div>
 </footer>
+<script src="/copy.js"></script>
 </body>
 </html>

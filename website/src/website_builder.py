@@ -31,7 +31,7 @@ NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
 # new page, written at the root and at /<code>/, the old page at /old/<code>/). The WEBSITE_FRONT environment
 # variable overrides FRONT_DEFAULT; the switch to the new page is this one constant plus the rebuilt pages.
 FRONT_SWITCH: Final[str] = "WEBSITE_FRONT"
-FRONT_DEFAULT: Final[str] = "next"
+FRONT_DEFAULT: Final[str] = "old"
 FRONT_OLD: Final[str] = "old"
 FRONT_NEXT: Final[str] = "next"
 OLD_DIR: Final[str] = "old"
@@ -401,8 +401,7 @@ class WebsiteBuilder:
     def build_front(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
         """Write the new page as the front page: the root, every ``/<code>/``, and each privacy page.
 
-        The old page goes to ``<out_dir>/old/<code>/`` (the English one also to ``old/``), unlinked from the new
-        pages and left out of the sitemap.
+        The old page goes to ``<out_dir>/old/<code>/``, unlinked from the new pages and left out of the sitemap.
         The sitemap lists the new pages and the privacy pages.
 
         Args:
@@ -432,9 +431,6 @@ class WebsiteBuilder:
             privacy = cls.render_privacy(language, languages, cls.privacy_path(code))
             fresh.append((out_dir / code / PRIVACY_SLUG / "index.html", cls.front_links(privacy)))
             old.append((out_dir / OLD_DIR / code / "index.html", cls.render(language, languages)))
-            if code == DEFAULT_LANGUAGE:
-                # /old/ itself answers with the old English page (not the old root: that one redirects).
-                old.append((out_dir / OLD_DIR / "index.html", cls.render(language, languages)))
         for path, text in fresh:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
         next_dir.mkdir(parents=True, exist_ok=True)
@@ -728,7 +724,7 @@ class WebsiteBuilder:
             if p.is_dir()
             and (p / "index.html").exists()
             and p.name not in known
-            and p.name not in {"src", "i18n", NEXT_DIR, OLD_DIR}
+            and p.name not in {"src", "i18n", NEXT_DIR}
         ]
 
 

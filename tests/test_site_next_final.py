@@ -247,8 +247,8 @@ def test_site_next_final_responsive_reference_values_are_spec_section_1() -> Non
     assert "line-height: 0.96" in css
 
 
-# The front switch: WEBSITE_FRONT (default FRONT_DEFAULT, "next") picks the page the root and the language pages
-# are written from. With "old" the build output is the old layout; with "next" the new page takes the root and every
+# The front switch: WEBSITE_FRONT (default FRONT_DEFAULT, "old") picks the page the root and the language pages
+# are written from. With "old" the build output is today's; with "next" the new page takes the root and every
 # /<code>/, the old page goes to /old/<code>/, and the sitemap lists the new pages and the privacy pages.
 WEBSITE = REPO / "website"
 BUILDER_MODULE = "website_builder"
@@ -273,10 +273,10 @@ FRONT_CODES = [lang["code"] for lang in FRONT_LANGUAGES]
 NEXT_ASSET_LINK = re.compile(r'(?:href|src)="(/next/[^"]*)"')
 
 
-def test_front_switch_default_is_next(monkeypatch) -> None:
+def test_front_switch_default_is_old(monkeypatch) -> None:
     monkeypatch.delenv("WEBSITE_FRONT", raising=False)
-    assert BUILDER_MODULE_OBJ.FRONT_DEFAULT == "next"
-    assert FRONT_BUILDER.front() == "next"
+    assert BUILDER_MODULE_OBJ.FRONT_DEFAULT == "old"
+    assert FRONT_BUILDER.front() == "old"
 
 
 def test_front_switch_env_selects_next_and_rejects_unknown(monkeypatch) -> None:
@@ -287,8 +287,8 @@ def test_front_switch_env_selects_next_and_rejects_unknown(monkeypatch) -> None:
         FRONT_BUILDER.front()
 
 
-def test_front_switch_old_is_the_old_layout(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("WEBSITE_FRONT", "old")
+def test_front_switch_off_is_todays_layout(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("WEBSITE_FRONT", raising=False)
     monkeypatch.delenv("WEBSITE_NEXT", raising=False)
     FRONT_BUILDER.build(tmp_path)
     en = next(lang for lang in FRONT_LANGUAGES if lang["code"] == "en")
