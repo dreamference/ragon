@@ -1,6 +1,6 @@
 # Ragon: drop old tool output (trimming)
 
-*Design, nothing built. The owner approved the rollout on 2026-11-30 (DECISIONS, "drop old tool output = ONE mechanism for all tiers"): one mechanism for every tier, trimming in batches so the prompt prefix stays reusable, on by default on the compact tier (32 GB, and 48 GB if that becomes a tier), off on 64 and 128 GB until the A/B of §9.1 shows no quality loss, then on everywhere in the next release. This also answers Digest question 4 (yes). The compact tier is the owner's ruling of the same day: one conversation, the same model, no smaller quantisation, shipping in the first release after 12-18.*
+*Design, nothing built. The owner approved the rollout on 2026-11-30 (DECISIONS, "drop old tool output = ONE mechanism for all tiers"): one mechanism for every tier, trimming in batches so the prompt prefix stays reusable, on by default on the compact tier (32 GB, and 48 GB if that becomes a tier), off on 64 and 128 GB until the A/B of §9.2 shows no quality loss, then on everywhere in the next release. This also answers Digest question 4 (yes). The compact tier is the owner's ruling of the same day: one conversation, the same model, no smaller quantisation, shipping in the first release after 12-18.*
 
 In this document **trimming** means the following. In what `ragon` sends to the model, every command output older than the last N steps is replaced by one line, the **stub**, which names the command, its exit code and size, and where the whole output is kept. The user's transcript and the session's rollout keep every output in full. The point is fewer compactions, and less lossy ones, in a conversation that fills its window.
 
@@ -18,24 +18,24 @@ Related: [CONTEXT_BUDGET](./DREAMFERENCE_RAGON_CONTEXT_BUDGET.md) §4.1 (masking
 ## 2. Terms
 
 - **Step.** One tool call and its output: a `function_call`/`function_call_output` pair, or a `custom_tool_call`/`custom_tool_call_output` pair. Parallel calls in one response are one step each. A step's age is the number of steps after it.
-- **Head** (`H`). The tokens of the session's first request: instructions, tools and the task. It is learnt from the first request's input tokens. It is 13,150 on the first SWE task of the context-cap run (`sympy-12096`), and about 14.4K on the Mac for the system prefix alone.
+- **Head** (`H`). The tokens of the session's first request: instructions, tools and the task. It is 13,150 on the first SWE task of the context-cap run (`sympy-12096`), and about 14.4K on the Mac for the system prefix alone. Instructions and tools are not history items, so the leaf crate derives H from what both hooks already pass it: `size` (the server's count for the last request plus Codex's estimate since, `get_total_token_usage`) less the estimated tokens (bytes / 4, as masking counts) of every history item after the first user message. It does this at the first call that sees a tool output and stores the result in the session's state file. A resumed session reads H from there. If the state file is gone, H is derived again the same way from the resumed history, not taken from the resumed first request.
 - **Limit** (`L`). The token count at which Codex compacts: the last `-c model_auto_compact_token_limit` on the command line, then `config.toml`, then 60 % of the KV pool, never above 90 % of the window (`compaction::drop_limit`, as drop-first already reads it). 49,152 in the SWE harness; 29,491 at a 32K window and 44,236 at a 48K window (the 90 % clamp); 94,144 on the default full-tier interactive session.
 - **Room** (`R = L − H`). What the conversation may use before Codex compacts.
-- **Old.** An output is old when it is **outside the last N steps, or outside the keep budget**. Counting back from the newest output, an output stays whole while it is among the last N steps and the outputs kept so far, itself included, total at most 0.5·R tokens. The newest output always stays whole. A per-output cap of 8,000 tokens already exists in Codex (`TOOL_OUTPUT_TOKEN_LIMIT`).
+- **Old.** An output is old when it is **outside the last N steps, or outside the keep budget**. Counting back from the newest output, an output stays whole while it is among the last N steps and the outputs kept so far, itself included, total at most **0.30·R** tokens. The newest output always stays whole. A per-output cap of 8,000 tokens already exists in Codex (`TOOL_OUTPUT_TOKEN_LIMIT`).
 
-**N by tier.** N = **10** on the full and entry tiers. That is P4's owner value, the published best of the observation-masking study (arXiv 2508.21433, window 10 on SWE-bench Verified), and the value masking and drop-first already use. N = **6** on the compact tier. There, R is about 16K tokens at a 32K window (16.3K with the SWE head); ten outputs of 1,600 tokens fill all of it, so a window of 10 would never leave room to free. The keep budget is what makes one rule fit every window: on the full tier it almost never binds, and at 32K it binds whenever the last outputs are large. The tier is not detected. N and the budget follow from the server's reported window, `max_model_len` (§6).
+**N by tier.** N = **10** on the full and entry tiers. That is P4's owner value, the published best of the observation-masking study (arXiv 2508.21433, window 10 on SWE-bench Verified), and the value masking and drop-first already use. N = **6** on the compact tier. There, R is about 16K tokens at a 32K window (16.3K with the SWE head); ten outputs of 1,600 tokens fill all of it, so a window of 10 would never leave room to free. The budget is 0.30·R, not more, so a batch can always clear the minimum step: at the trigger (0.70·R above the head) the kept outputs hold at most 0.30·R, leaving 0.40·R for calls, messages, stubs and what the batch frees. With a budget of 0.5·R, one 8,000-token output at 32K would fill it, and the batch could free at most about 3.2K against a 3.3K minimum, so it would always be declined. The keep budget is what makes one rule fit every window: on the full tier it almost never binds, and at 32K it binds whenever the last outputs are large. The tier is not detected. N and the budget follow from the server's reported window, `max_model_len` (§6).
 
 ## 3. The stub
 
 One line, deterministic (the same output gives the same bytes every time, so a trimmed item never changes again), at most **200** characters. Masking's tests found that a 400-character placeholder gives back most of the gain.
 
 ```
-[old output trimmed: <command, one line, ≤ 80 chars> · exit <code> · <lines> lines, <size> · full copy: <path>]
+[old output trimmed: <command, one line, ≤ 60 chars> · exit <code> · <lines> lines, <size> · full copy: <path>]
 ```
 
-Example: `[old output trimmed: pytest tests/test_core.py -x · exit 1 · 214 lines, 9.6 KB · full copy: ~/.ragon/masking/outputs/call_8f3a.txt]`
+Example (151 characters): `[old output trimmed: pytest tests/test_core.py -x · exit 1 · 214 lines, 9.6 KB · full copy: ~/.ragon/masking/outputs/call_672424dbc5544ca0bb0e78ca.txt]`
 
-- **Command**: as drop-first builds it: `cmd` or `command` of the arguments, else the tool's name and arguments, else a custom tool's input. On one line, cut to 80 characters with `…`.
+- **Command**: as drop-first builds it: `cmd` or `command` of the arguments, else the tool's name and arguments, else a custom tool's input. On one line, cut to **60** characters with `…`. The fixed text and the sizes take about 70 characters, and a real copy path about 58 (`~/.ragon/masking/outputs/` and a 29-character call id), so 80 characters would break the 200 limit. The formatter shortens the command further if an unusual path or size needs it.
 - **Exit code**: from the output's header when it names one. It is written `exit ?` when unknown, so the failed-command signal survives the trim.
 - **Size**: lines and bytes of the output as the model saw it.
 - **Where the full output is kept**: one store, masking's existing `$CODEX_HOME/masking/outputs/<call_id>.txt`, pruned after **30 days** by the code that prunes it today. When Digest made a raw file for this output, the copy is that raw output, copied at trim time. That makes the retention one rule (Digest's raw files live 1 day). The stub shows the path with `~` for the home directory.
@@ -76,7 +76,7 @@ On the full tier the minimum step matches masking's 16,000. On the compact tier 
 **Two entry points, one rule.** No new patch bytes (§8):
 
 1. **Before each request** (the request hook of patch `0021`, `ContextManager::for_prompt_annotated`, where masking runs now). If the context, as estimated from the last reported usage plus what was appended, is at or past the trigger, a batch runs. The view is changed and stored. Codex's next usage report then comes from the server and is smaller, so Codex does not reach L. This is the normal path.
-2. **When Codex wants to compact** (patch `0026`, in `run_auto_compact`, where drop-first runs now). This entry is reached at L mid-turn, at a turn end once turn-end compaction's threshold is passed, and on a switch to a model with a smaller window.
+2. **When Codex wants to compact** (patch `0026`, in `run_auto_compact`, where drop-first runs now). This entry is reached at L mid-turn, at a turn end once turn-end compaction's threshold is passed, and on a switch to a model with a smaller window. A model switch is recognised by its new, smaller limit: the policy is rebuilt for that limit before the rule below is applied, so a switch never counts as "below the trigger" and is never swallowed.
    - If the context is **below the trigger**, the hook reports the compaction as handled and changes nothing. Only a turn-end compaction can arrive this early, and with trimming on it is not needed yet (§7.2).
    - If the context is **at or past the trigger**, the same batch runs. It is accepted when it frees at least the minimum step. Otherwise the history is left whole and Codex's summary runs, as today.
 
@@ -91,7 +91,7 @@ The first trimmed item of a batch is the oldest output not yet trimmed: right af
 | GB10, ragon-engine (2.6K tok/s idle; eng-auto-prefix DESIGN §2.2, design figure) | head (states at the first two message ends today; plus rungs every 16,384 from 0.9.10) | 5.7K → **2.2 s** | 10.9K → **4.2 s** | 12.6K → **4.8 s** | 28.3K → **10.9 s** |
 | GB10, earlier server (1,450 tok/s at 19K; CONTEXT_BUDGET §1.7, measured) | head | 3.9 s | 7.5 s | 8.7 s | 19.5 s |
 | Mac, M5 Max (~1,000 tok/s at 10–25K; est-metal-paged, measured) | **best**: a state kept at the head | 5.7 s | 10.9 s | — | — |
-| Mac, M5 Max | **worst**: from zero (snapshots only at the last 4 request ends, all after the head) | 18.9K → 19 s | 24.1K → 24 s | — | — |
+| Mac, M5 Max | **worst**: from zero (4 snapshots a slot, taken at each request's start of feeding, its last turn header and its end, and the least recently used replaced: the head's is gone within two requests) | 18.9K → 19 s | 24.1K → 24 s | — | — |
 | Mac, M5 Pro (~430 tok/s; 75 s at 32K, measured; faster at shorter lengths, so these are upper bounds) | best / worst | 13 s / 44 s | 25 s / 56 s | — | — |
 
 On the GB10 a later batch may resume deeper than the head, because 0.9.10's rungs sit every 16,384 tokens. The figures above are therefore its upper bounds.
@@ -102,7 +102,7 @@ On the GB10 a later batch may resume deeper than the head, because 0.9.10's rung
 - A Mac summary is the same re-read plus about 1,000 generated tokens.
 - A batch on the GB10 costs 2–11 s, and nothing is summarised.
 
-On the Mac, the worst case at 32K is about one batch every 0.35·R of growth (about 4 steps at 1.5K tokens per step) at up to 44 s on an M5 Pro. That is comparable to the summaries it saves. **The Mac therefore needs the head state kept** (question 1): the Mac engine keeps the state at the end of the first request pinned, as one of its `RAGON_METAL_SNAPSHOTS`, and never evicts it. That brings a batch to 13 s or less at 32K on an M5 Pro, and to about 6 s on an M5 Max. The Mac's automatic prefix sharing (row R5 of est-metal-paged, 3.5 days) would give the same and more, but later.
+On the Mac, the worst case at 32K is about one batch every 0.35·R of growth (about 4 steps at 1.5K tokens per step) at up to 44 s on an M5 Pro. That is comparable to the summaries it saves. **The Mac therefore needs the head state kept** (question 1): the Mac engine keeps the state at the end of the first request pinned, as one of its `RAGON_METAL_SNAPSHOTS`, and never evicts it. (Snapshot placement and replacement are read from `src/serve/metal_serve.mm` on the engine branch `eng/metal-apple8`: `save_snap` replaces the one used longest ago.) That brings a batch to 13 s or less at 32K on an M5 Pro, and to about 6 s on an M5 Max. The Mac's automatic prefix sharing (row R5 of est-metal-paged, 3.5 days) would give the same and more, but later.
 
 **The stubs add up.** Each stub costs about 50 tokens, so 100 trimmed steps cost about 5K. At a 32K window that is a third of the room. Trimming delays compaction; it does not end it. When a batch can no longer free the minimum step, Codex's summary runs as today. After a summary the history is new, and trimming starts again on it.
 
@@ -111,7 +111,7 @@ On the Mac, the worst case at 32K is about one batch every 0.35·R of growth (ab
 ## 6. Settings
 
 - **One switch:** `ragon_trim_old_output` in the Dreamference config file and `DREAMFERENCE_RAGON_TRIM_OLD_OUTPUT` (`1`/`0`), and a line in `ragon settings`. Precedence, as for the other switches: the variable, then the config key, then the tier default.
-- **The tier default** comes from the server's reported context size: the `max_model_len` that `compaction.rs` already reads (`limit_for`). Trimming is **on when it is at most 65,536** (the compact tier's 32K and 48K windows) and **off above that**, until the A/B passes (§9.1). Then the default becomes on for every size in the next release, and the size test goes.
+- **The tier default** comes from the server's reported context size: the `max_model_len` that `compaction.rs` already reads (`limit_for`). Trimming is **on when it is at most 65,536** (the compact tier's 32K and 48K windows) and **off above that**, until the A/B passes (§9.2). Then the default becomes on for every size in the next release, and the size test goes.
 - **The user override:** the same switch, either way. Nothing else is tunable from outside. N, the keep budget and the marks are constants in the leaf crate (`TrimPolicy`), named in the log.
 - **Benchmarks always set the switch explicitly**, in every arm. Otherwise the size default would silently turn trimming on in any capped-window run on a GB10, including the context-cap test's "32K without trimming" arm. The SWE harness gets `run --trim-old-output on|off`. It is required whenever the run caps the window. It is recorded in the manifest as `trim_old_output`, and `--against` prints `differs: trim_old_output`.
 
@@ -164,10 +164,10 @@ A visible notice in the TUI would need a patch, so there is none (§10).
 
 All are unit or fixture tests; no model server is used.
 
-1. **Selection:** last N and the keep budget, short outputs, the last failing output (only the most recent), marks (cap 3, the oldest released, honoured from the next batch only), messages, reasoning and summaries never touched.
-2. **Stub:** byte-identical for the same input; at most 200 characters with an 80-character command; exit code present or `?`; path under `~`; no "re-run" text.
+1. **Selection:** last N and the keep budget (including the binding case: at 32K, one 8,000-token output among the last 6 is trimmed from the window except when it is the newest, and the batch clears the minimum step), short outputs, the last failing output (only the most recent), marks (cap 3, the oldest released, honoured from the next batch only), messages, reasoning and summaries never touched.
+2. **Stub:** byte-identical for the same input; at most 200 characters with a 60-character command and a real 29-character call id; exit code present or `?`; path under `~`; no "re-run" text.
 3. **Batch stability (the prefix test):** a fixture rollout of 120 steps is rendered request by request. Between two batches each request must extend the previous one byte for byte. A batch may change the view only from its first newly trimmed item. The number of batches and re-read tokens per batch must match the §5 table for the 32K, 48K, 49,152 and 94,144 limits.
-4. **Marks and the minimum step:** a batch that frees less than 0.20·R changes nothing, and the 0026 entry then lets the summary run. A turn-end call below the trigger is handled with no change.
+4. **Head and minimum step:** H derived from `size` and the items, stored, and derived again on a resume without a state file; a model switch rebuilds the policy and is not swallowed. A batch that frees less than 0.20·R changes nothing, and the 0026 entry then lets the summary run. A turn-end call below the trigger is handled with no change.
 5. **Resume:** a session resumed from its rollout and state file renders the same view. A missing copy leaves the stub unchanged.
 6. **Settings:** the size default (65,536 on, 65,537 off) read from a fake `/v1/models`; precedence variable > config > default; the three old keys act as aliases with one log line; the SWE harness refuses a capped run with no `--trim-old-output`.
 7. **Store:** Digest's raw file copied at trim time; pruning after 30 days.
@@ -209,7 +209,7 @@ Cost: 39 × 6 = 234 task runs, about 3.5 h per 39 tasks at 2 in parallel, so abo
 ### 9.3 The third arm of the context-cap test, and the interactive check
 
 - **(b) 32K window + trimming:** the context-cap test (one box at a 32K window, another at 48K, the s1 list in the seeded order, launcher 0.9.9 with the harness limit) gets a third arm: the 32K window with `--trim-old-output on`, same list, same order, same box. Its 32K arm is re-labelled `--trim-old-output off` explicitly. Read against the 32K arm with the same rule as §9.2, except the time line (the compact tier's case is quality at the same window). Compactions per task are expected down. This arm is the compact tier's evidence, and it can run before the GB10 A/B.
-- **The Mac smoke run** (on the Mac gate box, no root needed): one scripted session at a 32K window through the compact recipe, recording seconds per batch against §5's best and worst rows, with and without the pinned head state when it exists.
+- **The Mac gate run (M2)** (on the Mac gate box, no root needed): two arms, 32K window, trimming off and on, the same 5 tasks of the s1 list, one repetition. The rule is fixed before measuring. The compact default stays on only if (1) the median re-read per batch is ≤ 15 s, and (2) the on arm's median session wall time is ≤ 1.10 × the off arm's. The re-read comes from the server log, the request's prefill time after a batch. The box is an M5 Max; a 32 GB Mac is slower, so the bound is set below the M5 Pro's best case of 13 s plus margin. With question 1's pinned head state this is expected to pass (≈ 6 s at the M5 Max rate). Without it, the worst row of §5 (19 s) fails it.
 - **The interactive check** before the full-tier default changes: `scripts/turn_end_compaction_bench.py`, two arms (turn-end on, with and without trimming), 2 tasks × 2 repetitions, recording turn-end summaries, batches and session wall time.
 
 ## 10. What the user sees
@@ -230,16 +230,16 @@ Rows are small enough for a Ragon route row (one leaf-crate or launcher change w
 | T3 | Both entry points (`apply` via 0021, `drop_first` via 0026), turn-end below the trigger, resume, marks, tests 4, 5, 7 | `ragon-rs/masking` | 0.5 | T2 | Ragon / cheap model |
 | T4 | Launcher: switch, size default, precedence, aliases, instruction sentence, `ragon settings`, test 6 | `ragon-rs/src` | 0.5 | T3 | Ragon / cheap model |
 | T5 | SWE harness: `--trim-old-output`, manifest, report lines of §9.2 | the harness | 0.5 | T4 | Ragon / cheap model |
-| T6 | Engine: pinned head state on the Mac (if question 1 says yes) | engine `metal_serve` | 1 | — | engine lane |
+| T6 | Engine: pinned head state on the Mac (if question 1 says yes; part of slice 1 then) | engine `metal_serve` | 1 | — | engine lane |
 | M1 | Context-cap third arm (32K + trimming) | — | 1 (one day window) | T5 | measurement job |
-| M2 | Mac smoke run | — | 0.5 | T4, T6 | measurement job |
-| **Slice 1** | T1–T5 merged, the compact tier's default on: **ships with the compact tier in the first release after 12-18** | | **≈ 4.5 from 12-01, merged by 12-08** | | |
+| M2 | Mac gate run (§9.3, fixed rule) | — | 0.5 | T4, T6 | measurement job |
+| **Slice 1** | T1–T5 merged (and T6 when question 1 says yes), the compact tier's default on only if M1 and M2 pass: **ships with the compact tier in the first release after 12-18** | | **2.5 of rows + 1 of review and merge, from 12-01, merged by 12-05; M1 and M2 by 12-10** | | |
 | M3 | GB10 A/B (§9.2) | — | 2 nights | slice 1 | night arms |
 | M4 | Interactive check (§9.3) | — | 0.5 | slice 1 | measurement job |
 | T7 | On by default everywhere (drop the size test) when M3 and M4 pass | `ragon-rs/src` | 0.1 | M3, M4 | Ragon |
 | T8 | Remove the three aliases and the old rules' code | `ragon-rs/masking`, `ragon-rs/src` | 0.5 | one release after T7 | Ragon / cheap model |
 
-Order: T1 → T2 → T3 → T4 → T5 (12-01 to 12-05), with T6 in parallel on the engine. Then M1 and M2 (12-08 to 12-09), M3 on the next two free nights, and M4. Slice 1 needs only T1–T5. M1 tells whether the compact default stays on in that release. A failed M1 keeps the code and turns the compact default off (question 6).
+Order: T1 → T2 → T3 → T4 → T5 (12-01 to 12-04, review and merge 12-05), with T6 in parallel on the engine. Then M1 and M2 (12-08 to 12-10), M3 on the next two free nights, and M4. Slice 1 needs T1–T5, and T6 when question 1 says yes. M1 (quality) and M2 (Mac seconds) decide whether the compact default stays on in that release. If either fails, the code stays and the compact default is turned off (question 6).
 
 ## 12. Open questions for the owner
 
@@ -250,4 +250,4 @@ At most six, each standing alone, the recommended default first: `scratch/report
 3. `# keep` marks (yes, 3);
 4. old switches folded (yes, aliases for one release);
 5. turn-end compaction deferring to trimming where trimming is on (yes);
-6. if M1 fails, the compact default (off, code kept).
+6. if M1 or M2 fails, the compact default (off, code kept).
