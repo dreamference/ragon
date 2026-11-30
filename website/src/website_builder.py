@@ -11,6 +11,7 @@ Run ``python website/src/website_builder.py`` (a test checks that the committed 
 from __future__ import annotations
 
 import html
+import importlib.util
 import json
 import os
 import re
@@ -88,6 +89,12 @@ OG_PNG: Final[Path] = WEBSITE_DIR / "assets" / "og" / "main.png"
 OG_RENDERED_PATH: Final[str] = "/assets/og/main.png"
 OG_FALLBACK_PATH: Final[str] = "/assets/og.png"
 RIGHT_TO_LEFT: Final[str] = "rtl"
+# The build stamp of an assembled site (``--stamp``): this file at the site root names the build.
+BUILD_FILE: Final[str] = "build.txt"
+BUILD_META: Final[re.Pattern[str]] = re.compile(r'<meta name="build"')
+BUILD_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]{1,80}")
+# The static style check the new page must pass before it becomes the front page (see ``check_front_styles``).
+STATIC_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_static_check.py"
 ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
 
 GLOBE_ICON: Final[str] = (
@@ -453,6 +460,7 @@ class WebsiteBuilder:
             old.append((out_dir / OLD_DIR / code / "index.html", cls.render(language, languages)))
         for path, text in fresh:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+        cls.check_front_styles(out_dir, fresh, css_text, js_text)
         next_dir.mkdir(parents=True, exist_ok=True)
         css, js = next_dir / "next.css", next_dir / "next.js"
         css.write_text(css_text, encoding="utf-8")
@@ -465,6 +473,45 @@ class WebsiteBuilder:
         (out_dir / "sitemap.xml").write_text(cls.sitemap(languages, privacy=True), encoding="utf-8")
         (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8")
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
+
+    @classmethod
+    def check_front_styles(
+        cls, out_dir: Path, pages: list[tuple[Path, str]], css_text: str, js_text: str
+    ) -> None:
+        """Refuse to write the new page as the site's front page when a class of it has no rule in next.css.
+
+        Runs the static check (``site_static_check.py``) on the rendered pages with the concatenated next.css and
+        next.js. It refuses when ``FRONT_DEFAULT`` is the new page or the pages are written into ``website/``
+        itself; a ``WEBSITE_FRONT=next`` build into another directory (a preview) only prints the problems.
+
+        Args:
+            out_dir: The directory the pages are written into.
+            pages: The rendered pages: their output paths and texts.
+            css_text: The concatenated next.css.
+            js_text: The concatenated next.js.
+
+        Raises:
+            ValueError: When the check finds problems and the build would make the new page the front page.
+        """
+        spec = importlib.util.spec_from_file_location("site_static_check", STATIC_CHECK)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"cannot load {STATIC_CHECK}")
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        overlay = {f"/{NEXT_DIR}/next.css": css_text, f"/{NEXT_DIR}/next.js": js_text}
+        problems = []
+        for path, text in pages:
+            page = WEBSITE_DIR / path.relative_to(out_dir)
+            problems.extend(check.check_page(WEBSITE_DIR, page, text, overlay))
+        if not problems:
+            return
+        if FRONT_DEFAULT == FRONT_NEXT or out_dir.resolve() == WEBSITE_DIR:
+            raise ValueError(
+                "the new page cannot be the front page; the static style check fails:\n"
+                + "\n".join(problems)
+            )
+        for line in problems:
+            sys.stderr.write(f"warning: {line}\n")
 
     @classmethod
     def rbrb_share(cls, point: dict[str, Any]) -> float:
@@ -734,6 +781,37 @@ class WebsiteBuilder:
         )
 
     @classmethod
+    def stamp(cls, site: Path, build: str) -> list[Path]:
+        """Stamp an assembled site with its build: ``<site>/build.txt`` and a ``<meta name="build">`` in each page.
+
+        Runs in the publish workflow on the copy it uploads (the committed pages stay unstamped); the check after
+        the deploy waits until the public site serves this build before it renders it.
+
+        Args:
+            site: The assembled site directory.
+            build: The build's name (the commit it was built from).
+
+        Returns:
+            The pages stamped.
+
+        Raises:
+            ValueError: When the build name is not a plain token (letters, digits, ``.``, ``_``, ``-``).
+        """
+        if not BUILD_NAME.fullmatch(build):
+            raise ValueError(f"build name {build!r} must be letters, digits, '.', '_' or '-'")
+        (site / BUILD_FILE).write_text(f"{build}\n", encoding="utf-8")
+        meta = f'<meta name="build" content="{build}">'
+        stamped = []
+        for page in sorted(site.rglob("*.html")):
+            text = page.read_text(encoding="utf-8")
+            head = re.search(r"<head(?:\s[^>]*)?>", text, re.I)
+            if head is None or BUILD_META.search(text):
+                continue
+            page.write_text(text[: head.end()] + meta + text[head.end() :], encoding="utf-8")
+            stamped.append(page)
+        return stamped
+
+    @classmethod
     def stale_language_dirs(cls) -> list[Path]:
         """Return generated language folders that no longer match ``languages.json``."""
         known = {lang["code"] for lang in cls.languages()}
@@ -747,8 +825,20 @@ class WebsiteBuilder:
         ]
 
 
-def main() -> int:
-    """Rebuild the pages; remove folders of languages that were dropped."""
+def main(argv: list[str] | None = None) -> int:
+    """Rebuild the pages; remove folders of languages that were dropped.
+
+    ``--stamp BUILD DIR`` instead stamps an assembled site (see ``WebsiteBuilder.stamp``).
+    """
+    args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["--stamp"]:
+        if len(args[1:]) != len(("BUILD", "SITE_DIR")):
+            sys.stderr.write("usage: website_builder.py --stamp BUILD SITE_DIR\n")
+            return 2
+        _, build, site = args
+        pages = WebsiteBuilder.stamp(Path(site), build)
+        sys.stdout.write(f"stamped {len(pages)} pages and {BUILD_FILE} with build {build}\n")
+        return 0
     for stale in WebsiteBuilder.stale_language_dirs():
         shutil.rmtree(stale)
     for path in WebsiteBuilder.build():
