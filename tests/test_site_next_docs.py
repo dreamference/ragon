@@ -229,6 +229,34 @@ def test_docs_map_links_resolve_to_existing_docs_pages(tmp_path: Path) -> None:
         assert page.is_file(), f"{href} has no page {page.relative_to(REPO)}"
 
 
+def test_docs_links_every_docs_href_is_a_docs_path(tmp_path: Path) -> None:
+    section = _built_docs_map_section(tmp_path)
+    hrefs = [
+        href
+        for column in DOCS_MAP_COLUMN.findall(section)
+        for href, _ in DOCS_MAP_LINK.findall(column)
+    ]
+    assert hrefs, "the docs map has no links"
+    for href in hrefs:
+        assert href.startswith("/docs/"), href
+        assert href.count("#") == 0 and href.count("?") == 0, href
+
+
+def test_docs_links_resolve_to_files_under_docs(tmp_path: Path) -> None:
+    section = _built_docs_map_section(tmp_path)
+    docs_root = DOCS_DIR.resolve()
+    hrefs = [
+        href
+        for column in DOCS_MAP_COLUMN.findall(section)
+        for href, _ in DOCS_MAP_LINK.findall(column)
+    ]
+    assert hrefs, "the docs map has no links"
+    for href in hrefs:
+        page = _docs_page_for(href).resolve()
+        assert docs_root in page.parents, f"{href} resolves outside docs/: {page}"
+        assert page.is_file(), f"{href} has no page {page.relative_to(REPO)}"
+
+
 def test_docs_map_link_labels_are_the_docs_page_titles(tmp_path: Path) -> None:
     section = _built_docs_map_section(tmp_path)
     for href, label in (
