@@ -284,7 +284,8 @@ class WebsiteBuilder:
             The page HTML.
 
         Raises:
-            KeyError: When a section names a string no language file has.
+            KeyError: When the page uses string keys this language has no value for; the message names the
+                language and lists every missing key, not just the first.
         """
         code = language["code"]
         strings = cls.next_strings(code)
@@ -297,6 +298,10 @@ class WebsiteBuilder:
             ),
             page,
         )
+        used = sorted({match.group(1) for match in STRING_PLACEHOLDER.finditer(page)})
+        missing = [key for key in used if key not in strings]
+        if missing:
+            raise KeyError(f"language {code} has no value for string key(s): {', '.join(missing)}")
 
         def substitute(match: re.Match[str]) -> str:
             key = match.group(1)
