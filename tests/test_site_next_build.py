@@ -294,3 +294,31 @@ def test_cookie_switch_leaves_old_pages_byte_identical(
         assert (tmp_path / "off" / name).read_bytes() == committed, code
         assert (tmp_path / "on" / name).read_bytes() == committed, code
     assert not any(COOKIE_CALL.search(text) for text in _built_texts(tmp_path / "on").values())
+
+
+CONSENT_JS = WEBSITE / "src" / "next" / "js" / "consent.js"
+
+
+def test_gpc_dnt_reads_both_browser_signals_and_the_stored_opt_out() -> None:
+    source = CONSENT_JS.read_text(encoding="utf-8")
+    guard = source[source.index("function optedOut()") : source.index("function optOut()")]
+    assert "navigator.globalPrivacyControl === true" in guard
+    assert "navigator.doNotTrack" in guard
+    assert "storedOptOut()" in guard
+    assert 'OPT_OUT_KEY = "front.optout"' in source
+
+
+def test_gpc_dnt_guard_precedes_every_cookie_write() -> None:
+    source = CONSENT_JS.read_text(encoding="utf-8")
+    guard = source.index("function optedOut()")
+    assert source.index("isOptedOut: optedOut") > guard
+    assert all(match.start() > guard for match in COOKIE_CALL.finditer(source))
+
+
+def test_gpc_dnt_optout_is_stored_until_cleared() -> None:
+    source = CONSENT_JS.read_text(encoding="utf-8")
+    opt_out = source[source.index("function optOut()") : source.index("function clearOptOut()")]
+    clear = source[source.index("function clearOptOut()") : source.index("window.ragonConsent")]
+    assert "localStorage.setItem(OPT_OUT_KEY" in opt_out
+    assert "localStorage.removeItem(OPT_OUT_KEY" in clear
+    assert "cookiesAllowed: false" in source
