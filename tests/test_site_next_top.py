@@ -234,3 +234,55 @@ def test_phone_menu_script_toggles_the_open_class_and_aria_expanded() -> None:
     assert 'setAttribute("aria-expanded"' in script
     assert '"click"' in script and '"Escape"' in script
     assert "innerHTML" not in script and "<script" not in script
+
+
+THEME_JS = REPO / "website" / "src" / "next" / "js" / "theme.js"
+
+
+def test_theme_is_dark_by_default_and_light_only_when_stored_as_light() -> None:
+    script = THEME_JS.read_text(encoding="utf-8")
+    assert 'stored() === "light" ? "light" : "dark"' in script
+    assert _root()["--color-bg"].strip() == "#0f141c"
+
+
+def test_theme_switch_sits_in_the_top_bar_after_docs_before_the_star() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    switch = re.search(
+        r'<button type="button" class="top-btn top-theme" aria-pressed="false">'
+        r"\{\{(top\.[a-z_]+)\}\}</button>",
+        html,
+    )
+    assert switch, "no theme switch button in the top bar"
+    assert html.index("top.docs") < switch.start() < html.index("top-star")
+    assert html.count("top-theme") == 1
+
+
+def test_theme_choice_is_stored_in_local_storage_under_front_theme() -> None:
+    script = THEME_JS.read_text(encoding="utf-8")
+    assert '"front.theme"' in script
+    assert "window.localStorage.setItem(KEY, theme)" in script
+    assert "window.localStorage.getItem(KEY)" in script
+
+
+def test_theme_never_sets_a_cookie() -> None:
+    code = "\n".join(
+        line
+        for line in THEME_JS.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("//")
+    )
+    assert "cookie" not in code.lower()
+
+
+def test_theme_switch_label_is_a_top_string_in_the_next_i18n() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    strings = json.loads(TOP_STRINGS.read_text(encoding="utf-8"))
+    assert strings["top.theme_light"] == "Light"
+    assert "{{top.theme_light}}" in html
+    assert all(key.startswith("top.") for key in strings)
+
+
+def test_theme_script_toggles_the_theme_attribute_and_aria_pressed() -> None:
+    script = THEME_JS.read_text(encoding="utf-8")
+    assert 'root.setAttribute("data-theme", theme)' in script
+    assert 'setAttribute("aria-pressed"' in script
+    assert "<script" not in script and "innerHTML" not in script
