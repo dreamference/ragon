@@ -220,3 +220,42 @@ def test_strings_complete_c_command_values_unchanged_across_languages() -> None:
         for key, en_value, value in _pairs(lang):
             if key in COMMAND_KEYS:
                 assert value == en_value, f"{lang}/{key} changed a command"
+
+
+TR_REVIEW_C_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
+TR_REVIEW_C_PLACEHOLDER = re.compile(r"\{\{[^{}]*\}\}|\{[^{}]*\}|%[sd]|\$\{[^}]*\}|\[\[[^\]]*\]\]")
+# English function words that never occur in Hausa, Hindi, Indonesian, Japanese or Marathi prose.
+TR_REVIEW_C_ENGLISH_WORDS = re.compile(
+    r"\b(the|and|with|your|you|are|from|this|that|will|which|when|here|more)\b", re.IGNORECASE
+)
+# Names that stay in English in every language, so their words are not an English sentence.
+TR_REVIEW_C_KEPT_NAMES = re.compile(
+    r"Ask and Work|Do Not Track|Global Privacy Control|Natively local|Night Shift|Web UI|Ask and Work"
+)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_tr_review_c_placeholders_and_tags_match_english(lang: str) -> None:
+    """Each value keeps the same placeholders and HTML tags as its English value, in the same count."""
+    broken = []
+    for key, en_value, value in _pairs(lang):
+        for pattern in (TR_REVIEW_C_PLACEHOLDER, TR_REVIEW_C_TAG):
+            if sorted(pattern.findall(en_value)) != sorted(pattern.findall(value)):
+                broken.append(f"{lang}/{key}")
+    assert not broken, f"placeholders or tags differ from English: {broken}"
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_tr_review_c_no_english_sentence_left(lang: str) -> None:
+    """After tags, quoted text, commands, links and kept names are removed, no English function word is left."""
+    leftover = []
+    for key, _en_value, value in _pairs(lang):
+        if key in COMMAND_KEYS:
+            continue
+        text = re.sub(r"<[^>]+>", " ", value)
+        text = re.sub(r"`[^`]*`|\"[^\"]*\"|https?://\S+|\S+/\S+", " ", text)
+        text = TR_REVIEW_C_KEPT_NAMES.sub(" ", text)
+        hits = TR_REVIEW_C_ENGLISH_WORDS.findall(text)
+        if hits:
+            leftover.append(f"{lang}/{key}: {sorted({h.lower() for h in hits})}")
+    assert not leftover, f"English sentence left: {leftover}"
