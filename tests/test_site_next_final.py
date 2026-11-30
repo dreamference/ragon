@@ -61,7 +61,9 @@ def test_site_next_final_strings_en_every_placeholder_has_key() -> None:
     english = json.loads((REPO / "website" / "i18n" / "en.json").read_text(encoding="utf-8"))
     missing: dict[str, list[str]] = {}
     for path in PARTIALS:
-        section = NEXT_I18N / path.stem / "en.json"
+        # page.html has no section folder of its own: its placeholders (the skip link) take the top section.
+        section_name = "top" if path.name == "page.html" else path.stem
+        section = NEXT_I18N / section_name / "en.json"
         keys = set(english)
         if section.exists():
             keys |= set(json.loads(section.read_text(encoding="utf-8")))
@@ -149,3 +151,47 @@ def test_site_next_final_alt_text_keys_in_every_language_file() -> None:
             if key not in json.loads(language_file.read_text(encoding="utf-8")):
                 missing.append(f"{code} {section}: {key}")
     assert not missing, f"alt text keys missing in a language file: {missing}"
+
+
+def test_site_next_final_skip_link_is_first_focusable_and_targets_main() -> None:
+    """The skip link to #main is the first focusable element of the page and #main exists."""
+    html = (NEXT_SRC / "page.html").read_text(encoding="utf-8")
+    body = html[html.index("<body>") + len("<body>") :]
+    first_tag = re.search(r"<([a-zA-Z][a-zA-Z0-9]*)\b[^>]*>", body)
+    assert first_tag is not None
+    assert first_tag.group(1) == "a"
+    assert 'class="skip-link"' in first_tag.group(0)
+    assert 'href="#main"' in first_tag.group(0)
+    assert '<main id="main"' in html
+    assert "{{top.skip_link}}" in body[: body.index("</a>")]
+
+
+def test_site_next_final_skip_link_visible_on_focus() -> None:
+    """The skip link is off screen until it takes keyboard focus, then it is shown."""
+    css = (NEXT_SRC / "css" / "base.css").read_text(encoding="utf-8")
+    rule = re.search(r"\.skip-link\s*\{([^}]*)\}", css)
+    assert rule is not None
+    assert "translateY(-200%)" in rule.group(1)
+    focus = re.search(r"\.skip-link:focus[^{]*\{([^}]*)\}", css)
+    assert focus is not None
+    assert "translateY(0)" in focus.group(1)
+    assert "outline" in focus.group(1)
+
+
+def test_site_next_final_skip_link_reduced_motion_disables_transitions_and_smooth_scroll() -> None:
+    """Reduced motion turns every transition, animation and smooth scroll off across next.css."""
+    css = "".join(p.read_text(encoding="utf-8") for p in sorted((NEXT_SRC / "css").glob("*.css")))
+    block = re.search(
+        r"@media \(prefers-reduced-motion: reduce\)\s*\{\s*\*,\s*\*::before,\s*\*::after\s*\{([^}]*)\}",
+        css,
+    )
+    assert block is not None, "no global reduced-motion block in the stylesheets"
+    body = block.group(1)
+    assert "transition: none !important" in body
+    assert "animation: none !important" in body
+    assert "scroll-behavior: auto !important" in body
+    smooth = re.search(
+        r"@media \(prefers-reduced-motion: no-preference\)\s*\{\s*html\s*\{[^}]*scroll-behavior: smooth",
+        css,
+    )
+    assert smooth is not None
