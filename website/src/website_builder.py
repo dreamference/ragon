@@ -24,7 +24,7 @@ SITE_URL: Final[str] = "https://ragon.dreamference.ai"
 # The MkDocs documentation is served under this path (see .github/workflows/docs.yml).
 DOCS_PATH: Final[str] = "/docs/"
 DEFAULT_LANGUAGE: Final[str] = "en"
-STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.]+)\}\}")
+STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.-]+)\}\}")
 # The new front page is built into ``website/next/`` only when this environment variable is "1" (default off).
 NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
 NEXT_DIR: Final[str] = "next"
