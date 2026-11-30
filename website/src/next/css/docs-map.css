@@ -1,0 +1,35 @@
+/* The docs map: a title and four columns of links (Start, Use, Run, Build); 2 columns on tablets, 1 on phones. */
+.docs-map {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+.docs-map .docs-map-title {
+  margin: 0 0 24px;
+}
+.docs-map .docs-map-columns {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+}
+.docs-map .docs-map-col h3 {
+  margin: 0 0 12px;
+}
+.docs-map .docs-map-col ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.docs-map .docs-map-col li {
+  padding: 6px 0;
+}
+@media (max-width: 900px) {
+  .docs-map .docs-map-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .docs-map .docs-map-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
