@@ -105,14 +105,20 @@ def test_language_file_has_every_key_and_the_same_markup(code: str) -> None:
 
 @pytest.mark.parametrize("code", CODES)
 def test_committed_page_is_current(code: str) -> None:
+    # The new page is the front page (FRONT_DEFAULT "next"): /<code>/ and the root carry it, the old page
+    # is kept at /old/<code>/ (the English one also at /old/).
     language = next(lang for lang in LANGUAGES if lang["code"] == code)
     page = WEBSITE / code / "index.html"
-    assert page.read_text(encoding="utf-8") == BUILDER.render(language, LANGUAGES), (
+    front = BUILDER.front_links(BUILDER.render_next(language, LANGUAGES))
+    assert page.read_text(encoding="utf-8") == front, "run website/src/website_builder.py"
+    old = WEBSITE / "old" / code / "index.html"
+    assert old.read_text(encoding="utf-8") == BUILDER.render(language, LANGUAGES), (
         "run website/src/website_builder.py"
     )
     if code == "en":
-        root = (WEBSITE / "index.html").read_text(encoding="utf-8")
-        assert root == BUILDER.render(language, LANGUAGES, is_root=True)
+        assert (WEBSITE / "index.html").read_text(encoding="utf-8") == front
+        old_root = (WEBSITE / "old" / "index.html").read_text(encoding="utf-8")
+        assert old_root == BUILDER.render(language, LANGUAGES)
 
 
 @pytest.mark.parametrize("code", CODES)
@@ -128,9 +134,18 @@ def test_page_head_and_direction(code: str) -> None:
 
 
 def test_the_root_page_alone_may_redirect() -> None:
-    assert 'data-root="1"' in (WEBSITE / "index.html").read_text(encoding="utf-8")
+    # The front page's language redirect is lang.js in next.js, keyed on the root path; no page carries the
+    # old page's data-root redirect, so neither the language pages nor the kept old pages redirect.
+    js = (WEBSITE / "next" / "next.js").read_text(encoding="utf-8")
+    found = re.search(r"var ROOT = /(.+)/;", js)
+    assert found
+    root = re.compile(found.group(1).replace("\\/", "/"))
+    assert root.match("/") and root.match("/index.html")
     for code in CODES:
-        assert 'data-root="1"' not in (WEBSITE / code / "index.html").read_text(encoding="utf-8")
+        assert not root.match(f"/{code}/") and not root.match(f"/old/{code}/")
+        for page in (WEBSITE / code / "index.html", WEBSITE / "old" / code / "index.html"):
+            assert 'data-root="1"' not in page.read_text(encoding="utf-8")
+    assert not root.match("/old/")
 
 
 def test_pages_load_nothing_from_other_hosts() -> None:
@@ -187,6 +202,8 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 def test_new_dir_is_written_only_when_the_switch_is_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # With the front switch set to "old" the old layout is built, and next/ only with WEBSITE_NEXT=1.
+    monkeypatch.setenv("WEBSITE_FRONT", "old")
     monkeypatch.delenv("WEBSITE_NEXT", raising=False)
     off = tmp_path / "off"
     BUILDER.build(off)
@@ -200,9 +217,10 @@ def test_new_dir_is_written_only_when_the_switch_is_on(
     old_off = _snapshot(off)
     old_on = {k: v for k, v in _snapshot(on).items() if not k.startswith("next/")}
     assert old_on == old_off
-    assert old_on["index.html"] == (WEBSITE / "index.html").read_bytes()
+    en = next(lang for lang in LANGUAGES if lang["code"] == "en")
+    assert old_on["index.html"] == BUILDER.render(en, LANGUAGES, is_root=True).encode("utf-8")
     for code in CODES:
-        assert old_on[f"{code}/index.html"] == (WEBSITE / code / "index.html").read_bytes()
+        assert old_on[f"{code}/index.html"] == (WEBSITE / "old" / code / "index.html").read_bytes()
     assert "/next/" not in old_on["index.html"].decode("utf-8")
 
 
@@ -302,7 +320,13 @@ def test_recording_player_plays_frames_and_is_static_under_reduced_motion() -> N
     assert "setTimeout" in source
     assert not re.search(r"https?://", source)
     assert "innerHTML" not in source
-    pages = [WEBSITE / "index.html", *(WEBSITE / code / "index.html" for code in CODES)]
+    # The new front page (the root and every /<code>/) plays the recording in its hero; the old page does not.
+    for page in [WEBSITE / "index.html", *(WEBSITE / code / "index.html" for code in CODES)]:
+        assert '<script src="/demo/player.js" defer></script>' in page.read_text(encoding="utf-8")
+    pages = [
+        WEBSITE / "old" / "index.html",
+        *(WEBSITE / "old" / code / "index.html" for code in CODES),
+    ]
     pages.append(WEBSITE / "src" / "index.template.html")
     for page in pages:
         assert "player.js" not in page.read_text(encoding="utf-8")

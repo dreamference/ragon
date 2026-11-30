@@ -102,6 +102,11 @@ def test_next_scaffold_shows_the_top_tagline() -> None:
 def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # With the front switch set to "old" (the old layout), WEBSITE_NEXT changes nothing outside next/; the
+    # committed old pages are kept under old/<code>/.
+    monkeypatch.setenv("WEBSITE_FRONT", "old")
+    en = next(lang for lang in BUILDER.languages() if lang["code"] == "en")
+    root = BUILDER.render(en, BUILDER.languages(), True).encode("utf-8")
     for value in (None, "1"):
         out = tmp_path / ("on" if value else "off")
         if value is None:
@@ -110,13 +115,9 @@ def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(
             monkeypatch.setenv("WEBSITE_NEXT", value)
         BUILDER.build(out)
         for code in CODES:
-            name = "index.html" if code == "en" else f"{code}/index.html"
-            committed = (WEBSITE / name).read_bytes()
-            assert (out / name).read_bytes() == committed, (value, code)
-            if code == "en":
-                assert (out / "en" / "index.html").read_bytes() == (
-                    WEBSITE / "en" / "index.html"
-                ).read_bytes()
+            committed = (WEBSITE / "old" / code / "index.html").read_bytes()
+            assert (out / code / "index.html").read_bytes() == committed, (value, code)
+        assert (out / "index.html").read_bytes() == root, value
     assert (tmp_path / "on" / "next" / "index.html").exists()
     assert not (tmp_path / "off" / "next").exists()
 
