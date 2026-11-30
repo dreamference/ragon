@@ -32,6 +32,9 @@ SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
 NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
 NEXT_I18N_DIR: Final[Path] = WEBSITE_DIR / "i18n" / "next"
+# The cookie build switch (``WEBSITE_COOKIES=1``, default off). With it off, ``consent.js`` is not built into next.js.
+COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
+COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
 SIZE_BUDGET_BYTES: Final[int] = 200 * 1024
@@ -258,18 +261,26 @@ class WebsiteBuilder:
         return cls.merge_strings(sources)
 
     @classmethod
-    def concat_files(cls, directory: Path, suffix: str) -> str:
+    def cookies_enabled(cls) -> bool:
+        """Return True when the cookie switch (``WEBSITE_COOKIES=1``) is on; it is off by default."""
+        return os.environ.get(COOKIES_SWITCH, "") == SWITCH_ON
+
+    @classmethod
+    def concat_files(cls, directory: Path, suffix: str, skip: frozenset[str] = frozenset()) -> str:
         """Join every ``*<suffix>`` file of a directory, in name order.
 
         Args:
             directory: The directory to read.
             suffix: The file suffix, such as ``".css"``.
+            skip: File names to leave out.
 
         Returns:
             The files' texts, one after another, ending in a newline.
         """
         parts = [
-            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted(directory.glob(f"*{suffix}"))
+            p.read_text(encoding="utf-8").rstrip("\n")
+            for p in sorted(directory.glob(f"*{suffix}"))
+            if p.name not in skip
         ]
         return "\n".join(parts) + "\n"
 
@@ -342,7 +353,8 @@ class WebsiteBuilder:
         next_dir = out_dir / NEXT_DIR
         next_dir.mkdir(parents=True, exist_ok=True)
         css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
-        js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js")
+        skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
+        js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)
         css = next_dir / "next.css"
         js = next_dir / "next.js"
         written = [css, js]
