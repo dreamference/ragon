@@ -111,3 +111,75 @@ def test_faq_builds_for_every_language(tmp_path: Path) -> None:
         page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
         assert '<section id="faq">' in page, code
         assert "{{" not in _faq_section(page), code
+
+
+NEXT_CTA_STRINGS = WEBSITE / "i18n" / "next" / "cta" / "en.json"
+NEXT_CTA_SECTION = NEXT_SRC / "sections" / "cta.html"
+NEXT_CTA_CSS = NEXT_SRC / "css" / "cta.css"
+INSTALL_COMMAND = (
+    "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+)
+PROOF_LINE = "Your code stays on your desk, and you can check that it does"
+
+
+def _cta_section(page: str) -> str:
+    start = page.index('<section id="cta">')
+    return page[start : page.index("</section>", start) + len("</section>")]
+
+
+def test_cta_section_sources_live_under_next() -> None:
+    assert NEXT_CTA_SECTION.is_file()
+    assert NEXT_CTA_CSS.is_file()
+    assert NEXT_CTA_STRINGS.is_file()
+
+
+def test_cta_strings_are_prefixed_and_resolve() -> None:
+    strings = json.loads(NEXT_CTA_STRINGS.read_text(encoding="utf-8"))
+    assert strings and all(key.startswith("cta.") for key in strings)
+    used = set(PLACEHOLDER.findall(NEXT_CTA_SECTION.read_text(encoding="utf-8")))
+    assert used and all(key.startswith("cta.") for key in used)
+    assert used <= set(strings)
+
+
+def test_cta_strings_do_not_collide_with_old_page() -> None:
+    old = set(json.loads(OLD_STRINGS.read_text(encoding="utf-8")))
+    new = set(json.loads(NEXT_CTA_STRINGS.read_text(encoding="utf-8")))
+    assert not new & old
+
+
+def test_cta_repeats_proof_line(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    section = _cta_section(page)
+    assert PROOF_LINE in section
+    assert "{{" not in section
+
+
+def test_cta_has_install_and_docs_buttons(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    section = _cta_section(page)
+    assert re.search(r'<button[^>]*class="btn primary"[^>]*>Install</button>', section)
+    assert re.search(r'<a class="btn ghost" href="[^"]*getting-started\.md">Docs</a>', section)
+
+
+def test_cta_repeats_install_command(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    section = _cta_section(page)
+    assert INSTALL_COMMAND in section
+    assert INSTALL_COMMAND in NEXT_CTA_SECTION.read_text(encoding="utf-8")
+
+
+def test_cta_names_no_other_product(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    section = _cta_section(page)
+    for name in OTHER_PRODUCTS:
+        assert name not in section, name
+
+
+def test_cta_css_is_scoped_to_the_section() -> None:
+    css = NEXT_CTA_CSS.read_text(encoding="utf-8")
+    selectors = re.findall(r"^([^\s/@{}][^{]*)\{", css, re.M)
+    assert selectors and all(sel.strip().startswith("#cta") for sel in selectors)
