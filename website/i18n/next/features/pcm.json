@@ -23,7 +23,7 @@
   "features.c5_h": "Code index",
   "features.c5_a": "Definitions, callers and impact across your repository, so di agent go find code instead of grep am.",
   "features.c5_b": "List wey show where things dey defined and who dey use dem dey stop di helper from guessing.",
-  "features.c5_alt": "Code index: definitions and callers for one list",
+  "features.c5_alt": "Code index: di definitions and di callers wey dey for one list",
   "features.c5_link": "Guide: di terminal agent",
   "features.c6_h": "App for desktop",
   "features.c6_a": "Ask and Work for im own window, with approvals, diffs and undo for agent sessions.",
