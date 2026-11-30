@@ -252,3 +252,27 @@ def test_strings_complete_b_markup_kept() -> None:
                 if entity not in tr[key]
             ]
     _collect({"markup": broken})
+
+
+ENGLISH_FUNCTION_WORDS = re.compile(
+    r"\b(the|and|with|your|are|from|you|this|that|will|or|here|more|which|when)\b", re.IGNORECASE
+)
+KEPT_ENGLISH_NAMES = re.compile(
+    r"Ask and Work|Do Not Track|Global Privacy Control|Natively local|NVIDIA Container Toolkit"
+)
+
+
+def test_strings_tr_review_b_no_english_sentence() -> None:
+    """After tags, quoted commands, paths, links and the kept names are removed, no English function word is left."""
+    leftover = []
+    for lang, _section, _en, tr in _pairs():
+        for key, value in tr.items():
+            if key in VERBATIM_KEYS:
+                continue
+            text = re.sub(r"<[^>]+>", " ", value)
+            text = re.sub(r"`[^`]*`|\"[^\"]*\"|https?://\S+|\S+/\S+", " ", text)
+            text = KEPT_ENGLISH_NAMES.sub(" ", text)
+            hits = ENGLISH_FUNCTION_WORDS.findall(text)
+            if hits:
+                leftover.append(f"{lang}:{key}:{sorted(set(hits))}")
+    _collect({"English sentence left": leftover})
