@@ -17,5 +17,18 @@
   "surfaces.remote.body": "Your other computers can use the model on your GB10 once you let them find it on your local network.",
   "surfaces.remote.alt": "A laptop joined to the GB10 by a line",
   "surfaces.remote.client": "Laptop",
-  "surfaces.remote.server": "GB10"
+  "surfaces.remote.server": "GB10",
+  "surfaces.tabs_label": "Workflows in the terminal",
+  "surfaces.t1_label": "Start an agent",
+  "surfaces.t1_cmd": "ragon",
+  "surfaces.t1_out": "Connects to the local model, then starts the agent session.",
+  "surfaces.t2_label": "One answer",
+  "surfaces.t2_cmd": "ragon exec \"Reply with the single word: ready\"",
+  "surfaces.t2_out": "Runs one turn against the model and prints the answer.",
+  "surfaces.t3_label": "First run",
+  "surfaces.t3_cmd": "ragon-admin init",
+  "surfaces.t3_out": "Writes the config, indexes the folder and runs the four first-run steps in order.",
+  "surfaces.t4_label": "Pause the night",
+  "surfaces.t4_cmd": "ragon-admin night pause",
+  "surfaces.t4_out": "Holds the model for one hour so you can work; night resume hands it back to the benchmark."
 }

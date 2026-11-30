@@ -1,5 +1,31 @@
 <section id="surfaces" class="surfaces">
 <h2>{{surfaces.heading}}</h2>
+<div class="terminal-row">
+<div class="terminal" data-terminal>
+<div class="terminal-tabs" role="tablist" aria-label="{{surfaces.tabs_label}}">
+<button type="button" role="tab" id="terminal-tab-1" aria-controls="terminal-panel-1" aria-selected="true" tabindex="0">{{surfaces.t1_label}}</button>
+<button type="button" role="tab" id="terminal-tab-2" aria-controls="terminal-panel-2" aria-selected="false" tabindex="-1">{{surfaces.t2_label}}</button>
+<button type="button" role="tab" id="terminal-tab-3" aria-controls="terminal-panel-3" aria-selected="false" tabindex="-1">{{surfaces.t3_label}}</button>
+<button type="button" role="tab" id="terminal-tab-4" aria-controls="terminal-panel-4" aria-selected="false" tabindex="-1">{{surfaces.t4_label}}</button>
+</div>
+<div class="terminal-panel" role="tabpanel" id="terminal-panel-1" aria-labelledby="terminal-tab-1">
+<p><span class="terminal-prompt">$</span> <code>{{surfaces.t1_cmd}}</code></p>
+<p class="terminal-out">{{surfaces.t1_out}}</p>
+</div>
+<div class="terminal-panel" role="tabpanel" id="terminal-panel-2" aria-labelledby="terminal-tab-2" hidden>
+<p><span class="terminal-prompt">$</span> <code>{{surfaces.t2_cmd}}</code></p>
+<p class="terminal-out">{{surfaces.t2_out}}</p>
+</div>
+<div class="terminal-panel" role="tabpanel" id="terminal-panel-3" aria-labelledby="terminal-tab-3" hidden>
+<p><span class="terminal-prompt">$</span> <code>{{surfaces.t3_cmd}}</code></p>
+<p class="terminal-out">{{surfaces.t3_out}}</p>
+</div>
+<div class="terminal-panel" role="tabpanel" id="terminal-panel-4" aria-labelledby="terminal-tab-4" hidden>
+<p><span class="terminal-prompt">$</span> <code>{{surfaces.t4_cmd}}</code></p>
+<p class="terminal-out">{{surfaces.t4_out}}</p>
+</div>
+</div>
+</div>
 <div class="surface-row" data-side="left">
 <figure class="surface-pic term-pic" role="img" aria-label="{{surfaces.terminal.alt}}">
 <div class="win">
