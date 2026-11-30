@@ -112,6 +112,39 @@ def test_next_scaffold_names_a_key_defined_twice() -> None:
         BUILDER.merge_strings([("a.json", {"top.tagline": "x"}), ("b.json", {"top.tagline": "y"})])
 
 
+def _drop_keys_of_one_language(monkeypatch: pytest.MonkeyPatch, code: str, keys: list[str]) -> None:
+    original = BUILDER.next_strings
+
+    def without_keys(language_code: str) -> dict[str, str]:
+        strings = original(language_code)
+        if language_code == code:
+            for key in keys:
+                strings.pop(key)
+        return strings
+
+    monkeypatch.setattr(BUILDER, "next_strings", without_keys)
+
+
+def test_missing_string_names_the_language_and_the_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _drop_keys_of_one_language(monkeypatch, "de", ["top.tagline"])
+    with pytest.raises(KeyError, match=r"language de .*top\.tagline"):
+        BUILDER.build_next(tmp_path)
+
+
+def test_missing_string_lists_every_missing_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _drop_keys_of_one_language(monkeypatch, "de", ["meta.title", "top.tagline"])
+    with pytest.raises(KeyError) as info:
+        BUILDER.build_next(tmp_path)
+    message = str(info.value)
+    assert "language de " in message, message
+    assert "meta.title" in message and "top.tagline" in message, message
+    assert "language en" not in message, message
+
+
 def test_next_scaffold_string_keys_carry_their_section_prefix() -> None:
     for path in (WEBSITE / "i18n" / "next").glob("*/*.json"):
         section = path.parent.name
