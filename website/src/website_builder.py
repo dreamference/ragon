@@ -32,6 +32,9 @@ SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
 NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
 NEXT_I18N_DIR: Final[Path] = WEBSITE_DIR / "i18n" / "next"
+# The privacy page: its template is ``next/privacy.html``; it is built at ``next/<code>/privacy/index.html``.
+PRIVACY_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "privacy.html"
+PRIVACY_SLUG: Final[str] = "privacy"
 # The cookie build switch (``WEBSITE_COOKIES=1``, default off). With it off, ``consent.js`` is not built into next.js.
 COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
 COOKIE_SCRIPT: Final[str] = "consent.js"
@@ -302,7 +305,6 @@ class WebsiteBuilder:
                 language and lists every missing key, not just the first.
         """
         code = language["code"]
-        strings = cls.next_strings(code)
         page = (NEXT_SRC_DIR / "page.html").read_text(encoding="utf-8")
         page = SECTION_TOKEN.sub(
             lambda m: (
@@ -312,6 +314,47 @@ class WebsiteBuilder:
             ),
             page,
         )
+        return cls.fill_page(page, language, languages, cls.page_path(code))
+
+    @classmethod
+    def render_privacy(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
+        """Render the privacy page of one language from ``website/src/next/privacy.html``.
+
+        Args:
+            language: The language to render.
+            languages: The language list.
+
+        Returns:
+            The page HTML.
+
+        Raises:
+            KeyError: When the page uses string keys this language has no value for.
+        """
+        page = PRIVACY_TEMPLATE.read_text(encoding="utf-8")
+        path = f"{cls.page_path(language['code'])}{PRIVACY_SLUG}/"
+        return cls.fill_page(page, language, languages, path)
+
+    @classmethod
+    def fill_page(
+        cls, page: str, language: dict[str, Any], languages: list[dict[str, Any]], path: str
+    ) -> str:
+        """Fill the string keys and the head tokens of a page of the new front page.
+
+        Args:
+            page: The page text, sections already expanded.
+            language: The language to render.
+            languages: The language list.
+            path: The URL path of the page, used for its canonical link.
+
+        Returns:
+            The page HTML.
+
+        Raises:
+            KeyError: When the page uses string keys this language has no value for; the message names the
+                language and lists every missing key, not just the first.
+        """
+        code = language["code"]
+        strings = cls.next_strings(code)
         used = sorted({match.group(1) for match in STRING_PLACEHOLDER.finditer(page)})
         missing = [key for key in used if key not in strings]
         if missing:
@@ -328,7 +371,7 @@ class WebsiteBuilder:
         values = {
             "[[lang]]": cls.html_lang(language),
             "[[dir]]": language["dir"],
-            "[[canonical]]": f"{SITE_URL}{cls.page_path(code)}",
+            "[[canonical]]": f"{SITE_URL}{path}",
             "[[alternates]]": cls.alternates(languages),
         }
         for token, value in values.items():
@@ -365,6 +408,12 @@ class WebsiteBuilder:
             if code == DEFAULT_LANGUAGE:
                 targets.append(next_dir / "index.html")
             pages.extend((path, cls.render_next(language, languages)) for path in targets)
+            pages.append(
+                (
+                    next_dir / code / PRIVACY_SLUG / "index.html",
+                    cls.render_privacy(language, languages),
+                )
+            )
         for path, text in pages:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
         css.write_text(css_text, encoding="utf-8")
