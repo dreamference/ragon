@@ -68,7 +68,12 @@ def test_next_scaffold_writes_concatenated_css_and_js(tmp_path: Path) -> None:
         + "\n"
     )
     assert css.strip() and js.strip()
-    assert js == (src / "js" / "base.js").read_text(encoding="utf-8").rstrip("\n") + "\n"
+    assert js == (
+        "\n".join(
+            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "js").glob("*.js"))
+        )
+        + "\n"
+    )
     page = (tmp_path / "next" / "en" / "index.html").read_text(encoding="utf-8")
     assert '<link rel="stylesheet" href="/next/next.css">' in page
     assert '<script src="/next/next.js" defer></script>' in page
