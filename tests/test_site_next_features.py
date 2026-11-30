@@ -203,3 +203,57 @@ def test_phone_status_strings_stay_prefixed_with_the_section_id() -> None:
         (ROOT / "website" / "i18n" / "next" / "surfaces" / "en.json").read_text(encoding="utf-8")
     )
     assert all(key.startswith("surfaces.") for key in strings), sorted(strings)
+
+
+# The picture motion of the surfaces pictures: they start on scroll, run 1.2-1.6 s, and reduced motion
+# turns every animation and smooth scroll off (motion.css and motion.js; no strings).
+MOTION_CSS = NEXT / "css" / "motion.css"
+MOTION_JS = NEXT / "js" / "motion.js"
+DURATION = re.compile(r"animation-duration:\s*([0-9.]+)s;")
+
+
+def _css_block(text: str, query: str) -> str:
+    start = text.index(query)
+    return text[start : text.index("\n}\n", start) + 3]
+
+
+def test_picture_motion_files_exist_and_every_surface_picture_is_observed() -> None:
+    assert MOTION_CSS.is_file() and MOTION_JS.is_file()
+    figures = re.findall(
+        r'<figure class="surface-pic ', SURFACES_SECTION.read_text(encoding="utf-8")
+    )
+    assert len(figures) == 5
+    script = MOTION_JS.read_text(encoding="utf-8")
+    assert '".surface-pic"' in script
+    assert "IntersectionObserver" in script and "isIntersecting" in script
+    assert '"is-visible"' in script and "unobserve" in script
+
+
+def test_picture_motion_durations_are_between_1_2_and_1_6_seconds() -> None:
+    durations = [float(value) for value in DURATION.findall(MOTION_CSS.read_text(encoding="utf-8"))]
+    assert durations, "motion.css must set the picture animation duration"
+    assert all(1.2 <= value <= 1.6 for value in durations), durations
+
+
+def test_picture_motion_starts_on_scroll_and_stays_paused_until_then() -> None:
+    css = MOTION_CSS.read_text(encoding="utf-8")
+    paused = _css_block(css, ".surface-pic .anim {")
+    running = _css_block(css, ".surface-pic.is-visible .anim {")
+    assert "animation-play-state: paused;" in paused
+    assert "animation-play-state: running;" in running
+
+
+def test_picture_motion_reduced_motion_turns_animation_and_smooth_scroll_off() -> None:
+    css = MOTION_CSS.read_text(encoding="utf-8")
+    reduced = _css_block(css, "@media (prefers-reduced-motion: reduce) {")
+    assert "animation: none !important;" in reduced
+    assert "scroll-behavior: auto !important;" in reduced
+    smooth = _css_block(css, "@media (prefers-reduced-motion: no-preference) {")
+    assert "scroll-behavior: smooth;" in smooth
+    assert "smooth" not in reduced
+
+
+def test_picture_motion_adds_no_strings_and_no_other_page_files() -> None:
+    for path in (MOTION_CSS, MOTION_JS):
+        assert "{{" not in path.read_text(encoding="utf-8")
+    assert not (ROOT / "website" / "i18n" / "next" / "motion").exists()
