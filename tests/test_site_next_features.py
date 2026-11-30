@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -149,3 +150,56 @@ def test_terminal_tabs_script_moves_with_arrow_keys() -> None:
         assert key in script, f"the tabs do not handle {key}"
     assert "preventDefault" in script
     assert 'setAttribute("aria-selected"' in script
+
+
+PHONE_SVG = ROOT / "website" / "assets" / "svg" / "phone-status.svg"
+SESSION = ROOT / "website" / "demo" / "session.json"
+MESSENGERS_DOC = ROOT / "docs" / "messengers.md"
+DOCS_STATUS = "🐦 Working on it…"
+SVG_NS = "{http://www.w3.org/2000/svg}"
+
+
+def _svg_texts() -> list[str]:
+    root = ET.fromstring(PHONE_SVG.read_text(encoding="utf-8"))
+    return ["".join(node.itertext()) for node in root.iter(f"{SVG_NS}text")]
+
+
+def test_phone_status_svg_carries_the_status_as_text() -> None:
+    root = ET.fromstring(PHONE_SVG.read_text(encoding="utf-8"))
+    assert root.find(f"{SVG_NS}image") is None
+    assert "<image" not in PHONE_SVG.read_text(encoding="utf-8")
+    texts = _svg_texts()
+    assert texts, "the svg has no text elements"
+    assert any(text.strip() for text in texts)
+
+
+def test_phone_status_text_is_the_session_status_frame_else_the_docs_example() -> None:
+    # session.json is a placeholder: its frames are terminal lines. A status frame is one line starting with the bird.
+    frames = json.loads(SESSION.read_text(encoding="utf-8"))["frames"]
+    status_lines = [
+        line.strip()
+        for frame in frames
+        for line in frame["text"].splitlines()
+        if line.startswith("🐦")
+    ]
+    if status_lines:
+        expected = status_lines[-1]
+    else:
+        assert DOCS_STATUS in MESSENGERS_DOC.read_text(encoding="utf-8")
+        expected = DOCS_STATUS
+    assert expected in _svg_texts()
+
+
+def test_phone_status_row_uses_the_svg_not_a_bitmap() -> None:
+    section = (NEXT / "sections" / "surfaces.html").read_text(encoding="utf-8")
+    assert 'data="/assets/svg/phone-status.svg"' in section
+    assert "<img" not in section
+    assert not re.search(r"\.(png|jpe?g|gif|webp)\b", section, re.IGNORECASE)
+    assert '<object class="phone"' in section
+
+
+def test_phone_status_strings_stay_prefixed_with_the_section_id() -> None:
+    strings = json.loads(
+        (ROOT / "website" / "i18n" / "next" / "surfaces" / "en.json").read_text(encoding="utf-8")
+    )
+    assert all(key.startswith("surfaces.") for key in strings), sorted(strings)
