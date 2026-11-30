@@ -16,7 +16,7 @@
   "features.c3_alt": "Night Shift: tasks queued before bed, each on its own branch",
   "features.c3_link": "Docs: Night Shift",
   "features.c4_h": "Web search and fetch",
-  "features.c4_a": "Search goes through a private SearXNG on your own machine: no search account, no API key.",
+  "features.c4_a": "Search goes through a private search engine on your own machine: no search account, no API key.",
   "features.c4_b": "The questions still go out to the web to be answered.",
   "features.c4_alt": "Web search: a query goes out through a private search on your machine",
   "features.c4_link": "Docs: web",

@@ -1,0 +1,9 @@
+<svg viewBox="0 0 280 180" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Web search: a query goes out through a private search on your machine">
+  <rect x="34" y="62" width="76" height="56" rx="6" fill="none" stroke="#263142" stroke-width="2.5"/>
+  <path d="M58 128 h28" stroke="#263142" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="200" cy="90" r="40" fill="none" stroke="#263142" stroke-width="2.5"/>
+  <path d="M160 90 h80 M200 50 c-18 22 -18 58 0 80 M200 50 c18 22 18 58 0 80" fill="none" stroke="#263142" stroke-width="2"/>
+  <path d="M116 90 h36" stroke="#ff6b35" stroke-width="3" stroke-linecap="round" stroke-dasharray="6 6"/>
+  <circle cx="72" cy="88" r="11" fill="none" stroke="#ff6b35" stroke-width="3"/>
+  <path d="M80 96 l9 9" stroke="#ff6b35" stroke-width="3" stroke-linecap="round"/>
+</svg>

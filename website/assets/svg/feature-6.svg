@@ -1,0 +1,8 @@
+<svg viewBox="0 0 280 180" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Desktop app: a window of its own for agent sessions">
+  <rect x="44" y="34" width="192" height="116" rx="8" fill="none" stroke="#263142" stroke-width="2.5"/>
+  <path d="M44 56 h192" stroke="#263142" stroke-width="2.5"/>
+  <g fill="#ff6b35"><circle cx="58" cy="45" r="4"/><circle cx="72" cy="45" r="4"/><circle cx="86" cy="45" r="4"/></g>
+  <path d="M100 56 v94" stroke="#263142" stroke-width="2"/>
+  <g stroke="#263142" stroke-width="2.5" stroke-linecap="round"><path d="M58 74 h28 M58 92 h28 M58 110 h28"/></g>
+  <g stroke="#ff6b35" stroke-width="3" stroke-linecap="round"><path d="M118 80 l14 12 -14 12"/><path d="M142 104 h40"/></g>
+</svg>
