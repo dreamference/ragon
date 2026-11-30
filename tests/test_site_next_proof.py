@@ -284,6 +284,57 @@ def test_comparison_sources_read_no_old_page_file() -> None:
             assert name not in text, (path.name, name)
 
 
+COMPARISON_SOURCE_URLS = (
+    "github.com/ollama/ollama",
+    "ollama.com",
+    "github.com/ggml-org/llama.cpp",
+    "lmstudio.ai",
+)
+
+
+def _comparison_source_block() -> str:
+    section = COMPARISON_SECTION.read_text(encoding="utf-8")
+    start = section.index('<div class="comparison-sources"')
+    return section[start:]
+
+
+def test_comparison_sources_sit_under_the_table() -> None:
+    section = COMPARISON_SECTION.read_text(encoding="utf-8")
+    assert section.index("</table>") < section.index('<div class="comparison-sources"')
+    assert section.rstrip().endswith("</section>")
+
+
+def test_comparison_sources_are_the_spec_section_five_urls() -> None:
+    hrefs = re.findall(r'href="https://([^"]+)"', _comparison_source_block())
+    assert sorted(hrefs) == sorted(COMPARISON_SOURCE_URLS)
+
+
+def test_comparison_sources_link_text_is_the_url() -> None:
+    links = re.findall(r'<a href="https://([^"]+)">([^<]+)</a>', _comparison_source_block())
+    assert len(links) == len(COMPARISON_SOURCE_URLS)
+    for href, text in links:
+        assert href == text, (href, text)
+
+
+def test_comparison_sources_name_no_other_domain() -> None:
+    block = _comparison_source_block()
+    domains = set(re.findall(r"\b(?:[\w-]+\.)+(?:com|org|ai|io|net|dev)\b", block))
+    assert domains == {"github.com", "ollama.com", "lmstudio.ai"}, domains
+    assert "http://" not in block
+
+
+def test_comparison_sources_wording_is_the_spec_wording() -> None:
+    strings = _comparison_strings()
+    assert strings["comparison.sources.heading"] == "Sources"
+    assert strings["comparison.sources.ollama_licence"] == "MIT licence"
+    assert strings["comparison.sources.ollama_wording"] == "homepage wording"
+    assert strings["comparison.sources.llamacpp_licence"] == "MIT licence"
+    assert strings["comparison.sources.llamacpp_wording"] == "README wording"
+    assert strings["comparison.sources.lmstudio_wording"].startswith(
+        'homepage wording "Natively local"'
+    )
+
+
 def test_comparison_stylesheet_is_in_the_built_next_css() -> None:
     builder = BUILDER
     assert "comparison-table" in builder.concat_files(NEXT_SRC / "css", ".css")
