@@ -10,6 +10,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 NEXT_SRC = REPO / "website" / "src" / "next"
 NEXT_I18N = REPO / "website" / "i18n" / "next"
@@ -243,3 +245,108 @@ def test_site_next_final_responsive_reference_values_are_spec_section_1() -> Non
     assert "height: 410px" in css
     assert "font-size: clamp(48px, 5.25vw, 75.6px)" in css
     assert "line-height: 0.96" in css
+
+
+# The front switch: WEBSITE_FRONT (default FRONT_DEFAULT, "old") picks the page the root and the language pages
+# are written from. With "old" the build output is today's; with "next" the new page takes the root and every
+# /<code>/, the old page goes to /old/<code>/, and the sitemap lists the new pages and the privacy pages.
+WEBSITE = REPO / "website"
+BUILDER_MODULE = "website_builder"
+
+
+def _load_builder_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        BUILDER_MODULE, WEBSITE / "src" / "website_builder.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BUILDER_MODULE_OBJ = _load_builder_module()
+FRONT_BUILDER = BUILDER_MODULE_OBJ.WebsiteBuilder
+FRONT_LANGUAGES = FRONT_BUILDER.languages()
+FRONT_CODES = [lang["code"] for lang in FRONT_LANGUAGES]
+NEXT_ASSET_LINK = re.compile(r'(?:href|src)="(/next/[^"]*)"')
+
+
+def test_front_switch_default_is_old(monkeypatch) -> None:
+    monkeypatch.delenv("WEBSITE_FRONT", raising=False)
+    assert BUILDER_MODULE_OBJ.FRONT_DEFAULT == "old"
+    assert FRONT_BUILDER.front() == "old"
+
+
+def test_front_switch_env_selects_next_and_rejects_unknown(monkeypatch) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "next")
+    assert FRONT_BUILDER.front() == "next"
+    monkeypatch.setenv("WEBSITE_FRONT", "newer")
+    with pytest.raises(ValueError, match="WEBSITE_FRONT"):
+        FRONT_BUILDER.front()
+
+
+def test_front_switch_off_is_todays_layout(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("WEBSITE_FRONT", raising=False)
+    monkeypatch.delenv("WEBSITE_NEXT", raising=False)
+    FRONT_BUILDER.build(tmp_path)
+    en = next(lang for lang in FRONT_LANGUAGES if lang["code"] == "en")
+    root = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert root == FRONT_BUILDER.render(en, FRONT_LANGUAGES, True)
+    assert not (tmp_path / "old").exists()
+    assert not (tmp_path / "next").exists()
+    assert "/privacy/" not in (tmp_path / "sitemap.xml").read_text(encoding="utf-8")
+
+
+def test_front_switch_next_writes_new_page_at_root_and_codes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "next")
+    monkeypatch.delenv("WEBSITE_COOKIES", raising=False)
+    FRONT_BUILDER.build(tmp_path)
+    root = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert 'href="/next/next.css"' in root
+    assert "/next/" not in NEXT_ASSET_LINK.sub("", root)
+    for code in FRONT_CODES:
+        page = (tmp_path / code / "index.html").read_text(encoding="utf-8")
+        assert 'href="/next/next.css"' in page
+        assert f"{BUILDER_MODULE_OBJ.SITE_URL}{FRONT_BUILDER.page_path(code)}" in page
+        assert (tmp_path / code / "privacy" / "index.html").is_file()
+        old = (tmp_path / "old" / code / "index.html").read_text(encoding="utf-8")
+        assert "next.css" not in old
+        assert "/style.css" in old
+    assert (tmp_path / "next" / "next.css").is_file()
+    assert (tmp_path / "next" / "next.js").is_file()
+    assert root == (tmp_path / "en" / "index.html").read_text(encoding="utf-8")
+
+
+def test_front_switch_next_links_name_the_root_and_assets(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "next")
+    FRONT_BUILDER.build(tmp_path)
+    for code in FRONT_CODES:
+        page = (tmp_path / code / "index.html").read_text(encoding="utf-8")
+        privacy = (tmp_path / code / "privacy" / "index.html").read_text(encoding="utf-8")
+        for text in (page, privacy):
+            assert set(NEXT_ASSET_LINK.findall(text)) <= {"/next/next.css", "/next/next.js"}
+    js = (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
+    assert '"/next/"' not in js and "/next/en/" not in js
+    assert 'window.location.replace("/" + primary + "/")' in js
+
+
+def test_front_switch_next_sitemap_lists_pages_and_privacy(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "next")
+    FRONT_BUILDER.build(tmp_path)
+    sitemap = (tmp_path / "sitemap.xml").read_text(encoding="utf-8")
+    for code in FRONT_CODES:
+        assert f"<loc>{BUILDER_MODULE_OBJ.SITE_URL}{FRONT_BUILDER.page_path(code)}</loc>" in sitemap
+        assert f"<loc>{BUILDER_MODULE_OBJ.SITE_URL}/{code}/privacy/</loc>" in sitemap
+    assert "/old/" not in sitemap
+
+
+def test_front_switch_front_links_rewrites_only_section_links() -> None:
+    text = '<a href="/next/">x</a><a href="/next/en/privacy/#cookies">y</a><link href="/next/next.css">'
+    rewritten = FRONT_BUILDER.front_links(text)
+    assert (
+        rewritten
+        == '<a href="/">x</a><a href="/en/privacy/#cookies">y</a><link href="/next/next.css">'
+    )
+    assert FRONT_BUILDER.front_links(r"/^\/next\/?(index\.html)?$/") == r"/^\/?(index\.html)?$/"
