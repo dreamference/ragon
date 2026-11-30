@@ -187,3 +187,50 @@ def test_dropdown_script_is_plain_javascript_with_no_inline_handlers() -> None:
     assert "onclick" not in html and "onkeydown" not in html
     script = TOP_JS.read_text(encoding="utf-8")
     assert "<script" not in script and "innerHTML" not in script
+
+
+PHONE_MEDIA = "@media (max-width: 767px) {"
+
+
+def _phone_block(css: str) -> str:
+    """Return the body of the phone (under 768 px) media block in top.css."""
+    start = css.index(PHONE_MEDIA) + len(PHONE_MEDIA)
+    end = css.index("\n}", start)
+    return css[start:end]
+
+
+def test_phone_menu_button_is_40_by_40_px_with_8_px_radius() -> None:
+    rule = _rule(_phone_block(TOP_CSS.read_text(encoding="utf-8")), ".top-menu-toggle")
+    assert rule["width"] == "40px"
+    assert rule["height"] == "40px"
+    assert rule["border-radius"] == "8px"
+
+
+def test_phone_menu_button_is_only_shown_under_768_px() -> None:
+    css = TOP_CSS.read_text(encoding="utf-8")
+    assert _rule(css, ".top-menu-toggle")["display"] == "none"
+    assert _rule(_phone_block(css), ".top-menu-toggle")["display"] == "inline-flex"
+
+
+def test_phone_menu_open_grows_the_sticky_header_to_410_px() -> None:
+    rule = _rule(_phone_block(TOP_CSS.read_text(encoding="utf-8")), ".top.is-open")
+    assert rule["height"] == "410px"
+
+
+def test_phone_menu_panel_is_full_width_and_inside_the_header() -> None:
+    css = _phone_block(TOP_CSS.read_text(encoding="utf-8"))
+    panel = _rule(css, ".top.is-open .top-nav")
+    assert panel["position"] == "absolute"
+    assert panel["left"] == "0" and panel["right"] == "0"
+    assert panel["top"] == "var(--header-height)"
+    assert panel["display"] == "flex"
+    # The panel sits inside the header, so it is absolute under the sticky .top.
+    assert _rule(TOP_CSS.read_text(encoding="utf-8"), ".top")["position"] == "sticky"
+
+
+def test_phone_menu_script_toggles_the_open_class_and_aria_expanded() -> None:
+    script = TOP_JS.read_text(encoding="utf-8")
+    assert '"is-open"' in script
+    assert 'setAttribute("aria-expanded"' in script
+    assert '"click"' in script and '"Escape"' in script
+    assert "innerHTML" not in script and "<script" not in script
