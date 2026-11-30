@@ -341,13 +341,21 @@ def test_privacy_page_is_built_for_every_language(tmp_path: Path) -> None:
         assert f'<html lang="{BUILDER.html_lang(LANGUAGES[CODES.index(code)])}"' in page, code
 
 
+def _privacy_entity(code: str) -> str:
+    """The legal-entity line of one language's privacy page, falling back to English as the builder does."""
+    own = WEBSITE / "i18n" / "next" / "privacy" / f"{code}.json"
+    source = own if own.exists() else WEBSITE / "i18n" / "next" / "privacy" / "en.json"
+    return json.loads(source.read_text(encoding="utf-8"))["privacy.entity"]
+
+
 def test_privacy_page_names_no_legal_entity_until_one_is_set(tmp_path: Path) -> None:
     assert PRIVACY_STRINGS["privacy.entity"] == "not yet named"
     BUILDER.build_next(tmp_path)
     for code in CODES:
         page = (tmp_path / "next" / code / "privacy" / "index.html").read_text(encoding="utf-8")
-        assert PRIVACY_STRINGS["privacy.entity"] in page, code
-        assert "<span>not yet named</span>" in page, code
+        entity = _privacy_entity(code)
+        assert entity in page, code
+        assert f"<span>{entity}</span>" in page, code
 
 
 def test_privacy_page_states_the_cookie_facts_of_the_spec(tmp_path: Path) -> None:
