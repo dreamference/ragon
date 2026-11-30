@@ -27,6 +27,8 @@
 /scripts/rbrb.py                                @dreamference/docs
 /scripts/rbrb_refresh.py                        @dreamference/docs
 /scripts/swe_bench_history.py                   @dreamference/docs
+/scripts/site_quality.py                        @dreamference/docs
+/scripts/site_rollback.sh                       @dreamference/docs
 /AGENTS.md                                      @dreamference/docs
 /mkdocs.yml                                     @dreamference/docs
 /CONTRIBUTING.md                                @dreamference/docs
