@@ -27,6 +27,17 @@ DEFAULT_LANGUAGE: Final[str] = "en"
 STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.-]+)\}\}")
 # The new front page is built into ``website/next/`` only when this environment variable is "1" (default off).
 NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
+# The front page that the root and the /<code>/ pages are written from: "old" (the current page) or "next" (the
+# new page, written at the root and at /<code>/, the old page at /old/<code>/). The WEBSITE_FRONT environment
+# variable overrides FRONT_DEFAULT; the switch to the new page is this one constant plus the rebuilt pages.
+FRONT_SWITCH: Final[str] = "WEBSITE_FRONT"
+FRONT_DEFAULT: Final[str] = "old"
+FRONT_OLD: Final[str] = "old"
+FRONT_NEXT: Final[str] = "next"
+OLD_DIR: Final[str] = "old"
+# The new page's sources link to its own folder (/next/); when it is the front page, those links name the root.
+# The next.css and next.js assets keep their /next/ paths.
+NEXT_LINK: Final[re.Pattern[str]] = re.compile(r"/next/(?!next\.(?:css|js)\b)")
 NEXT_DIR: Final[str] = "next"
 SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
@@ -225,6 +236,20 @@ class WebsiteBuilder:
         return text
 
     @classmethod
+    def front(cls) -> str:
+        """Return the front page the root and the language pages are written from: ``old`` or ``next``.
+
+        Raises:
+            ValueError: When ``WEBSITE_FRONT`` names neither front page.
+        """
+        value = os.environ.get(FRONT_SWITCH, "") or FRONT_DEFAULT
+        if value not in {FRONT_OLD, FRONT_NEXT}:
+            raise ValueError(
+                f"{FRONT_SWITCH} must be {FRONT_OLD!r} or {FRONT_NEXT!r}, not {value!r}"
+            )
+        return value
+
+    @classmethod
     def next_enabled(cls) -> bool:
         """Return True when the new-page switch (``WEBSITE_NEXT=1``) is on; it is off by default."""
         return os.environ.get(NEXT_SWITCH, "") == SWITCH_ON
@@ -331,12 +356,20 @@ class WebsiteBuilder:
         return cls.fill_page(page, language, languages, cls.page_path(code))
 
     @classmethod
-    def render_privacy(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
+    def privacy_path(cls, code: str) -> str:
+        """Return the URL path of a language's privacy page when the new page is the front page."""
+        return f"/{code}/{PRIVACY_SLUG}/"
+
+    @classmethod
+    def render_privacy(
+        cls, language: dict[str, Any], languages: list[dict[str, Any]], path: str | None = None
+    ) -> str:
         """Render the privacy page of one language from ``website/src/next/privacy.html``.
 
         Args:
             language: The language to render.
             languages: The language list.
+            path: The URL path of the page for its canonical link; defaults to the ``next/`` layout's path.
 
         Returns:
             The page HTML.
@@ -345,8 +378,73 @@ class WebsiteBuilder:
             KeyError: When the page uses string keys this language has no value for.
         """
         page = PRIVACY_TEMPLATE.read_text(encoding="utf-8")
-        path = f"{cls.page_path(language['code'])}{PRIVACY_SLUG}/"
+        if path is None:
+            path = f"{cls.page_path(language['code'])}{PRIVACY_SLUG}/"
         return cls.fill_page(page, language, languages, path)
+
+    @classmethod
+    def front_links(cls, text: str) -> str:
+        r"""Point the new page's links at the site root: ``/next/<path>`` becomes ``/<path>``.
+
+        The next.css and next.js assets keep their ``/next/`` paths. The escaped ``\\/next\\/`` of a regular
+        expression in next.js is rewritten too.
+
+        Args:
+            text: A built page or the concatenated next.js.
+
+        Returns:
+            The text with the links rewritten.
+        """
+        return NEXT_LINK.sub("/", text).replace(r"\/next\/", r"\/")
+
+    @classmethod
+    def build_front(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
+        """Write the new page as the front page: the root, every ``/<code>/``, and each privacy page.
+
+        The old page goes to ``<out_dir>/old/<code>/``, unlinked from the new pages and left out of the sitemap.
+        The sitemap lists the new pages and the privacy pages.
+
+        Args:
+            out_dir: The directory to write into; defaults to ``website/``.
+
+        Returns:
+            The paths written.
+
+        Raises:
+            KeyError: When a page uses string keys a language has no value for (see ``fill_page``).
+            ValueError: When a page is over the size budget (see ``check_size_budget``).
+        """
+        languages = cls.languages()
+        next_dir = out_dir / NEXT_DIR
+        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
+        js_text = cls.front_links(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
+        fresh: list[tuple[Path, str]] = []
+        old: list[tuple[Path, str]] = []
+        for language in languages:
+            code = language["code"]
+            text = cls.front_links(cls.render_next(language, languages))
+            targets = [out_dir / code / "index.html"]
+            if code == DEFAULT_LANGUAGE:
+                targets.append(out_dir / "index.html")
+            fresh.extend((path, text) for path in targets)
+            privacy = cls.render_privacy(language, languages, cls.privacy_path(code))
+            fresh.append((out_dir / code / PRIVACY_SLUG / "index.html", cls.front_links(privacy)))
+            old.append((out_dir / OLD_DIR / code / "index.html", cls.render(language, languages)))
+        for path, text in fresh:
+            cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+        next_dir.mkdir(parents=True, exist_ok=True)
+        css, js = next_dir / "next.css", next_dir / "next.js"
+        css.write_text(css_text, encoding="utf-8")
+        js.write_text(js_text, encoding="utf-8")
+        written = [css, js]
+        for path, text in [*fresh, *old]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            written.append(path)
+        (out_dir / "sitemap.xml").write_text(cls.sitemap(languages, privacy=True), encoding="utf-8")
+        (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8")
+        return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
 
     @classmethod
     def rbrb_share(cls, point: dict[str, Any]) -> float:
@@ -553,12 +651,16 @@ class WebsiteBuilder:
     def build(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
         """Write every page; also ``next/`` when the new-page switch is on.
 
+        With ``WEBSITE_FRONT=next`` (or ``FRONT_DEFAULT`` set to ``next``) the new page is written instead.
+
         Args:
             out_dir: The directory to write into; defaults to ``website/``.
 
         Returns:
             The paths written.
         """
+        if cls.front() == FRONT_NEXT:
+            return cls.build_front(out_dir)
         languages = cls.languages()
         written = []
         for language in languages:
@@ -577,19 +679,20 @@ class WebsiteBuilder:
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
 
     @classmethod
-    def sitemap(cls, languages: list[dict[str, Any]]) -> str:
-        """Build ``sitemap.xml``: the front page of every language.
+    def sitemap(cls, languages: list[dict[str, Any]], privacy: bool = False) -> str:
+        """Build ``sitemap.xml``: the front page of every language, and with ``privacy`` its privacy page.
 
         Args:
             languages: The language list.
+            privacy: True to list each language's privacy page too.
 
         Returns:
-            The sitemap XML, one ``<url>`` per language page.
+            The sitemap XML, one ``<url>`` per page.
         """
-        urls = "".join(
-            f"  <url><loc>{SITE_URL}{cls.page_path(lang['code'])}</loc></url>\n"
-            for lang in languages
-        )
+        paths = [cls.page_path(lang["code"]) for lang in languages]
+        if privacy:
+            paths += [cls.privacy_path(lang["code"]) for lang in languages]
+        urls = "".join(f"  <url><loc>{SITE_URL}{path}</loc></url>\n" for path in paths)
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
