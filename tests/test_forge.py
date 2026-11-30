@@ -2421,3 +2421,15 @@ def test_forge_service_memory_allowance_gb_follows_the_container_and_the_role(mo
 
     monkeypatch.setattr(ForgeSettings, "role", classmethod(lambda cls: None))
     assert ForgeService.memory_allowance_gb() == 0.0, "a node without a role asks docker nothing"
+
+
+def test_node_remote_memory_is_none_when_this_machine_cannot_read_its_memory(monkeypatch):
+    from dreamference.night_shift.night_shift_host import NightShiftHost
+    from dreamference.node.node_remote import NodeRemote
+
+    def unreadable(cls):
+        raise OSError("no /proc/meminfo")
+
+    monkeypatch.setattr(NightShiftHost, "mem_available_bytes", classmethod(unreadable))
+    monkeypatch.setattr(NightShiftHost, "mem_total_bytes", classmethod(lambda cls: 128 << 30))
+    assert NodeRemote.memory("n-1", "n-1", {}) is None
