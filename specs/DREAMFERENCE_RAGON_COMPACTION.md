@@ -402,6 +402,8 @@ The switch is `DREAMFERENCE_RAGON_TURN_END_COMPACTION` / `ragon_turn_end_compact
 
 ## 13. Drop-first compaction
 
+*2026-11-30: to be folded into trimming ([TRIM_OLD_OUTPUT](./DREAMFERENCE_RAGON_TRIM_OLD_OUTPUT.md)): the 0026 entry below becomes trimming's second entry point, with marks as shares of the room above the head instead of 85 % of the limit, and a turn-end call below the trim trigger handled with no change (§7.2 there).*
+
 *Built on branch `compaction/drop-old-outputs` (since merged to `main`), off by default (`DROP_DEFAULT = false` in `ragon-rs/src/compaction.rs`); the owner approved it as the first compaction change to test, as a SWE-bench night arm against the default. Code and unit tests only (the model server was held by the nights); measured live in the v2 bench (§14.3), where it was kept off.* The proposal is §3.1 of [research/compaction-survey.md](./research/compaction-survey.md): at the threshold, drop old tool outputs and keep the calls (*The Complexity Trap*, *CliffCompaction*), and summarise only if that is not enough. In earlier SWE-bench runs a compaction took a median of about 98 s; a drop costs one re-prefill from the first output it drops.
 
 ### 13.1 Where it hooks in (read from `rust-v0.158.0`)
