@@ -1,0 +1,11 @@
+/* Closing band: the proof line, the INSTALL and DOCS buttons, then the install command. */
+#cta .cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+#cta .cta-command {
+  overflow-x: auto;
+  margin: 0;
+}
