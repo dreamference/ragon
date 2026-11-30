@@ -141,3 +141,49 @@ def test_header_strings_live_in_the_next_i18n_under_the_section_prefix() -> None
     assert all(key.startswith("top.") for key in strings)
     assert used <= set(strings)
     assert "<script" not in html and "style=" not in html
+
+
+TOP_JS = REPO / "website" / "src" / "next" / "js" / "top.js"
+
+
+def test_dropdown_panels_are_700_px_wide_absolute_flat_and_start_at_44_px() -> None:
+    rule = _rule(TOP_CSS.read_text(encoding="utf-8"), ".top-menu-list")
+    assert rule["position"] == "absolute"
+    assert rule["top"] == "44px"
+    assert rule["width"] == "700px"
+    assert rule["border-radius"] == "0"
+    assert rule["box-shadow"] == "none"
+    assert rule["transition"] == "none"
+
+
+def test_dropdown_menus_are_not_positioned_so_the_panel_hangs_from_the_header() -> None:
+    rule = _rule(TOP_CSS.read_text(encoding="utf-8"), ".top-menu")
+    assert rule["position"] == "static"
+
+
+def test_dropdown_opens_on_click_and_on_hover_for_a_fine_pointer() -> None:
+    script = TOP_JS.read_text(encoding="utf-8")
+    assert '"click"' in script
+    assert '"mouseenter"' in script and '"mouseleave"' in script
+    assert "(hover: hover)" in script
+
+
+def test_dropdown_enter_opens_and_escape_closes_back_to_the_button() -> None:
+    script = TOP_JS.read_text(encoding="utf-8")
+    assert '"Enter"' in script
+    assert '"Escape"' in script
+    assert "buttonOf(menu).focus()" in script
+
+
+def test_dropdown_aria_expanded_follows_the_open_state() -> None:
+    script = TOP_JS.read_text(encoding="utf-8")
+    assert 'setAttribute("aria-expanded"' in script
+    assert '"toggle"' in script
+    assert "menu.open ?" in script
+
+
+def test_dropdown_script_is_plain_javascript_with_no_inline_handlers() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    assert "onclick" not in html and "onkeydown" not in html
+    script = TOP_JS.read_text(encoding="utf-8")
+    assert "<script" not in script and "innerHTML" not in script
