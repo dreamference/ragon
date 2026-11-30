@@ -68,6 +68,8 @@ BRANDS = (
     "Do Not Track",
 )
 # Characters that mark a value as a command, path, URL or setting rather than prose.
+# Keys pinned to their English text by tests/test_site_next_build.py.
+PINNED_ENGLISH = {"privacy.entity"}
 COMMAND_CHARS = re.compile(r"[/|=<>\"$\-_.:()\[\]{};&]")
 WORD = re.compile(r"[^\W\d_]{2,}")
 SCRIPT_CHARS = {
@@ -157,7 +159,7 @@ def test_strings_complete_d_values_differ_from_english_unless_names_or_numbers()
     problems = [
         f"{lang} {section}/{key}: {value!r}"
         for section, lang, key, en, value in _rows()
-        if value == en and _words_left(value)
+        if value == en and key not in PINNED_ENGLISH and _words_left(value)
     ]
     assert not problems, "values equal to English:\n" + "\n".join(problems)
 
