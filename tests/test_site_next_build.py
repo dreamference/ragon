@@ -151,3 +151,63 @@ def test_next_scaffold_string_keys_carry_their_section_prefix() -> None:
         keys = json.loads(path.read_text(encoding="utf-8"))
         assert keys, path
         assert all(key.startswith(f"{section}.") for key in keys), path
+
+
+def _page_with_reference(monkeypatch: pytest.MonkeyPatch, reference: str) -> None:
+    original = BUILDER.render_next
+
+    def referencing(language: dict[str, object], languages: list[dict[str, object]]) -> str:
+        return original(language, languages) + f'<img src="{reference}" alt="">'
+
+    monkeypatch.setattr(BUILDER, "render_next", referencing)
+
+
+def test_size_budget_shipped_page_is_under_the_budget(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    assert (tmp_path / "next" / "en" / "index.html").exists()
+
+
+def test_size_budget_names_the_page_and_its_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "big.bin").write_bytes(b"x" * (201 * 1024))
+    _page_with_reference(monkeypatch, "/assets/big.bin")
+    with pytest.raises(ValueError) as info:
+        BUILDER.build_next(tmp_path)
+    message = str(info.value)
+    first = f"next/{CODES[0]}/index.html"
+    assert first in message, message
+    assert re.search(rf"{first} with its assets is \d{{6,}} bytes", message), message
+    assert "KB" in message and "200" in message, message
+    assert not (tmp_path / "next" / CODES[0] / "index.html").exists()
+
+
+def test_size_budget_counts_a_demo_file_once_per_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo" / "session.json").write_bytes(b"x" * (120 * 1024))
+    original = BUILDER.render_next
+
+    def referencing_twice(language: dict[str, object], languages: list[dict[str, object]]) -> str:
+        return original(language, languages) + (
+            '<script>fetch("/demo/session.json");fetch("/demo/session.json");</script>'
+        )
+
+    monkeypatch.setattr(BUILDER, "render_next", referencing_twice)
+    # Counted twice this would be about 240 KB and fail; counted once it is about 120 KB.
+    written = BUILDER.build_next(tmp_path)
+    assert (tmp_path / "next" / "en" / "index.html") in written
+
+
+def test_size_budget_is_checked_before_any_page_is_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "big.bin").write_bytes(b"x" * (201 * 1024))
+    _page_with_reference(monkeypatch, "/assets/big.bin")
+    with pytest.raises(ValueError, match="over the"):
+        BUILDER.build_next(tmp_path)
+    assert not any((tmp_path / "next").glob("*/index.html"))
+    assert not (tmp_path / "next" / "index.html").exists()
