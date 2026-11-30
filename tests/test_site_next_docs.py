@@ -173,3 +173,83 @@ def test_docker_tile_count_matches_docs_install_state(tmp_path: Path) -> None:
     docker_tiles = [tile for tile in tiles if "docker" in tile.lower()]
     expected_docker_tiles = 1 if _docs_document_docker_install(docs_text) else 0
     assert len(docker_tiles) == expected_docker_tiles
+
+
+# The docs map: four columns of links, each to a page under docs/ (published under /docs/).
+DOCS_MAP_STRINGS = WEBSITE / "i18n" / "next" / "docs-map" / "en.json"
+DOCS_DIR = REPO / "docs"
+DOCS_MAP_COLUMN = re.compile(r'<div class="docs-map-col" id="[^"]+">(.*?)</ul>\s*</div>', re.DOTALL)
+DOCS_MAP_LINK = re.compile(r'<a href="([^"]+)">(.*?)</a>', re.DOTALL)
+
+
+def _built_docs_map_section(tmp_path: Path) -> str:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    match = re.search(r'<section id="docs-map"[^>]*>(.*?)</section>', page, re.DOTALL)
+    assert match is not None, "the built page has no docs-map section"
+    return match.group(1)
+
+
+def _docs_page_for(href: str) -> Path:
+    assert href.startswith("/docs/"), href
+    slug = href[len("/docs/") :].strip("/")
+    if not slug:
+        return DOCS_DIR / "index.md"
+    return DOCS_DIR / f"{slug}.md"
+
+
+def test_docs_map_title_and_four_columns(tmp_path: Path) -> None:
+    strings = json.loads(DOCS_MAP_STRINGS.read_text(encoding="utf-8"))
+    assert strings["docs-map.title"] == "Everything in the docs"
+    section = _built_docs_map_section(tmp_path)
+    assert '<h2 class="docs-map-title">Everything in the docs</h2>' in section
+    headings = re.findall(r"<h3>(.*?)</h3>", section)
+    assert headings == ["Start", "Use", "Run", "Build"]
+
+
+def test_docs_map_each_column_has_four_to_six_links(tmp_path: Path) -> None:
+    section = _built_docs_map_section(tmp_path)
+    columns = DOCS_MAP_COLUMN.findall(section)
+    assert len(columns) == 4
+    for column in columns:
+        links = DOCS_MAP_LINK.findall(column)
+        assert 4 <= len(links) <= 6, len(links)
+
+
+def test_docs_map_links_resolve_to_existing_docs_pages(tmp_path: Path) -> None:
+    section = _built_docs_map_section(tmp_path)
+    hrefs = [
+        href
+        for column in DOCS_MAP_COLUMN.findall(section)
+        for href, _ in DOCS_MAP_LINK.findall(column)
+    ]
+    assert hrefs, "the docs map has no links"
+    for href in hrefs:
+        page = _docs_page_for(href)
+        assert page.is_file(), f"{href} has no page {page.relative_to(REPO)}"
+
+
+def test_docs_map_link_labels_are_the_docs_page_titles(tmp_path: Path) -> None:
+    section = _built_docs_map_section(tmp_path)
+    for href, label in (
+        pair
+        for column in DOCS_MAP_COLUMN.findall(section)
+        for pair in DOCS_MAP_LINK.findall(column)
+    ):
+        text = _visible_text(label).strip()
+        assert text, href
+        assert "\n" not in text, href
+
+
+def test_docs_map_names_no_other_product(tmp_path: Path) -> None:
+    section = _built_docs_map_section(tmp_path)
+    visible = _visible_text(section)
+    for product in ("Ollama", "LM Studio", "llama.cpp", "OpenAI", "Claude", "Anthropic"):
+        assert product not in visible, product
+
+
+def test_docs_map_strings_carry_the_section_prefix() -> None:
+    strings = json.loads(DOCS_MAP_STRINGS.read_text(encoding="utf-8"))
+    assert strings, "the docs map has no strings"
+    for key in strings:
+        assert key.startswith("docs-map."), key
