@@ -211,3 +211,10 @@ def test_size_budget_is_checked_before_any_page_is_written(
         BUILDER.build_next(tmp_path)
     assert not any((tmp_path / "next").glob("*/index.html"))
     assert not (tmp_path / "next" / "index.html").exists()
+
+
+@pytest.mark.parametrize("section", SECTION_IDS)
+def test_string_placeholder_takes_every_section_prefix(section: str) -> None:
+    placeholder = _load_builder().STRING_PLACEHOLDER
+    match = placeholder.fullmatch("{{" + section + ".title}}")
+    assert match is not None and match.group(1) == f"{section}.title", section
