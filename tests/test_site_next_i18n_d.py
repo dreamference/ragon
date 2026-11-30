@@ -194,3 +194,71 @@ def test_strings_complete_d_names_stay_when_the_english_has_them() -> None:
         if brand in en and brand not in value
     ]
     assert not problems, "\n".join(problems)
+
+
+TR_REVIEW_D_LANGS = ("pcm", "pt", "ru", "sw", "te")
+TR_REVIEW_D_TAG = re.compile(r"</?[a-zA-Z][^>]*>|&[a-zA-Z#0-9]+;")
+TR_REVIEW_D_PLACEHOLDER = re.compile(r"\{\{[^{}]*\}\}|\{[^{}]*\}|%[sd]|\$\{[^}]*\}|\[\[[^\]]*\]\]")
+# English function words that never occur in Portuguese, Swahili, Russian or Telugu prose.
+TR_REVIEW_D_ENGLISH_WORDS = {
+    "the",
+    "and",
+    "with",
+    "your",
+    "you",
+    "is",
+    "are",
+    "from",
+    "this",
+    "that",
+    "will",
+    "can",
+    "our",
+    "it",
+    "by",
+    "or",
+    "be",
+    "of",
+    "for",
+    "to",
+}
+# Nigerian Pidgin sentences carry at least one of these markers; a long value without any is English.
+TR_REVIEW_D_PIDGIN_MARKERS = re.compile(
+    r"\b(dey|di|wey|na|no|im|dem|fit|wetin|oda|dis|dat|una|am|abi|don|gi|komot|e)\b",
+    re.IGNORECASE,
+)
+
+
+def test_tr_review_d_placeholders_and_tags_match_english() -> None:
+    problems = []
+    for section, lang, key, en, value in _rows():
+        if lang not in TR_REVIEW_D_LANGS or key in PINNED_ENGLISH or not en:
+            continue
+        if sorted(TR_REVIEW_D_TAG.findall(en)) != sorted(TR_REVIEW_D_TAG.findall(value)):
+            problems.append(f"{lang} {section}/{key}: tags differ from English")
+        if sorted(TR_REVIEW_D_PLACEHOLDER.findall(en)) != sorted(
+            TR_REVIEW_D_PLACEHOLDER.findall(value)
+        ):
+            problems.append(f"{lang} {section}/{key}: placeholders differ from English")
+    assert not problems, "\n".join(problems)
+
+
+def test_tr_review_d_no_english_function_words_left() -> None:
+    problems = []
+    for section, lang, key, en, value in _rows():
+        if lang == "pcm" or value == en:
+            continue
+        stray = sorted({w.lower() for w in _words_left(value)} & TR_REVIEW_D_ENGLISH_WORDS)
+        if stray:
+            problems.append(f"{lang} {section}/{key}: English words {stray} in {value!r}")
+    assert not problems, "\n".join(problems)
+
+
+def test_tr_review_d_pidgin_long_values_are_pidgin() -> None:
+    problems = []
+    for section, lang, key, en, value in _rows():
+        if lang != "pcm" or value == en or len(value) <= 40:
+            continue
+        if not TR_REVIEW_D_PIDGIN_MARKERS.search(value):
+            problems.append(f"pcm {section}/{key}: no Pidgin marker in {value!r}")
+    assert not problems, "\n".join(problems)
