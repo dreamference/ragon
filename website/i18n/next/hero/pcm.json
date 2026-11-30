@@ -1,0 +1,8 @@
+{
+  "hero.title": "Frontier AI wey dey run for hardware wey you own.",
+  "hero.lede": "Nothing dey leave di machine.",
+  "hero.install": "Install am",
+  "hero.docs": "Di guide",
+  "hero.demo_pill": "Demo wey dey live",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

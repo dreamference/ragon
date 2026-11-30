@@ -1,0 +1,8 @@
+{
+  "editor.heading": "Use am from your editor",
+  "editor.lead": "Ragon dey work with di editors wey you dey use already.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "Di VS Code and JetBrains extensions dey work with Ragon for dis machine. Start Ragon for your project folder: di agent go edit your checkout for di same place, so your editor go show every change at once.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

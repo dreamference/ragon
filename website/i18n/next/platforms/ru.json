@@ -1,0 +1,11 @@
+{
+  "platforms.heading": "Установка на вашей платформе",
+  "platforms.lead": "У каждой платформы есть одна команда установки. Это та же команда, что и в руководстве по началу работы.",
+  "platforms.tile_node": "Узел NVIDIA GB10",
+  "platforms.tile_linux": "Клиент для ноутбука на Linux",
+  "platforms.tile_mac": "Клиент для Mac",
+  "platforms.tile_windows": "Клиент для Windows 11 (превью)",
+  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
+  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
+  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+}

@@ -1,0 +1,11 @@
+{
+  "platforms.heading": "Sakinisha kwenye jukwaa lako",
+  "platforms.lead": "Kila jukwaa lina amri moja ya kusakinisha. Ni amri ileile iliyo kwenye mwongozo wa kuanza.",
+  "platforms.tile_node": "Nodi ya NVIDIA GB10",
+  "platforms.tile_linux": "Mteja wa kompyuta ndogo ya Linux",
+  "platforms.tile_mac": "Mteja wa Mac",
+  "platforms.tile_windows": "Mteja wa Windows 11 (onyesho la awali)",
+  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
+  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
+  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+}

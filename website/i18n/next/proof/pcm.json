@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Your code dey stay for your desk.",
+  "proof.summary": "Di egress check, audit egress, dey count di node outbound connections, and di count na zero.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "connections wey phone home",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "tokens for context",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "for each token"
+}

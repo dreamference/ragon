@@ -1,0 +1,21 @@
+{
+  "footer.description": "Dreamference నుండి Ragon: మీ స్వంత హార్డ్‌వేర్‌పై నడిచే ప్రైవేట్ AI.",
+  "footer.product": "ఉత్పత్తి",
+  "footer.product_features": "ఫీచర్లు",
+  "footer.product_surfaces": "వినియోగ మార్గాలు",
+  "footer.product_platforms": "ప్లాట్‌ఫారమ్‌లు",
+  "footer.product_install": "ఇన్‌స్టాల్",
+  "footer.docs": "డాక్యుమెంట్లు",
+  "footer.docs_start": "ప్రారంభించడం",
+  "footer.docs_map": "డాక్యుమెంట్ల మ్యాప్",
+  "footer.project": "ప్రాజెక్ట్",
+  "footer.project_proof": "రుజువు",
+  "footer.project_faq": "తరచుగా అడిగే ప్రశ్నలు",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "తాజా విడుదల",
+  "footer.legal": "చట్టపరమైనది",
+  "footer.legal_license": "లైసెన్స్",
+  "footer.legal_privacy": "గోప్యత",
+  "footer.legal_cookies": "కుకీ సెట్టింగ్‌లు",
+  "footer.trademark": "GNU AGPL v3 కింద ఓపెన్ సోర్స్. NVIDIA, GB10, DGX మరియు DGX Spark NVIDIA Corporation యొక్క ట్రేడ్‌మార్క్‌లు; ఇతర పేర్లు వాటి యజమానుల ట్రేడ్‌మార్క్‌లు. Ragon మరియు Dreamference వాటితో సంబంధం కలిగి లేవు."
+}

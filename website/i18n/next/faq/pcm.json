@@ -1,0 +1,13 @@
+{
+  "faq.title": "Questions wey dey common",
+  "faq.q1": "You need one GB10?",
+  "faq.a1": "Yes, to run di model. Your oda computers na clients wey dey borrow am: Linux (Arm or x86) and macOS with di same install command, and Windows (Arm or x86, preview) with <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">di PowerShell install script</a>.",
+  "faq.q2": "E really cost nothing?",
+  "faq.a2": "Nothing for di program or di model. Ragon na open source under di AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">read di LICENSE for GitHub</a>), and di model weights dey free to use. You pay for di machine and di light wey e dey use.",
+  "faq.q3": "Wetin you need besides di machine?",
+  "faq.a3": "Di operating system wey e come with (DGX OS 7, or Ubuntu 24.04 where NVIDIA dey offer am), Docker with di NVIDIA Container Toolkit, Python 3 and Git. For plain Ubuntu, <code>ragon-admin host check</code> go tell you wetin dey miss.",
+  "faq.q4": "Anything dey go di internet?",
+  "faq.a4": "Na only wetin you or di helper ask for: web search through search service wey dey run for your own machine, and di downloads for di first use. With <code>/airgapped on</code>, all of am dey off.",
+  "faq.q5": "Which model e dey run?",
+  "faq.a5": "Qwen3.8-27B, for NVIDIA 4-bit format NVFP4, dem serve am with our own engine, ragon-serve, with small guessing helper wey dem call drafter. We choose and tune all of am for di GB10. Di weights dey take about 20 GB, and while e dey run, about 38 GB of di machine memory dey free."
+}

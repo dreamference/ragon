@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Quanto do desenvolvimento do próprio Ragon o Ragon gera",
+  "rbrb.sentence": "Esta é a parcela dos tokens de desenvolvimento por trás dos nossos commits que o próprio Ragon gerou, na semana fechada mais recente.",
+  "rbrb.week_label": "Última semana fechada:",
+  "rbrb.chart_title": "Parcela de tokens de desenvolvimento do Ragon por semana ISO",
+  "rbrb.caption": "Parcela dos tokens de desenvolvimento gerados pelo Ragon, por semana ISO. Um ponto vazio é uma semana ainda em andamento."
+}

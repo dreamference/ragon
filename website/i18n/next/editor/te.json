@@ -1,0 +1,8 @@
+{
+  "editor.heading": "మీ ఎడిటర్ నుండి ఉపయోగించండి",
+  "editor.lead": "మీరు ఇప్పటికే ఉపయోగించే ఎడిటర్లతో Ragon పని చేస్తుంది.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "VS Code మరియు JetBrains ఎక్స్‌టెన్షన్లు ఈ యంత్రంపై Ragon తో పని చేస్తాయి. మీ ప్రాజెక్ట్ ఫోల్డర్‌లో Ragon ను ప్రారంభించండి: ఏజెంట్ మీ చెక్‌అవుట్‌ను అక్కడికక్కడే ఎడిట్ చేస్తుంది, కాబట్టి మీ ఎడిటర్ ప్రతి మార్పును ఒకేసారి చూపుతుంది.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

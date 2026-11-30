@@ -1,0 +1,10 @@
+{
+  "proof.headline": "మీ కోడ్ మీ డెస్క్‌పైనే ఉంటుంది.",
+  "proof.summary": "ఎగ్రెస్ తనిఖీ, audit egress, నోడ్ బయటకు వెళ్లే కనెక్షన్లను లెక్కిస్తుంది, మరియు లెక్క సున్నా.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "ఇంటికి కాల్ చేసే కనెక్షన్లు",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "కాంటెక్స్ట్ టోకెన్లు",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "ప్రతి టోకెన్‌కు"
+}

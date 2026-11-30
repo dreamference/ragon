@@ -1,0 +1,11 @@
+{
+  "platforms.heading": "Install for your platform",
+  "platforms.lead": "Each platform get one install command. E be di same command as for di getting-started guide.",
+  "platforms.tile_node": "Node NVIDIA GB10",
+  "platforms.tile_linux": "Client for Linux laptop",
+  "platforms.tile_mac": "Client for Mac",
+  "platforms.tile_windows": "Client for Windows 11 (preview)",
+  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
+  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
+  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+}

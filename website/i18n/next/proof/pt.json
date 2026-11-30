@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Seu código fica na sua mesa.",
+  "proof.summary": "A verificação de saída, audit egress, conta as conexões de saída do nó, e a contagem é zero.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "conexões que ligam para casa",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "tokens de contexto",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "por token"
+}

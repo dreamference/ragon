@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Ваш код остаётся на вашем столе.",
+  "proof.summary": "Проверка исходящего трафика, audit egress, считает исходящие соединения узла, и счётчик равен нулю.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "соединений, которые звонят домой",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "токенов контекста",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "за токен"
+}

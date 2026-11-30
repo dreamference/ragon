@@ -1,0 +1,8 @@
+{
+  "editor.heading": "Itumie kutoka kwenye mhariri wako",
+  "editor.lead": "Ragon inafanya kazi na wahariri unaowatumia tayari.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "Viongezi vya VS Code na JetBrains vinafanya kazi na Ragon kwenye mashine hii. Anzisha Ragon kwenye folda ya mradi wako: wakala anahariri nakala yako papo hapo, hivyo mhariri wako unaonyesha kila mabadiliko mara moja.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

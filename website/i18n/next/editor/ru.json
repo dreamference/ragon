@@ -1,0 +1,8 @@
+{
+  "editor.heading": "Используйте из редактора",
+  "editor.lead": "Ragon работает с редакторами, которыми вы уже пользуетесь.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "Расширения для VS Code и JetBrains работают с Ragon на этой машине. Запустите Ragon в папке проекта: агент редактирует вашу рабочую копию на месте, поэтому редактор сразу показывает каждое изменение.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}
