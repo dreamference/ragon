@@ -152,3 +152,60 @@ def test_machines_built_page_carries_the_strip(tmp_path: Path) -> None:
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     assert "Runs on every GB10" in page
     assert "<li>NVIDIA</li>" in page and "<li>MSI</li>" in page
+
+
+NEXT_SOURCES = WEBSITE / "src" / "next"
+PICTURE_SUFFIXES = (".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif")
+PARTNERSHIP = re.compile(
+    r"partner|official|certified|endorse|sponsor|affiliat|authori[sz]|licen[cs]ed|approved|in association",
+    re.IGNORECASE,
+)
+
+
+def _built_next_page(tmp_path: Path) -> str:
+    _load_builder().WebsiteBuilder.build_next(tmp_path)
+    return (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+
+
+def test_maker_names_no_logo_file_in_the_new_page_sources() -> None:
+    files = [path for path in NEXT_SOURCES.rglob("*") if path.is_file()]
+    assert files, "the new page has sources"
+    assert [path.name for path in files if "logo" in path.name.lower()] == []
+    assert [path.name for path in files if path.suffix.lower() in PICTURE_SUFFIXES] == []
+
+
+def test_maker_names_no_logo_file_named_for_any_maker() -> None:
+    names = [path.name.lower() for path in NEXT_SOURCES.rglob("*") if path.is_file()]
+    for maker in MAKERS:
+        assert not any(maker.lower() in name for name in names), maker
+
+
+def test_maker_names_machines_section_has_no_img_svg_or_picture() -> None:
+    html = MACHINES_HTML.read_text(encoding="utf-8").lower()
+    for tag in ("<img", "<svg", "<picture", "<image", "background-image", "url("):
+        assert tag not in html, tag
+
+
+def test_maker_names_built_machines_section_has_no_img_or_svg(tmp_path: Path) -> None:
+    page = _built_next_page(tmp_path)
+    start = page.find('id="hero-machines"')
+    assert start != -1, "the machines section is on the built page"
+    section = page[start : page.index("</section>", start)].lower()
+    for tag in ("<img", "<svg", "<picture", "<image"):
+        assert tag not in section, tag
+
+
+def test_maker_names_built_page_has_no_logo_image_for_any_maker(tmp_path: Path) -> None:
+    page = _built_next_page(tmp_path)
+    for maker in MAKERS:
+        for match in re.finditer(r"<(img|svg|picture)\b[^>]*>", page, re.IGNORECASE):
+            assert maker.lower() not in match.group(0).lower(), (maker, match.group(0)[:120])
+
+
+def test_maker_names_no_partnership_wording_near_a_maker_name(tmp_path: Path) -> None:
+    page = _built_next_page(tmp_path)
+    text = re.sub(r"<script.*?</script>|<style.*?</style>|<[^>]+>", " ", page, flags=re.S | re.I)
+    for maker in MAKERS:
+        for match in re.finditer(re.escape(maker), text):
+            window = text[max(0, match.start() - 80) : match.end() + 80]
+            assert not PARTNERSHIP.search(window), (maker, " ".join(window.split()))
