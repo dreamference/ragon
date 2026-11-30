@@ -127,3 +127,50 @@ def test_proof_builds_in_every_language(tmp_path: Path) -> None:
 def test_proof_rendered_page_leaves_no_placeholder_unfilled() -> None:
     page = _rendered_english_page()
     assert "{{proof." not in page
+
+
+README = WEBSITE.parent / "README.md"
+README_FIGURE_ROW = "| **0** | **$0** | **262K** |"
+
+
+def _readme_figure_cells() -> list[str]:
+    readme = README.read_text(encoding="utf-8")
+    assert README_FIGURE_ROW in readme
+    return [cell.strip().strip("*") for cell in README_FIGURE_ROW.strip("|").split("|")]
+
+
+def test_readme_figures_row_holds_the_strip_values() -> None:
+    strip = [_strings()[f"proof.stat{n}.value"] for n in (1, 2, 3)]
+    assert sorted(strip) == sorted(_readme_figure_cells()) == ["$0", "0", "262K"]
+
+
+def test_readme_figures_labels_name_the_same_facts() -> None:
+    readme = README.read_text(encoding="utf-8")
+    strings = _strings()
+    assert "phone-home connections, verified by `audit egress`" in readme
+    assert "per token, forever" in readme
+    assert "tokens of context" in readme
+    assert strings["proof.stat1.label"] in readme
+    assert strings["proof.stat2.label"] in readme
+    assert strings["proof.stat3.label"] in readme
+
+
+def test_readme_figures_context_is_262k_tokens() -> None:
+    readme = README.read_text(encoding="utf-8")
+    assert "262K-token context" in readme
+    assert "262K" in _strings()["proof.stat2.value"]
+
+
+def test_readme_figures_egress_check_is_audit_egress() -> None:
+    readme = README.read_text(encoding="utf-8")
+    assert "ragon-admin audit egress" in readme
+    assert "audit egress" in _strings()["proof.summary"]
+
+
+def test_readme_figures_download_size_is_about_20_gb() -> None:
+    readme = README.read_text(encoding="utf-8")
+    assert "(~20 GB)" in readme
+    gigabytes = set()
+    for value in _strings().values():
+        gigabytes.update(re.findall(r"~?\d+ GB", value))
+    assert gigabytes <= {"20 GB", "~20 GB"}
