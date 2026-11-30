@@ -33,6 +33,9 @@ SWITCH_ON: Final[str] = "1"
 NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
 NEXT_I18N_DIR: Final[Path] = WEBSITE_DIR / "i18n" / "next"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
+# A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
+SIZE_BUDGET_BYTES: Final[int] = 200 * 1024
+ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/(?:assets|demo)/[^\s\"'<>()]+")
 RIGHT_TO_LEFT: Final[str] = "rtl"
 ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
 
@@ -338,21 +341,60 @@ class WebsiteBuilder:
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
         next_dir.mkdir(parents=True, exist_ok=True)
+        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js")
         css = next_dir / "next.css"
-        css.write_text(cls.concat_files(NEXT_SRC_DIR / "css", ".css"), encoding="utf-8")
         js = next_dir / "next.js"
-        js.write_text(cls.concat_files(NEXT_SRC_DIR / "js", ".js"), encoding="utf-8")
         written = [css, js]
+        pages: list[tuple[Path, str]] = []
         for language in languages:
             code = language["code"]
             targets = [next_dir / code / "index.html"]
             if code == DEFAULT_LANGUAGE:
                 targets.append(next_dir / "index.html")
-            for path in targets:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(cls.render_next(language, languages), encoding="utf-8")
-                written.append(path)
+            pages.extend((path, cls.render_next(language, languages)) for path in targets)
+        for path, text in pages:
+            cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+        css.write_text(css_text, encoding="utf-8")
+        js.write_text(js_text, encoding="utf-8")
+        for path, text in pages:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            written.append(path)
         return written
+
+    @classmethod
+    def check_size_budget(
+        cls, path: Path, text: str, out_dir: Path, shared: tuple[str, str]
+    ) -> None:
+        """Fail when one new page with its shared files and referenced assets is over the size budget.
+
+        Counts the page's bytes, ``next.css`` and ``next.js``, and each ``/assets/`` or ``/demo/`` file the
+        page, the CSS or the JS references (once per file, when it exists under ``out_dir``).
+
+        Args:
+            path: The page's output path; named in the error.
+            text: The rendered page.
+            out_dir: The site directory the asset paths are resolved against.
+            shared: The concatenated ``next.css`` and ``next.js`` texts.
+
+        Raises:
+            ValueError: When the total is over ``SIZE_BUDGET_BYTES``; the message names the page and its size.
+        """
+        css_text, js_text = shared
+        refs = set()
+        for source in (text, css_text, js_text):
+            refs.update(ASSET_REFERENCE.findall(source))
+        size = sum(len(source.encode("utf-8")) for source in (text, css_text, js_text))
+        for ref in refs:
+            asset = out_dir / ref.lstrip("/")
+            if asset.is_file():
+                size += asset.stat().st_size
+        if size > SIZE_BUDGET_BYTES:
+            raise ValueError(
+                f"{path.relative_to(out_dir)} with its assets is {size} bytes "
+                f"({size / 1024:.1f} KB), over the {SIZE_BUDGET_BYTES}-byte budget (200 KB)"
+            )
 
     @classmethod
     def build(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
