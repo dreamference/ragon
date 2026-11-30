@@ -294,3 +294,23 @@ def test_no_pricing_strings_only_under_section_prefixes() -> None:
         keys = json.loads(path.read_text(encoding="utf-8"))
         assert all(key.startswith(f"{section}.") for key in keys), path
         assert not [key for key in keys if "pricing" in key.lower()], path
+
+
+def test_cookie_settings_link_sits_in_legal_column() -> None:
+    section = _footer_section(NEXT_FOOTER_SECTION.read_text(encoding="utf-8"))
+    legal = section[section.index("{{footer.legal}}") :]
+    assert "{{footer.legal_cookies}}" in legal
+    assert legal.index("{{footer.legal_cookies}}") > legal.index("{{footer.legal_privacy}}")
+
+
+def test_cookie_settings_is_marked_for_the_switch(tmp_path: Path) -> None:
+    # WEBSITE_COOKIES is not on main yet, so the link carries the marker the switch will strip when it is off.
+    section = _footer_section(_footer_page(tmp_path))
+    links = re.findall(r"<a [^>]*data-needs=\"cookies\"[^>]*>([^<]*)</a>", section)
+    assert links == ["Cookie settings"]
+    assert " hidden" in re.search(r"<a [^>]*data-needs=\"cookies\"[^>]*>", section).group(0)
+
+
+def test_cookie_settings_string_resolves() -> None:
+    strings = json.loads(NEXT_FOOTER_STRINGS.read_text(encoding="utf-8"))
+    assert strings["footer.legal_cookies"] == "Cookie settings"
