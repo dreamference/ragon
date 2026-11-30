@@ -1,0 +1,8 @@
+{
+  "hero.title": "Spitzen-KI auf Hardware, die Ihnen gehört.",
+  "hero.lede": "Nichts verlässt den Rechner.",
+  "hero.install": "Installieren",
+  "hero.docs": "Dokumentation",
+  "hero.demo_pill": "Live-Vorführung",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

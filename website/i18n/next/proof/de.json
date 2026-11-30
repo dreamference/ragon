@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Ihr Code bleibt auf Ihrem Schreibtisch.",
+  "proof.summary": "Die Egress-Prüfung, audit egress, zählt die ausgehenden Verbindungen des Knotens, und die Zahl ist null.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "Verbindungen nach Hause",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "Token Kontext",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "pro Token"
+}

@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Cuánto del desarrollo de Ragon genera Ragon",
+  "rbrb.sentence": "Esta es la proporción de los tokens de desarrollo detrás de nuestros commits que Ragon generó por sí mismo, en la última semana cerrada.",
+  "rbrb.week_label": "Última semana cerrada:",
+  "rbrb.chart_title": "Proporción de tokens de desarrollo de Ragon por semana ISO",
+  "rbrb.caption": "Proporción de tokens de desarrollo generados por Ragon, por semana ISO. Un punto hueco es una semana que aún está en curso."
+}

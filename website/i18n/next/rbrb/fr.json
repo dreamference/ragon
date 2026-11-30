@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "La part du développement de Ragon que Ragon génère",
+  "rbrb.sentence": "C'est la part des jetons de développement derrière nos commits que Ragon a générée lui-même, sur la dernière semaine close.",
+  "rbrb.week_label": "Dernière semaine close :",
+  "rbrb.chart_title": "Part des jetons de développement générés par Ragon, par semaine ISO",
+  "rbrb.caption": "Part des jetons de développement générés par Ragon, par semaine ISO. Un point creux désigne une semaine encore en cours."
+}

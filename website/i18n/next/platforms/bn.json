@@ -1,0 +1,11 @@
+{
+  "platforms.heading": "আপনার প্ল্যাটফর্মে ইনস্টল করুন",
+  "platforms.lead": "প্রতিটি প্ল্যাটফর্মের একটিই ইনস্টল কমান্ড আছে। এটি শুরু করার গাইডের কমান্ডের মতোই।",
+  "platforms.tile_node": "NVIDIA GB10 নোড",
+  "platforms.tile_linux": "Linux ল্যাপটপ ক্লায়েন্ট",
+  "platforms.tile_mac": "Mac ক্লায়েন্ট",
+  "platforms.tile_windows": "Windows 11 ক্লায়েন্ট (প্রিভিউ)",
+  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
+  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
+  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+}

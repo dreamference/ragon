@@ -1,0 +1,10 @@
+{
+  "proof.headline": "شيفرتك تبقى على مكتبك.",
+  "proof.summary": "يحصي فحص الخروج، audit egress، الاتصالات الصادرة من العقدة، والعدد صفر.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "اتصالات العودة إلى المزوّد",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "رمزًا من السياق",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "لكل رمز"
+}

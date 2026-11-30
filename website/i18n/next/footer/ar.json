@@ -1,0 +1,21 @@
+{
+  "footer.description": "Ragon من Dreamference: ذكاء اصطناعي خاص يعمل على أجهزتك.",
+  "footer.product": "المنتج",
+  "footer.product_features": "الميزات",
+  "footer.product_surfaces": "واجهات الاستخدام",
+  "footer.product_platforms": "المنصات",
+  "footer.product_install": "التثبيت",
+  "footer.docs": "التوثيق",
+  "footer.docs_start": "ابدأ من هنا",
+  "footer.docs_map": "خريطة التوثيق",
+  "footer.project": "المشروع",
+  "footer.project_proof": "الدليل",
+  "footer.project_faq": "الأسئلة الشائعة",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "أحدث إصدار",
+  "footer.legal": "القانونية",
+  "footer.legal_license": "الترخيص",
+  "footer.legal_privacy": "الخصوصية",
+  "footer.legal_cookies": "إعدادات ملفات تعريف الارتباط",
+  "footer.trademark": "برنامج مفتوح المصدر بموجب GNU AGPL v3. NVIDIA وGB10 وDGX وDGX Spark علامات تجارية لشركة NVIDIA Corporation، وأسماء أخرى هي علامات تجارية لأصحابها. Ragon وDreamference غير مرتبطين بها."
+}

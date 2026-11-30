@@ -1,0 +1,6 @@
+{
+  "cta.proof": "شيفرتك تبقى على مكتبك، ويمكنك التحقق من ذلك",
+  "cta.install": "تثبيت",
+  "cta.docs": "التوثيق",
+  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

@@ -1,0 +1,21 @@
+{
+  "footer.description": "Ragon de Dreamference: IA privada que se ejecuta en su propio hardware.",
+  "footer.product": "Producto",
+  "footer.product_features": "Funciones",
+  "footer.product_surfaces": "Formas de uso",
+  "footer.product_platforms": "Plataformas",
+  "footer.product_install": "Instalar",
+  "footer.docs": "Documentación",
+  "footer.docs_start": "Primeros pasos",
+  "footer.docs_map": "Mapa de la documentación",
+  "footer.project": "Proyecto",
+  "footer.project_proof": "Pruebas",
+  "footer.project_faq": "Preguntas frecuentes",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "Última versión",
+  "footer.legal": "Aviso legal",
+  "footer.legal_license": "Licencia",
+  "footer.legal_privacy": "Privacidad",
+  "footer.legal_cookies": "Configuración de cookies",
+  "footer.trademark": "Código abierto bajo la GNU AGPL v3. NVIDIA, GB10, DGX y DGX Spark son marcas registradas de NVIDIA Corporation; los demás nombres son marcas de sus titulares. Ragon y Dreamference no tienen relación con ellos."
+}

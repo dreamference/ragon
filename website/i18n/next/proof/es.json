@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Su código se queda en su escritorio.",
+  "proof.summary": "La comprobación de salida, audit egress, cuenta las conexiones salientes del nodo, y el número es cero.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "conexiones de telemetría a casa",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "tokens de contexto",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "por token"
+}

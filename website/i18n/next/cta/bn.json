@@ -1,0 +1,6 @@
+{
+  "cta.proof": "আপনার কোড আপনার টেবিলেই থাকে, এবং আপনি তা যাচাই করে দেখতে পারেন",
+  "cta.install": "ইনস্টল করুন",
+  "cta.docs": "ডকুমেন্টেশন",
+  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Wie viel von Ragons eigener Entwicklung Ragon erzeugt",
+  "rbrb.sentence": "Dies ist der Anteil der Entwicklungs-Token hinter unseren Commits, den Ragon selbst erzeugt hat, in der jüngsten abgeschlossenen Woche.",
+  "rbrb.week_label": "Letzte abgeschlossene Woche:",
+  "rbrb.chart_title": "Ragons Anteil an den Entwicklungs-Token je ISO-Woche",
+  "rbrb.caption": "Anteil der Entwicklungs-Token, die Ragon erzeugt hat, je ISO-Woche. Ein hohler Punkt ist eine Woche, die noch läuft."
+}

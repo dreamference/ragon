@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Votre code reste sur votre bureau.",
+  "proof.summary": "La vérification de sortie, audit egress, compte les connexions sortantes du nœud, et le compte est de zéro.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "connexions vers le fournisseur",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "jetons de contexte",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "par jeton"
+}

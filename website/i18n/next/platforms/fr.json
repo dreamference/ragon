@@ -1,0 +1,11 @@
+{
+  "platforms.heading": "Installer sur votre plateforme",
+  "platforms.lead": "Chaque plateforme a une seule commande d'installation. C'est la même que dans le guide de démarrage.",
+  "platforms.tile_node": "Nœud NVIDIA GB10",
+  "platforms.tile_linux": "Portable Linux en client",
+  "platforms.tile_mac": "Mac en client",
+  "platforms.tile_windows": "Client Windows 11 (préversion)",
+  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
+  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
+  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+}

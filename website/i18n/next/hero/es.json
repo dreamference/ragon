@@ -1,0 +1,8 @@
+{
+  "hero.title": "IA de vanguardia en hardware que usted posee.",
+  "hero.lede": "Nada sale del equipo.",
+  "hero.install": "Instalar",
+  "hero.docs": "Documentación",
+  "hero.demo_pill": "Demostración en vivo",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

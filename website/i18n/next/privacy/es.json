@@ -1,0 +1,17 @@
+{
+  "privacy.title": "Privacidad | Ragon",
+  "privacy.description": "Qué cookies establece el sitio web de Ragon y qué exigen las normas en la UE y en el Reino Unido.",
+  "privacy.home": "Inicio",
+  "privacy.heading": "Privacidad",
+  "privacy.intro": "Esta página indica qué cookies establece el sitio web y cuándo.",
+  "privacy.cookies_heading": "Uso de cookies",
+  "privacy.cookies": "En cada página del sitio se establecen cookies para la recogida de audiencias por parte de plataformas publicitarias. Las audiencias se recogen antes de que se muestre cualquier anuncio.",
+  "privacy.no_banner": "No se muestra ningún aviso de consentimiento en ninguna página.",
+  "privacy.gpc": "Cuando el navegador envía Global Privacy Control o Do Not Track, no se establece ninguna cookie.",
+  "privacy.optout": "La renuncia de un visitante se recuerda hasta que el visitante la borra. Se guarda en el almacenamiento propio del sitio, que se lee antes de establecer cualquier cookie.",
+  "privacy.consent_heading": "UE y Reino Unido",
+  "privacy.consent": "En la UE y en el Reino Unido, las normas piden el consentimiento antes de establecer estas cookies. El sitio no muestra un aviso de consentimiento en esta versión; el componente de consentimiento existe como fila opcional y está desactivado.",
+  "privacy.entity_heading": "Entidad jurídica",
+  "privacy.entity_label": "Entidad jurídica:",
+  "privacy.entity": "not yet named"
+}

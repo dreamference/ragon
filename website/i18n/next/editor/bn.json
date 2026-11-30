@@ -1,0 +1,8 @@
+{
+  "editor.heading": "আপনার এডিটর থেকে ব্যবহার করুন",
+  "editor.lead": "আপনি আগে থেকে যে এডিটরগুলো ব্যবহার করেন, Ragon তাদের সঙ্গেই কাজ করে।",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "VS Code ও JetBrains এক্সটেনশন এই যন্ত্রে Ragon-এর সঙ্গে কাজ করে। আপনার প্রজেক্ট ফোল্ডারে Ragon চালু করুন: এজেন্ট সরাসরি আপনার চেকআউটে পরিবর্তন করে, তাই আপনার এডিটর একবারেই প্রতিটি পরিবর্তন দেখায়।",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

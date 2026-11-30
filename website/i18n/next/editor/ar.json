@@ -1,0 +1,8 @@
+{
+  "editor.heading": "استخدمه من محررك",
+  "editor.lead": "يعمل Ragon مع المحررات التي تستخدمها أصلًا.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "تعمل إضافتا VS Code وJetBrains مع Ragon على هذا الجهاز. شغِّل Ragon في مجلد مشروعك: يعدّل الوكيل نسختك مباشرةً، فيعرض محررك كل التغييرات فورًا.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

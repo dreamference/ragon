@@ -1,0 +1,6 @@
+{
+  "cta.proof": "Su código se queda en su escritorio, y puede comprobarlo",
+  "cta.install": "Instalar",
+  "cta.docs": "Documentación",
+  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

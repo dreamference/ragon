@@ -1,0 +1,13 @@
+{
+  "faq.title": "Questions fréquentes",
+  "faq.q1": "Ai-je besoin d'une GB10 ?",
+  "faq.a1": "Oui, pour faire tourner le modèle. Vos autres ordinateurs sont des clients qui l'empruntent : Linux (Arm ou x86) et macOS avec la même commande d'installation, et Windows (Arm ou x86, en préversion) avec <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">le script d'installation PowerShell</a>.",
+  "faq.q2": "Est-ce vraiment gratuit ?",
+  "faq.a2": "Rien pour le programme ni pour le modèle. Ragon est open source sous licence AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">lire LICENSE sur GitHub</a>), et les poids du modèle sont libres d'usage. Vous payez la machine et l'électricité qu'elle consomme.",
+  "faq.q3": "De quoi ai-je besoin en plus de la machine ?",
+  "faq.a3": "Du système d'exploitation livré avec (DGX OS 7, ou Ubuntu 24.04 là où NVIDIA le propose), de Docker avec le NVIDIA Container Toolkit, de Python 3 et de Git. Sur un Ubuntu classique, <code>ragon-admin host check</code> indique ce qui manque.",
+  "faq.q4": "Quelque chose part-il sur Internet ?",
+  "faq.a4": "Seulement ce que vous ou l'assistant demandez : une recherche web passant par un service de recherche qui tourne sur votre propre machine, et les téléchargements à la première utilisation. Avec <code>/airgapped on</code>, tout cela est coupé.",
+  "faq.q5": "Quel modèle fonctionne ?",
+  "faq.a5": "Qwen3.8-27B, au format 4 bits NVIDIA NVFP4, servi par notre propre moteur, ragon-serve, avec un petit assistant de prédiction appelé drafter. Nous avons choisi et réglé l'ensemble pour la GB10. Les poids occupent environ 20 GB, et pendant son fonctionnement environ 38 GB de la mémoire de la machine restent libres."
+}

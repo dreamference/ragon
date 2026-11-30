@@ -1,0 +1,10 @@
+{
+  "proof.headline": "আপনার কোড আপনার টেবিলেই থাকে।",
+  "proof.summary": "egress পরীক্ষা, audit egress, নোডের বাইরে যাওয়া সংযোগ গোনে, আর সংখ্যাটি শূন্য।",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "ফোন-হোম সংযোগ",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "টোকেনের কনটেক্সট",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "প্রতি টোকেনে"
+}
