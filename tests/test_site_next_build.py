@@ -55,7 +55,10 @@ def test_next_scaffold_ids_appear_in_order_for_every_language(tmp_path: Path) ->
     assert ID_ATTRIBUTE.findall(root) == SECTION_IDS
 
 
-def test_next_scaffold_writes_concatenated_css_and_js(tmp_path: Path) -> None:
+def test_next_scaffold_writes_concatenated_css_and_js(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WEBSITE_COOKIES", raising=False)
     BUILDER.build_next(tmp_path)
     src = WEBSITE / "src" / "next"
     css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
@@ -70,7 +73,9 @@ def test_next_scaffold_writes_concatenated_css_and_js(tmp_path: Path) -> None:
     assert css.strip() and js.strip()
     assert js == (
         "\n".join(
-            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "js").glob("*.js"))
+            p.read_text(encoding="utf-8").rstrip("\n")
+            for p in sorted((src / "js").glob("*.js"))
+            if p.name != "consent.js"
         )
         + "\n"
     )
@@ -223,3 +228,68 @@ def test_string_placeholder_takes_every_section_prefix(section: str) -> None:
     placeholder = _load_builder().STRING_PLACEHOLDER
     match = placeholder.fullmatch("{{" + section + ".title}}")
     assert match is not None and match.group(1) == f"{section}.title", section
+
+
+COOKIE_MARKER = "ragonConsent"
+COOKIE_CALL = re.compile(r"document\.cookie|setCookie|Set-Cookie", re.IGNORECASE)
+BANNER_MARKUP = re.compile(r'(?:class|id)="[^"]*(?:consent|cookie)', re.IGNORECASE)
+
+
+def _build_site(out: Path, monkeypatch: pytest.MonkeyPatch, cookies: str | None) -> None:
+    monkeypatch.setenv("WEBSITE_NEXT", "1")
+    if cookies is None:
+        monkeypatch.delenv("WEBSITE_COOKIES", raising=False)
+    else:
+        monkeypatch.setenv("WEBSITE_COOKIES", cookies)
+    BUILDER.build(out)
+
+
+def _built_texts(out: Path) -> dict[Path, str]:
+    return {
+        path: path.read_text(encoding="utf-8")
+        for path in out.rglob("*")
+        if path.is_file() and path.suffix in {".html", ".js", ".css"}
+    }
+
+
+def test_cookie_switch_off_builds_no_consent_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _build_site(tmp_path, monkeypatch, None)
+    texts = _built_texts(tmp_path)
+    assert COOKIE_MARKER not in "".join(texts.values())
+    assert not any(COOKIE_CALL.search(text) for text in texts.values())
+    assert not any(
+        BANNER_MARKUP.search(text) for path, text in texts.items() if "next" in path.parts
+    )
+
+
+def test_cookie_switch_on_puts_consent_js_in_next_js_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _build_site(tmp_path, monkeypatch, "1")
+    texts = _built_texts(tmp_path)
+    holders = sorted(
+        path.relative_to(tmp_path).as_posix()
+        for path, text in texts.items()
+        if COOKIE_MARKER in text
+    )
+    assert holders == ["next/next.js"]
+    consent = (WEBSITE / "src" / "next" / "js" / "consent.js").read_text(encoding="utf-8")
+    assert consent.rstrip("\n") in (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
+    assert not any(
+        BANNER_MARKUP.search(text) for path, text in texts.items() if "next" in path.parts
+    )
+
+
+def test_cookie_switch_leaves_old_pages_byte_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _build_site(tmp_path / "off", monkeypatch, None)
+    _build_site(tmp_path / "on", monkeypatch, "1")
+    for code in CODES:
+        name = "index.html" if code == "en" else f"{code}/index.html"
+        committed = (WEBSITE / name).read_bytes()
+        assert (tmp_path / "off" / name).read_bytes() == committed, code
+        assert (tmp_path / "on" / name).read_bytes() == committed, code
+    assert not any(COOKIE_CALL.search(text) for text in _built_texts(tmp_path / "on").values())
