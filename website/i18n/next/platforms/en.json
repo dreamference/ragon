@@ -1,0 +1,8 @@
+{
+  "platforms.heading": "Install on your platform",
+  "platforms.lead": "Each platform has one install command. It is the same command as in the getting-started guide.",
+  "platforms.tile_node": "NVIDIA GB10 node",
+  "platforms.tile_linux": "Linux laptop client",
+  "platforms.tile_mac": "Mac client",
+  "platforms.tile_windows": "Windows 11 client (preview)"
+}

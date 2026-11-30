@@ -1,0 +1,49 @@
+/* Install tiles: one tile per platform, each with its install command. */
+#platforms {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 64px 24px;
+}
+
+#platforms > h2 {
+  font-size: 40px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+#platforms > p {
+  margin: 0 0 40px;
+  line-height: 1.6;
+}
+
+.platform-tiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 24px;
+}
+
+.platform-tile {
+  background: #f4f4f2;
+  border-radius: 8px;
+  padding: 24px;
+  min-width: 0;
+}
+
+.platform-tile h3 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+.platform-install {
+  margin: 0;
+  background: #fff;
+  border-radius: 8px;
+  padding: 16px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
