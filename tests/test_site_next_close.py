@@ -183,3 +183,75 @@ def test_cta_css_is_scoped_to_the_section() -> None:
     css = NEXT_CTA_CSS.read_text(encoding="utf-8")
     selectors = re.findall(r"^([^\s/@{}][^{]*)\{", css, re.M)
     assert selectors and all(sel.strip().startswith("#cta") for sel in selectors)
+
+
+NEXT_FOOTER_STRINGS = WEBSITE / "i18n" / "next" / "footer" / "en.json"
+NEXT_FOOTER_SECTION = NEXT_SRC / "sections" / "footer.html"
+NEXT_FOOTER_CSS = NEXT_SRC / "css" / "footer.css"
+FOOTER_PRIVACY_HREF = 'href="/next/en/privacy/"'
+FOOTER_HEADINGS = ("Product", "Docs", "Project", "Legal")
+
+
+def _footer_section(page: str) -> str:
+    start = page.index('<footer id="footer">')
+    return page[start : page.index("</footer>", start) + len("</footer>")]
+
+
+def _footer_page(tmp_path: Path) -> str:
+    BUILDER.build_next(tmp_path)
+    return (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+
+
+def test_footer_columns_are_product_docs_project_legal(tmp_path: Path) -> None:
+    section = _footer_section(_footer_page(tmp_path))
+    headings = re.findall(r"<h2>([^<]*)</h2>", section)
+    assert headings == list(FOOTER_HEADINGS)
+
+
+def test_footer_has_one_line_description_by_logo(tmp_path: Path) -> None:
+    section = _footer_section(_footer_page(tmp_path))
+    logo = section.index('class="footer-logo"')
+    line = section.index('class="footer-line"')
+    assert logo < line
+    strings = json.loads(NEXT_FOOTER_STRINGS.read_text(encoding="utf-8"))
+    assert "\n" not in strings["footer.description"]
+    assert strings["footer.description"] in section
+
+
+def test_footer_has_trademark_notice(tmp_path: Path) -> None:
+    section = _footer_section(_footer_page(tmp_path))
+    assert 'class="footer-trademark"' in section
+    assert "trademarks of NVIDIA Corporation" in section
+    assert "not connected with them" in section
+
+
+def test_footer_links_privacy_page(tmp_path: Path) -> None:
+    section = _footer_section(_footer_page(tmp_path))
+    assert FOOTER_PRIVACY_HREF in section
+    assert FOOTER_PRIVACY_HREF in NEXT_FOOTER_SECTION.read_text(encoding="utf-8")
+
+
+def test_footer_strings_are_prefixed_and_resolve() -> None:
+    strings = json.loads(NEXT_FOOTER_STRINGS.read_text(encoding="utf-8"))
+    assert strings and all(key.startswith("footer.") for key in strings)
+    used = set(PLACEHOLDER.findall(NEXT_FOOTER_SECTION.read_text(encoding="utf-8")))
+    assert used and all(key.startswith("footer.") for key in used)
+    assert used <= set(strings)
+
+
+def test_footer_strings_do_not_collide_with_old_page() -> None:
+    old = set(json.loads(OLD_STRINGS.read_text(encoding="utf-8")))
+    new = set(json.loads(NEXT_FOOTER_STRINGS.read_text(encoding="utf-8")))
+    assert not new & old
+
+
+def test_footer_names_no_other_product(tmp_path: Path) -> None:
+    section = _footer_section(_footer_page(tmp_path))
+    for name in OTHER_PRODUCTS:
+        assert name not in section, name
+
+
+def test_footer_css_is_scoped_to_the_section() -> None:
+    css = NEXT_FOOTER_CSS.read_text(encoding="utf-8")
+    selectors = re.findall(r"^([^\s/@{}][^{]*)\{", css, re.M)
+    assert selectors and all(sel.strip().startswith("#footer") for sel in selectors)
