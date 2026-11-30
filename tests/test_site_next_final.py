@@ -71,3 +71,81 @@ def test_site_next_final_strings_en_every_placeholder_has_key() -> None:
         if found:
             missing[path.name] = found
     assert not missing, f"placeholders without an English key: {missing}"
+
+
+IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+ROLE_IMG_TAG = re.compile(r"<[a-z0-9]+\b[^>]*\brole=\"img\"[^>]*>", re.IGNORECASE)
+ALT_ATTR = re.compile(r"\salt=\"([^\"]*)\"")
+ARIA_LABEL_ATTR = re.compile(r"\saria-label=\"([^\"]*)\"")
+
+
+def image_placeholder_keys() -> tuple[list[tuple[str, str]], list[str]]:
+    """Return the (partial, key) pairs named by every image's alt or aria-label, and the problems.
+
+    An empty alt is the decorative form (the text next to the image names it), so it has no key.
+    """
+    keys: list[tuple[str, str]] = []
+    problems: list[str] = []
+    for path in PARTIALS:
+        found, bad = _partial_image_keys(path)
+        keys.extend((path.stem, key) for key in found)
+        problems.extend(bad)
+    return keys, problems
+
+
+def _partial_image_keys(path: Path) -> tuple[list[str], list[str]]:
+    text = path.read_text(encoding="utf-8")
+    keys: list[str] = []
+    problems: list[str] = []
+    for tag in IMG_TAG.findall(text):
+        alt = ALT_ATTR.search(tag)
+        if alt is None:
+            problems.append(f"{path.name}: img without alt")
+        elif alt.group(1):
+            match = PLACEHOLDER.fullmatch(alt.group(1).strip())
+            if match is None:
+                problems.append(f"{path.name}: img alt is not a string key")
+            else:
+                keys.append(match.group(1))
+    for tag in ROLE_IMG_TAG.findall(text):
+        label = ARIA_LABEL_ATTR.search(tag)
+        match = PLACEHOLDER.fullmatch(label.group(1).strip()) if label else None
+        if match is None:
+            problems.append(f"{path.name}: role=img without an aria-label string key")
+        else:
+            keys.append(match.group(1))
+    return keys, problems
+
+
+def test_site_next_final_alt_text_every_image_names_itself_from_strings() -> None:
+    _, problems = image_placeholder_keys()
+    assert not problems, f"images without alt or aria-label from the strings: {problems}"
+
+
+def test_site_next_final_alt_text_keys_in_english() -> None:
+    english = json.loads((REPO / "website" / "i18n" / "en.json").read_text(encoding="utf-8"))
+    keys, _ = image_placeholder_keys()
+    missing = []
+    for section, key in keys:
+        section_file = NEXT_I18N / section / "en.json"
+        section_keys = (
+            json.loads(section_file.read_text(encoding="utf-8")) if section_file.exists() else {}
+        )
+        if key not in english and key not in section_keys:
+            missing.append(f"{section}: {key}")
+    assert not missing, f"alt text keys without an English string: {missing}"
+
+
+def test_site_next_final_alt_text_keys_in_every_language_file() -> None:
+    codes = sorted(path.stem for path in (REPO / "website" / "i18n").glob("*.json"))
+    assert len(codes) == 20, f"expected twenty language files, found {len(codes)}"
+    keys, _ = image_placeholder_keys()
+    missing = []
+    for section, key in keys:
+        for code in codes:
+            language_file = NEXT_I18N / section / f"{code}.json"
+            if not language_file.exists():
+                continue  # the translation lands later; English is checked above
+            if key not in json.loads(language_file.read_text(encoding="utf-8")):
+                missing.append(f"{code} {section}: {key}")
+    assert not missing, f"alt text keys missing in a language file: {missing}"
