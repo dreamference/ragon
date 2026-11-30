@@ -146,3 +146,15 @@ def test_model_downloader_remove_cache_dir_reports_a_missing_directory_as_cleare
     assert ModelDownloader._remove_cache_dir(cache) is True
     out = capsys.readouterr().out
     assert "Cache directory not found" in out
+
+
+def test_model_downloader_empty_dir_removes_contents_and_keeps_the_directory(tmp_path):
+    # A directory kept on another disk through a link is emptied, not followed: the subdirectories
+    # are removed recursively and the rest unlinked, one by one, the directory itself stays.
+    directory = tmp_path / "hub"
+    sub = directory / "models--x"
+    sub.mkdir(parents=True)
+    (sub / "weight").write_text("x")
+    (directory / "token").write_text("hf_secret")
+    assert ModelDownloader._empty_dir(directory) is True
+    assert directory.is_dir() and list(directory.iterdir()) == []
