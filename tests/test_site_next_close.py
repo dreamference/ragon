@@ -168,7 +168,11 @@ def test_cta_repeats_install_command(tmp_path: Path) -> None:
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     section = _cta_section(page)
     assert INSTALL_COMMAND in section
-    assert INSTALL_COMMAND in NEXT_CTA_SECTION.read_text(encoding="utf-8")
+    assert "{{cta.install_cmd}}" in NEXT_CTA_SECTION.read_text(encoding="utf-8")
+    assert (
+        json.loads(NEXT_CTA_STRINGS.read_text(encoding="utf-8"))["cta.install_cmd"]
+        == INSTALL_COMMAND
+    )
 
 
 def test_cta_names_no_other_product(tmp_path: Path) -> None:

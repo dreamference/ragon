@@ -312,8 +312,11 @@ def test_comparison_sources_are_the_spec_section_five_urls() -> None:
 def test_comparison_sources_link_text_is_the_url() -> None:
     links = re.findall(r'<a href="https://([^"]+)">([^<]+)</a>', _comparison_source_block())
     assert len(links) == len(COMPARISON_SOURCE_URLS)
+    strings = json.loads(COMPARISON_STRINGS.read_text(encoding="utf-8"))
     for href, text in links:
-        assert href == text, (href, text)
+        key = PLACEHOLDER.fullmatch(text)
+        shown = strings[key.group(1)] if key else text
+        assert href == shown, (href, text)
 
 
 def test_comparison_sources_name_no_other_domain() -> None:
