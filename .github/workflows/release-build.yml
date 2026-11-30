@@ -91,8 +91,9 @@ jobs:
         # `.[dev]` brings the pinned ruff and mypy the code-standard ratchets (tests/test_code_quality.py, tests/test_typing.py) need.
         run: pip install -e ".[dev]" pytest
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
+      # `-n auto`: one pytest-xdist worker per core (the `dev` extra pins it); the suite is safe in parallel.
       - name: Test
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests/ -q -n auto
 
   python-dist:
     needs: [test]
