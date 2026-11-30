@@ -322,3 +322,60 @@ def test_gpc_dnt_optout_is_stored_until_cleared() -> None:
     assert "localStorage.setItem(OPT_OUT_KEY" in opt_out
     assert "localStorage.removeItem(OPT_OUT_KEY" in clear
     assert "cookiesAllowed: false" in source
+
+
+PRIVACY_STRINGS = json.loads(
+    (WEBSITE / "i18n" / "next" / "privacy" / "en.json").read_text(encoding="utf-8")
+)
+
+
+def test_privacy_page_is_built_for_every_language(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        page = (tmp_path / "next" / code / "privacy" / "index.html").read_text(encoding="utf-8")
+        assert '<main id="privacy">' in page, code
+        assert "[[" not in page and "{{" not in page, code
+        assert f'<html lang="{BUILDER.html_lang(LANGUAGES[CODES.index(code)])}"' in page, code
+
+
+def test_privacy_page_names_no_legal_entity_until_one_is_set(tmp_path: Path) -> None:
+    assert PRIVACY_STRINGS["privacy.entity"] == "not yet named"
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        page = (tmp_path / "next" / code / "privacy" / "index.html").read_text(encoding="utf-8")
+        assert PRIVACY_STRINGS["privacy.entity"] in page, code
+        assert "<span>not yet named</span>" in page, code
+
+
+def test_privacy_page_states_the_cookie_facts_of_the_spec(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "en" / "privacy" / "index.html").read_text(encoding="utf-8")
+    for key in ("cookies", "no_banner", "gpc", "optout"):
+        assert PRIVACY_STRINGS[f"privacy.{key}"] in page, key
+    assert "Global Privacy Control" in PRIVACY_STRINGS["privacy.gpc"]
+    assert "Do Not Track" in PRIVACY_STRINGS["privacy.gpc"]
+
+
+def test_privacy_page_consent_paragraph_is_the_spec_wording(tmp_path: Path) -> None:
+    assert PRIVACY_STRINGS["privacy.consent"] == (
+        "In the EU and the UK, the rules ask for consent before these cookies are set. "
+        "The site does not show a consent prompt in this build; the consent component "
+        "exists as an optional row and is off."
+    )
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "en" / "privacy" / "index.html").read_text(encoding="utf-8")
+    assert page.count("the rules ask for consent") == 1
+
+
+def test_privacy_page_has_no_consent_banner(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        page = (tmp_path / "next" / code / "privacy" / "index.html").read_text(encoding="utf-8")
+        assert BANNER_MARKUP.search(page) is None, code
+        assert "<dialog" not in page.lower(), code
+
+
+def test_privacy_page_strings_are_prefixed_and_the_sources_stay_in_next() -> None:
+    assert PRIVACY_STRINGS and all(key.startswith("privacy.") for key in PRIVACY_STRINGS)
+    template = WEBSITE / "src" / "next" / "privacy.html"
+    assert "[[section:" not in template.read_text(encoding="utf-8")
