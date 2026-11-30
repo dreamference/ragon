@@ -85,3 +85,58 @@
     });
   });
 })();
+
+// Phone menu: under 768 px a menu button (created here, so the section markup is unchanged) folds the
+// header open. The button's label is the nav's own translated aria-label. Escape closes it and
+// returns focus to the button; growing past 767 px closes it.
+(function () {
+  "use strict";
+  var header = document.querySelector(".top");
+  var nav = header && header.querySelector(".top-nav");
+  if (!nav) {
+    return;
+  }
+  if (!nav.id) {
+    nav.id = "top-nav";
+  }
+  var button = document.createElement("button");
+  button.type = "button";
+  button.className = "top-menu-toggle";
+  button.setAttribute("aria-controls", nav.id);
+  button.setAttribute("aria-label", nav.getAttribute("aria-label") || "");
+  button.setAttribute("aria-expanded", "false");
+  var icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("width", "20");
+  icon.setAttribute("height", "20");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  var bars = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  bars.setAttribute("fill", "currentColor");
+  bars.setAttribute("d", "M4 7h16v2H4zM4 11h16v2H4zM4 15h16v2H4z");
+  icon.appendChild(bars);
+  button.appendChild(icon);
+  header.insertBefore(button, nav);
+
+  function setOpen(open) {
+    header.classList.toggle("is-open", open);
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  button.addEventListener("click", function () {
+    setOpen(!header.classList.contains("is-open"));
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && header.classList.contains("is-open")) {
+      setOpen(false);
+      button.focus();
+    }
+  });
+  var wide = window.matchMedia && window.matchMedia("(min-width: 768px)");
+  if (wide && wide.addEventListener) {
+    wide.addEventListener("change", function (event) {
+      if (event.matches) {
+        setOpen(false);
+      }
+    });
+  }
+})();
