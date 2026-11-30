@@ -174,3 +174,137 @@ def test_readme_figures_download_size_is_about_20_gb() -> None:
     for value in _strings().values():
         gigabytes.update(re.findall(r"~?\d+ GB", value))
     assert gigabytes <= {"20 GB", "~20 GB"}
+
+
+COMPARISON_SECTION = NEXT_SRC / "sections" / "comparison.html"
+COMPARISON_CSS = NEXT_SRC / "css" / "comparison.css"
+COMPARISON_STRINGS = WEBSITE / "i18n" / "next" / "comparison" / "en.json"
+COMPARISON_PRODUCTS = ("Ragon", "Ollama", "LM Studio", "llama.cpp")
+COMPARISON_CELLS = {
+    "licence": ("per LICENSE", "MIT", "not stated (app licence not established)", "MIT"),
+    "where": (
+        "on your machine",
+        "locally or in the cloud",
+        "natively local",
+        "locally and in the cloud",
+    ),
+    "phone_home": ("0, verified by audit egress", "not stated", "not stated", "not stated"),
+}
+COMPARISON_RATING_WORDS = (
+    "better",
+    "best",
+    "worse",
+    "worst",
+    "faster",
+    "slower",
+    "★",
+    "☆",
+    "stars",
+)
+
+
+def _comparison_strings() -> dict[str, str]:
+    return json.loads(COMPARISON_STRINGS.read_text(encoding="utf-8"))
+
+
+def _comparison_block() -> str:
+    page = _rendered_english_page()
+    start = page.index('<section id="comparison"')
+    return page[start : page.index("</section>", start)]
+
+
+def test_comparison_section_carries_the_section_id() -> None:
+    section = COMPARISON_SECTION.read_text(encoding="utf-8")
+    assert section.lstrip().startswith('<section id="comparison"')
+    assert _comparison_strings()["comparison.headline"] == "How it compares"
+
+
+def test_comparison_table_has_the_four_product_columns_in_order() -> None:
+    section = COMPARISON_SECTION.read_text(encoding="utf-8")
+    header = re.search(r"<thead>(.*?)</thead>", section, re.S)
+    assert header is not None
+    names = re.findall(r'<th scope="col">([^<]*)</th>', header.group(1))
+    assert names[0] == "", "the corner cell is empty"
+    assert names[1:] == list(COMPARISON_PRODUCTS)
+
+
+def test_comparison_cells_are_the_spec_section_five_cells() -> None:
+    strings = _comparison_strings()
+    products = ("ragon", "ollama", "lmstudio", "llamacpp")
+    for row, cells in COMPARISON_CELLS.items():
+        assert strings[f"comparison.row.{row}"]
+        for product, cell in zip(products, cells, strict=True):
+            assert strings[f"comparison.{product}.{row}"] == cell, (row, product)
+
+
+def test_comparison_rows_are_the_three_spec_rows_in_order() -> None:
+    section = COMPARISON_SECTION.read_text(encoding="utf-8")
+    labels = re.findall(r'<th scope="row">\{\{([^}]+)\}\}</th>', section)
+    strings = _comparison_strings()
+    assert [strings[key] for key in labels] == [
+        "Licence",
+        "Where it runs",
+        "Phone-home connections",
+    ]
+
+
+def test_comparison_cells_carry_no_ratings_or_comparatives() -> None:
+    values = " ".join(_comparison_strings().values()).lower()
+    for word in COMPARISON_RATING_WORDS:
+        assert word not in values, word
+    assert "better than" not in values
+
+
+def test_comparison_unsourced_cells_say_not_stated() -> None:
+    strings = _comparison_strings()
+    assert strings["comparison.ollama.phone_home"] == "not stated"
+    assert strings["comparison.lmstudio.phone_home"] == "not stated"
+    assert strings["comparison.llamacpp.phone_home"] == "not stated"
+    assert strings["comparison.lmstudio.licence"].startswith("not stated")
+
+
+def test_comparison_placeholders_are_all_comparison_keys_and_all_used() -> None:
+    section = COMPARISON_SECTION.read_text(encoding="utf-8")
+    used = set(PLACEHOLDER.findall(section))
+    assert used, "the section fills no strings"
+    assert all(key.startswith("comparison.") for key in used), used
+    assert used == set(_comparison_strings())
+
+
+def test_comparison_strings_only_have_comparison_keys() -> None:
+    keys = _comparison_strings()
+    assert keys
+    assert all(key.startswith("comparison.") for key in keys)
+
+
+def test_comparison_sources_read_no_old_page_file() -> None:
+    for path in (COMPARISON_SECTION, COMPARISON_CSS, COMPARISON_STRINGS):
+        text = path.read_text(encoding="utf-8")
+        for name in OLD_PAGE_FILES:
+            assert name not in text, (path.name, name)
+
+
+def test_comparison_stylesheet_is_in_the_built_next_css() -> None:
+    builder = BUILDER
+    assert "comparison-table" in builder.concat_files(NEXT_SRC / "css", ".css")
+
+
+def test_comparison_builds_in_every_language(tmp_path: Path) -> None:
+    written = BUILDER.build_next(tmp_path)
+    assert written
+    for language in LANGUAGES:
+        page = BUILDER.render_next(language, LANGUAGES)
+        assert '<section id="comparison"' in page
+
+
+def test_comparison_rendered_page_fills_the_table_with_the_cells() -> None:
+    block = _comparison_block()
+    assert "{{" not in block
+    assert block.count("<td>") == 3 * 4
+    for cell in (
+        "per LICENSE",
+        "on your machine",
+        "0, verified by audit egress",
+        "not stated (app licence not established)",
+    ):
+        assert f"<td>{cell}</td>" in block, cell
