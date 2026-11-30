@@ -42,6 +42,9 @@ from typing import Any, Callable, Dict, Final, List, Optional, Sequence
 SCRIPTS: Final[Path] = Path(__file__).resolve().parent
 WINDOW: Final[int] = 32
 LOW_SHARE: Final[float] = 0.10
+MIN_PAIRS: Final[int] = 3  # Spearman's rho needs at least this many pairs
+SELECTOR_SHORTEST: Final[str] = "shortest"
+CHOICE_CONFIDENCE_KEY: Final[str] = "confidence"
 SYSTEM_PROMPT: Final[str] = (
     "You are an expert software engineer. You fix issues in Python repositories."
 )
@@ -126,7 +129,7 @@ def selector_values(
     """
     figures = record["candidates"]
     if selector in ("shortest", "longest"):
-        sign = -1 if selector == "shortest" else 1
+        sign = -1 if selector == SELECTOR_SHORTEST else 1
         return {i: float(sign * f["tokens"]) for i, f in figures.items()}
     if selector.endswith("+v3"):
         base = scaled({i: f[selector[:-3]] for i, f in figures.items()})
@@ -149,7 +152,7 @@ def top(values: Dict[str, Optional[float]]) -> List[str]:
 
 def rank_correlation(xs: Sequence[float], ys: Sequence[float]) -> Optional[float]:
     """Spearman's rho (average ranks for ties); None under three pairs."""
-    if len(xs) < 3:
+    if len(xs) < MIN_PAIRS:
         return None
 
     def ranks(values: Sequence[float]) -> List[float]:
@@ -303,7 +306,7 @@ def length_bias(
         for task in tasks:
             record = records.get(task.instance_id)
             choice = chosen.get(task.instance_id) or {}
-            if not record or not choice.get("chosen") or "confidence" not in choice:
+            if not record or not choice.get("chosen") or CHOICE_CONFIDENCE_KEY not in choice:
                 continue
             lengths = {i: f["tokens"] for i, f in record["candidates"].items()}
             n += 1
@@ -423,8 +426,8 @@ def run(
                 return {"scores": {c.id: {"total": values.get(c.id)} for c in pool}}
 
             choice = fanout.choose(task.candidates, judge)
-            if "fanout" in choice:
-                choice["confidence"] = choice.pop("fanout")
+            if CHOICE_CONFIDENCE_KEY in choice:
+                choice[CHOICE_CONFIDENCE_KEY] = choice.pop(CHOICE_CONFIDENCE_KEY)
             choices[task.instance_id], scores[task.instance_id] = (
                 choice,
                 chooser.score(task, choice),
