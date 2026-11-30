@@ -112,7 +112,10 @@ def test_the_builder_refuses_an_unstyled_front_page(
     BUILDER.check_front_styles(tmp_path, _front_page(tmp_path), ".hero{} .lede{}", "")
 
 
-def test_a_preview_build_only_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_preview_build_only_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BUILDER_MODULE, "FRONT_DEFAULT", BUILDER_MODULE.FRONT_OLD)
     BUILDER.check_front_styles(tmp_path, _front_page(tmp_path), ".hero{}", "")
     assert "lede" in capsys.readouterr().err
 

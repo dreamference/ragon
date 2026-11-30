@@ -4,7 +4,7 @@
   if (!root) return;
   const one = selector => root.querySelector(selector);
   const all = selector => [...root.querySelectorAll(selector)];
-  const words = Object.fromEntries([...one("template").content.querySelectorAll("[data-word]")]
+  const words = Object.fromEntries([...one("#demo-words").content.querySelectorAll("[data-word]")]
     .map(node => [node.dataset.word, node.textContent]));
   const sessions = {
     test: {

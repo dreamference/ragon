@@ -106,13 +106,15 @@ def test_language_file_has_every_key_and_the_same_markup(code: str) -> None:
 @pytest.mark.parametrize("code", CODES)
 def test_committed_page_is_current(code: str) -> None:
     language = next(lang for lang in LANGUAGES if lang["code"] == code)
-    page = WEBSITE / code / "index.html"
-    assert page.read_text(encoding="utf-8") == BUILDER.render(language, LANGUAGES), (
-        "run website/src/website_builder.py"
-    )
+    # The new page is the front page (/ and /<code>/); the old page is kept under /old/.
+    front = BUILDER.front_links(BUILDER.render_next(language, LANGUAGES))
+    old = BUILDER.render(language, LANGUAGES)
+    hint = "run website/src/website_builder.py"
+    assert (WEBSITE / code / "index.html").read_text(encoding="utf-8") == front, hint
+    assert (WEBSITE / "old" / code / "index.html").read_text(encoding="utf-8") == old, hint
     if code == "en":
-        root = (WEBSITE / "index.html").read_text(encoding="utf-8")
-        assert root == BUILDER.render(language, LANGUAGES, is_root=True)
+        assert (WEBSITE / "index.html").read_text(encoding="utf-8") == front, hint
+        assert (WEBSITE / "old" / "index.html").read_text(encoding="utf-8") == old, hint
 
 
 @pytest.mark.parametrize("code", CODES)
@@ -128,9 +130,18 @@ def test_page_head_and_direction(code: str) -> None:
 
 
 def test_the_root_page_alone_may_redirect() -> None:
-    assert 'data-root="1"' in (WEBSITE / "index.html").read_text(encoding="utf-8")
+    # The redirect to a remembered language is lang.js's (built into next.js), on / and /index.html only.
+    script = (WEBSITE / "next" / "next.js").read_text(encoding="utf-8")
+    assert "var ROOT = /^\\/?(index\\.html)?$/;" in script
+    root = re.compile(r"^/?(index\.html)?$")
+    assert root.match("/") and root.match("/index.html")
+    assert not any(root.match(p) for p in ("/en/", "/old/", "/old/en/"))
+    for page in [WEBSITE / "index.html", WEBSITE / "old" / "index.html"]:
+        assert 'data-root="1"' not in page.read_text(encoding="utf-8")
     for code in CODES:
         assert 'data-root="1"' not in (WEBSITE / code / "index.html").read_text(encoding="utf-8")
+        old = WEBSITE / "old" / code / "index.html"
+        assert 'data-root="1"' not in old.read_text(encoding="utf-8")
 
 
 def test_pages_load_nothing_from_other_hosts() -> None:
@@ -187,6 +198,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 def test_new_dir_is_written_only_when_the_switch_is_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "old")
     monkeypatch.delenv("WEBSITE_NEXT", raising=False)
     off = tmp_path / "off"
     BUILDER.build(off)
@@ -200,9 +212,10 @@ def test_new_dir_is_written_only_when_the_switch_is_on(
     old_off = _snapshot(off)
     old_on = {k: v for k, v in _snapshot(on).items() if not k.startswith("next/")}
     assert old_on == old_off
-    assert old_on["index.html"] == (WEBSITE / "index.html").read_bytes()
+    en = next(lang for lang in LANGUAGES if lang["code"] == "en")
+    assert old_on["index.html"].decode("utf-8") == BUILDER.render(en, LANGUAGES, True)
     for code in CODES:
-        assert old_on[f"{code}/index.html"] == (WEBSITE / code / "index.html").read_bytes()
+        assert old_on[f"{code}/index.html"] == (WEBSITE / "old" / code / "index.html").read_bytes()
     assert "/next/" not in old_on["index.html"].decode("utf-8")
 
 

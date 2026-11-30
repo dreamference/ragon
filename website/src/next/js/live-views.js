@@ -17,8 +17,7 @@
 
   function clock(view) {
     const button = view.querySelector("[data-clock]");
-    const rates = [...view.querySelectorAll("[data-rate]")];
-    const samples = [0, 2, -1, 1, -2];
+    const ticks = [...view.querySelectorAll("[data-tick]")];
     let frame = 0, visible = false, timer;
     let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
     function sync() {
@@ -27,9 +26,8 @@
       if (visible && playing && !document.hidden) {
         timer = setInterval(() => {
           frame += 1;
-          rates.forEach((rate, index) => {
-            rate.textContent = Number(rate.dataset.rate) + samples[(frame + index) % samples.length];
-          });
+          const clockText = Math.floor(frame * 1.2 / 60) + ":" + String(Math.floor(frame * 1.2) % 60).padStart(2, "0");
+          ticks.forEach((tick) => { tick.textContent = clockText; });
         }, 1200);
       }
     }

@@ -99,9 +99,9 @@ export async function checkLivePage({send, evaluate, navigate, point, text, visi
   await act(clock);
   assert.equal(await text(clock), "Play");
   await act(clock);
-  const oldRates = await text(".live-stream");
+  const oldClock = await text(".live-stream");
   await new Promise(resolve => setTimeout(resolve, 1350));
-  assert.notEqual(await text(".live-stream"), oldRates, "visible agent rates advance");
+  assert.notEqual(await text(".live-stream"), oldClock, "visible agent clocks advance");
   await act("#feature-2 [data-airgap]");
   assert.ok(await visible("#feature-4 [data-net-on]"));
   assert.equal(await visible("#feature-4 [data-net-off]"), false);

@@ -11,11 +11,13 @@
 <div class="live-body">
 <strong>{{features.sample}}</strong>
 <ul class="live-stream">
-<li><code dir="ltr"><b>01</b> · {{features.agent1}}</code><span dir="ltr"><b data-rate="18">18</b> {{features.unit}}</span></li>
-<li><code dir="ltr"><b>02</b> · {{features.agent2}}</code><span dir="ltr"><b data-rate="21">21</b> {{features.unit}}</span></li>
-<li><code dir="ltr"><b>03</b> · {{features.agent3}}</code><span dir="ltr"><b data-rate="19">19</b> {{features.unit}}</span></li>
-<li><code dir="ltr"><b>04</b> · {{features.agent4}}</code><span dir="ltr"><b data-rate="20">20</b> {{features.unit}}</span></li>
+<li><code dir="ltr"><b>01</b> · {{features.agent1}}</code><span dir="ltr"><b data-tick>0:00</b></span></li>
+<li><code dir="ltr"><b>02</b> · {{features.agent2}}</code><span dir="ltr"><b data-tick>0:00</b></span></li>
+<li><code dir="ltr"><b>03</b> · {{features.agent3}}</code><span dir="ltr"><b data-tick>0:00</b></span></li>
+<li><code dir="ltr"><b>04</b> · {{features.agent4}}</code><span dir="ltr"><b data-tick>0:00</b></span></li>
 </ul>
+<!-- 42.2 tok/s: "Four warm streams, pooled tok/s", ragon-serve, one GB10, 0.9.7; docs/speed.json and specs/DREAMFERENCE_RELEASE_0.9.7.md. No per-agent figure is published, so none is shown. -->
+<p class="live-note" dir="ltr"><b>42.2</b> {{features.unit}} · {{features.pooled}}</p>
 <button type="button" data-clock data-play="{{hero-demo.play}}" data-pause="{{hero-demo.pause}}">{{hero-demo.pause}}</button>
 </div>
 </div>

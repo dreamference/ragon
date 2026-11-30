@@ -89,8 +89,8 @@ def test_site_root_has_robots_txt_that_allows_all_and_names_both_sitemaps() -> N
 
 def test_site_root_sitemap_lists_every_language_front_page() -> None:
     sitemap = (WEBSITE / "sitemap.xml").read_text(encoding="utf-8")
-    assert sitemap == BUILDER.sitemap(LANGUAGES)
-    locs = re.findall(r"<loc>([^<]+)</loc>", sitemap)
+    assert sitemap == BUILDER.sitemap(LANGUAGES, privacy=True)
+    locs = [loc for loc in re.findall(r"<loc>([^<]+)</loc>", sitemap) if "/privacy/" not in loc]
     assert sorted(locs) == sorted(f"{SITE}{BUILDER.page_path(code)}" for code in CODES)
     assert len(set(locs)) == len(CODES) == 20
     assert f"{SITE}/" in locs
@@ -99,4 +99,6 @@ def test_site_root_sitemap_lists_every_language_front_page() -> None:
 def test_build_writes_robots_and_sitemap_into_the_root(tmp_path: Path) -> None:
     BUILDER.build(out_dir=tmp_path)
     assert (tmp_path / "robots.txt").read_text(encoding="utf-8") == BUILDER.robots()
-    assert (tmp_path / "sitemap.xml").read_text(encoding="utf-8") == BUILDER.sitemap(LANGUAGES)
+    assert (tmp_path / "sitemap.xml").read_text(encoding="utf-8") == BUILDER.sitemap(
+        LANGUAGES, privacy=True
+    )

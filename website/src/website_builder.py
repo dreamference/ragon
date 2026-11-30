@@ -52,7 +52,7 @@ NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
 # new page, written at the root and at /<code>/, the old page at /old/<code>/). The WEBSITE_FRONT environment
 # variable overrides FRONT_DEFAULT; the switch to the new page is this one constant plus the rebuilt pages.
 FRONT_SWITCH: Final[str] = "WEBSITE_FRONT"
-FRONT_DEFAULT: Final[str] = "old"
+FRONT_DEFAULT: Final[str] = "next"
 FRONT_OLD: Final[str] = "old"
 FRONT_NEXT: Final[str] = "next"
 OLD_DIR: Final[str] = "old"
@@ -455,6 +455,9 @@ class WebsiteBuilder:
             privacy = cls.render_privacy(language, languages, cls.privacy_path(code))
             fresh.append((out_dir / code / PRIVACY_SLUG / "index.html", cls.front_links(privacy)))
             old.append((out_dir / OLD_DIR / code / "index.html", cls.render(language, languages)))
+            if code == DEFAULT_LANGUAGE:
+                # /old/ is the old English page (not the old root, whose redirect would lead to the new pages).
+                old.append((out_dir / OLD_DIR / "index.html", cls.render(language, languages)))
         for path, text in fresh:
             cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
         cls.check_front_styles(out_dir, fresh, css_text, js_text)
@@ -544,6 +547,42 @@ class WebsiteBuilder:
         }
 
     @classmethod
+    def lang_menu(
+        cls, current: dict[str, Any], languages: list[dict[str, Any]], label: str, tail: str = ""
+    ) -> str:
+        """Build the top bar's language switcher of the new page: plain links, no script needed.
+
+        Args:
+            current: The language being rendered.
+            languages: The language list, in menu order.
+            label: The translated word for "Language", used for the accessible name.
+            tail: A path appended to each language's folder, such as ``"privacy/"``.
+
+        Returns:
+            A ``<details>`` whose summary shows the current language's own name and whose list links to
+            every language's page (``/next/<code>/``, rewritten to ``/<code>/`` for the front page).
+        """
+        esc = html.escape
+        items = []
+        for lang in languages:
+            code = lang["code"]
+            direction = ' dir="rtl"' if lang["dir"] == RIGHT_TO_LEFT else ""
+            here = ' aria-current="true"' if code == current["code"] else ""
+            items.append(
+                f'<a href="/next/{code}/{tail}" hreflang="{cls.html_lang(lang)}" lang="{cls.html_lang(lang)}"'
+                f"{direction}{here}>{esc(lang['name'])}</a>"
+            )
+        name = esc(current["name"])
+        accessible = esc(f"{label}: {current['name']}", quote=True)
+        direction = ' dir="rtl"' if current["dir"] == RIGHT_TO_LEFT else ""
+        return (
+            '<details class="top-menu top-langmenu">'
+            f'<summary class="top-btn top-langbtn" aria-label="{accessible}"><span{direction}>{name}</span></summary>'
+            f'<div class="top-menu-list top-lang-list" role="group" aria-label="{esc(label, quote=True)}">'
+            f"{''.join(items)}</div></details>"
+        )
+
+    @classmethod
     def fill_page(
         cls, page: str, language: dict[str, Any], languages: list[dict[str, Any]], path: str
     ) -> str:
@@ -583,6 +622,12 @@ class WebsiteBuilder:
             "[[canonical]]": f"{SITE_URL}{path}",
             "[[og_image]]": f"{SITE_URL}{cls.og_image_path()}",
             "[[alternates]]": cls.alternates(languages),
+            "[[langmenu]]": cls.lang_menu(
+                language, languages, strings.get("top.lang_label", "Language")
+            ),
+            "[[langmenu_privacy]]": cls.lang_menu(
+                language, languages, strings.get("top.lang_label", "Language"), f"{PRIVACY_SLUG}/"
+            ),
         }
         values.update(cls.rbrb_values())
         for token, value in values.items():

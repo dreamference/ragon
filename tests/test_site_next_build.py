@@ -99,6 +99,7 @@ def test_next_scaffold_renders_pending_copy_for_each_language() -> None:
 def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "old")
     for value in (None, "1"):
         out = tmp_path / ("on" if value else "off")
         if value is None:
@@ -107,13 +108,12 @@ def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(
             monkeypatch.setenv("WEBSITE_NEXT", value)
         BUILDER.build(out)
         for code in CODES:
-            name = "index.html" if code == "en" else f"{code}/index.html"
-            committed = (WEBSITE / name).read_bytes()
-            assert (out / name).read_bytes() == committed, (value, code)
-            if code == "en":
-                assert (out / "en" / "index.html").read_bytes() == (
-                    WEBSITE / "en" / "index.html"
-                ).read_bytes()
+            committed = (WEBSITE / "old" / code / "index.html").read_bytes()
+            assert (out / code / "index.html").read_bytes() == committed, (value, code)
+        en = next(lang for lang in LANGUAGES if lang["code"] == "en")
+        assert (out / "index.html").read_text(encoding="utf-8") == BUILDER.render(
+            en, LANGUAGES, True
+        )
     assert (tmp_path / "on" / "next" / "index.html").exists()
     assert not (tmp_path / "off" / "next").exists()
 
@@ -279,13 +279,13 @@ def test_cookie_switch_on_puts_consent_js_in_next_js_only(
 def test_cookie_switch_leaves_old_pages_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("WEBSITE_FRONT", "old")
     _build_site(tmp_path / "off", monkeypatch, None)
     _build_site(tmp_path / "on", monkeypatch, "1")
     for code in CODES:
-        name = "index.html" if code == "en" else f"{code}/index.html"
-        committed = (WEBSITE / name).read_bytes()
-        assert (tmp_path / "off" / name).read_bytes() == committed, code
-        assert (tmp_path / "on" / name).read_bytes() == committed, code
+        committed = (WEBSITE / "old" / code / "index.html").read_bytes()
+        assert (tmp_path / "off" / code / "index.html").read_bytes() == committed, code
+        assert (tmp_path / "on" / code / "index.html").read_bytes() == committed, code
     assert not any(COOKIE_CALL.search(text) for text in _built_texts(tmp_path / "on").values())
 
 

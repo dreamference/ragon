@@ -291,50 +291,73 @@ LANG_JS = REPO / "website" / "src" / "next" / "js" / "lang.js"
 LANGUAGES = REPO / "website" / "src" / "languages.json"
 
 
-def _lang_options() -> list[tuple[str, str, str]]:
-    """Return ``(value, lang, visible name)`` for each option of the top bar's language select."""
-    html = SECTION.read_text(encoding="utf-8")
-    select = re.search(
-        r'<select class="top-btn top-lang" aria-label="\{\{top\.lang_label\}\}">(.*?)</select>',
-        html,
+def _builder() -> object:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "top_builder", REPO / "website" / "src" / "website_builder.py"
     )
-    assert select, "no language select in the top bar"
-    return [
-        (value, lang, name)
-        for value, lang, name in re.findall(
-            r'<option value="([^"]+)" lang="([^"]+)"(?: dir="rtl")?>([^<]+)</option>',
-            select.group(1),
-        )
-    ]
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.WebsiteBuilder
+
+
+def _built_menu(code: str) -> str:
+    """Return the language switcher of a built page, as the builder writes it."""
+    languages = json.loads(LANGUAGES.read_text(encoding="utf-8"))
+    current = next(lang for lang in languages if lang["code"] == code)
+    return _builder().lang_menu(current, languages, "Language")
+
+
+def _lang_links(code: str = "en") -> list[tuple[str, str, str]]:
+    """Return ``(href, lang, visible name)`` for each link of the switcher."""
+    return re.findall(
+        r'<a href="([^"]+)" hreflang="[^"]+" lang="([^"]+)"(?: dir="rtl")?(?: aria-current="true")?>([^<]+)</a>',
+        _built_menu(code),
+    )
 
 
 def test_lang_switch_lists_all_twenty_languages_in_their_own_script() -> None:
     languages = json.loads(LANGUAGES.read_text(encoding="utf-8"))
-    options = _lang_options()
-    assert len(options) == 20 == len(languages)
-    for language, (value, lang, name) in zip(languages, options, strict=True):
-        assert value == f"/next/{language['code']}/"
+    links = _lang_links()
+    assert len(links) == 20 == len(languages)
+    for language, (href, lang, name) in zip(languages, links, strict=True):
+        assert href == f"/next/{language['code']}/"
         assert lang == language.get("html", language["code"])
         assert name == language["name"]
 
 
 def test_lang_switch_marks_right_to_left_languages_with_dir() -> None:
-    html = SECTION.read_text(encoding="utf-8")
-    rtl = re.findall(r'<option value="([^"]+)"[^>]* dir="rtl">', html)
-    assert rtl == ["/next/ar/", "/next/ur/"]
+    assert re.findall(r'<a href="([^"]+)"[^>]* dir="rtl"', _built_menu("en")) == [
+        "/next/ar/",
+        "/next/ur/",
+    ]
 
 
-def test_lang_switch_sits_in_the_resources_menu() -> None:
+def test_lang_switch_marks_the_current_language_and_shows_its_name() -> None:
+    for code in ("en", "ar", "ja"):
+        menu = _built_menu(code)
+        assert menu.count('aria-current="true"') == 1
+        assert re.search(rf'<a href="/next/{code}/"[^>]* aria-current="true">', menu)
+        languages = json.loads(LANGUAGES.read_text(encoding="utf-8"))
+        name = next(lang["name"] for lang in languages if lang["code"] == code)
+        assert "<span" in menu and f">{name}</span></summary>" in menu
+        assert f'aria-label="Language: {name}"' in menu
+
+
+def test_lang_switch_is_plain_links_in_the_top_bar_between_the_menus_and_docs() -> None:
     html = SECTION.read_text(encoding="utf-8")
-    assert html.count("top-lang") == 1
-    start = html.index("{{top.resources}}")
-    assert "top-lang" in html[start : html.index("</details>", start)]
+    assert html.count("[[langmenu]]") == 1
+    assert "<select" not in html and "top-lang" not in html
+    assert html.index("{{top.resources}}") < html.index("[[langmenu]]") < html.index("{{top.docs}}")
+    menu = _built_menu("en")
+    assert "<script" not in menu and "onclick" not in menu and "<select" not in menu
 
 
 def test_lang_switch_label_is_a_top_string_in_the_next_i18n() -> None:
     strings = json.loads(TOP_STRINGS.read_text(encoding="utf-8"))
     assert strings["top.lang_label"] == "Language"
-    assert "{{top.lang_label}}" in SECTION.read_text(encoding="utf-8")
 
 
 def test_lang_switch_root_goes_to_first_browser_language_the_site_has() -> None:
@@ -347,16 +370,13 @@ def test_lang_switch_root_goes_to_first_browser_language_the_site_has() -> None:
 
 def test_lang_switch_root_stays_english_when_no_browser_language_matches() -> None:
     script = LANG_JS.read_text(encoding="utf-8")
-    root_branch = script[script.index("if (ROOT.test(path))") : script.index("var match")]
+    root_branch = script[script.index("if (ROOT.test(path))") : script.index("var summary")]
     assert root_branch.count("location.replace") == 1
-    assert root_branch.count("return;") == 2  # after the redirect, and after the loop with no match
     assert "ROOT = /^\\/next\\/?(index\\.html)?$/" in script
 
 
-def test_lang_switch_select_navigates_and_shows_the_current_language() -> None:
+def test_lang_switch_arrow_keys_move_between_the_links() -> None:
     script = LANG_JS.read_text(encoding="utf-8")
-    assert 'addEventListener("change"' in script
-    assert "window.location.href = select.value" in script
-    assert "select.value = " in script
+    for key in ("ArrowDown", "ArrowUp", "Home", "End"):
+        assert key in script
     assert "<script" not in script and "innerHTML" not in script
-    assert "onchange" not in SECTION.read_text(encoding="utf-8")
