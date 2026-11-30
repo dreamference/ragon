@@ -5,6 +5,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
+import struct
+import subprocess
 from pathlib import Path
 from types import ModuleType
 
@@ -430,3 +433,68 @@ def test_rbrb_is_eight_of_twelve_columns_and_stacks_under_768_px() -> None:
     assert re.search(r"\.rbrb-text\s*\{[^}]*grid-column:\s*9 / span 4;", css)
     phone = css[css.index("@media (max-width: 767px)") :]
     assert re.search(r"\.rbrb-text,\s*\.rbrb-figure\s*\{[^}]*grid-column:\s*1;", phone)
+
+
+OG_SVG = WEBSITE / "assets" / "og" / "main.svg"
+OG_PNG = WEBSITE / "assets" / "og" / "main.png"
+OG_META = re.compile(r'<meta property="og:image" content="([^"]+)">')
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SITE_ORIGIN = "https://ragon.dreamference.ai"
+
+
+def _og_images(page: str) -> list[str]:
+    return OG_META.findall(page)
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == PNG_SIGNATURE
+    return struct.unpack(">II", data[16:24])
+
+
+def test_og_image_svg_is_drawn_with_the_headline_and_no_raster() -> None:
+    svg = OG_SVG.read_text(encoding="utf-8")
+    assert 'width="1200" height="630"' in svg
+    assert "Nothing leaves" in svg and "the machine." in svg
+    assert "<image" not in svg and "data:image" not in svg
+
+
+def test_og_image_committed_png_is_the_share_size() -> None:
+    assert _png_size(OG_PNG.read_bytes()) == (1200, 630)
+
+
+def test_og_image_page_links_the_png_and_its_size(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        assert _og_images(page) == [f"{SITE_ORIGIN}/assets/og/main.png"], code
+        assert '<meta property="og:image:width" content="1200">' in page, code
+        assert '<meta property="og:image:height" content="630">' in page, code
+
+
+def test_og_image_renders_the_same_size_from_the_svg(tmp_path: Path) -> None:
+    if shutil.which("rsvg-convert") is None:
+        pytest.skip("no SVG renderer (rsvg-convert) on PATH: the render check is skipped")
+    target = tmp_path / "main.png"
+    subprocess.run(
+        ["rsvg-convert", "-w", "1200", "-h", "630", "-f", "png", "-o", str(target), str(OG_SVG)],
+        check=True,
+        timeout=60,
+    )
+    assert _png_size(target.read_bytes()) == (1200, 630)
+
+
+def test_og_image_falls_back_to_the_old_png_while_the_png_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(BUILDER, "og_image_path", classmethod(lambda cls: "/assets/og.png"))
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        assert _og_images(page) == [f"{SITE_ORIGIN}/assets/og.png"], code
+
+
+def test_og_image_is_on_the_main_page_only(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        privacy = (tmp_path / "next" / code / "privacy" / "index.html").read_text(encoding="utf-8")
+        assert _og_images(privacy) == [], code
