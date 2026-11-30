@@ -379,3 +379,54 @@ def test_privacy_page_strings_are_prefixed_and_the_sources_stay_in_next() -> Non
     assert PRIVACY_STRINGS and all(key.startswith("privacy.") for key in PRIVACY_STRINGS)
     template = WEBSITE / "src" / "next" / "privacy.html"
     assert "[[section:" not in template.read_text(encoding="utf-8")
+
+
+RBRB_DATA = WEBSITE.parent / "docs" / "rbrb.json"
+
+
+def _rbrb_points() -> list[dict[str, object]]:
+    return json.loads(RBRB_DATA.read_text(encoding="utf-8"))["points"]
+
+
+def _rbrb_section(page: str) -> str:
+    match = re.search(r'<section id="rbrb".*?</section>', page, re.DOTALL)
+    assert match is not None
+    return match.group(0)
+
+
+def test_rbrb_curve_is_inline_svg_with_one_dot_per_week(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    for code in CODES:
+        section = _rbrb_section(
+            (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        )
+        assert "<svg" in section and "<img" not in section and "rbrb.svg" not in section, code
+        assert section.count('class="rbrb-dot') == len(_rbrb_points()), code
+
+
+def test_rbrb_source_is_named_in_a_comment() -> None:
+    text = (WEBSITE / "src" / "next" / "sections" / "rbrb.html").read_text(encoding="utf-8")
+    assert re.search(r"<!--[^>]*docs/rbrb\.json", text), (
+        "the source comment must name docs/rbrb.json"
+    )
+
+
+def test_rbrb_latest_value_sits_behind_the_marker(tmp_path: Path) -> None:
+    BUILDER.build_next(tmp_path)
+    closed = [p for p in _rbrb_points() if not p.get("provisional")][-1]
+    ragon = closed["ragon_generated_tokens"]
+    share = 100.0 * ragon / (ragon + closed["other_generated_tokens"])
+    for code in CODES:
+        section = _rbrb_section(
+            (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        )
+        assert f'<!-- rbrb:latest --><span class="rbrb-value">{share:.2f} %</span>' in section, code
+        assert str(closed["week"]) in section, code
+
+
+def test_rbrb_is_eight_of_twelve_columns_and_stacks_under_768_px() -> None:
+    css = (WEBSITE / "src" / "next" / "css" / "rbrb.css").read_text(encoding="utf-8")
+    assert re.search(r"\.rbrb-figure\s*\{[^}]*grid-column:\s*1 / span 8;", css)
+    assert re.search(r"\.rbrb-text\s*\{[^}]*grid-column:\s*9 / span 4;", css)
+    phone = css[css.index("@media (max-width: 767px)") :]
+    assert re.search(r"\.rbrb-text,\s*\.rbrb-figure\s*\{[^}]*grid-column:\s*1;", phone)
