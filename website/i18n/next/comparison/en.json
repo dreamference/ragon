@@ -1,0 +1,18 @@
+{
+  "comparison.headline": "How it compares",
+  "comparison.row.licence": "Licence",
+  "comparison.row.where": "Where it runs",
+  "comparison.row.phone_home": "Phone-home connections",
+  "comparison.ragon.licence": "per LICENSE",
+  "comparison.ragon.where": "on your machine",
+  "comparison.ragon.phone_home": "0, verified by audit egress",
+  "comparison.ollama.licence": "MIT",
+  "comparison.ollama.where": "locally or in the cloud",
+  "comparison.ollama.phone_home": "not stated",
+  "comparison.lmstudio.licence": "not stated (app licence not established)",
+  "comparison.lmstudio.where": "natively local",
+  "comparison.lmstudio.phone_home": "not stated",
+  "comparison.llamacpp.licence": "MIT",
+  "comparison.llamacpp.where": "locally and in the cloud",
+  "comparison.llamacpp.phone_home": "not stated"
+}
