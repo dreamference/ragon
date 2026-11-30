@@ -78,3 +78,25 @@ def test_hero_headline_built_page_carries_the_h1(tmp_path: Path) -> None:
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     assert f"<h1>{HEADLINE}</h1>" in page
     assert "Nothing leaves the machine." in page
+
+
+def test_demo_pill_is_a_link_to_hero_demo_placed_above_the_headline() -> None:
+    html = HERO_HTML.read_text(encoding="utf-8")
+    pill = '<a class="pill" href="#hero-demo">{{hero.demo_pill}}</a>'
+    assert html.count(pill) == 1
+    assert html.index(pill) < html.index("<h1>")
+
+
+def test_demo_pill_label_is_live_demo_under_the_section_prefix() -> None:
+    strings = _hero_strings()
+    assert strings["hero.demo_pill"] == "Live demo"
+    assert all(key.startswith("hero.") for key in strings), strings
+
+
+def test_demo_pill_target_section_is_on_the_built_page(tmp_path: Path) -> None:
+    builder = _load_builder().WebsiteBuilder
+    builder.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    assert 'href="#hero-demo"' in page
+    assert 'id="hero-demo"' in page
+    assert ">Live demo</a>" in page
