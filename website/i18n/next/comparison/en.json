@@ -14,5 +14,11 @@
   "comparison.lmstudio.phone_home": "not stated",
   "comparison.llamacpp.licence": "MIT",
   "comparison.llamacpp.where": "locally and in the cloud",
-  "comparison.llamacpp.phone_home": "not stated"
+  "comparison.llamacpp.phone_home": "not stated",
+  "comparison.sources.heading": "Sources",
+  "comparison.sources.ollama_licence": "MIT licence",
+  "comparison.sources.ollama_wording": "homepage wording",
+  "comparison.sources.llamacpp_licence": "MIT licence",
+  "comparison.sources.llamacpp_wording": "README wording",
+  "comparison.sources.lmstudio_wording": "homepage wording \"Natively local\"; app licence not established"
 }
