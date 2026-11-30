@@ -209,3 +209,47 @@ def test_maker_names_no_partnership_wording_near_a_maker_name(tmp_path: Path) ->
         for match in re.finditer(re.escape(maker), text):
             window = text[max(0, match.start() - 80) : match.end() + 80]
             assert not PARTNERSHIP.search(window), (maker, " ".join(window.split()))
+
+
+DEMO_HTML = NEXT_SOURCES / "sections" / "hero-demo.html"
+DEMO_CSS = NEXT_SOURCES / "css" / "hero-demo.css"
+DEMO_PLAYER = WEBSITE / "demo" / "player.js"
+
+
+def _demo_section(page: str) -> str:
+    start = page.find('id="hero-demo"')
+    assert start != -1, "the demo section is on the built page"
+    return page[start : page.index("</section>", start)]
+
+
+def test_demo_slot_is_a_terminal_frame_with_a_screen_area() -> None:
+    html = DEMO_HTML.read_text(encoding="utf-8")
+    assert 'class="demo-window"' in html
+    assert 'class="demo-titlebar"' in html
+    assert re.search(r"<pre[^>]*\bdata-demo-screen\b", html), html
+    assert re.search(r"\.demo-window \{", DEMO_CSS.read_text(encoding="utf-8"))
+
+
+def test_demo_slot_reads_the_recording_and_loads_the_player() -> None:
+    html = DEMO_HTML.read_text(encoding="utf-8")
+    assert 'data-src="/demo/session.json"' in html
+    assert 'src="/demo/player.js"' in html
+    if DEMO_PLAYER.is_file():
+        player = DEMO_PLAYER.read_text(encoding="utf-8")
+        assert "data-demo-screen" in player and '"hero-demo"' in player
+
+
+def test_demo_slot_has_no_iframe_video_or_hosted_demo(tmp_path: Path) -> None:
+    for path in (DEMO_HTML, DEMO_CSS):
+        text = path.read_text(encoding="utf-8").lower()
+        assert "<iframe" not in text and "<video" not in text, path.name
+        assert "http://" not in text and "https://" not in text, path.name
+    section = _demo_section(_built_next_page(tmp_path)).lower()
+    assert "<iframe" not in section and "<video" not in section, section
+
+
+def test_demo_slot_built_page_carries_the_frame_and_its_label(tmp_path: Path) -> None:
+    section = _demo_section(_built_next_page(tmp_path))
+    assert 'data-src="/demo/session.json"' in section
+    assert "data-demo-screen" in section and 'class="demo-window"' in section
+    assert 'src="/demo/player.js"' in section
