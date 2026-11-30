@@ -103,8 +103,7 @@
   "dreamference/swe_bench/swe_bench_evaluator.py": {
    "C901": 2,
    "PLR0912": 1,
-   "PLR0915": 1,
-   "PLR2004": 2
+   "PLR0915": 1
   },
   "dreamference/swe_bench/swe_bench_instance_run.py": {
    "ANN401": 1,
@@ -176,5 +175,5 @@
   }
  },
  "ruff": "0.16.10",
- "total": 195
+ "total": 193
 }

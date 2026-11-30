@@ -28,6 +28,13 @@ VALIDATE_GOLD_RUN: Final[str] = "validate-gold"
 VALIDATE_NOOP_RUN: Final[str] = "validate-noop"
 NOOP_MODEL: Final[str] = "ragon-noop"
 
+# Result keys and verdicts written into the SWE-bench harness JSON reports.
+RESOLVED: Final[str] = "resolved"
+P2P_FAILED: Final[str] = "p2p_failed"
+F2P: Final[str] = "f2p"
+F2P_FAILED: Final[str] = "f2p_failed"
+P2P: Final[str] = "p2p"
+
 # The regrade-only arm (failure analysis §6.2): the same predictions graded again with every test
 # file left out of each patch, as a grading series of its own beside the plain one.
 DROP_TEST_HUNKS: Final[str] = "drop-test-hunks"
@@ -356,7 +363,7 @@ class SweBenchEvaluator:
                     prediction["model_patch"]
                 )
                 prediction = dict(prediction, model_patch=patch)
-                if not dropped[instance_id] and "resolved" in (plain.get(instance_id) or {}):
+                if not dropped[instance_id] and RESOLVED in (plain.get(instance_id) or {}):
                     record["results"][instance_id] = dict(
                         plain[instance_id], dropped=[], reused=f"plain grading {plain_number}"
                     )
@@ -459,7 +466,7 @@ class SweBenchEvaluator:
         if not isinstance(status, dict) or not status:
             return None
         counts: dict[str, int] = {}
-        for key, name in (("f2p", "FAIL_TO_PASS"), ("p2p", "PASS_TO_PASS")):
+        for key, name in ((F2P, "FAIL_TO_PASS"), (P2P, "PASS_TO_PASS")):
             lists = status.get(name) or {}
             passed, failed = len(lists.get("success") or []), len(lists.get("failure") or [])
             counts[key], counts[f"{key}_failed"] = passed + failed, failed
@@ -492,10 +499,8 @@ class SweBenchEvaluator:
         Returns:
             Optional[Dict[str, int]]: As `test_counts`; None when no test results are on disk.
         """
-        if "p2p_failed" in result:
-            return {
-                key: int(result.get(key) or 0) for key in ("f2p", "f2p_failed", "p2p", "p2p_failed")
-            }
+        if P2P_FAILED in result:
+            return {key: int(result.get(key) or 0) for key in (F2P, F2P_FAILED, P2P, P2P_FAILED)}
         reused = str(result.get("reused") or "")
         if reused.startswith("plain grading "):
             # A regrade that took the plain grading's verdict: its logs are there.
