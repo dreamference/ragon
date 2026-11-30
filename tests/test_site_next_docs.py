@@ -133,3 +133,43 @@ def test_platform_tiles_strings_carry_the_section_prefix() -> None:
     assert strings, "the platforms section has no strings"
     for key in strings:
         assert key.startswith("platforms."), key
+
+
+# A Docker tile is only for a Docker install that the docs give. The getting-started
+# page names Docker as a prerequisite that DGX OS ships; it gives no Docker install.
+DOCKER_INSTALL_LINE = re.compile(
+    r"\b(docker\s+(pull|run|install)|(apt|dnf|yum)\s+install\s+(-\S+\s+)*docker|install\s+docker)\b",
+    re.IGNORECASE,
+)
+
+
+def _docs_document_docker_install(docs_text: str) -> bool:
+    return DOCKER_INSTALL_LINE.search(docs_text) is not None
+
+
+def test_docker_tile_absent_while_docs_only_name_docker_as_prerequisite(tmp_path: Path) -> None:
+    docs_text = GETTING_STARTED.read_text(encoding="utf-8")
+    assert _docs_document_docker_install(docs_text) is False
+    section = _built_platforms_section(tmp_path)
+    assert "docker" not in section.lower()
+
+
+def test_docker_tile_required_when_docs_document_docker_install() -> None:
+    # The other way: a docs page that gives a Docker install command needs a tile for it.
+    docs_with_install = "```bash\ndocker pull ghcr.io/example/ragon:latest\n```\n"
+    assert _docs_document_docker_install(docs_with_install) is True
+    docs_with_apt = "```bash\nsudo apt install -y docker.io\n```\n"
+    assert _docs_document_docker_install(docs_with_apt) is True
+    # Prose that only mentions Docker, as the getting-started prerequisite does, is no install.
+    docs_prose = "- **Docker with the NVIDIA Container Toolkit.** DGX OS ships both.\n"
+    assert _docs_document_docker_install(docs_prose) is False
+
+
+def test_docker_tile_count_matches_docs_install_state(tmp_path: Path) -> None:
+    # Tiles are the getting-started platforms; a Docker tile would add one more, and only
+    # when the docs give a Docker install.
+    docs_text = GETTING_STARTED.read_text(encoding="utf-8")
+    tiles = PLATFORM_TILE.findall(_built_platforms_section(tmp_path))
+    docker_tiles = [tile for tile in tiles if "docker" in tile.lower()]
+    expected_docker_tiles = 1 if _docs_document_docker_install(docs_text) else 0
+    assert len(docker_tiles) == expected_docker_tiles
