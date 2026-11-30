@@ -59,6 +59,7 @@ nav:
       - ragon-admin: admin.md
       - Models: models.md
       - Benchmarks: benchmarks.md
+      - Run the benchmarks yourself: run-benchmarks.md
       - Node monitoring: monitoring.md
       - SWE-bench history: benchmarks/swe-bench-history.md
   - How it works:
