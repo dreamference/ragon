@@ -1,0 +1,8 @@
+/* Hero headline: the h1 clamps between 48 px (390 px wide) and 75.6 px (1440 px wide, 5.25 vw). */
+#hero h1 {
+  font-size: clamp(48px, 5.25vw, 75.6px);
+  line-height: 0.96;
+  letter-spacing: -0.04em;
+  font-weight: 600;
+  margin: 0 0 0.5em;
+}
