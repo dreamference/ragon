@@ -9,5 +9,5 @@
   "faq.q4": "Có gì được gửi ra internet không?",
   "faq.a4": "Chỉ những gì bạn hoặc trợ lý yêu cầu: tìm kiếm web qua một dịch vụ tìm kiếm chạy trên máy của bạn, và các tệp tải về lần đầu sử dụng. Với <code>/airgapped on</code>, tất cả đều tắt.",
   "faq.q5": "Nó chạy mô hình nào?",
-  "faq.a5": "Qwen3.8-27B, ở định dạng 4-bit NVFP4 của NVIDIA, được phục vụ bởi động cơ riêng của chúng tôi, ragon-serve, cùng một trợ lý đoán nhỏ gọi là drafter. Chúng tôi chọn và tinh chỉnh tất cả cho GB10. Trọng số chiếm khoảng 20 GB, và khi chạy, khoảng 38 GB bộ nhớ của máy vẫn trống."
+  "faq.a5": "Qwen3.8-27B, ở định dạng 4-bit NVFP4 của NVIDIA, được phục vụ bởi động cơ riêng của chúng tôi, ragon-serve, cùng một bộ dự đoán nhỏ gọi là drafter. Chúng tôi chọn và tinh chỉnh tất cả cho GB10. Trọng số chiếm khoảng 20 GB, và khi chạy, khoảng 38 GB bộ nhớ của máy vẫn trống."
 }

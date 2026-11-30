@@ -1,6 +1,6 @@
 {
   "proof.headline": "آپ کا کوڈ آپ کی میز پر رہتا ہے۔",
-  "proof.summary": "egress check، یعنی audit egress، نوڈ کے باہر جانے والے کنکشنز گنتا ہے، اور گنتی صفر ہے۔",
+  "proof.summary": "باہر جانے والے کنکشنز کی جانچ، یعنی audit egress، نوڈ کے باہر جانے والے کنکشنز گنتا ہے، اور گنتی صفر ہے۔",
   "proof.stat1.value": "0",
   "proof.stat1.label": "گھر فون کرنے والے کنکشنز",
   "proof.stat2.value": "262K",

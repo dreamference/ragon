@@ -2,7 +2,7 @@
   "features.title": "Bạn nhận được gì",
   "features.c1_h": "Nhanh, không giới hạn tốc độ và không tốn phí",
   "features.c1_a": "Một bộ soạn thảo nháp nhỏ đề xuất 12 token mỗi lần, và mô hình kiểm tra chúng trong một lượt, với ngữ cảnh 262K token.",
-  "features.c1_b": "Chạy bốn tác tử cùng lúc và tất cả đều tiếp tục: không hạn mức, không &quot;vui lòng chờ&quot;, không trả tiền theo token, mãi mãi.",
+  "features.c1_b": "Chạy bốn tác tử cùng lúc và tất cả đều tiếp tục: không hạn mức, không &quot;vui lòng chờ&quot;, không bao giờ phải trả tiền theo token.",
   "features.c1_alt": "Nhanh: hai tác tử cùng trả lời một lúc",
   "features.c1_link": "Tài liệu: mô hình",
   "features.c2_h": "Không có gì rời khỏi máy",
