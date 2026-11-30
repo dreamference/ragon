@@ -1,11 +1,92 @@
 /* Closing band: the proof line, the INSTALL and DOCS buttons, then the install command. */
+#cta {
+  max-width: calc(var(--container) - 2 * var(--gutter));
+  margin: var(--section-space) auto;
+  padding: 56px 40px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-bg-soft);
+  text-align: center;
+}
+
+#cta h2 {
+  max-width: 24ch;
+  margin-inline: auto;
+}
+
 #cta .cta-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 12px;
-  margin: 0 0 16px;
+  margin: 0 0 24px;
 }
+
+/* Buttons of the closing band: a solid primary and a ghost, 6 px radius (spec §1). */
+#cta .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 0 22px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-button);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), filter var(--transition-fast);
+}
+
+#cta .btn.primary {
+  background: var(--color-accent-solid);
+  color: var(--color-on-accent);
+}
+
+#cta .btn.primary:hover {
+  filter: brightness(1.1);
+}
+
+#cta .btn.ghost,
+#cta a.btn.ghost {
+  border-color: var(--color-line);
+  background: var(--color-bg);
+  color: var(--color-ink);
+}
+
+#cta .btn.ghost:hover {
+  border-color: var(--color-ink-soft);
+}
+
 #cta .cta-command {
+  display: inline-block;
+  max-width: 100%;
   overflow-x: auto;
   margin: 0;
+  padding: 12px 18px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-button);
+  background: var(--color-code-bg);
+  color: var(--color-code-ink);
+  font-size: 0.875rem;
+  text-align: start;
+  direction: ltr;
+}
+
+/* The prompt sign in front of the command. */
+#cta .p {
+  color: var(--color-accent);
+  user-select: none;
+}
+
+@media (max-width: 767px) {
+  #cta {
+    margin: var(--section-space) var(--gutter);
+    padding: 40px 20px;
+  }
+
+  #cta .cta-command {
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
 }

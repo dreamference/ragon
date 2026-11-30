@@ -1,5 +1,6 @@
 /* Five ways to use Ragon: alternating rows, each a drawn picture beside its text. */
-#surfaces {
+#surfaces,
+.surfaces {
   max-width: 1200px;
   margin: 0 auto;
   padding: 64px 24px;
@@ -32,14 +33,22 @@
 .surface-text p {
   margin: 0;
   line-height: 1.6;
+  color: var(--color-ink-soft);
+}
+
+.surface-row > * {
+  min-width: 0;
 }
 
 .surface-pic {
   margin: 0;
-  background: #f4f4f2;
+  background: var(--color-bg-soft);
+  border: 1px solid var(--color-line);
   border-radius: 8px;
   padding: 24px;
   min-height: 220px;
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -47,9 +56,10 @@
 
 .surface-pic .win {
   width: 100%;
-  background: #fff;
-  border: 1px solid #d8d8d4;
-  border-radius: 8px;
+  max-width: 100%;
+  background: var(--color-bg);
+  border: 1px solid var(--color-line);
+  border-radius: 8px 8px 5px 5px;
   overflow: hidden;
 }
 
@@ -59,14 +69,15 @@
   align-items: center;
   height: 28px;
   padding: 0 10px;
-  background: #ecece8;
+  background: var(--color-line);
 }
 
 .surface-pic .bar i {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #c4c4bf;
+  background: var(--color-ink-soft);
+  opacity: 0.5;
 }
 
 .surface-pic .addr {
@@ -74,24 +85,31 @@
   height: 10px;
   margin-left: 8px;
   border-radius: 4px;
-  background: #ffffff;
+  background: var(--color-bg);
 }
 
 .term-body {
   margin: 0;
   padding: 16px;
-  background: #1d1d1b;
-  color: #f2f2ee;
+  background: var(--color-code-bg);
+  color: var(--color-code-ink);
   font: 13px/1.6 ui-monospace, monospace;
   white-space: pre-wrap;
+  direction: ltr;
+  text-align: left;
+}
+
+/* Arabic and Hebrew narration lines need a proportional face: monospace fallbacks break the letter joins. */
+[dir=rtl] .term-body .anim {
+  font-family: system-ui, sans-serif;
 }
 
 .term-body .prompt {
-  color: #f26b1d;
+  color: var(--color-accent);
 }
 
 .term-body .dim {
-  color: #a9a9a3;
+  color: var(--color-code-dim);
 }
 
 .page {
@@ -102,15 +120,15 @@
 
 .ask {
   height: 28px;
-  border: 1px solid #d8d8d4;
+  border: 1px solid var(--color-line);
   border-radius: 8px;
-  background: #fafaf8;
+  background: var(--color-bg-soft);
 }
 
 .line {
   height: 10px;
   border-radius: 4px;
-  background: #e2e2dd;
+  background: var(--color-line);
 }
 
 .w60 { width: 60%; }
@@ -125,7 +143,7 @@
 
 .list {
   padding: 12px;
-  background: #fafaf8;
+  background: var(--color-bg-soft);
   display: grid;
   align-content: start;
   gap: 8px;
@@ -134,7 +152,7 @@
 .list .item {
   height: 12px;
   border-radius: 4px;
-  background: #e2e2dd;
+  background: var(--color-line);
 }
 
 .diff {
@@ -142,14 +160,18 @@
   padding: 12px;
   font: 12px/1.6 ui-monospace, monospace;
   white-space: pre;
+  overflow-x: auto;
+  color: var(--color-ink);
+  direction: ltr;
+  text-align: left;
 }
 
 .diff .add {
-  color: #1f7a3a;
+  color: var(--color-add);
 }
 
 .diff .del {
-  color: #b42318;
+  color: var(--color-del);
 }
 
 .phone {
@@ -157,9 +179,9 @@
   height: 260px;
   margin: 0 auto;
   padding: 36px 12px 24px;
-  border: 3px solid #1d1d1b;
+  border: 3px solid var(--color-ink-soft);
   border-radius: 24px;
-  background: #fff;
+  background: var(--color-bg);
   box-sizing: border-box;
 }
 
@@ -178,13 +200,13 @@
 
 .bubble.me {
   justify-self: end;
-  background: #f26b1d;
+  background: var(--color-accent);
   color: #fff;
 }
 
 .bubble.them {
   justify-self: start;
-  background: #ecece8;
+  background: var(--color-bg-soft);
 }
 
 .remote-pic svg {
@@ -192,27 +214,139 @@
   max-width: 320px;
   height: auto;
   font: 14px sans-serif;
-  fill: #1d1d1b;
+  fill: var(--color-ink);
 }
 
 .remote-pic .box {
-  fill: #fff;
-  stroke: #1d1d1b;
+  fill: var(--color-bg);
+  stroke: var(--color-ink-soft);
   stroke-width: 2;
 }
 
 .remote-pic .box-accent {
-  stroke: #f26b1d;
+  stroke: var(--color-accent);
 }
 
 .remote-pic .link {
-  stroke: #f26b1d;
+  stroke: var(--color-accent);
   stroke-width: 2;
   stroke-dasharray: 4 4;
 }
 
 .remote-pic .dot {
-  fill: #f26b1d;
+  fill: var(--color-accent);
+}
+
+/* Per-picture details: the terminal window is dark in both themes, the browser page gets room for its
+   lines, the desktop panes keep their diff inside the frame, and the phone frame is centred. */
+.term-pic .win {
+  border-color: var(--color-code-bg);
+  background: var(--color-code-bg);
+}
+
+.term-pic .bar {
+  background: color-mix(in srgb, var(--color-code-bg) 80%, var(--color-code-dim));
+}
+
+.web-pic .page {
+  min-height: 140px;
+  align-content: start;
+}
+
+.desk-pic .panes {
+  overflow: hidden;
+}
+
+.phone-pic {
+  padding-block: 32px;
+}
+
+.phone-pic .phone {
+  display: block;
+  max-width: 100%;
+}
+
+/* The terminal row: four tabs over one panel each (surfaces.js switches them). */
+.terminal-row {
+  margin: 0 0 64px;
+}
+
+.terminal {
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: 8px 8px 5px 5px;
+  background: var(--color-code-bg);
+  color: var(--color-code-ink);
+}
+
+.terminal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-code-dim) 30%, transparent);
+}
+
+.terminal-tabs [role=tab] {
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--color-code-dim);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.terminal-tabs [role=tab]:hover {
+  color: var(--color-code-ink);
+}
+
+.terminal-tabs [role=tab][aria-selected=true] {
+  border-bottom-color: var(--color-accent);
+  color: var(--color-code-ink);
+}
+
+.terminal-panel {
+  min-height: 112px;
+  padding: 20px 24px;
+  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* The command line reads left to right on every page; on a right-to-left page it keeps the right edge. */
+.terminal-panel p:first-child {
+  direction: ltr;
+  text-align: left;
+}
+
+[dir=rtl] .terminal-panel p:first-child {
+  text-align: right;
+}
+
+.terminal-panel[hidden] {
+  display: none;
+}
+
+.terminal-panel p {
+  margin: 0;
+}
+
+.terminal-panel code {
+  font: inherit;
+  color: var(--color-code-ink);
+}
+
+.terminal-prompt {
+  color: var(--color-accent);
+  user-select: none;
+}
+
+.terminal-out {
+  margin-top: 8px;
+  color: var(--color-code-dim);
+  font-family: system-ui, sans-serif;
 }
 
 .anim {

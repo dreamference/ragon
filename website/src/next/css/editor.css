@@ -9,7 +9,8 @@
 }
 
 #editor .editor-labels li {
-  border: 1px solid currentColor;
+  border: 1px solid var(--color-line);
+  background: var(--color-bg-soft);
   border-radius: 4px;
   padding: 0.25rem 0.75rem;
 }
@@ -17,6 +18,10 @@
 #editor .editor-snippet {
   overflow-x: auto;
   padding: 1rem;
-  border-radius: 6px;
-  background: #f4f4f4;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-button);
+  background: var(--color-code-bg);
+  color: var(--color-code-ink);
+  direction: ltr;
+  text-align: left;
 }

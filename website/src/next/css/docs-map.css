@@ -2,7 +2,7 @@
 .docs-map {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 48px 24px;
+  padding: var(--section-space) var(--gutter);
 }
 .docs-map .docs-map-title {
   margin: 0 0 24px;

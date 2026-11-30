@@ -350,3 +350,28 @@ def test_front_switch_front_links_rewrites_only_section_links() -> None:
         == '<a href="/">x</a><a href="/en/privacy/#cookies">y</a><link href="/next/next.css">'
     )
     assert FRONT_BUILDER.front_links(r"/^\/next\/?(index\.html)?$/") == r"/^\/?(index\.html)?$/"
+
+
+def _next_css_without_comments() -> str:
+    sheets = sorted((NEXT_SRC / "css").glob("*.css"))
+    return re.sub(r"/\*.*?\*/", "", "".join(p.read_text(encoding="utf-8") for p in sheets), flags=re.S)
+
+
+def test_every_next_sheet_closes_its_braces() -> None:
+    # One missing "}" swallows every rule after it in the concatenated next.css (2026-11-30 rollback).
+    for sheet in sorted((NEXT_SRC / "css").glob("*.css")):
+        text = re.sub(r"/\*.*?\*/", "", sheet.read_text(encoding="utf-8"), flags=re.S)
+        depth = 0
+        for char in text:
+            depth += {"{": 1, "}": -1}.get(char, 0)
+            assert depth >= 0, f"{sheet.name} closes a brace it never opened"
+        assert depth == 0, f"{sheet.name} leaves {depth} brace(s) open"
+
+
+def test_every_class_in_the_next_partials_has_a_rule() -> None:
+    defined = set(re.findall(r"\.(-?[_a-zA-Z][\w-]*)", _next_css_without_comments()))
+    missing = set()
+    for partial in PARTIALS:
+        for attr in re.findall(r'class="([^"]*)"', partial.read_text(encoding="utf-8")):
+            missing |= {name for name in attr.split() if "{" not in name and name not in defined}
+    assert not missing, f"classes without a CSS rule: {sorted(missing)}"

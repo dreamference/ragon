@@ -13,6 +13,48 @@ body {
   margin: 0;
   font-family: system-ui, sans-serif;
   line-height: 1.5;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Page frame: every section of <main> sits in the 1200 px container with the same vertical rhythm. The
+   :where() keeps these defaults at zero specificity, so a section's own sheet always wins. */
+:where(main > section) {
+  max-width: var(--container);
+  margin-inline: auto;
+  padding: var(--section-space) var(--gutter);
+}
+
+:where(main h2) {
+  margin: 0 0 24px;
+  font-size: clamp(28px, 3.2vw, 40px);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+:where(main h3) {
+  line-height: 1.25;
+}
+
+:where(main) a {
+  color: var(--color-accent-ink);
+  text-underline-offset: 2px;
+}
+
+:where(main) a:hover {
+  color: var(--color-ink);
+}
+
+code,
+pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent-ink);
+  outline-offset: 2px;
 }
 
 /* Design tokens (spec §1). Dark is the default; the light theme overrides the colours only. */
@@ -25,6 +67,18 @@ body {
   --color-accent: #ff6b35;
   --color-accent-ink: #ff8a5c;
   --color-header-bg: rgba(15, 20, 28, 0.95);
+  --color-accent-solid: #c2410c;
+  --color-on-accent: #ffffff;
+  --color-code-bg: #0a0e14;
+  --color-code-ink: #e6ebf2;
+  --color-code-dim: #8b96a5;
+  --color-add: #4ac26b;
+  --color-del: #ff7b72;
+  color-scheme: dark;
+
+  --container: 1200px;
+  --gutter: 24px;
+  --section-space: 72px;
 
   --header-height: 57px;
   --header-blur: 8px;
@@ -52,6 +106,12 @@ body {
   --color-accent: #ff6b35;
   --color-accent-ink: #b8461d;
   --color-header-bg: rgba(255, 255, 255, 0.95);
+  --color-code-bg: #161b22;
+  --color-code-ink: #eef2f7;
+  --color-code-dim: #9aa4b2;
+  --color-add: #1f7a3a;
+  --color-del: #b42318;
+  color-scheme: light;
 }
 
 /* Skip link: the first focusable element of the page. Off screen until it takes focus, then visible. */
@@ -74,4 +134,12 @@ body {
   transform: translateY(0);
   outline: 2px solid var(--color-accent-ink);
   outline-offset: 2px;
+}
+
+/* Phones: a narrower gutter and less space between sections. */
+@media (max-width: 767px) {
+  :root {
+    --gutter: 16px;
+    --section-space: 48px;
+  }
 }

@@ -26,7 +26,8 @@
 }
 
 .platform-tile {
-  background: #f4f4f2;
+  background: var(--color-bg-soft);
+  border: 1px solid var(--color-line);
   border-radius: 8px;
   padding: 24px;
   min-width: 0;
@@ -40,8 +41,12 @@
 
 .platform-install {
   margin: 0;
-  background: #fff;
-  border-radius: 8px;
+  background: var(--color-code-bg);
+  color: var(--color-code-ink);
+  border-radius: var(--radius-button);
+  direction: ltr;
+  text-align: left;
+  font-size: 0.85rem;
   padding: 16px;
   overflow-x: auto;
   white-space: pre-wrap;

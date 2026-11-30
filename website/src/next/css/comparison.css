@@ -1,6 +1,6 @@
 .comparison {
   display: grid;
-  gap: 16px;
+  gap: 24px;
 }
 
 .comparison-headline {
@@ -9,19 +9,22 @@
 
 .comparison-scroll {
   overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
 }
 
 .comparison-table {
   border-collapse: collapse;
   min-width: 100%;
-  text-align: left;
+  text-align: start;
 }
 
 .comparison-table th,
 .comparison-table td {
-  padding: 8px 12px;
+  padding: 14px 18px;
   vertical-align: top;
-  border-bottom: 1px solid currentColor;
+  text-align: start;
+  border-bottom: 1px solid var(--color-line);
 }
 
 .comparison-table thead th {
@@ -31,4 +34,60 @@
 .comparison-table tbody th {
   font-weight: 600;
   white-space: nowrap;
+}
+
+.comparison-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.comparison-table thead th {
+  background: var(--color-bg-soft);
+  color: var(--color-ink);
+}
+
+/* The Ragon column carries the accent, without any rating words (spec §5). */
+.comparison-table thead th:nth-child(2) {
+  color: var(--color-accent-ink);
+}
+
+.comparison-table td {
+  color: var(--color-ink-soft);
+}
+
+/* Sources of the comparison, listed under the table (spec §5). */
+.comparison-sources {
+  color: var(--color-ink-soft);
+  font-size: 0.875rem;
+}
+
+.comparison-sources ul {
+  margin: 0;
+  padding-inline-start: 1.25em;
+}
+
+.comparison-sources li {
+  margin: 0 0 4px;
+}
+
+.comparison-sources-heading {
+  margin: 0 0 8px;
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+/* On a phone the table keeps readable columns and scrolls sideways inside its frame. */
+@media (max-width: 767px) {
+  .comparison-table {
+    min-width: 640px;
+  }
+
+  .comparison-table tbody th {
+    white-space: normal;
+    min-width: 8em;
+  }
+
+  .comparison-table th,
+  .comparison-table td {
+    padding: 12px 14px;
+  }
 }

@@ -8,12 +8,26 @@
   flex-direction: column;
   gap: 10px;
   padding: 20px;
-  border: 1px solid #d9dee6;
-  border-radius: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-bg-soft);
 }
 .features .feature-card img {
   width: 100%;
   height: auto;
+  max-height: 200px;
+  object-fit: contain;
+}
+
+/* The feature drawings are dark lines on a light ground; on the dark theme they are inverted with the
+   hue turned back, so the lines read light and the orange stays orange. */
+:root:not([data-theme=light]) .features .feature-card img {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+.features .feature-card p {
+  margin: 0;
+  color: var(--color-ink-soft);
 }
 .features .feature-card h3 {
   margin: 4px 0 0;

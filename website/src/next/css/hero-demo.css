@@ -1,15 +1,19 @@
 /* The hero demo slot: a terminal window frame; the recording is written into its screen by /demo/player.js. */
 #hero-demo {
-  margin: 2rem auto;
+  margin: 0 auto;
   max-width: 48rem;
+  padding: 32px var(--gutter) var(--section-space);
 }
 
 .demo-window {
   overflow: hidden;
-  border-radius: 0.75rem;
-  background: #111;
-  color: #e6e6e6;
-  box-shadow: 0 1rem 2.5rem rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--color-line);
+  border-radius: 8px 8px 5px 5px;
+  background: var(--color-code-bg);
+  color: var(--color-code-ink);
+  box-shadow: none;
+  direction: ltr;
+  text-align: left;
 }
 
 .demo-titlebar {
@@ -17,20 +21,21 @@
   align-items: center;
   gap: 0.375rem;
   padding: 0.5rem 0.75rem;
-  background: #1c1c1c;
+  background: color-mix(in srgb, var(--color-code-bg) 80%, var(--color-code-dim));
 }
 
 .demo-dot {
   width: 0.625rem;
   height: 0.625rem;
   border-radius: 50%;
-  background: #444;
+  background: var(--color-code-dim);
+  opacity: 0.5;
 }
 
 .demo-title {
   margin-left: 0.5rem;
   font-size: 0.8125rem;
-  color: #9a9a9a;
+  color: var(--color-code-dim);
 }
 
 .demo-screen {

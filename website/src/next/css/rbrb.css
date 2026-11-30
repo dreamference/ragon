@@ -85,3 +85,15 @@
     grid-row: auto;
   }
 }
+
+/* The latest RBRB value: one big figure on its own line, above its sentence. */
+.rbrb-latest {
+  margin: 0;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.rbrb-figure,
+.rbrb-text {
+  min-width: 0;
+}

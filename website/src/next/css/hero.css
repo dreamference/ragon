@@ -5,7 +5,7 @@
   letter-spacing: -0.04em;
   font-weight: 600;
   margin: 0 0 0.5em;
-
+}
 
 /* The hero's buttons and install line; the classes carry the hero- prefix because every section's CSS is concatenated. */
 .hero-actions {
@@ -26,17 +26,105 @@
   display: inline-block;
   padding: 0.7rem 1.2rem;
   border: 0;
-  border-radius: 0.5rem;
-  background: #c2410c;
-  color: #fff;
+  border-radius: var(--radius-card);
+  background: var(--color-accent-solid);
+  color: var(--color-on-accent);
   font: inherit;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
+  transition: filter var(--transition-fast);
+}
+
+.hero-btn-solid:hover {
+  color: var(--color-on-accent);
+  filter: brightness(1.1);
 }
 
 .hero-install-line {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.9rem;
   overflow-wrap: anywhere;
+  color: var(--color-ink-soft);
+}
+
+/* The hero sits higher than the other sections and keeps its text to a readable measure. */
+#hero {
+  padding-top: 96px;
+  padding-bottom: 32px;
+}
+
+/* "Live demo" pill above the headline: full radius (spec §1), links to the demo slot. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 24px;
+  padding: 4px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-soft);
+  color: var(--color-ink-soft);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition: border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.pill::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+:where(main) a.pill:hover {
+  border-color: var(--color-accent);
+  color: var(--color-ink);
+}
+
+.lede {
+  max-width: 40ch;
+  margin: 0 0 32px;
+  color: var(--color-ink-soft);
+  font-size: clamp(18px, 1.6vw, 22px);
+  line-height: 1.45;
+}
+
+/* The copy button keeps its width while its label reads "Copied". */
+.copy {
+  min-width: 7em;
+  justify-content: center;
+  text-align: center;
+}
+
+.hero-cmd {
+  padding: 4px 16px 4px 4px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+  background: var(--color-bg-soft);
+  min-width: 0;
+}
+
+[dir=rtl] .hero-cmd {
+  padding: 4px 4px 4px 16px;
+}
+
+[dir=rtl] .hero-install-line {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+@media (max-width: 767px) {
+  #hero {
+    padding-top: 48px;
+  }
+
+  .hero-cmd {
+    padding: 12px;
+  }
+
+  .hero-cmd .hero-btn-solid {
+    width: 100%;
+  }
 }

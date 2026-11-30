@@ -1,8 +1,9 @@
 /* Footer of the new front page: brand line and four link columns, then the trademark notice. */
 #footer {
-  margin: 0;
-  padding: 32px 24px;
-  border-top: 1px solid var(--line, #d0d7de);
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: 48px var(--gutter) 32px;
+  border-top: 1px solid var(--color-line);
 }
 #footer .footer-top {
   display: flex;
@@ -23,7 +24,7 @@
 }
 #footer .footer-line {
   margin: 8px 0 0;
-  color: var(--ink-soft, #57606a);
+  color: var(--color-ink-soft);
 }
 #footer .footer-cols {
   display: flex;
@@ -45,5 +46,19 @@
 #footer .footer-trademark {
   margin: 24px 0 0;
   font-size: 0.875rem;
-  color: var(--ink-soft, #57606a);
+  color: var(--color-ink-soft);
+}
+
+#footer a {
+  color: var(--color-ink-soft);
+  text-decoration: none;
+}
+
+#footer a:hover {
+  color: var(--color-ink);
+  text-decoration: underline;
+}
+
+#footer .footer-logo {
+  color: var(--color-ink);
 }
