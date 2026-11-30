@@ -1,0 +1,6 @@
+<svg viewBox="0 0 150 194" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A phone chat: a question and a status line from the machine">
+  <rect x="10" y="30" width="136" height="40" rx="8" fill="#f26b1d"/>
+  <text x="20" y="54" font-family="sans-serif" font-size="11" fill="#fff">the tests are failing</text>
+  <rect x="10" y="86" width="136" height="40" rx="8" fill="#ecece8"/>
+  <text x="20" y="110" font-family="sans-serif" font-size="11" fill="#1d1d1b">🐦 Working on it…</text>
+</svg>
