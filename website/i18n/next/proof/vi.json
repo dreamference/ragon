@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Mã của bạn ở lại trên bàn làm việc của bạn.",
+  "proof.summary": "Kiểm tra đường ra, audit egress, đếm các kết nối đi ra của nút, và số đếm là không.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "kết nối gọi về máy chủ",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "token ngữ cảnh",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "cho mỗi token"
+}

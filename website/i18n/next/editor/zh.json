@@ -1,0 +1,8 @@
+{
+  "editor.heading": "在您的编辑器中使用",
+  "editor.lead": "Ragon 可与您已在用的编辑器配合使用。",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "VS Code 和 JetBrains 扩展可在本机与 Ragon 配合工作。请在您的项目文件夹中启动 Ragon：代理会直接修改您的工作副本，因此编辑器会立即显示每一处改动。",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

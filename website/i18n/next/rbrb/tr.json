@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Ragon, kendi geliştirmesinin ne kadarını üretiyor",
+  "rbrb.sentence": "Bu, commit'lerimizin arkasındaki geliştirme belirteçlerinden Ragon'un kendisinin ürettiği payın, en son kapanmış haftadaki oranıdır.",
+  "rbrb.week_label": "Son kapanmış hafta:",
+  "rbrb.chart_title": "Ragon'un ISO haftası başına geliştirme belirteçlerindeki payı",
+  "rbrb.caption": "Ragon tarafından üretilen geliştirme belirteçlerinin ISO haftası başına payı. İçi boş nokta, hâlâ süren bir haftadır."
+}

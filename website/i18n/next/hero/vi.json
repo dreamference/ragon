@@ -1,0 +1,8 @@
+{
+  "hero.title": "AI tiên tiến trên phần cứng của bạn.",
+  "hero.lede": "Không có gì rời khỏi máy.",
+  "hero.install": "Cài đặt",
+  "hero.docs": "Tài liệu",
+  "hero.demo_pill": "Demo trực tiếp",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

@@ -1,0 +1,8 @@
+{
+  "hero.title": "آپ کی اپنی ہارڈ ویئر پر جدید ترین مصنوعی ذہانت۔",
+  "hero.lede": "کوئی بھی چیز مشین سے باہر نہیں جاتی۔",
+  "hero.install": "انسٹال کریں",
+  "hero.docs": "دستاویزات",
+  "hero.demo_pill": "لائیو ڈیمو",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

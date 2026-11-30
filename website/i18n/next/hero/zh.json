@@ -1,0 +1,8 @@
+{
+  "hero.title": "在您自己的硬件上运行前沿 AI。",
+  "hero.lede": "没有任何东西离开这台机器。",
+  "hero.install": "安装",
+  "hero.docs": "文档",
+  "hero.demo_pill": "在线演示",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

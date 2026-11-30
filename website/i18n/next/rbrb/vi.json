@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Ragon tự tạo ra bao nhiêu phần trong việc phát triển chính Ragon",
+  "rbrb.sentence": "Đây là tỷ lệ token phát triển đằng sau các commit của chúng tôi do chính Ragon tạo ra, trong tuần đã đóng gần nhất.",
+  "rbrb.week_label": "Tuần đã đóng gần nhất:",
+  "rbrb.chart_title": "Tỷ lệ token phát triển của Ragon theo từng tuần ISO",
+  "rbrb.caption": "Tỷ lệ token phát triển do Ragon tạo ra, theo từng tuần ISO. Chấm rỗng là tuần vẫn đang chạy."
+}

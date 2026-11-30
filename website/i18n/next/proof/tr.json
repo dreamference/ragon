@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Kodunuz masanızda kalır.",
+  "proof.summary": "Çıkış denetimi, audit egress, düğümün dışa giden bağlantılarını sayar ve sayı sıfırdır.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "ana sunucuya bağlantı",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "bağlam belirteci",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "belirteç başına"
+}

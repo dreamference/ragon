@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Ragon 为自身开发生成了多少内容",
+  "rbrb.sentence": "这是我们提交背后的开发词元中，由 Ragon 自己生成的比例，取最近一个已结束的周。",
+  "rbrb.week_label": "最近一个已结束的周：",
+  "rbrb.chart_title": "Ragon 在每个 ISO 周的开发词元占比",
+  "rbrb.caption": "每个 ISO 周内由 Ragon 生成的开发词元占比。空心圆点表示该周仍在进行中。"
+}

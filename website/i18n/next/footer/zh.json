@@ -1,0 +1,21 @@
+{
+  "footer.description": "Ragon 由 Dreamference 开发：在您自己的硬件上运行的私有 AI。",
+  "footer.product": "产品",
+  "footer.product_features": "功能",
+  "footer.product_surfaces": "使用方式",
+  "footer.product_platforms": "平台",
+  "footer.product_install": "安装",
+  "footer.docs": "文档",
+  "footer.docs_start": "快速开始",
+  "footer.docs_map": "文档地图",
+  "footer.project": "项目",
+  "footer.project_proof": "证明",
+  "footer.project_faq": "常见问题",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "最新版本",
+  "footer.legal": "法律",
+  "footer.legal_license": "许可证",
+  "footer.legal_privacy": "隐私",
+  "footer.legal_cookies": "Cookie 设置",
+  "footer.trademark": "依据 GNU AGPL v3 开源。NVIDIA、GB10、DGX 和 DGX Spark 是 NVIDIA Corporation 的商标；其他名称为其所有者的商标。Ragon 和 Dreamference 与它们没有关联。"
+}

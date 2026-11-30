@@ -1,0 +1,13 @@
+{
+  "faq.title": "常见问题",
+  "faq.q1": "我需要 GB10 吗？",
+  "faq.a1": "需要，用于运行模型。您的其他电脑是借用它的客户端：Linux（Arm 或 x86）和 macOS 使用相同的安装命令，Windows（Arm 或 x86，预览版）则使用 <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell 安装脚本</a>。",
+  "faq.q2": "真的完全免费吗？",
+  "faq.a2": "程序和模型都不收费。Ragon 是基于 AGPL 的开源软件（<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">在 GitHub 上阅读 LICENSE</a>），模型权重可免费使用。您需要支付机器本身及其耗电的费用。",
+  "faq.q3": "除了机器，我还需要什么？",
+  "faq.a3": "机器自带的操作系统（DGX OS 7，或 NVIDIA 提供的 Ubuntu 24.04），配有 NVIDIA Container Toolkit 的 Docker、Python 3 和 Git。在普通 Ubuntu 上，<code>ragon-admin host check</code> 会告诉您缺少什么。",
+  "faq.q4": "有什么内容会发送到互联网吗？",
+  "faq.a4": "只有您或助手请求的内容：通过运行在您自己机器上的搜索服务进行网页搜索，以及首次使用时的下载。使用 <code>/airgapped on</code> 后，这些全部关闭。",
+  "faq.q5": "运行的是哪个模型？",
+  "faq.a5": "Qwen3.8-27B，采用 NVIDIA 的 4 位格式 NVFP4，由我们自己的引擎 ragon-serve 提供服务，并配有一个称为 drafter 的小型预测助手。我们为 GB10 选择并调优了全部内容。权重约占 20 GB，运行时机器约有 38 GB 内存保持空闲。"
+}

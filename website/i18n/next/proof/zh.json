@@ -1,0 +1,10 @@
+{
+  "proof.headline": "您的代码始终留在您身边。",
+  "proof.summary": "出口检查（audit egress）统计节点的对外连接数，结果为零。",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "回传连接",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "上下文词元",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "每个词元"
+}

@@ -1,0 +1,21 @@
+{
+  "footer.description": "Dreamference'ın Ragon'u: kendi donanımınızda çalışan özel yapay zekâ.",
+  "footer.product": "Ürün",
+  "footer.product_features": "Özellikler",
+  "footer.product_surfaces": "Arayüzler",
+  "footer.product_platforms": "Platformlar",
+  "footer.product_install": "Kur",
+  "footer.docs": "Belgeler",
+  "footer.docs_start": "Başlangıç",
+  "footer.docs_map": "Belge haritası",
+  "footer.project": "Proje",
+  "footer.project_proof": "Kanıt",
+  "footer.project_faq": "SSS",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "Son sürüm",
+  "footer.legal": "Yasal",
+  "footer.legal_license": "Lisans",
+  "footer.legal_privacy": "Gizlilik",
+  "footer.legal_cookies": "Çerez ayarları",
+  "footer.trademark": "GNU AGPL v3 altında açık kaynak. NVIDIA, GB10, DGX ve DGX Spark, NVIDIA Corporation'ın ticari markalarıdır; diğer adlar sahiplerinin ticari markalarıdır. Ragon ve Dreamference bunlarla bağlantılı değildir."
+}

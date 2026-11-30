@@ -1,0 +1,17 @@
+{
+  "privacy.title": "隐私 | Ragon",
+  "privacy.description": "Ragon 网站设置哪些 Cookie，以及欧盟和英国的规定有何要求。",
+  "privacy.home": "首页",
+  "privacy.heading": "隐私",
+  "privacy.intro": "本页说明网站设置哪些 Cookie，以及何时设置。",
+  "privacy.cookies_heading": "Cookie 说明",
+  "privacy.cookies": "每个网站页面都会设置 Cookie，供广告平台收集受众。受众在任何广告投放之前就已被收集。",
+  "privacy.no_banner": "任何页面都不显示同意横幅。",
+  "privacy.gpc": "当浏览器发送 Global Privacy Control 或 Do Not Track 信号时，不设置任何 Cookie。",
+  "privacy.optout": "访客的退出选择会一直保留，直到访客将其清除。退出选择保存在本站自己的存储中，并会在设置任何 Cookie 之前读取。",
+  "privacy.consent_heading": "欧盟和英国",
+  "privacy.consent": "在欧盟和英国，规定要求在设置这些 Cookie 之前征得同意。本版本网站不显示同意提示；同意组件作为可选项存在，且处于关闭状态。",
+  "privacy.entity_heading": "法律实体",
+  "privacy.entity_label": "法律实体：",
+  "privacy.entity": "not yet named"
+}

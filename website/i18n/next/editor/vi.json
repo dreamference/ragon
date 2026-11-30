@@ -1,0 +1,8 @@
+{
+  "editor.heading": "Dùng từ trình soạn thảo của bạn",
+  "editor.lead": "Ragon hoạt động với các trình soạn thảo bạn đang dùng.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "Tiện ích VS Code và JetBrains hoạt động với Ragon trên máy này. Khởi động Ragon trong thư mục dự án của bạn: tác tử sửa bản sao làm việc của bạn tại chỗ, nên trình soạn thảo hiển thị mọi thay đổi ngay lập tức.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

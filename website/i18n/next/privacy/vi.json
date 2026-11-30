@@ -1,0 +1,17 @@
+{
+  "privacy.title": "Quyền riêng tư | Ragon",
+  "privacy.description": "Trang web Ragon đặt những cookie nào, và các quy định ở EU và Vương quốc Anh yêu cầu gì.",
+  "privacy.home": "Trang chủ",
+  "privacy.heading": "Quyền riêng tư",
+  "privacy.intro": "Trang này cho biết trang web đặt những cookie nào và khi nào.",
+  "privacy.cookies_heading": "Cookie",
+  "privacy.cookies": "Cookie được đặt trên mọi trang web để các nền tảng quảng cáo thu thập đối tượng. Đối tượng được thu thập trước khi bất kỳ quảng cáo nào chạy.",
+  "privacy.no_banner": "Không hiển thị biểu ngữ đồng ý trên bất kỳ trang nào.",
+  "privacy.gpc": "Khi trình duyệt gửi Global Privacy Control hoặc Do Not Track, không cookie nào được đặt.",
+  "privacy.optout": "Lựa chọn từ chối của khách truy cập được ghi nhớ cho đến khi khách xóa nó. Lựa chọn từ chối được lưu trong bộ nhớ riêng của trang, được đọc trước khi bất kỳ cookie nào được đặt.",
+  "privacy.consent_heading": "EU và Vương quốc Anh",
+  "privacy.consent": "Ở EU và Vương quốc Anh, các quy định yêu cầu sự đồng ý trước khi các cookie này được đặt. Trang không hiển thị lời nhắc đồng ý trong bản dựng này; thành phần đồng ý có sẵn như một dòng tùy chọn và đang tắt.",
+  "privacy.entity_heading": "Pháp nhân",
+  "privacy.entity_label": "Pháp nhân:",
+  "privacy.entity": "not yet named"
+}
