@@ -105,3 +105,17 @@ def test_features_turned_off_leave_their_flags_out(command, monkeypatch):
         "--guided-decoding-backend",
     ):
         assert flag not in cmd
+
+
+def test_vllm_server_manager_tensorizer_uri_non_docker_without_tensorizer(monkeypatch, capsys):
+    """A non-Docker engine without tensorizer reports the pip-install notice and returns None."""
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    mgr = VLLMServerManager()
+    monkeypatch.setattr(mgr, "image_has_tensorizer", lambda image: False)
+
+    assert mgr._tensorizer_uri("model", "vllm/vllm-openai:latest", False) is None
+
+    out = capsys.readouterr().out
+    assert "'tensorizer' package is not installed in vLLM" in out
+    assert "pip install 'vllm[tensorizer]'" in out
