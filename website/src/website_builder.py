@@ -39,6 +39,14 @@ PRIVACY_SLUG: Final[str] = "privacy"
 COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
+# The RBRB curve is drawn from docs/rbrb.json (the points of the README's RBRB figure), in this viewBox.
+RBRB_DATA: Final[Path] = WEBSITE_DIR.parent / "docs" / "rbrb.json"
+RBRB_HEIGHT: Final[int] = 320
+RBRB_PLOT_LEFT: Final[float] = 48.0
+RBRB_PLOT_RIGHT: Final[float] = 616.0
+RBRB_PLOT_TOP: Final[float] = 16.0
+RBRB_PLOT_BOTTOM: Final[float] = 284.0
+RBRB_TICK_STEP: Final[int] = 10
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
 SIZE_BUDGET_BYTES: Final[int] = 200 * 1024
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/(?:assets|demo)/[^\s\"'<>()]+")
@@ -335,6 +343,75 @@ class WebsiteBuilder:
         return cls.fill_page(page, language, languages, path)
 
     @classmethod
+    def rbrb_share(cls, point: dict[str, Any]) -> float:
+        """Return one week's share in percent, from its two token counts (as ``scripts/rbrb.py`` computes it)."""
+        ragon = point["ragon_generated_tokens"]
+        total = ragon + point["other_generated_tokens"]
+        return 100.0 * ragon / total if total else 0.0
+
+    @classmethod
+    def rbrb_chart(cls, points: list[dict[str, Any]]) -> str:
+        """Return the RBRB curve's elements, to go inside the ``<svg>`` of ``rbrb.html``.
+
+        The line joins the closed weeks; a running (provisional) week is a hollow dot, as in the README figure.
+        """
+        highest = max(cls.rbrb_share(p) for p in points)
+        # The axis top: 1.5 times the highest share, at least 10 %, rounded up to a tick step, at most 100 %.
+        top = min(100, -(-max(10.0, 1.5 * highest) // RBRB_TICK_STEP) * RBRB_TICK_STEP)
+        span_y = RBRB_PLOT_BOTTOM - RBRB_PLOT_TOP
+        step_x = (RBRB_PLOT_RIGHT - RBRB_PLOT_LEFT) / max(len(points) - 1, 1)
+        coords = [
+            (
+                RBRB_PLOT_LEFT + index * step_x
+                if len(points) > 1
+                else (RBRB_PLOT_LEFT + RBRB_PLOT_RIGHT) / 2,
+                RBRB_PLOT_BOTTOM - cls.rbrb_share(point) * span_y / top,
+            )
+            for index, point in enumerate(points)
+        ]
+        parts: list[str] = []
+        for tick in range(0, int(top) + 1, RBRB_TICK_STEP):
+            y = RBRB_PLOT_BOTTOM - tick * span_y / top
+            parts.append(
+                f'<line class="rbrb-grid" x1="{RBRB_PLOT_LEFT:g}" x2="{RBRB_PLOT_RIGHT:g}" '
+                f'y1="{y:.1f}" y2="{y:.1f}"/>'
+                f'<text class="rbrb-tick" x="{RBRB_PLOT_LEFT - 8:g}" y="{y + 4:.1f}" '
+                f'text-anchor="end">{tick} %</text>'
+            )
+        closed = [
+            f"{x:.1f},{y:.1f}"
+            for (x, y), point in zip(coords, points, strict=True)
+            if not point.get("provisional")
+        ]
+        if closed:
+            parts.append(f'<polyline class="rbrb-line" points="{" ".join(closed)}"/>')
+        for (x, y), point in zip(coords, points, strict=True):
+            if point.get("provisional"):
+                parts.append(f'<circle class="rbrb-dot-open" cx="{x:.1f}" cy="{y:.1f}" r="5"/>')
+            else:
+                parts.append(f'<circle class="rbrb-dot" cx="{x:.1f}" cy="{y:.1f}" r="4"/>')
+            label = point["week"].split("-")[-1]
+            parts.append(
+                f'<text class="rbrb-tick" x="{x:.1f}" y="{RBRB_HEIGHT - 10}" '
+                f'text-anchor="middle">{label}</text>'
+            )
+        return "".join(parts)
+
+    @classmethod
+    def rbrb_values(cls) -> dict[str, str]:
+        """Return the RBRB tokens of a page: the newest closed week's share, its week and the curve.
+
+        The latest value is the newest point without ``provisional``, as the README's "latest" line shows it.
+        """
+        points = json.loads(RBRB_DATA.read_text(encoding="utf-8"))["points"]
+        latest = [p for p in points if not p.get("provisional")][-1]
+        return {
+            "[[rbrb:latest]]": f"{cls.rbrb_share(latest):.2f} %",
+            "[[rbrb:week]]": latest["week"],
+            "[[rbrb:chart]]": cls.rbrb_chart(points),
+        }
+
+    @classmethod
     def fill_page(
         cls, page: str, language: dict[str, Any], languages: list[dict[str, Any]], path: str
     ) -> str:
@@ -374,6 +451,7 @@ class WebsiteBuilder:
             "[[canonical]]": f"{SITE_URL}{path}",
             "[[alternates]]": cls.alternates(languages),
         }
+        values.update(cls.rbrb_values())
         for token, value in values.items():
             text = text.replace(token, value)
         return text
