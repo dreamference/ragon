@@ -1,1 +1,71 @@
-<section id="surfaces"></section>
+<section id="surfaces" class="surfaces">
+<h2>{{surfaces.heading}}</h2>
+<div class="surface-row" data-side="left">
+<figure class="surface-pic term-pic" role="img" aria-label="{{surfaces.terminal.alt}}">
+<div class="win">
+<div class="bar"><i></i><i></i><i></i></div>
+<pre class="term-body"><span class="prompt">$</span> ragon "the tests are failing: find out why and fix them"
+<span class="dim anim d1">reading the repository</span>
+<span class="dim anim d2">running the tests</span>
+<span class="anim d3">asking before a risky command</span></pre>
+</div>
+</figure>
+<div class="surface-text"><h3>{{surfaces.terminal.title}}</h3><p>{{surfaces.terminal.body}}</p></div>
+</div>
+<div class="surface-row" data-side="right">
+<figure class="surface-pic web-pic" role="img" aria-label="{{surfaces.web.alt}}">
+<div class="win">
+<div class="bar"><i></i><i></i><i></i><span class="addr"></span></div>
+<div class="page">
+<div class="ask anim d1"></div>
+<div class="line w80 anim d2"></div>
+<div class="line w60 anim d3"></div>
+<div class="line w90 anim d4"></div>
+</div>
+</div>
+</figure>
+<div class="surface-text"><h3>{{surfaces.web.title}}</h3><p>{{surfaces.web.body}}</p></div>
+</div>
+<div class="surface-row" data-side="left">
+<figure class="surface-pic desk-pic" role="img" aria-label="{{surfaces.desktop.alt}}">
+<div class="win">
+<div class="bar"><i></i><i></i><i></i></div>
+<div class="panes">
+<div class="list">
+<div class="item anim d1"></div>
+<div class="item anim d2"></div>
+<div class="item anim d3"></div>
+</div>
+<pre class="diff"><span class="del anim d2">- retry = 0</span>
+<span class="add anim d3">+ retry = 3</span>
+<span class="anim d4">  run = tests()</span></pre>
+</div>
+</div>
+</figure>
+<div class="surface-text"><h3>{{surfaces.desktop.title}}</h3><p>{{surfaces.desktop.body}}</p></div>
+</div>
+<div class="surface-row" data-side="right">
+<figure class="surface-pic phone-pic" role="img" aria-label="{{surfaces.phone.alt}}">
+<div class="phone">
+<div class="chat">
+<div class="bubble me anim d1">the tests are failing</div>
+<div class="bubble them anim d2">{{surfaces.phone.status}}</div>
+</div>
+</div>
+</figure>
+<div class="surface-text"><h3>{{surfaces.phone.title}}</h3><p>{{surfaces.phone.body}}</p></div>
+</div>
+<div class="surface-row" data-side="left">
+<figure class="surface-pic remote-pic" role="img" aria-label="{{surfaces.remote.alt}}">
+<svg viewBox="0 0 320 160" aria-hidden="true">
+<rect class="box" x="10" y="40" width="100" height="72" rx="8"/>
+<text x="60" y="82" text-anchor="middle">{{surfaces.remote.client}}</text>
+<rect class="box box-accent" x="210" y="40" width="100" height="72" rx="8"/>
+<text x="260" y="82" text-anchor="middle">{{surfaces.remote.server}}</text>
+<line class="link anim d2" x1="110" y1="76" x2="210" y2="76"/>
+<circle class="dot anim d3" cx="110" cy="76" r="5"/>
+</svg>
+</figure>
+<div class="surface-text"><h3>{{surfaces.remote.title}}</h3><p>{{surfaces.remote.body}}</p></div>
+</div>
+</section>

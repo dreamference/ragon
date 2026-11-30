@@ -1,0 +1,21 @@
+{
+  "surfaces.heading": "5 ways to use Ragon",
+  "surfaces.terminal.title": "Terminal agent",
+  "surfaces.terminal.body": "ragon reads your code, runs commands and tests, and makes changes in your repository, asking before anything risky. Its model runs on your machine.",
+  "surfaces.terminal.alt": "A terminal running ragon on a task in a repository",
+  "surfaces.web.title": "Web UI",
+  "surfaces.web.body": "Ask and Work in a browser with ragon web: questions with web search, image search and dictation, and agent sessions on your projects, all answered by the same local model.",
+  "surfaces.web.alt": "A browser page with a question and its answer lines",
+  "surfaces.desktop.title": "Desktop app",
+  "surfaces.desktop.body": "The same Ask and Work in a window of its own, with approvals, diffs and undo for agent sessions.",
+  "surfaces.desktop.alt": "A desktop window with a list of sessions and a diff",
+  "surfaces.phone.title": "Phone messenger",
+  "surfaces.phone.body": "Send a question from your phone through a messenger you turn on yourself. The answer comes back in the same chat. Every messenger is off until you set it up.",
+  "surfaces.phone.alt": "A phone chat: a question and a status line from the machine",
+  "surfaces.phone.status": "Running the tests in your repository",
+  "surfaces.remote.title": "Another computer",
+  "surfaces.remote.body": "Your other computers can use the model on your GB10 once you let them find it on your local network.",
+  "surfaces.remote.alt": "A laptop joined to the GB10 by a line",
+  "surfaces.remote.client": "Laptop",
+  "surfaces.remote.server": "GB10"
+}

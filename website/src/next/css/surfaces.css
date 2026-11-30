@@ -1,0 +1,253 @@
+/* Five ways to use Ragon: alternating rows, each a drawn picture beside its text. */
+#surfaces {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 64px 24px;
+}
+
+#surfaces > h2 {
+  font-size: 40px;
+  font-weight: 600;
+  margin: 0 0 48px;
+}
+
+.surface-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 48px;
+  align-items: center;
+  margin-bottom: 64px;
+}
+
+.surface-row[data-side="right"] .surface-pic {
+  order: 2;
+}
+
+.surface-text h3 {
+  font-size: 24px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+
+.surface-text p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.surface-pic {
+  margin: 0;
+  background: #f4f4f2;
+  border-radius: 8px;
+  padding: 24px;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.surface-pic .win {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #d8d8d4;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.surface-pic .bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  background: #ecece8;
+}
+
+.surface-pic .bar i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #c4c4bf;
+}
+
+.surface-pic .addr {
+  flex: 1;
+  height: 10px;
+  margin-left: 8px;
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.term-body {
+  margin: 0;
+  padding: 16px;
+  background: #1d1d1b;
+  color: #f2f2ee;
+  font: 13px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+
+.term-body .prompt {
+  color: #f26b1d;
+}
+
+.term-body .dim {
+  color: #a9a9a3;
+}
+
+.page {
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.ask {
+  height: 28px;
+  border: 1px solid #d8d8d4;
+  border-radius: 8px;
+  background: #fafaf8;
+}
+
+.line {
+  height: 10px;
+  border-radius: 4px;
+  background: #e2e2dd;
+}
+
+.w60 { width: 60%; }
+.w80 { width: 80%; }
+.w90 { width: 90%; }
+
+.panes {
+  display: grid;
+  grid-template-columns: 35% 1fr;
+  min-height: 140px;
+}
+
+.list {
+  padding: 12px;
+  background: #fafaf8;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+.list .item {
+  height: 12px;
+  border-radius: 4px;
+  background: #e2e2dd;
+}
+
+.diff {
+  margin: 0;
+  padding: 12px;
+  font: 12px/1.6 ui-monospace, monospace;
+  white-space: pre;
+}
+
+.diff .add {
+  color: #1f7a3a;
+}
+
+.diff .del {
+  color: #b42318;
+}
+
+.phone {
+  width: 180px;
+  height: 260px;
+  margin: 0 auto;
+  padding: 36px 12px 24px;
+  border: 3px solid #1d1d1b;
+  border-radius: 24px;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.chat {
+  display: grid;
+  gap: 10px;
+}
+
+.bubble {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 88%;
+}
+
+.bubble.me {
+  justify-self: end;
+  background: #f26b1d;
+  color: #fff;
+}
+
+.bubble.them {
+  justify-self: start;
+  background: #ecece8;
+}
+
+.remote-pic svg {
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  font: 14px sans-serif;
+  fill: #1d1d1b;
+}
+
+.remote-pic .box {
+  fill: #fff;
+  stroke: #1d1d1b;
+  stroke-width: 2;
+}
+
+.remote-pic .box-accent {
+  stroke: #f26b1d;
+}
+
+.remote-pic .link {
+  stroke: #f26b1d;
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
+}
+
+.remote-pic .dot {
+  fill: #f26b1d;
+}
+
+.anim {
+  animation: surface-in 1.4s ease-out both;
+}
+
+.anim.d1 { animation-delay: 0s; }
+.anim.d2 { animation-delay: 0.2s; }
+.anim.d3 { animation-delay: 0.4s; }
+.anim.d4 { animation-delay: 0.6s; }
+
+@keyframes surface-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 800px) {
+  .surface-row {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+
+  .surface-row[data-side="right"] .surface-pic {
+    order: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim {
+    animation: none;
+  }
+}
