@@ -7,7 +7,7 @@
   "features.c1_link": "Dokumentasi: model",
   "features.c2_h": "Tidak ada yang keluar dari mesin",
   "features.c2_a": "Model berjalan di GB10 Anda, dan Ragon tidak mengirim kode sumber Anda ke mana pun.",
-  "features.c2_b": "Tidak ada yang di Ragon melakukan phone-home: tanpa analitik penggunaan, tanpa metrik, tanpa masuk.",
+  "features.c2_b": "Ragon tidak melakukan phone-home: tanpa analitik penggunaan, tanpa metrik, tanpa masuk.",
   "features.c2_alt": "Tidak ada yang keluar dari mesin",
   "features.c2_link": "Dokumentasi: privasi",
   "features.c3_h": "Night Shift",
