@@ -939,6 +939,19 @@ def staged_repo(tmp_path, keys, **changes):
     return folder
 
 
+def test_node_model_sync_unpack_rejects_malformed_stream(tmp_path):
+    import io
+
+    from dreamference.node.node_model_sync import NodeModelSync
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    malformed = io.BytesIO(b"this is not a tar archive at all")
+    result = NodeModelSync._unpack(malformed, staging, set(), 100)
+    assert result is not None
+    assert "cut short or malformed" in result
+
+
 def test_a_node_installs_a_signed_adapter_it_receives(tmp_path, keys, monkeypatch, roomy_disk):
     from dreamference.node.node_adapter_sync import NodeAdapterSync
 
