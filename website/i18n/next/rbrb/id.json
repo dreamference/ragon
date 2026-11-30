@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Seberapa besar pengembangan Ragon sendiri dibuat oleh Ragon",
+  "rbrb.sentence": "Ini adalah porsi token pengembangan di balik commit kami yang dibuat Ragon sendiri, pada minggu tertutup terbaru.",
+  "rbrb.week_label": "Minggu tertutup terbaru:",
+  "rbrb.chart_title": "Porsi token pengembangan Ragon per minggu ISO",
+  "rbrb.caption": "Porsi token pengembangan yang dibuat Ragon, per minggu ISO. Titik kosong adalah minggu yang masih berjalan."
+}

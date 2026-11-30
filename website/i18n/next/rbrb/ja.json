@@ -1,0 +1,7 @@
+{
+  "rbrb.headline": "Ragon 自身の開発のうち、Ragon が作った割合",
+  "rbrb.sentence": "直近で締めた週について、当社のコミットの背後にある開発トークンのうち、Ragon 自身が生成した割合です。",
+  "rbrb.week_label": "直近で締めた週:",
+  "rbrb.chart_title": "ISO 週ごとの、開発トークンに占める Ragon の割合",
+  "rbrb.caption": "ISO 週ごとに、Ragon が生成した開発トークンの割合です。空の点は、まだ進行中の週を示します。"
+}

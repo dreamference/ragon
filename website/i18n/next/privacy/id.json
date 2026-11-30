@@ -1,0 +1,17 @@
+{
+  "privacy.title": "Privasi | Ragon",
+  "privacy.description": "Cookie apa saja yang dipasang situs Ragon, dan apa yang diminta aturan di UE dan Inggris.",
+  "privacy.home": "Beranda",
+  "privacy.heading": "Privasi",
+  "privacy.intro": "Halaman ini menjelaskan cookie apa saja yang dipasang situs, dan kapan.",
+  "privacy.cookies_heading": "Cookie",
+  "privacy.cookies": "Cookie dipasang di setiap halaman situs untuk pengumpulan audiens oleh platform iklan. Audiens dikumpulkan sebelum iklan apa pun tampil.",
+  "privacy.no_banner": "Tidak ada banner persetujuan yang ditampilkan di halaman mana pun.",
+  "privacy.gpc": "Jika browser mengirim Global Privacy Control atau Do Not Track, tidak ada cookie yang dipasang.",
+  "privacy.optout": "Pilihan keluar pengunjung diingat sampai pengunjung menghapusnya. Pilihan keluar disimpan di penyimpanan situs itu sendiri, yang dibaca sebelum cookie apa pun dipasang.",
+  "privacy.consent_heading": "UE dan Inggris",
+  "privacy.consent": "Di UE dan Inggris, aturan meminta persetujuan sebelum cookie ini dipasang. Situs ini tidak menampilkan permintaan persetujuan di versi ini; komponen persetujuan ada sebagai baris opsional dan dimatikan.",
+  "privacy.entity_heading": "Badan hukum",
+  "privacy.entity_label": "Badan hukum:",
+  "privacy.entity": "belum dinamai"
+}

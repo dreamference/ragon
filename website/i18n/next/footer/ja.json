@@ -1,0 +1,21 @@
+{
+  "footer.description": "Dreamference の Ragon: お使いのハードウェアで動くプライベートな AI。",
+  "footer.product": "製品",
+  "footer.product_features": "機能",
+  "footer.product_surfaces": "利用シーン",
+  "footer.product_platforms": "プラットフォーム",
+  "footer.product_install": "インストール",
+  "footer.docs": "ドキュメント",
+  "footer.docs_start": "はじめに",
+  "footer.docs_map": "ドキュメントマップ",
+  "footer.project": "プロジェクト",
+  "footer.project_proof": "証明",
+  "footer.project_faq": "よくある質問",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "最新リリース",
+  "footer.legal": "法的事項",
+  "footer.legal_license": "ライセンス",
+  "footer.legal_privacy": "プライバシー",
+  "footer.legal_cookies": "Cookie 設定",
+  "footer.trademark": "GNU AGPL v3 のもとでオープンソースです。NVIDIA、GB10、DGX、DGX Spark は NVIDIA Corporation の商標です。その他の名称は各所有者の商標です。Ragon と Dreamference はこれらと提携していません。"
+}

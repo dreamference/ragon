@@ -1,0 +1,21 @@
+{
+  "footer.description": "Ragon oleh Dreamference: AI pribadi yang berjalan di perangkat keras Anda sendiri.",
+  "footer.product": "Produk",
+  "footer.product_features": "Fitur",
+  "footer.product_surfaces": "Tampilan",
+  "footer.product_platforms": "Platform",
+  "footer.product_install": "Instal",
+  "footer.docs": "Dokumentasi",
+  "footer.docs_start": "Mulai",
+  "footer.docs_map": "Peta dokumentasi",
+  "footer.project": "Proyek",
+  "footer.project_proof": "Bukti",
+  "footer.project_faq": "Tanya jawab",
+  "footer.project_github": "GitHub",
+  "footer.project_release": "Rilis terbaru",
+  "footer.legal": "Hukum",
+  "footer.legal_license": "Lisensi",
+  "footer.legal_privacy": "Privasi",
+  "footer.legal_cookies": "Pengaturan cookie",
+  "footer.trademark": "Open source di bawah GNU AGPL v3. NVIDIA, GB10, DGX, dan DGX Spark adalah merek dagang NVIDIA Corporation; nama lain adalah merek dagang pemiliknya. Ragon dan Dreamference tidak berafiliasi dengan mereka."
+}

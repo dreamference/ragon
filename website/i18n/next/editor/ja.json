@@ -1,0 +1,8 @@
+{
+  "editor.heading": "お使いのエディタから使う",
+  "editor.lead": "Ragon は、いつものエディタでそのまま動きます。",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "VS Code と JetBrains の拡張機能は、このマシン上の Ragon と連携します。プロジェクトのフォルダで Ragon を起動してください。エージェントは作業ツリーを直接編集するので、エディタにすべての変更がすぐ表示されます。",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

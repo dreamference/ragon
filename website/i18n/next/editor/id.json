@@ -1,0 +1,8 @@
+{
+  "editor.heading": "Gunakan dari editor Anda",
+  "editor.lead": "Ragon bekerja dengan editor yang sudah Anda pakai.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "Ekstensi VS Code dan JetBrains bekerja dengan Ragon di mesin ini. Jalankan Ragon di folder proyek Anda: agen mengedit salinan kerja Anda di tempat, jadi editor Anda langsung menampilkan setiap perubahan.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

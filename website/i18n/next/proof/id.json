@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Kode Anda tetap di meja Anda.",
+  "proof.summary": "Pemeriksaan egress, audit egress, menghitung koneksi keluar dari node, dan hitungannya nol.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "koneksi phone-home",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "token konteks",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "setiap token"
+}

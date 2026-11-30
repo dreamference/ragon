@@ -1,0 +1,10 @@
+{
+  "proof.headline": "आपका कोड आपकी मेज़ पर रहता है।",
+  "proof.summary": "egress जाँच, audit egress, नोड के बाहर जाने वाले कनेक्शन गिनती है, और गिनती शून्य है।",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "फ़ोन-होम कनेक्शन",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "संदर्भ के tokens",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "प्रति token"
+}

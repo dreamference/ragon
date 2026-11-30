@@ -1,0 +1,13 @@
+{
+  "faq.title": "Tanya jawab",
+  "faq.q1": "Apakah saya perlu GB10?",
+  "faq.a1": "Ya, untuk menjalankan model. Komputer Anda yang lain adalah klien yang meminjamnya: Linux (Arm atau x86) dan macOS dengan perintah instal yang sama, serta Windows (Arm atau x86, pratinjau) dengan <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">skrip instal PowerShell</a>.",
+  "faq.q2": "Benarkah tidak ada biaya sama sekali?",
+  "faq.a2": "Tidak ada untuk program maupun model. Ragon bersifat open source di bawah AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">baca LICENSE di GitHub</a>), dan bobot model boleh dipakai secara gratis. Anda membayar mesinnya dan listrik yang dipakainya.",
+  "faq.q3": "Apa lagi yang saya butuhkan selain mesinnya?",
+  "faq.a3": "Sistem operasi yang sudah termasuk (DGX OS 7, atau Ubuntu 24.04 jika NVIDIA menyediakannya), Docker dengan NVIDIA Container Toolkit, Python 3, dan Git. Di Ubuntu biasa, <code>ragon-admin host check</code> memberi tahu apa yang kurang.",
+  "faq.q4": "Apakah ada yang keluar ke internet?",
+  "faq.a4": "Hanya yang Anda atau asisten minta: pencarian web lewat layanan pencarian yang berjalan di mesin Anda sendiri, dan unduhan saat pertama kali dipakai. Dengan <code>/airgapped on</code>, semuanya dimatikan.",
+  "faq.q5": "Model apa yang dijalankannya?",
+  "faq.a5": "Qwen3.8-27B, dalam format 4-bit NVIDIA, NVFP4, dilayani oleh mesin kami sendiri, ragon-serve, dengan pembantu penebak kecil bernama drafter. Kami memilih dan menyetel semuanya untuk GB10. Bobotnya memakan sekitar 20 GB, dan saat berjalan, sekitar 38 GB memori mesin tetap kosong."
+}

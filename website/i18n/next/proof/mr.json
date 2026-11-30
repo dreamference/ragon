@@ -1,0 +1,10 @@
+{
+  "proof.headline": "तुमचा कोड तुमच्या टेबलावर राहतो.",
+  "proof.summary": "egress तपासणी, egress ऑडिट, नोडच्या बाहेर जाणारी कनेक्शन्स मोजते, आणि मोजणी शून्य आहे.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "फोन-होम कनेक्शन",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "संदर्भ टोकन",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "प्रति टोकन"
+}

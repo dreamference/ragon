@@ -1,0 +1,8 @@
+{
+  "hero.title": "AI kelas terdepan di perangkat keras milik Anda.",
+  "hero.lede": "Tidak ada yang keluar dari mesin.",
+  "hero.install": "Instal",
+  "hero.docs": "Dokumentasi",
+  "hero.demo_pill": "Demo langsung",
+  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+}

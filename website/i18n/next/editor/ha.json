@@ -1,0 +1,8 @@
+{
+  "editor.heading": "Yi amfani da shi daga editan ku",
+  "editor.lead": "Ragon yana aiki da editocin da kuke amfani da su yanzu.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "Kari-kari na VS Code da JetBrains suna aiki da Ragon a wannan na'ura. Fara Ragon a babban fayil ɗin aikinka: wakilin yana gyara rajistar aikinka a wurin, don haka editanka yana nuna kowane canji nan take.",
+  "editor.snippet": "cd ~/my-project\nragon"
+}

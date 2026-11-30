@@ -1,0 +1,17 @@
+{
+  "privacy.title": "プライバシー | Ragon",
+  "privacy.description": "Ragon のウェブサイトが設定する Cookie と、EU および英国の規則が求める内容。",
+  "privacy.home": "ホーム",
+  "privacy.heading": "プライバシー",
+  "privacy.intro": "このページでは、ウェブサイトがどの Cookie を、いつ設定するかを説明します。",
+  "privacy.cookies_heading": "クッキー",
+  "privacy.cookies": "すべてのウェブサイトページで、広告プラットフォームがオーディエンスを収集するために Cookie を設定します。オーディエンスの収集は、広告が表示される前に行われます。",
+  "privacy.no_banner": "どのページにも同意バナーは表示されません。",
+  "privacy.gpc": "ブラウザが Global Privacy Control または Do Not Track を送信している場合、Cookie は設定されません。",
+  "privacy.optout": "訪問者のオプトアウトは、訪問者が解除するまで記憶されます。オプトアウトはサイト自身のストレージに保存され、どの Cookie よりも先に読み取られます。",
+  "privacy.consent_heading": "EU および英国",
+  "privacy.consent": "EU と英国では、これらの Cookie を設定する前に同意を求める規則があります。このサイトは今回のバージョンでは同意プロンプトを表示しません。同意コンポーネントは任意の行として存在し、オフになっています。",
+  "privacy.entity_heading": "法人",
+  "privacy.entity_label": "法人:",
+  "privacy.entity": "名称は未定"
+}
