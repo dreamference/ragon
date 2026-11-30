@@ -280,6 +280,19 @@
     buttonOf(menu).setAttribute("aria-expanded", menu.open ? "true" : "false");
   }
 
+  function closeOthers(keep) {
+    menus.forEach(function (other) {
+      if (other !== keep && other.open) {
+        other.open = false;
+        sync(other);
+      }
+    });
+  }
+
+  function itemsOf(menu) {
+    return Array.prototype.slice.call(menu.querySelectorAll(".top-menu-list a"));
+  }
+
   menus.forEach(function (menu) {
     var button = buttonOf(menu);
     if (!button) {
@@ -288,15 +301,27 @@
     var hoverOpened = false;
     sync(menu);
 
-    function toggle() {
+    // Open or close at once (no delay, no animation). Opening by click or key puts focus on the first item.
+    function toggle(focusItem) {
+      // A click on a menu the pointer opened by hovering pins it open instead of closing it.
+      var pin = hoverOpened && menu.open;
       hoverOpened = false;
-      menu.open = !menu.open;
+      menu.open = pin ? true : !menu.open;
       sync(menu);
+      if (menu.open) {
+        closeOthers(menu);
+        var items = itemsOf(menu);
+        if (focusItem !== false && items.length) {
+          items[0].focus();
+        }
+      }
     }
 
     menu.addEventListener("toggle", function () {
       if (!menu.open) {
         hoverOpened = false;
+      } else {
+        closeOthers(menu);
       }
       sync(menu);
     });
@@ -305,14 +330,45 @@
       toggle();
     });
     button.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         toggle();
+      } else if (event.key === "ArrowDown" && !menu.classList.contains("top-langmenu")) {
+        event.preventDefault();
+        if (!menu.open) {
+          toggle();
+        } else if (itemsOf(menu).length) {
+          itemsOf(menu)[0].focus();
+        }
       }
+    });
+    // Arrow keys move through the open panel; Escape is handled for the whole page below.
+    menu.addEventListener("keydown", function (event) {
+      if (menu.classList.contains("top-langmenu")) {
+        return; // lang.js moves through the language list
+      }
+      var items = itemsOf(menu);
+      var at = items.indexOf(document.activeElement);
+      if (at < 0) {
+        return;
+      }
+      var step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+      if (event.key === "Home") {
+        at = 0;
+      } else if (event.key === "End") {
+        at = items.length - 1;
+      } else if (step) {
+        at = (at + step + items.length) % items.length;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      items[at].focus();
     });
     if (hoverMenus) {
       menu.addEventListener("mouseenter", function () {
         if (!menu.open) {
+          closeOthers(menu);
           menu.open = true;
           hoverOpened = true;
           sync(menu);

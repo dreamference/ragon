@@ -132,13 +132,31 @@ def test_header_star_button_links_to_the_repository_with_no_count() -> None:
     assert not re.search(r"\d", visible), "the star button shows a number"
 
 
+def _known_strings() -> set[str]:
+    """Every key of the new page's strings: the old language file, each section's file, each pending file."""
+    keys = set(json.loads((REPO / "website" / "i18n" / "en.json").read_text(encoding="utf-8")))
+    for path in (REPO / "website" / "i18n" / "next").glob("*/en.json"):
+        keys |= set(json.loads(path.read_text(encoding="utf-8")))
+    for path in (REPO / "website" / "src" / "next" / "pending").glob("*.json"):
+        keys |= set(json.loads(path.read_text(encoding="utf-8")))
+    return keys
+
+
 def test_header_strings_live_in_the_next_i18n_under_the_section_prefix() -> None:
     html = SECTION.read_text(encoding="utf-8")
-    used = set(re.findall(r"\{\{([a-z_.]+)\}\}", html))
+    used = set(re.findall(r"\{\{([a-z_.0-9]+)\}\}", html))
     strings = json.loads(TOP_STRINGS.read_text(encoding="utf-8"))
+    pending = json.loads(
+        (TOP_STRINGS.parents[3] / "src" / "next" / "pending" / "top.json").read_text(
+            encoding="utf-8"
+        )
+    )
     assert used, "the header uses no strings"
     assert all(key.startswith("top.") for key in strings)
-    assert used <= set(strings)
+    own = {key for key in used if key.startswith("top.")}
+    assert own <= set(strings) | set(pending)
+    # The panel items name themselves with the strings of the section they point at, so they stay translated.
+    assert used <= _known_strings()
     assert "<script" not in html and "style=" not in html
 
 

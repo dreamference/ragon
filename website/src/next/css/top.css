@@ -95,7 +95,7 @@
   transition: none;
 }
 
-.top-menu-list a {
+.top-menu-list > a {
   padding: 6px 10px;
   border-radius: var(--radius-card);
   color: var(--color-ink);
@@ -103,9 +103,39 @@
   font-size: 0.9rem;
 }
 
-.top-menu-list a:hover {
+.top-menu-list > a:hover {
   background: var(--color-bg);
 }
+
+/* Mega panels: open at once under the bar, items in columns: icon, name and one line each. */
+.top-panel {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px 8px;
+  padding: 12px;
+  width: min(880px, calc(100vw - 48px));
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+}
+.top-panel-platforms, .top-panel-resources { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(640px, calc(100vw - 48px)); }
+.top-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+.top-item:hover, .top-item:focus-visible { background: var(--color-bg); }
+.top-item:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.top-item-icon { flex: none; margin-block-start: 2px; color: var(--color-accent); }
+.top-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.top-item-name { font-size: 0.9rem; font-weight: 600; }
+.top-item-desc { font-size: 0.8rem; line-height: 1.35; color: var(--color-ink-soft); }
+.top-menu[open] > .top-menu-list { animation: none; }
 
 .top-star { gap: 5px; }
 
@@ -212,6 +242,18 @@
     max-height: none;
     overflow: visible;
   }
+  .top.is-open { height: min(640px, 100dvh); align-items: flex-start; }
+  .top.is-open .top-logo, .top.is-open .top-menu-toggle { height: var(--header-height); }
+  .top.is-open .top-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    left: auto;
+    transform: none;
+    width: auto;
+    padding: 0 0 4px 4px;
+  }
+  .top.is-open .top-item { min-height: 0; padding: 8px 8px; }
   .top.is-open .top-menu-list {
     position: static;
     width: auto;

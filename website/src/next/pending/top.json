@@ -1,0 +1,21 @@
+{
+  "top.d_terminal": "Ask for a change in your repository and review the diff.",
+  "top.d_web": "Ask and Work in a browser, on this machine only.",
+  "top.d_phone": "Ask a question and get a status line from the machine.",
+  "top.d_node": "The machine that runs the model: any GB10 system.",
+  "top.d_linux": "Use the model on your GB10 from a Linux laptop.",
+  "top.d_mac": "The client and the desktop app for a Mac.",
+  "top.d_windows": "A client for Windows 11, in preview.",
+  "top.d_phone_platform": "Chat with your node from a messenger app.",
+  "top.d_install": "One command per platform, in the install section.",
+  "top.d_docs": "Guides for installing, using and running Ragon.",
+  "top.d_start": "From the install to the first answer.",
+  "top.d_releases": "Each release, with its notes and downloads.",
+  "top.d_source": "The code of Ragon, to read and build.",
+  "top.d_roadmap": "What is done and what comes next.",
+  "top.d_privacy": "What stays on the machine, and how to check it.",
+  "top.d_bench": "Measured speed and SWE-bench results.",
+  "top.d_arch": "How the node, the agent and the clients fit together.",
+  "top.d_faq": "Short answers to common questions.",
+  "top.d_proof": "The numbers, with where each comes from."
+}
