@@ -1,6 +1,6 @@
 <section id="hero"><a class="pill" href="#hero-demo">{{hero.demo_pill}}</a><h1>{{hero.title}}</h1><p class="lede">{{hero.lede}}</p>
 <div class="hero-actions">
-<div class="hero-cmd"><button class="copy hero-btn-solid" data-done="{{ui.copied}}" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">{{hero.install}}</button><code class="hero-install-line">curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></div>
+<div class="hero-cmd"><button class="copy hero-btn-solid" data-done="{{ui.copied}}" data-copy="{{hero.install_cmd}}">{{hero.install}}</button><code class="hero-install-line">{{hero.install_cmd}}</code></div>
 <a class="hero-btn-solid" href="/docs/">{{hero.docs}}</a>
 </div>
 <script src="/copy.js"></script>

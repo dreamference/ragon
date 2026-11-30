@@ -30,5 +30,12 @@
   "surfaces.t3_out": "Writes the config, indexes the folder and runs the 4 first-run steps in order.",
   "surfaces.t4_label": "Pause the night",
   "surfaces.t4_cmd": "ragon-admin night pause",
-  "surfaces.t4_out": "Holds the model for 1 hour so you can work; night resume hands it back to the benchmark."
+  "surfaces.t4_out": "Holds the model for 1 hour so you can work; night resume hands it back to the benchmark.",
+  "surfaces.term_cmd": "ragon \"the tests are failing: find out why and fix them\"",
+  "surfaces.term_read": "reading the repository",
+  "surfaces.term_run": "running the tests",
+  "surfaces.term_ask": "asking before a risky command",
+  "surfaces.diff_del": "- retry = 0",
+  "surfaces.diff_add": "+ retry = 3",
+  "surfaces.diff_run": "  run = tests()"
 }

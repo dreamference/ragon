@@ -30,10 +30,10 @@
 <figure class="surface-pic term-pic" role="img" aria-label="{{surfaces.terminal.alt}}">
 <div class="win">
 <div class="bar"><i></i><i></i><i></i></div>
-<pre class="term-body"><span class="prompt">$</span> ragon "the tests are failing: find out why and fix them"
-<span class="dim anim d1">reading the repository</span>
-<span class="dim anim d2">running the tests</span>
-<span class="anim d3">asking before a risky command</span></pre>
+<pre class="term-body"><span class="prompt">$</span> {{surfaces.term_cmd}}
+<span class="dim anim d1">{{surfaces.term_read}}</span>
+<span class="dim anim d2">{{surfaces.term_run}}</span>
+<span class="anim d3">{{surfaces.term_ask}}</span></pre>
 </div>
 </figure>
 <div class="surface-text"><h3>{{surfaces.terminal.title}}</h3><p>{{surfaces.terminal.body}}</p></div>
@@ -62,9 +62,9 @@
 <div class="item anim d2"></div>
 <div class="item anim d3"></div>
 </div>
-<pre class="diff"><span class="del anim d2">- retry = 0</span>
-<span class="add anim d3">+ retry = 3</span>
-<span class="anim d4">  run = tests()</span></pre>
+<pre class="diff"><span class="del anim d2">{{surfaces.diff_del}}</span>
+<span class="add anim d3">{{surfaces.diff_add}}</span>
+<span class="anim d4">{{surfaces.diff_run}}</span></pre>
 </div>
 </div>
 </figure>

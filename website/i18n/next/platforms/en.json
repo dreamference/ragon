@@ -4,5 +4,8 @@
   "platforms.tile_node": "NVIDIA GB10 node",
   "platforms.tile_linux": "Linux laptop client",
   "platforms.tile_mac": "Mac client",
-  "platforms.tile_windows": "Windows 11 client (preview)"
+  "platforms.tile_windows": "Windows 11 client (preview)",
+  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
+  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
+  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
 }

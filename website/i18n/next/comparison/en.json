@@ -20,5 +20,9 @@
   "comparison.sources.ollama_wording": "homepage wording",
   "comparison.sources.llamacpp_licence": "MIT licence",
   "comparison.sources.llamacpp_wording": "README wording",
-  "comparison.sources.lmstudio_wording": "homepage wording \"Natively local\"; app licence not established"
+  "comparison.sources.lmstudio_wording": "homepage wording \"Natively local\"; app licence not established",
+  "comparison.sources.ollama_repo": "github.com/ollama/ollama",
+  "comparison.sources.ollama_site": "ollama.com",
+  "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
+  "comparison.sources.lmstudio_site": "lmstudio.ai"
 }
