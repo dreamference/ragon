@@ -14,7 +14,7 @@ HERO_HTML = WEBSITE / "src" / "next" / "sections" / "hero.html"
 HERO_CSS = WEBSITE / "src" / "next" / "css" / "hero.css"
 HERO_EN = WEBSITE / "i18n" / "next" / "hero" / "en.json"
 OLD_EN = WEBSITE / "i18n" / "en.json"
-HEADLINE = "A coding helper that runs on your own machine."
+HEADLINE = "Frontier AI on hardware you own."
 CLAMP = re.compile(r"font-size:\s*clamp\(\s*48px,\s*5\.25vw,\s*75\.6px\s*\);")
 
 
