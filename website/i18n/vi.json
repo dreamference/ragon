@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — lập trình AI nhanh ngay trên bàn làm việc",
+ "meta.title": "Ragon — AI tiên phong trên phần cứng của chính bạn",
  "meta.description": "Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên GB10 của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.",
- "meta.og_title": "Ragon — lập trình AI nhanh ngay trên bàn làm việc.",
+ "meta.og_title": "Ragon — AI tiên phong trên phần cứng của chính bạn.",
  "meta.og_description": "Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên GB10 của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.",
  "ui.language": "Ngôn ngữ",
  "ui.theme": "Giao diện",
@@ -14,7 +14,7 @@
  "header.a04": "Bằng chứng",
  "header.a06": "Hỏi đáp",
  "header.a07": "GitHub",
- "install.h101": "Lập trình AI nhanh ngay trên bàn làm việc.",
+ "install.h101": "AI tiên phong trên phần cứng của chính bạn.",
  "install.p02": "Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên GB10 của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.",
  "install.button03": "Sao chép",
  "install.span04": "# tải mô hình một lần (~20 GB), rồi bắt đầu phục vụ",

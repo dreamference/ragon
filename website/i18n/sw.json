@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — uandishi wa msimbo wa AI wa haraka mezani kwako",
+ "meta.title": "Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki",
  "meta.description": "Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye GB10 yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.",
- "meta.og_title": "Ragon — uandishi wa msimbo wa AI wa haraka mezani kwako.",
+ "meta.og_title": "Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki.",
  "meta.og_description": "Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye GB10 yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.",
  "ui.language": "Lugha",
  "ui.theme": "Mandhari",
@@ -14,7 +14,7 @@
  "header.a04": "Uthibitisho",
  "header.a06": "Maswali",
  "header.a07": "GitHub",
- "install.h101": "Uandishi wa msimbo wa AI wa haraka mezani kwako.",
+ "install.h101": "AI ya kisasa zaidi kwenye vifaa unavyomiliki.",
  "install.p02": "Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye GB10 yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.",
  "install.button03": "Nakili",
  "install.span04": "# inapakua modeli mara moja (~20 GB), kisha inaihudumia",

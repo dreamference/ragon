@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — a coding helper that runs on the machine on your desk",
+ "meta.title": "Ragon — Frontier AI on hardware you own",
  "meta.description": "Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own GB10. Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.",
- "meta.og_title": "Ragon — a coding helper that runs on the machine on your desk.",
+ "meta.og_title": "Ragon — Frontier AI on hardware you own.",
  "meta.og_description": "Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own GB10. Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.",
  "ui.language": "Language",
  "ui.theme": "Theme",
@@ -14,7 +14,7 @@
  "header.a04": "Proof",
  "header.a06": "FAQ",
  "header.a07": "GitHub",
- "install.h101": "A coding helper that runs on your own machine.",
+ "install.h101": "Frontier AI on hardware you own.",
  "install.p02": "Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own GB10. Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.",
  "install.button03": "Copy",
  "install.span04": "# downloads the model once (~20 GB), then starts it",

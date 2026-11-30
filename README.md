@@ -7,7 +7,7 @@ Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB
   <img src="images/ragon-logo-light-outlined.svg" alt="Ragon" width="320">
 </picture>
 
-## Private AI on your DGX Spark. One command.
+## Frontier AI on hardware you own.
 
 **A fully local alternative to cloud coding agents.** A coding agent, a chat assistant and a desktop
 app, running entirely on your own GB10. No cloud. No account. No API bill. No telemetry.

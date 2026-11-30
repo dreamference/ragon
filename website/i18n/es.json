@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — programación con IA rápida en tu escritorio",
+ "meta.title": "Ragon — IA de vanguardia en tu propio hardware",
  "meta.description": "Un agente de programación, un asistente de chat y una app de escritorio, todo funcionando en tu propio GB10. Sin nube. Sin cuenta. Sin factura de API. Sin telemetría.",
- "meta.og_title": "Ragon — programación con IA rápida en tu escritorio.",
+ "meta.og_title": "Ragon — IA de vanguardia en tu propio hardware.",
  "meta.og_description": "Un agente de programación, un asistente de chat y una app de escritorio, todo funcionando en tu propio GB10. Sin nube. Sin cuenta. Sin factura de API. Sin telemetría.",
  "ui.language": "Idioma",
  "ui.theme": "Tema",
@@ -14,7 +14,7 @@
  "header.a04": "Pruebas",
  "header.a06": "FAQ",
  "header.a07": "GitHub",
- "install.h101": "Programación con IA rápida en tu escritorio.",
+ "install.h101": "IA de vanguardia en tu propio hardware.",
  "install.p02": "Un agente de programación, un asistente de chat y una app de escritorio, todo funcionando en tu propio GB10. Sin nube. Sin cuenta. Sin factura de API. Sin telemetría.",
  "install.button03": "Copiar",
  "install.span04": "# descarga el modelo una sola vez (~20 GB) y lo pone en marcha",

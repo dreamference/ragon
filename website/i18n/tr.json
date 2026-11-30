@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — masanda hızlı yapay zekâ ile kodlama",
+ "meta.title": "Ragon — kendi donanımında öncü yapay zekâ",
  "meta.description": "Bir kodlama ajanı, bir sohbet asistanı ve bir masaüstü uygulaması; hepsi tamamen kendi GB10'unda çalışır. Bulut yok. Hesap yok. API faturası yok. Telemetri yok.",
- "meta.og_title": "Ragon — masanda hızlı yapay zekâ ile kodlama.",
+ "meta.og_title": "Ragon — kendi donanımında öncü yapay zekâ.",
  "meta.og_description": "Bir kodlama ajanı, bir sohbet asistanı ve bir masaüstü uygulaması; hepsi tamamen kendi GB10'unda çalışır. Bulut yok. Hesap yok. API faturası yok. Telemetri yok.",
  "ui.language": "Dil",
  "ui.theme": "Tema",
@@ -14,7 +14,7 @@
  "header.a04": "Kanıt",
  "header.a06": "SSS",
  "header.a07": "GitHub",
- "install.h101": "Masanda hızlı yapay zekâ ile kodlama.",
+ "install.h101": "Kendi donanımında öncü yapay zekâ.",
  "install.p02": "Bir kodlama ajanı, bir sohbet asistanı ve bir masaüstü uygulaması; hepsi tamamen kendi GB10'unda çalışır. Bulut yok. Hesap yok. API faturası yok. Telemetri yok.",
  "install.button03": "Kopyala",
  "install.span04": "# modeli bir kez indirir (~20 GB), sonra sunar",

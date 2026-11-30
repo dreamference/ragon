@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — coding AI cepat di meja Anda",
+ "meta.title": "Ragon — AI terdepan di perangkat milik Anda sendiri",
  "meta.description": "Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di GB10 milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.",
- "meta.og_title": "Ragon — coding AI cepat di meja Anda.",
+ "meta.og_title": "Ragon — AI terdepan di perangkat milik Anda sendiri.",
  "meta.og_description": "Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di GB10 milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.",
  "ui.language": "Bahasa",
  "ui.theme": "Tema",
@@ -14,7 +14,7 @@
  "header.a04": "Bukti",
  "header.a06": "FAQ",
  "header.a07": "GitHub",
- "install.h101": "Coding AI cepat di meja Anda.",
+ "install.h101": "AI terdepan di perangkat milik Anda sendiri.",
  "install.p02": "Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di GB10 milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.",
  "install.button03": "Salin",
  "install.span04": "# mengunduh model sekali (~20 GB), lalu menjalankannya",

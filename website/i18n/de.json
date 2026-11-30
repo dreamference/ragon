@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon – schnelles KI-Coding auf deinem Schreibtisch",
+ "meta.title": "Ragon – Spitzen-KI auf deiner eigenen Hardware",
  "meta.description": "Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen GB10 laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.",
- "meta.og_title": "Ragon – schnelles KI-Coding auf deinem Schreibtisch.",
+ "meta.og_title": "Ragon – Spitzen-KI auf deiner eigenen Hardware.",
  "meta.og_description": "Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen GB10 laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.",
  "ui.language": "Sprache",
  "ui.theme": "Design",
@@ -14,7 +14,7 @@
  "header.a04": "Nachweis",
  "header.a06": "FAQ",
  "header.a07": "GitHub",
- "install.h101": "Schnelles KI-Coding auf deinem Schreibtisch.",
+ "install.h101": "Spitzen-KI auf deiner eigenen Hardware.",
  "install.p02": "Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen GB10 laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.",
  "install.button03": "Kopieren",
  "install.span04": "# lädt das Modell einmalig herunter (~20 GB) und stellt es bereit",

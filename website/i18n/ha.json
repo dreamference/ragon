@@ -1,7 +1,7 @@
 {
- "meta.title": "Ragon — rubuta lambar AI cikin sauri a kan teburinka",
+ "meta.title": "Ragon — AI mafi ci gaba a kan na'urorin da ka mallaka",
  "meta.description": "Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan GB10 ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.",
- "meta.og_title": "Ragon — saurin rubuta lambar AI a kan teburinka.",
+ "meta.og_title": "Ragon — AI mafi ci gaba a kan na'urorin da ka mallaka.",
  "meta.og_description": "Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan GB10 ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.",
  "ui.language": "Harshe",
  "ui.theme": "Kamanni",
@@ -14,7 +14,7 @@
  "header.a04": "Hujja",
  "header.a06": "Tambayoyi",
  "header.a07": "GitHub",
- "install.h101": "Rubuta lambar AI cikin sauri a kan teburinka.",
+ "install.h101": "AI mafi ci gaba a kan na'urorin da ka mallaka.",
  "install.p02": "Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan GB10 ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.",
  "install.button03": "Kwafa",
  "install.span04": "# yana sauke samfurin sau ɗaya (~20 GB), sannan ya fara bayar da shi",
