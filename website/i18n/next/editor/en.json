@@ -1,0 +1,7 @@
+{
+  "editor.heading": "Use it from your editor",
+  "editor.lead": "Ragon works with the editors you already use.",
+  "editor.label_vscode": "VS Code",
+  "editor.label_jetbrains": "JetBrains",
+  "editor.explain": "The VS Code and JetBrains extensions work with Ragon on this machine. Start Ragon in your project folder: the agent edits your checkout in place, so your editor shows every change at once."
+}
