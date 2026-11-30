@@ -255,3 +255,42 @@ def test_footer_css_is_scoped_to_the_section() -> None:
     css = NEXT_FOOTER_CSS.read_text(encoding="utf-8")
     selectors = re.findall(r"^([^\s/@{}][^{]*)\{", css, re.M)
     assert selectors and all(sel.strip().startswith("#footer") for sel in selectors)
+
+
+PRICE_MARKUP = re.compile(r"pricing|price-card|price card|class=\"[^\"]*\bprice", re.I)
+
+
+def test_no_pricing_key_in_next_sources(tmp_path: Path) -> None:
+    for path in NEXT_SRC.rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            assert "pricing." not in text, path.name
+    for path in (WEBSITE / "i18n" / "next").rglob("*.json"):
+        keys = json.loads(path.read_text(encoding="utf-8"))
+        assert not [key for key in keys if key.startswith("pricing.")], path
+    html = _english_page(tmp_path)
+    assert "pricing." not in html
+
+
+def test_no_pricing_section_or_price_card(tmp_path: Path) -> None:
+    html = _english_page(tmp_path)
+    assert 'id="pricing"' not in html
+    assert not PRICE_MARKUP.search(html)
+    for path in NEXT_SRC.rglob("*"):
+        if path.is_file():
+            assert not PRICE_MARKUP.search(path.read_text(encoding="utf-8")), path.name
+
+
+def test_no_pricing_files_under_next() -> None:
+    names = [path.name for path in NEXT_SRC.rglob("*") if path.is_file()]
+    assert names and not [name for name in names if "pricing" in name.lower()]
+    strings = [path.name for path in (WEBSITE / "i18n" / "next").rglob("*") if path.is_file()]
+    assert not [name for name in strings if "pricing" in name.lower()]
+
+
+def test_no_pricing_strings_only_under_section_prefixes() -> None:
+    for path in (WEBSITE / "i18n" / "next").rglob("*.json"):
+        section = path.parent.name
+        keys = json.loads(path.read_text(encoding="utf-8"))
+        assert all(key.startswith(f"{section}.") for key in keys), path
+        assert not [key for key in keys if "pricing" in key.lower()], path
