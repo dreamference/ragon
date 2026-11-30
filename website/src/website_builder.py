@@ -50,6 +50,12 @@ RBRB_TICK_STEP: Final[int] = 10
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
 SIZE_BUDGET_BYTES: Final[int] = 200 * 1024
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/(?:assets|demo)/[^\s\"'<>()]+")
+# The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
+# beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.
+OG_SVG: Final[Path] = WEBSITE_DIR / "assets" / "og" / "main.svg"
+OG_PNG: Final[Path] = WEBSITE_DIR / "assets" / "og" / "main.png"
+OG_RENDERED_PATH: Final[str] = "/assets/og/main.png"
+OG_FALLBACK_PATH: Final[str] = "/assets/og.png"
 RIGHT_TO_LEFT: Final[str] = "rtl"
 ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
 
@@ -449,12 +455,18 @@ class WebsiteBuilder:
             "[[lang]]": cls.html_lang(language),
             "[[dir]]": language["dir"],
             "[[canonical]]": f"{SITE_URL}{path}",
+            "[[og_image]]": f"{SITE_URL}{cls.og_image_path()}",
             "[[alternates]]": cls.alternates(languages),
         }
         values.update(cls.rbrb_values())
         for token, value in values.items():
             text = text.replace(token, value)
         return text
+
+    @classmethod
+    def og_image_path(cls) -> str:
+        """Return the share image the new page links: the rendered PNG, or the old PNG while that one is missing."""
+        return OG_RENDERED_PATH if OG_PNG.is_file() else OG_FALLBACK_PATH
 
     @classmethod
     def build_next(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
@@ -524,6 +536,8 @@ class WebsiteBuilder:
         refs = set()
         for source in (text, css_text, js_text):
             refs.update(ASSET_REFERENCE.findall(source))
+        # The share image is fetched by link previews, not loaded with the page.
+        refs.difference_update({OG_RENDERED_PATH, OG_FALLBACK_PATH})
         size = sum(len(source.encode("utf-8")) for source in (text, css_text, js_text))
         for ref in refs:
             asset = out_dir / ref.lstrip("/")
