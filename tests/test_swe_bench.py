@@ -1639,7 +1639,9 @@ def test_validation_is_not_repeated_and_force_repeats_it(bench):
     assert len(bench["harness"].calls) == calls + 2
 
 
-def test_an_image_that_cannot_be_pulled_is_not_recorded_as_rejected(bench):
+def test_an_image_that_cannot_be_pulled_is_not_recorded_as_rejected(bench, monkeypatch):
+    # The pause between pull attempts would otherwise cost this test a minute of real sleep.
+    monkeypatch.setattr("dreamference.swe_bench.swe_bench_docker.PULL_RETRY_SECONDS", 0)
     bench["docker"].unpullable = {f"{REPOSITORY}:acme-widget-1"}
     outcome = SweBenchEvaluator.validate("verified", ["acme__widget-1"], bench["settings"])
     assert outcome["acme__widget-1"].startswith("not validated yet")
