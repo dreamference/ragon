@@ -1,3 +1,15 @@
 {
-  "top.tagline": "Nothing leaves the machine."
+  "top.tagline": "Nothing leaves the machine.",
+  "top.nav_label": "Top",
+  "top.features": "Features",
+  "top.menu_features": "Features",
+  "top.menu_surfaces": "Surfaces",
+  "top.platforms": "Platforms",
+  "top.menu_platforms": "Platforms",
+  "top.resources": "Resources",
+  "top.menu_getting_started": "Getting started",
+  "top.menu_privacy": "Privacy",
+  "top.docs": "Docs",
+  "top.star": "Star",
+  "top.star_label": "Star Ragon on GitHub"
 }
