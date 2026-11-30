@@ -47,6 +47,13 @@ is about 0.1 s a test. The suite now holds about 6,700 tests - run
 `.venv/bin/python -m pytest tests --collect-only -q` and read the trailing
 "N tests collected" line to count them - and a full run takes tens of minutes.
 
+The suite runs in parallel with pytest-xdist (pinned in the `dev` extra): `-n auto` starts one
+worker per core and the run drops from minutes to under two on a 20-core box. Every test is
+safe in parallel because each one has its own `HOME` and `tmp_path` (session fixtures are per
+worker), takes a free port when it needs a server, and shares no module global with another
+test. Keep it so: a new test never writes a fixed path, binds a fixed port or relies on another
+test having run first.
+
 ## The code-standard ratchet
 
 The Python standard (`specs/DREAMFERENCE_PYTHON_QUALITY.md`) is checked inside the suite, not in
