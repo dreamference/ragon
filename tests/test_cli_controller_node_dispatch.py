@@ -328,3 +328,51 @@ def test_index_web_and_benchmark(monkeypatch, tmp_path):
     monkeypatch.setattr(ctl.time, "sleep", MagicMock(side_effect=KeyboardInterrupt))
     DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "web"])
     wc.start_web_canvas_server.assert_called_once()
+
+
+def test_dreamference_cli_controller_handle_audit_egress_passes_every_flag(monkeypatch, tmp_path):
+    # The mode flags are mutually exclusive on the command line, so each mode
+    # reaches the same `EgressAudit.run` call with its own flag set.
+    audit = _patch(monkeypatch, "dreamference.audit", "EgressAudit", result=0)
+    for mode in (
+        ["--tui"],
+        ["--app"],
+        ["--web"],
+        ["--compat", "claude"],
+    ):
+        assert _go(tmp_path, "audit", "egress", "--json", *mode) == 0
+    calls = [c.kwargs for c in audit["EgressAudit"].run.call_args_list]
+    assert calls == [
+        {
+            "prompt": None,
+            "write_json": True,
+            "tui": True,
+            "app": False,
+            "web": False,
+            "compat": False,
+        },
+        {
+            "prompt": None,
+            "write_json": True,
+            "tui": False,
+            "app": True,
+            "web": False,
+            "compat": False,
+        },
+        {
+            "prompt": None,
+            "write_json": True,
+            "tui": False,
+            "app": False,
+            "web": True,
+            "compat": False,
+        },
+        {
+            "prompt": None,
+            "write_json": True,
+            "tui": False,
+            "app": False,
+            "web": False,
+            "compat": True,
+        },
+    ]
