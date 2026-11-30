@@ -1257,3 +1257,41 @@ def test_a_gate_that_never_answers_starts_no_accounts_service(monkeypatch):
     )
     assert not ModelGate.start(8000, "image")
     assert started == []
+
+
+def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkeypatch):
+    """Once the psi guard unit is up, the in-process watchdog stands down for it."""
+    from dreamference.vllm_server import vllm_server_manager
+    from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+    mgr = VLLMServerManager()
+    _quiet_start(monkeypatch, mgr, gate_starts=True)
+    watchdogs = []
+
+    class _Watchdog:
+        def __init__(self, container_name, on_trip):
+            self.container_name = container_name
+            self.stopped = 0
+            watchdogs.append(self)
+
+        def start(self):
+            return True
+
+        def stop(self):
+            self.stopped += 1
+
+    monkeypatch.setattr(vllm_server_manager, "MemoryPressureWatchdog", _Watchdog)
+    monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: True))
+    # Read the flag when the finally block stops the unit, before it is reset.
+    running_at_stop = []
+    monkeypatch.setattr(
+        PsiGuardUnit, "stop", classmethod(lambda cls: running_at_stop.append(mgr.psi_guard_running))
+    )
+
+    mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+
+    assert [w.container_name for w in watchdogs] == ["dreamference-vllm-8000"]
+    assert watchdogs[0].stopped == 1, "stopped once at the hand-off, not again in finally"
+    assert mgr.watchdog is None
+    assert running_at_stop == [True]
+    assert mgr.psi_guard_running is False
