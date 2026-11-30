@@ -1,0 +1,53 @@
+/* The proof section: headline, one summary sentence, and a strip of three number cells. */
+.proof {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+
+.proof-headline {
+  margin: 0 0 16px;
+  font-size: 2.25rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.proof-summary {
+  margin: 0 0 32px;
+  max-width: 60ch;
+}
+
+.proof-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proof-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.proof-value {
+  font-size: 2.5rem;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.proof-label {
+  font-size: 0.95rem;
+}
+
+@media (max-width: 600px) {
+  .proof-strip {
+    grid-template-columns: 1fr;
+  }
+}

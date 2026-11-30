@@ -1,0 +1,10 @@
+{
+  "proof.headline": "Your code stays on your desk.",
+  "proof.summary": "The egress check, audit egress, counts the node's outbound connections, and the count is zero.",
+  "proof.stat1.value": "0",
+  "proof.stat1.label": "phone-home connections",
+  "proof.stat2.value": "262K",
+  "proof.stat2.label": "tokens of context",
+  "proof.stat3.value": "$0",
+  "proof.stat3.label": "per token"
+}
