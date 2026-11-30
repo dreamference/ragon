@@ -245,3 +245,16 @@
 /backlog/plan-aeo.md                       @dreamference/docs
 /backlog/plan-primary-endpoint.md             @dreamference/docs
 /backlog/plan-auth-followups.md                  @dreamference/docs
+/tests/fixtures/site_demo_browser.mjs                               @dreamference/docs
+/website/assets/fonts/OFL-Inter.txt                                 @dreamference/docs
+/website/assets/fonts/inter-latin-wght-normal.woff2                 @dreamference/docs
+/website/assets/svg/bird.svg                                        @dreamference/docs
+/website/src/next/js/workspace.js                                   @dreamference/docs
+/website/src/next/pending/comparison.json                           @dreamference/docs
+/website/src/next/pending/docs-map.json                             @dreamference/docs
+/website/src/next/pending/faq.json                                  @dreamference/docs
+/website/src/next/pending/features.json                             @dreamference/docs
+/website/src/next/pending/footer.json                               @dreamference/docs
+/website/src/next/pending/hero-demo.json                            @dreamference/docs
+/website/src/next/pending/hero.json                                 @dreamference/docs
+/website/src/next/pending/platforms.json                            @dreamference/docs

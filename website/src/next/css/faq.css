@@ -1,8 +1,36 @@
-/* FAQ: entries start closed; the open motion is in faq.js and is skipped under reduced motion. */
-#faq .faq-item { border: 1px solid var(--color-line); border-radius: var(--radius-card); padding: 14px 18px; margin: 0 0 10px; }
-#faq .faq-item[open] { background: var(--color-bg-soft); }
-#faq .faq-item summary { cursor: pointer; font-weight: 600; }
-#faq .faq-item p { margin: 10px 0 0; color: var(--color-ink-soft); }
-@media (prefers-reduced-motion: reduce) {
-  #faq .faq-item { transition: none; }
+#faq { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); padding: 0; }
+#faq h2 { margin: 0; padding: 96px var(--gutter); }
+.faq-list { padding: 48px var(--gutter); border-inline-start: 1px solid var(--color-line); }
+.faq-item { border-block-start: 1px solid var(--color-line); }
+.faq-item:last-child { border-block-end: 1px solid var(--color-line); }
+.faq-item summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 60px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 24px;
 }
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-inline-end: 1px solid currentColor;
+  border-block-end: 1px solid currentColor;
+  transform: rotate(45deg);
+  flex: none;
+}
+[dir=rtl] .faq-item summary::after { transform: rotate(-45deg); }
+.faq-item[open] summary::after { rotate: 180deg; }
+.faq-item summary:hover { color: var(--color-accent-ink); }
+.faq-item p { margin: 0 0 20px; line-height: 1.65; color: var(--color-ink-soft); }
+@media (max-width: 1023px) {
+  #faq { display: block; }
+  .faq-list { border-inline: 0; border-block-start: 1px solid var(--color-line); }
+}
+@media (max-width: 599px) { #faq h2 { padding-block: 64px; } .faq-list { padding-block: 32px; } }
+@media (prefers-reduced-motion: reduce) { #faq .faq-item { transition: none; } }

@@ -1,56 +1,31 @@
-/* The proof section: headline, one summary sentence, and a strip of three number cells. */
 .proof {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: var(--section-space) var(--gutter);
-}
-
-.proof-headline {
-  margin: 0 0 16px;
-  font-size: 2.25rem;
-  font-weight: 600;
-  line-height: 1.1;
-}
-
-.proof-summary {
-  margin: 0 0 32px;
-  max-width: 60ch;
-  color: var(--color-ink-soft);
-}
-
-.proof-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  margin: 0;
   padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+}
+.proof-headline, .proof-summary { margin: 0; padding: 24px var(--gutter); }
+.proof-headline { font-size: 24px; line-height: 1.15; font-weight: 600; }
+.proof-summary { color: var(--color-ink-soft); max-width: 60ch; align-self: center; }
+.proof-strip {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  border-block-start: 1px solid var(--color-line);
   list-style: none;
+  padding: 0;
+  margin: 0;
 }
-
-.proof-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 24px;
-  border-radius: 8px;
-  border: 1px solid var(--color-line);
-  background: var(--color-bg-soft);
+.proof-cell { display: flex; flex-direction: column; padding: 28px var(--gutter); background: var(--color-bg-soft); }
+.proof-cell + .proof-cell { border-inline-start: 1px solid var(--color-line); }
+.proof-value { font-size: clamp(32px,3vw,48px); line-height: 1.1; font-weight: 600; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+.proof-label { color: var(--color-ink-soft); margin-block-start: 8px; font-size: 14px; }
+@media (max-width: 599px) {
+  .proof { grid-template-columns: minmax(0,1fr); }
+  .proof-headline { padding-block-end: 0; }
+  .proof-cell { padding: 24px 12px; }
+  .proof-label { font-size: 12px; }
 }
-
-.proof-value {
-  font-size: 2.5rem;
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.proof-label {
-  font-size: 0.95rem;
-  color: var(--color-ink-soft);
-}
-
-@media (max-width: 600px) {
-  .proof-strip {
-    grid-template-columns: 1fr;
-  }
+@media (max-width: 599px) {
+  .proof-summary { padding-block: 10px 18px; font-size: 14px; }
+  .proof-cell { padding-block: 18px; }
 }

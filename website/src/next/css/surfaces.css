@@ -1,59 +1,61 @@
-/* Five ways to use Ragon: alternating rows, each a drawn picture beside its text. */
-#surfaces,
+/* Native radios select the product surface, including with the keyboard and without script. */
 .surfaces {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 64px 24px;
-}
-
-#surfaces > h2 {
-  font-size: 40px;
-  font-weight: 600;
-  margin: 0 0 48px;
-}
-
-.surface-row {
+  padding: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 48px;
-  align-items: center;
-  margin-bottom: 64px;
+  grid-template-columns: minmax(0,1fr) minmax(0,2fr);
 }
-
-.surface-row[data-side="right"] .surface-pic {
-  order: 2;
-}
-
-.surface-text h3 {
-  font-size: 24px;
-  font-weight: 600;
-  margin: 0 0 12px;
-}
-
-.surface-text p {
-  margin: 0;
-  line-height: 1.6;
-  color: var(--color-ink-soft);
-}
-
-.surface-row > * {
-  min-width: 0;
-}
-
-.surface-pic {
-  margin: 0;
+.surface-intro { padding: 96px var(--gutter); }
+.surface-intro h2 { margin: 0 0 32px; max-width: 13ch; }
+.surface-choices { display: flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 0; margin: 0; }
+.surface-choices label { position: relative; display: inline-flex; cursor: pointer; }
+.surface-choices input { position: absolute; width: 100%; height: 100%; inset: 0; opacity: 0; cursor: pointer; margin: 0; }
+.surface-choices span { border: 1px solid var(--color-line); border-radius: var(--radius-button); padding: 8px 12px; font-size: 14px; }
+.surface-choices input:checked + span { background: var(--color-bg-soft); color: var(--color-accent-ink); }
+.surface-choices input:focus-visible + span { outline: 2px solid var(--color-accent-ink); outline-offset: 2px; }
+.surface-stage {
+  display: grid;
+  align-content: center;
+  min-height: 730px;
+  padding: 48px;
   background: var(--color-bg-soft);
+  border-inline-start: 1px solid var(--color-line);
+}
+.surface-row {
+  display: none;
+  min-width: 0;
+  background: var(--color-bg);
   border: 1px solid var(--color-line);
   border-radius: 8px;
+  overflow: hidden;
+}
+.surfaces:has(input[value="terminal"]:checked) .surface-row:nth-child(1),
+.surfaces:has(input[value="web"]:checked) .surface-row:nth-child(2),
+.surfaces:has(input[value="desktop"]:checked) .surface-row:nth-child(3),
+.surfaces:has(input[value="phone"]:checked) .surface-row:nth-child(4),
+.surfaces:has(input[value="remote"]:checked) .surface-row:nth-child(5) { display: grid; }
+.surface-text { padding: 24px; border-block-start: 1px solid var(--color-line); }
+.surface-text h3 { margin: 0 0 8px; font-size: 18px; }
+.surface-text p { margin: 0; color: var(--color-ink-soft); font-size: 14px; }
+.surface-pic {
+  margin: 0;
   padding: 24px;
-  min-height: 220px;
   min-width: 0;
+  min-height: 200px;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-
+@media (max-width: 1023px) {
+  .surfaces { grid-template-columns: minmax(0,1fr); }
+  .surface-intro { padding: 80px var(--gutter); }
+  .surface-stage { min-height: 450px; padding: var(--gutter); border-inline: 0; border-block-start: 1px solid var(--color-line); }
+}
+@media (max-width: 599px) {
+  .surface-intro { padding-block: 64px; }
+  .surface-stage { padding: 16px; }
+  .surface-pic { padding: 16px; }
+}
 .surface-pic .win {
   width: 100%;
   max-width: 100%;
@@ -83,7 +85,7 @@
 .surface-pic .addr {
   flex: 1;
   height: 10px;
-  margin-left: 8px;
+  margin-inline-start: 8px;
   border-radius: 4px;
   background: var(--color-bg);
 }
@@ -268,7 +270,7 @@
 
 /* The terminal row: four tabs over one panel each (surfaces.js switches them). */
 .terminal-row {
-  margin: 0 0 64px;
+  margin: 0;
 }
 
 .terminal {
@@ -369,19 +371,11 @@
   }
 }
 
-@media (max-width: 800px) {
-  .surface-row {
-    grid-template-columns: 1fr;
-    gap: 24px;
-  }
-
-  .surface-row[data-side="right"] .surface-pic {
-    order: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .anim {
     animation: none;
   }
 }
+.surface-intro > p { margin: 0 0 32px; color: var(--color-ink-soft); line-height: 1.65; max-width: 35ch; }
+.surface-guide { display: inline-flex; gap: 5px; align-items: center; margin-block-start: 24px; margin-inline-end: 16px; color: var(--color-ink); font-size: 13px; text-decoration-color: var(--color-line); }
+.surface-guide:hover { text-decoration-color: var(--color-accent); }

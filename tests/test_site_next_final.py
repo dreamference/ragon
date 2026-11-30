@@ -61,14 +61,11 @@ def test_site_next_final_strings_en_no_inline_text_in_partials() -> None:
 
 def test_site_next_final_strings_en_every_placeholder_has_key() -> None:
     english = json.loads((REPO / "website" / "i18n" / "en.json").read_text(encoding="utf-8"))
+    keys = set(english)
+    for catalog in [*NEXT_I18N.glob("*/en.json"), *(NEXT_SRC / "pending").glob("*.json")]:
+        keys.update(json.loads(catalog.read_text(encoding="utf-8")))
     missing: dict[str, list[str]] = {}
     for path in PARTIALS:
-        # page.html has no section folder of its own: its placeholders (the skip link) take the top section.
-        section_name = "top" if path.name == "page.html" else path.stem
-        section = NEXT_I18N / section_name / "en.json"
-        keys = set(english)
-        if section.exists():
-            keys |= set(json.loads(section.read_text(encoding="utf-8")))
         found = [
             key for key in PLACEHOLDER.findall(path.read_text(encoding="utf-8")) if key not in keys
         ]
@@ -228,7 +225,7 @@ def test_site_next_final_responsive_reference_values_are_spec_section_1() -> Non
     css = _next_css()
     base = (NEXT_SRC / "css" / "base.css").read_text(encoding="utf-8")
     assert "--header-height: 57px" in base
-    assert "rgba(15, 20, 28, 0.95)" in base
+    assert "rgba(10, 10, 10, 0.95)" in base
     assert "--header-blur: 8px" in base
     assert "--radius-button: 6px" in base
     assert "--radius-card: 8px" in base
@@ -354,7 +351,9 @@ def test_front_switch_front_links_rewrites_only_section_links() -> None:
 
 def _next_css_without_comments() -> str:
     sheets = sorted((NEXT_SRC / "css").glob("*.css"))
-    return re.sub(r"/\*.*?\*/", "", "".join(p.read_text(encoding="utf-8") for p in sheets), flags=re.S)
+    return re.sub(
+        r"/\*.*?\*/", "", "".join(p.read_text(encoding="utf-8") for p in sheets), flags=re.S
+    )
 
 
 def test_every_next_sheet_closes_its_braces() -> None:

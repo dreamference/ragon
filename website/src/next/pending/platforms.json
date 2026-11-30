@@ -1,0 +1,12 @@
+{
+  "platforms.hardware": "GB10 machines",
+  "platforms.hardware_note": "These models share the GB10 chip and 128 GB of unified memory.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
+}

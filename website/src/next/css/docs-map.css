@@ -1,35 +1,25 @@
-/* The docs map: a title and four columns of links (Start, Use, Run, Build); 2 columns on tablets, 1 on phones. */
-.docs-map {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: var(--section-space) var(--gutter);
+.docs-map .section-intro { grid-template-columns: 7fr 5fr; }
+.docs-map .docs-map-title { font-size: 30px; line-height: 1.2; margin: 0; }
+.docs-map .section-intro > * { padding-block: 40px; }
+.docs-map .section-intro > p { font-size: 14px; line-height: 1.65; border: 0; }
+.docs-map-columns { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+.docs-map-col { padding: 32px; border-inline-end: 1px solid var(--color-line); }
+.docs-map-col:last-child { border-inline-end: 0; }
+.docs-map-col h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; line-height: 20px; }
+.docs-map-col ul { list-style: none; margin: 0; padding: 0; }
+.docs-map-col a { display: block; padding-block: 4px; color: var(--color-ink-soft); font-size: 14px; text-decoration: none; }
+.docs-map-col a:hover { color: var(--color-ink); text-decoration: underline; }
+@media (min-width: 600px) and (max-width: 1023px) {
+  .docs-map .section-intro { display: grid; grid-template-columns: 1fr 1fr; }
+  .docs-map-columns { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .docs-map-col:nth-child(even) { border-inline-end: none; }
+  .docs-map-col:nth-child(n+3) { border-block-start: 1px solid var(--color-line); }
 }
-.docs-map .docs-map-title {
-  margin: 0 0 24px;
+@media (max-width: 599px) {
+  .docs-map .docs-map-title { font-size: 24px; line-height: 32px; padding-block-end: 0; }
+  .docs-map .section-intro > p { padding-block: 20px 40px; }
+  .docs-map-columns { grid-template-columns: 1fr; }
+  .docs-map-col { padding: 32px var(--gutter); border: 0; }
+  .docs-map-col + .docs-map-col { border-block-start: 1px solid var(--color-line); }
 }
-.docs-map .docs-map-columns {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 24px;
-}
-.docs-map .docs-map-col h3 {
-  margin: 0 0 12px;
-}
-.docs-map .docs-map-col ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.docs-map .docs-map-col li {
-  padding: 6px 0;
-}
-@media (max-width: 900px) {
-  .docs-map .docs-map-columns {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 600px) {
-  .docs-map .docs-map-columns {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
+@media (max-width: 1023px) { .docs-map-col a { padding-block: 6px; } }

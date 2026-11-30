@@ -1,10 +1,10 @@
 // Top bar dropdowns. Each menu is a <details> whose summary is the button. A click or Enter on the
-// button opens or closes it; on a fine pointer wider than 720 px, hovering a menu opens it and leaving
+// button opens or closes it; on a fine pointer wider than 1023 px, hovering a menu opens it and leaving
 // closes it again, unless a click opened it. Escape closes the open menu and returns focus to its button.
 // aria-expanded on each button follows the open state.
 (function () {
   "use strict";
-  var hoverMenus = window.matchMedia && window.matchMedia("(hover: hover) and (min-width: 721px)").matches;
+  var hoverMenus = window.matchMedia && window.matchMedia("(hover: hover) and (min-width: 1024px)").matches;
   var menus = Array.prototype.slice.call(document.querySelectorAll(".top-menu"));
 
   function buttonOf(menu) {
@@ -86,9 +86,9 @@
   });
 })();
 
-// Phone menu: under 768 px a menu button (created here, so the section markup is unchanged) folds the
+// Phone menu: under 1024 px a menu button (created here, so the section markup is unchanged) folds the
 // header open. The button's label is the nav's own translated aria-label. Escape closes it and
-// returns focus to the button; growing past 767 px closes it.
+// returns focus to the button; growing past 1023 px closes it.
 (function () {
   "use strict";
   var header = document.querySelector(".top");
@@ -131,7 +131,7 @@
       button.focus();
     }
   });
-  var wide = window.matchMedia && window.matchMedia("(min-width: 768px)");
+  var wide = window.matchMedia && window.matchMedia("(min-width: 1024px)");
   if (wide && wide.addEventListener) {
     wide.addEventListener("change", function (event) {
       if (event.matches) {

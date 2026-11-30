@@ -5,8 +5,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
@@ -43,11 +47,10 @@ def test_hero_headline_h1_uses_the_title_key_and_is_the_only_h1() -> None:
     assert "<h1>{{hero.title}}</h1>" in html
 
 
-def test_hero_headline_lede_is_one_sentence_saying_nothing_leaves_the_machine() -> None:
-    lede = _hero_strings()["hero.lede"]
-    assert lede == "Nothing leaves the machine."
-    assert len(re.findall(r"[.!?](\s|$)", lede)) == 1
-    assert "{{hero.lede}}" in HERO_HTML.read_text(encoding="utf-8")
+def test_hero_lede_describes_local_use_and_cost() -> None:
+    intro = _load_builder().WebsiteBuilder.next_strings("en")["hero.intro"]
+    assert "own machine" in intro and "No account, no bill per use" in intro
+    assert "{{hero.intro}}" in HERO_HTML.read_text(encoding="utf-8")
 
 
 def test_hero_headline_clamp_gives_75_6_px_at_1440_and_48_px_at_390() -> None:
@@ -77,14 +80,15 @@ def test_hero_headline_built_page_carries_the_h1(tmp_path: Path) -> None:
     builder.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     assert f"<h1>{HEADLINE}</h1>" in page
-    assert "Nothing leaves the machine." in page
+    assert "No account, no bill per use." in page
 
 
-def test_demo_pill_is_a_link_to_hero_demo_placed_above_the_headline() -> None:
+def test_hero_star_precedes_title_and_demo_follows_install() -> None:
     html = HERO_HTML.read_text(encoding="utf-8")
-    pill = '<a class="pill" href="#hero-demo">{{hero.demo_pill}}</a>'
-    assert html.count(pill) == 1
-    assert html.index(pill) < html.index("<h1>")
+    assert html.index('class="pill" href="https://github.com/dreamference/ragon"') < html.index(
+        "<h1>"
+    )
+    assert html.index("hero.install_cmd") < html.index('href="#hero-demo"')
 
 
 def test_demo_pill_label_is_live_demo_under_the_section_prefix() -> None:
@@ -213,43 +217,72 @@ def test_maker_names_no_partnership_wording_near_a_maker_name(tmp_path: Path) ->
 
 DEMO_HTML = NEXT_SOURCES / "sections" / "hero-demo.html"
 DEMO_CSS = NEXT_SOURCES / "css" / "hero-demo.css"
-DEMO_PLAYER = WEBSITE / "demo" / "player.js"
+DEMO_JS = NEXT_SOURCES / "js" / "workspace.js"
 
 
 def _demo_section(page: str) -> str:
-    start = page.find('id="hero-demo"')
-    assert start != -1, "the demo section is on the built page"
-    return page[start : page.index("</section>", start)]
+    start = page.index('<section id="hero-demo"')
+    return page[start : page.index("</section>", start) + len("</section>")]
 
 
-def test_demo_slot_is_a_terminal_frame_with_a_screen_area() -> None:
-    html = DEMO_HTML.read_text(encoding="utf-8")
-    assert 'class="demo-window"' in html
-    assert 'class="demo-titlebar"' in html
-    assert re.search(r"<pre[^>]*\bdata-demo-screen\b", html), html
-    assert re.search(r"\.demo-window \{", DEMO_CSS.read_text(encoding="utf-8"))
-
-
-def test_demo_slot_reads_the_recording_and_loads_the_player() -> None:
-    html = DEMO_HTML.read_text(encoding="utf-8")
-    assert 'data-src="/demo/session.json"' in html
-    assert 'src="/demo/player.js"' in html
-    if DEMO_PLAYER.is_file():
-        player = DEMO_PLAYER.read_text(encoding="utf-8")
-        assert "data-demo-screen" in player and '"hero-demo"' in player
+def test_demo_slot_is_a_local_work_and_ask_window(tmp_path: Path) -> None:
+    section = _demo_section(_built_next_page(tmp_path))
+    assert 'class="demo-titlebar"' in section and 'class="demo-window"' in section
+    assert "localhost/ragon" in section
+    assert re.findall(r'data-mode="([^"]+)"', section) == ["work", "ask"]
+    assert re.findall(r'data-thread="([^"]+)"', section) == ["test", "code", "night"]
+    assert "Both parser tests pass." in section and "2 passed" in section
+    assert DEMO_JS.read_text(encoding="utf-8").strip() in (tmp_path / "next" / "next.js").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_demo_slot_has_no_iframe_video_or_hosted_demo(tmp_path: Path) -> None:
-    for path in (DEMO_HTML, DEMO_CSS):
+    for path in (DEMO_HTML, DEMO_CSS, DEMO_JS):
         text = path.read_text(encoding="utf-8").lower()
         assert "<iframe" not in text and "<video" not in text, path.name
         assert "http://" not in text and "https://" not in text, path.name
+    source = DEMO_JS.read_text(encoding="utf-8")
+    for api in (
+        "fetch(",
+        "XMLHttpRequest",
+        "sendBeacon",
+        "localStorage",
+        "sessionStorage",
+        "cookie",
+    ):
+        assert api not in source
     section = _demo_section(_built_next_page(tmp_path)).lower()
     assert "<iframe" not in section and "<video" not in section, section
 
 
-def test_demo_slot_built_page_carries_the_frame_and_its_label(tmp_path: Path) -> None:
+def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
+    """Exercise the rendered section with a real mouse, keyboard and touch, in an isolated profile."""
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    node = shutil.which("node")
+    if not chrome or not node:
+        pytest.skip("the browser integration test needs Chrome and Node")
     section = _demo_section(_built_next_page(tmp_path))
-    assert 'data-src="/demo/session.json"' in section
-    assert "data-demo-screen" in section and 'class="demo-window"' in section
-    assert 'src="/demo/player.js"' in section
+    # Exercise the actual built styles and section with just its script: no other
+    # page interactions, browser extensions or live services run in this fixture.
+    css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
+    script = DEMO_JS.read_text(encoding="utf-8")
+    shutil.copyfile(WEBSITE / "assets" / "favicon.svg", tmp_path / "bird.svg")
+    section = section.replace("/assets/favicon.svg", "bird.svg")
+    fixture = tmp_path / "workspace.html"
+    fixture.write_text(
+        '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<style>{css}</style><main>{section}</main><script>{script}</script>",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [
+            str(Path(node).resolve()),
+            str(ROOT / "tests" / "fixtures" / "site_demo_browser.mjs"),
+            chrome,
+            str(tmp_path / "profile"),
+            str(fixture),
+        ],
+        check=True,
+        timeout=45,
+    )

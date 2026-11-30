@@ -1,130 +1,165 @@
-/* Hero headline: the h1 clamps between 48 px (390 px wide) and 75.6 px (1440 px wide, 5.25 vw). */
+#hero {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  padding: 0;
+}
+
+.hero-heading, .hero-actions {
+  min-width: 0;
+  padding: 56px var(--gutter);
+}
+
+.hero-heading {
+  position: relative;
+  isolation: isolate;
+  border-inline-end: 1px solid var(--color-line);
+}
+
+.hero-trace {
+  position: absolute;
+  z-index: -1;
+  inset-inline: 0;
+  bottom: 0;
+  width: 100%;
+  height: 48%;
+  color: var(--color-accent-ink);
+  opacity: .63;
+  pointer-events: none;
+}
+
 #hero h1 {
+  margin: 28px 0 0;
+  max-width: 12ch;
   font-size: clamp(48px, 5.25vw, 75.6px);
   line-height: 0.96;
-  letter-spacing: -0.04em;
+  letter-spacing: -.04em;
   font-weight: 600;
-  margin: 0 0 0.5em;
-}
-
-/* The hero's buttons and install line; the classes carry the hero- prefix because every section's CSS is concatenated. */
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.hero-cmd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.hero-btn-solid {
-  display: inline-block;
-  padding: 0.7rem 1.2rem;
-  border: 0;
-  border-radius: var(--radius-card);
-  background: var(--color-accent-solid);
-  color: var(--color-on-accent);
-  font: inherit;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-  transition: filter var(--transition-fast);
-}
-
-.hero-btn-solid:hover {
-  color: var(--color-on-accent);
-  filter: brightness(1.1);
-}
-
-.hero-install-line {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.9rem;
+  text-wrap: balance;
   overflow-wrap: anywhere;
-  color: var(--color-ink-soft);
 }
 
-/* The hero sits higher than the other sections and keeps its text to a readable measure. */
-#hero {
-  padding-top: 96px;
-  padding-bottom: 32px;
-}
-
-/* "Live demo" pill above the headline: full radius (spec §1), links to the demo slot. */
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 24px;
-  padding: 4px 14px;
+  gap: 7px;
+  min-height: 34px;
+  min-width: 106px;
+  justify-content: center;
+  padding: 8px 12px;
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-pill);
-  background: var(--color-bg-soft);
-  color: var(--color-ink-soft);
-  font-size: 0.875rem;
-  text-decoration: none;
-  transition: border-color var(--transition-fast), color var(--transition-fast);
-}
-
-.pill::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-accent);
-}
-
-:where(main) a.pill:hover {
-  border-color: var(--color-accent);
+  border-radius: 8px;
   color: var(--color-ink);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.pill span { color: var(--color-accent-ink); }
+.pill:hover { background: var(--color-bg-soft); border-color: var(--color-ink-soft); }
+
+.hero-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: start;
 }
 
 .lede {
-  max-width: 40ch;
-  margin: 0 0 32px;
-  color: var(--color-ink-soft);
-  font-size: clamp(18px, 1.6vw, 22px);
-  line-height: 1.45;
+  max-width: 32rem;
+  margin: 0;
+  font-size: 18px;
+  line-height: 32px;
+  text-wrap: pretty;
 }
 
-/* The copy button keeps its width while its label reads "Copied". */
-.copy {
-  min-width: 7em;
-  justify-content: center;
-  text-align: center;
+.hero-hardware {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0 24px;
+  color: var(--color-ink-soft);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.hero-hardware::before {
+  content: "";
+  width: 12px;
+  height: 10px;
+  border: 1px solid var(--color-accent-ink);
+  outline: 1px dashed var(--color-accent-ink);
+  outline-offset: 2px;
+  border-radius: 2px;
+  margin-inline: 3px;
 }
 
 .hero-cmd {
-  padding: 4px 16px 4px 4px;
+  display: flex;
+  width: min(100%, 28rem);
   border: 1px solid var(--color-line);
-  border-radius: var(--radius-card);
-  background: var(--color-bg-soft);
+  border-radius: 8px;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.hero-install-line {
+  flex: 1;
   min-width: 0;
+  display: block;
+  padding: 13px 14px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+  color: var(--color-ink-soft);
+  font-size: 13px;
+  line-height: 18px;
 }
 
-[dir=rtl] .hero-cmd {
-  padding: 4px 4px 4px 16px;
+.hero-install-line:focus-visible { outline-offset: -2px; }
+
+.hero-btn-solid {
+  padding: 0 23px;
+  min-height: 44px;
+  min-width: 32%;
+  border: 0;
+  background: var(--color-accent);
+  color: #141414;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-[dir=rtl] .hero-install-line {
-  direction: ltr;
-  unicode-bidi: isolate;
+.copy:focus-visible { outline-offset: -3px; }
+.copy:hover { filter: brightness(1.09); }
+
+.hero-demo-link {
+  margin-top: 12px;
+  color: var(--color-ink-soft);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  text-decoration: none;
 }
 
-@media (max-width: 767px) {
-  #hero {
-    padding-top: 48px;
-  }
+.hero-demo-link::after { content: "↓"; margin-inline-start: 7px; }
+.hero-demo-link:hover { color: var(--color-ink); text-decoration: underline; }
 
-  .hero-cmd {
-    padding: 12px;
-  }
+@media (max-width: 1023px) {
+  #hero { grid-template-columns: 1fr; }
+  .hero-heading, .hero-actions { padding-block: 48px; }
+  .hero-heading { border-inline-end: 0; border-bottom: 1px solid var(--color-line); }
+  .hero-trace { height: 66%; }
+  #hero h1 { max-width: 21ch; font-size: 48px; }
+}
 
-  .hero-cmd .hero-btn-solid {
-    width: 100%;
-  }
+@media (max-width: 599px) {
+  .hero-heading, .hero-actions { padding-block: 40px; }
+  .hero-heading { min-height: 327px; }
+  #hero h1 { max-width: 12ch; }
+  .hero-trace { display: none; }
+  .lede { font-size: 16px; line-height: 28px; }
+  .hero-cmd { flex-direction: column; }
+  .hero-install-line { flex: auto; }
 }

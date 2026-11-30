@@ -7,26 +7,31 @@
   align-items: center;
   gap: 16px;
   height: var(--header-height);
-  padding: 0 24px;
+  padding: 0 var(--gutter);
   background: var(--color-header-bg);
   backdrop-filter: blur(var(--header-blur));
   border-bottom: 1px solid var(--color-line);
 }
 
+.top::before {
+  content: "";
+  position: absolute;
+  inset-block-end: -1px;
+  inset-inline-start: calc((100% - 100vw) / 2);
+  width: 100vw;
+  border-block-end: 1px solid var(--color-line);
+  pointer-events: none;
+}
+
 .top-logo {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 3px;
   color: var(--color-ink);
-  font-weight: 600;
+  font-weight: 650;
+  font-size: 20px;
+  letter-spacing: -.045em;
   text-decoration: none;
-}
-
-.top-tagline {
-  flex: 1;
-  margin: 0;
-  color: var(--color-ink-soft);
-  font-size: 0.9rem;
 }
 
 .top-nav {
@@ -102,9 +107,7 @@
   background: var(--color-bg);
 }
 
-.top-star {
-  border: 1px solid var(--color-line);
-}
+.top-star { gap: 5px; }
 
 .top-star svg {
   color: var(--color-accent);
@@ -144,18 +147,39 @@
   color: var(--color-ink);
 }
 
-@media (max-width: 720px) {
-  .top-tagline {
-    display: none;
-  }
+@media (min-width: 1024px) {
+  .top-logo { position: absolute; inset-inline-start: var(--gutter); }
+  .top-nav { margin-inline: auto; }
+  .top-theme, .top-star { position: absolute; }
+  .top-theme { inset-inline-end: calc(var(--gutter) + 4.7rem); }
+  .top-star { inset-inline-end: var(--gutter); }
 }
 
-/* Phone menu button: shown under 768 px only. Opening it folds the sticky header to 410 px. */
+.top-theme {
+  font-size: 0;
+  min-width: 48px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 20px;
+  background: var(--color-bg-soft);
+}
+.top-theme::before, .top-theme::after {
+  border-radius: 50%;
+  font-size: 13px;
+  line-height: 18px;
+  width: 18px;
+}
+.top-theme::before { content: "☼"; }
+.top-theme::after { content: "☾"; background: var(--color-line); }
+.top-theme[aria-pressed=true]::before { background: var(--color-line); }
+.top-theme[aria-pressed=true]::after { background: transparent; }
+
+/* Phone menu button: shown under 1024 px only. Opening it folds the sticky header to 410 px. */
 .top-menu-toggle {
   display: none;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 1023px) {
   .top-menu-toggle {
     display: inline-flex;
     align-items: center;
@@ -164,7 +188,7 @@
     height: 40px;
     margin-inline-start: auto;
     padding: 0;
-    border: 1px solid var(--color-line);
+    border: 0;
     border-radius: 8px;
     background: transparent;
     color: var(--color-ink);

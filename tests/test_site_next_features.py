@@ -27,7 +27,10 @@ def _cards() -> list[tuple[str, str]]:
 
 
 def _strings() -> dict[str, str]:
-    return json.loads(STRINGS.read_text(encoding="utf-8"))
+    pending = NEXT / "pending" / "features.json"
+    return json.loads(STRINGS.read_text(encoding="utf-8")) | json.loads(
+        pending.read_text(encoding="utf-8")
+    )
 
 
 def test_feature_cards_six_cards_fast_first() -> None:

@@ -20,14 +20,14 @@ SECTION_IDS = [
     "hero-machines",
     "hero-demo",
     "features",
-    "surfaces",
     "docs-map",
+    "surfaces",
     "editor",
     "platforms",
     "rbrb",
     "proof",
-    "comparison",
     "faq",
+    "comparison",
     "cta",
     "footer",
 ]
@@ -88,15 +88,12 @@ def test_next_scaffold_writes_concatenated_css_and_js(
     assert "/style.css" not in page and "/init.js" not in page
 
 
-def test_next_scaffold_shows_the_top_tagline() -> None:
-    english = json.loads(
-        (WEBSITE / "i18n" / "next" / "top" / "en.json").read_text(encoding="utf-8")
-    )
-    assert english["top.tagline"] == "Nothing leaves the machine."
-    assert all(key.startswith("top.") for key in english)
-    page = BUILDER.render_next(LANGUAGES[0], LANGUAGES)
-    assert "Nothing leaves the machine." in page
-    assert '<header id="top" class="top">' in page
+def test_next_scaffold_renders_pending_copy_for_each_language() -> None:
+    for language in LANGUAGES:
+        strings = BUILDER.next_strings(language["code"])
+        page = BUILDER.render_next(language, LANGUAGES)
+        assert strings["hero.intro"] in page
+        assert '<header id="top" class="top">' in page
 
 
 def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(
@@ -142,20 +139,20 @@ def _drop_keys_of_one_language(monkeypatch: pytest.MonkeyPatch, code: str, keys:
 def test_missing_string_names_the_language_and_the_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _drop_keys_of_one_language(monkeypatch, "de", ["top.tagline"])
-    with pytest.raises(KeyError, match=r"language de .*top\.tagline"):
+    _drop_keys_of_one_language(monkeypatch, "de", ["top.docs"])
+    with pytest.raises(KeyError, match=r"language de .*top\.docs"):
         BUILDER.build_next(tmp_path)
 
 
 def test_missing_string_lists_every_missing_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _drop_keys_of_one_language(monkeypatch, "de", ["meta.title", "top.tagline"])
+    _drop_keys_of_one_language(monkeypatch, "de", ["meta.title", "top.docs"])
     with pytest.raises(KeyError) as info:
         BUILDER.build_next(tmp_path)
     message = str(info.value)
     assert "language de " in message, message
-    assert "meta.title" in message and "top.tagline" in message, message
+    assert "meta.title" in message and "top.docs" in message, message
     assert "language en" not in message, message
 
 
@@ -177,6 +174,9 @@ def _page_with_reference(monkeypatch: pytest.MonkeyPatch, reference: str) -> Non
 
 
 def test_size_budget_shipped_page_is_under_the_budget(tmp_path: Path) -> None:
+    shutil.copyfile(WEBSITE / "copy.js", tmp_path / "copy.js")
+    for folder in ("assets", "demo"):
+        shutil.copytree(WEBSITE / folder, tmp_path / folder)
     BUILDER.build_next(tmp_path)
     assert (tmp_path / "next" / "en" / "index.html").exists()
 
@@ -197,22 +197,12 @@ def test_size_budget_names_the_page_and_its_size(
     assert not (tmp_path / "next" / CODES[0] / "index.html").exists()
 
 
-def test_size_budget_counts_a_demo_file_once_per_page(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_size_budget_counts_a_demo_file_once_per_page(tmp_path: Path) -> None:
     (tmp_path / "demo").mkdir()
-    (tmp_path / "demo" / "session.json").write_bytes(b"x" * (120 * 1024))
-    original = BUILDER.render_next
-
-    def referencing_twice(language: dict[str, object], languages: list[dict[str, object]]) -> str:
-        return original(language, languages) + (
-            '<script>fetch("/demo/session.json");fetch("/demo/session.json");</script>'
-        )
-
-    monkeypatch.setattr(BUILDER, "render_next", referencing_twice)
-    # Counted twice this would be about 240 KB and fail; counted once it is about 120 KB.
-    written = BUILDER.build_next(tmp_path)
-    assert (tmp_path / "next" / "en" / "index.html") in written
+    page = '<script src="/demo/sample.js"></script>' * 2
+    (tmp_path / "demo" / "sample.js").write_bytes(b"x" * (120 * 1024))
+    # One 120 KiB asset fits; counting its two references separately must fail.
+    BUILDER.check_size_budget(tmp_path / "page.html", page, tmp_path, shared=("", ""))
 
 
 def test_size_budget_is_checked_before_any_page_is_written(

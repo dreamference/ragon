@@ -204,7 +204,10 @@ COMPARISON_RATING_WORDS = (
 
 
 def _comparison_strings() -> dict[str, str]:
-    return json.loads(COMPARISON_STRINGS.read_text(encoding="utf-8"))
+    pending = NEXT_SRC / "pending" / "comparison.json"
+    return json.loads(COMPARISON_STRINGS.read_text(encoding="utf-8")) | json.loads(
+        pending.read_text(encoding="utf-8")
+    )
 
 
 def _comparison_block() -> str:

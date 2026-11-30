@@ -47,14 +47,14 @@ def _english_page(tmp_path: Path) -> str:
 def test_faq_entries_are_closed_at_load(tmp_path: Path) -> None:
     faq = _faq_section(_english_page(tmp_path))
     tags = DETAILS_TAG.findall(faq)
-    assert len(tags) == 5
+    assert len(tags) == 11
     assert all(re.search(r"\sopen\b", tag) is None for tag in tags)
-    assert faq.count("<summary>") == faq.count("</summary>") == 5
+    assert faq.count("<summary>") == faq.count("</summary>") == 11
 
 
 def test_faq_entries_use_details_and_summary(tmp_path: Path) -> None:
     faq = _faq_section(_english_page(tmp_path))
-    assert faq.count("<details") == faq.count("</details>") == 5
+    assert faq.count("<details") == faq.count("</details>") == 11
     assert all(summary.strip() for summary in SUMMARY.findall(faq))
 
 
@@ -92,6 +92,7 @@ def test_faq_css_drops_motion_under_reduced_motion() -> None:
 
 def test_faq_strings_are_prefixed_and_resolve(tmp_path: Path) -> None:
     strings = json.loads(NEXT_FAQ_STRINGS.read_text(encoding="utf-8"))
+    strings.update(json.loads((NEXT_SRC / "pending" / "faq.json").read_text(encoding="utf-8")))
     assert strings and all(key.startswith("faq.") for key in strings)
     section = (NEXT_SRC / "sections" / "faq.html").read_text(encoding="utf-8")
     used = set(PLACEHOLDER.findall(section))
@@ -137,8 +138,8 @@ def test_cta_strings_are_prefixed_and_resolve() -> None:
     strings = json.loads(NEXT_CTA_STRINGS.read_text(encoding="utf-8"))
     assert strings and all(key.startswith("cta.") for key in strings)
     used = set(PLACEHOLDER.findall(NEXT_CTA_SECTION.read_text(encoding="utf-8")))
-    assert used and all(key.startswith("cta.") for key in used)
-    assert used <= set(strings)
+    assert used - {"ui.copied"} == set(strings)
+    assert "ui.copied" in used
 
 
 def test_cta_strings_do_not_collide_with_old_page() -> None:
@@ -159,7 +160,11 @@ def test_cta_has_install_and_docs_buttons(tmp_path: Path) -> None:
     BUILDER.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     section = _cta_section(page)
-    assert re.search(r'<button[^>]*class="btn primary"[^>]*>Install</button>', section)
+    match = re.search(r'<button class="btn primary copy"([^>]*)>Install</button>', section)
+    assert match is not None
+    copied = BUILDER.next_strings("en")["ui.copied"]
+    assert f'data-done="{copied}"' in match.group(1)
+    assert f'data-copy="{INSTALL_COMMAND}"' in match.group(1)
     assert re.search(r'<a class="btn ghost" href="[^"]*getting-started\.md">Docs</a>', section)
 
 
@@ -237,6 +242,7 @@ def test_footer_links_privacy_page(tmp_path: Path) -> None:
 
 def test_footer_strings_are_prefixed_and_resolve() -> None:
     strings = json.loads(NEXT_FOOTER_STRINGS.read_text(encoding="utf-8"))
+    strings.update(json.loads((NEXT_SRC / "pending" / "footer.json").read_text(encoding="utf-8")))
     assert strings and all(key.startswith("footer.") for key in strings)
     used = set(PLACEHOLDER.findall(NEXT_FOOTER_SECTION.read_text(encoding="utf-8")))
     assert used and all(key.startswith("footer.") for key in used)

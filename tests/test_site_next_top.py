@@ -61,10 +61,10 @@ def test_tokens_no_shadows() -> None:
 
 def test_tokens_dark_is_the_default_and_light_overrides_colours() -> None:
     root, light = _root(), _light()
-    assert root["--color-bg"].strip() == "#0f141c"
-    assert root["--color-ink"].strip() == "#eef2f7"
+    assert root["--color-bg"].strip() == "#0a0a0a"
+    assert root["--color-ink"].strip() == "#fafafa"
     assert light["--color-bg"].strip() == "#ffffff"
-    assert light["--color-ink"].strip() == "#242a32"
+    assert light["--color-ink"].strip() == "#171717"
     # The light block only overrides colours; geometry and timing stay in :root.
     assert not any(name.startswith(("--radius", "--transition", "--header")) for name in light)
 
@@ -117,11 +117,10 @@ def test_header_top_links_are_features_platforms_resources_then_plain_docs() -> 
     assert html.index("</details>") < plain.start()
 
 
-def test_header_shows_the_tagline_in_plain_words() -> None:
+def test_header_identifies_the_product_with_its_bird_and_name() -> None:
     html = SECTION.read_text(encoding="utf-8")
-    assert '<p class="top-tagline">{{top.tagline}}</p>' in html
-    strings = json.loads(TOP_STRINGS.read_text(encoding="utf-8"))
-    assert strings["top.tagline"] == "Nothing leaves the machine."
+    assert 'class="top-logo" href="/next/"' in html
+    assert "/assets/svg/bird.svg" in html and ">Ragon</a>" in html
 
 
 def test_header_star_button_links_to_the_repository_with_no_count() -> None:
@@ -189,11 +188,11 @@ def test_dropdown_script_is_plain_javascript_with_no_inline_handlers() -> None:
     assert "<script" not in script and "innerHTML" not in script
 
 
-PHONE_MEDIA = "@media (max-width: 767px) {"
+PHONE_MEDIA = "@media (max-width: 1023px) {"
 
 
 def _phone_block(css: str) -> str:
-    """Return the body of the phone (under 768 px) media block in top.css."""
+    """Return the body of the phone (under 1024 px) media block in top.css."""
     start = css.index(PHONE_MEDIA) + len(PHONE_MEDIA)
     end = css.index("\n}", start)
     return css[start:end]
@@ -206,7 +205,7 @@ def test_phone_menu_button_is_40_by_40_px_with_8_px_radius() -> None:
     assert rule["border-radius"] == "8px"
 
 
-def test_phone_menu_button_is_only_shown_under_768_px() -> None:
+def test_phone_menu_button_is_only_shown_under_1024_px() -> None:
     css = TOP_CSS.read_text(encoding="utf-8")
     assert _rule(css, ".top-menu-toggle")["display"] == "none"
     assert _rule(_phone_block(css), ".top-menu-toggle")["display"] == "inline-flex"
@@ -242,7 +241,7 @@ THEME_JS = REPO / "website" / "src" / "next" / "js" / "theme.js"
 def test_theme_is_dark_by_default_and_light_only_when_stored_as_light() -> None:
     script = THEME_JS.read_text(encoding="utf-8")
     assert 'stored() === "light" ? "light" : "dark"' in script
-    assert _root()["--color-bg"].strip() == "#0f141c"
+    assert _root()["--color-bg"].strip() == "#0a0a0a"
 
 
 def test_theme_switch_sits_in_the_top_bar_after_docs_before_the_star() -> None:
@@ -325,11 +324,11 @@ def test_lang_switch_marks_right_to_left_languages_with_dir() -> None:
     assert rtl == ["/next/ar/", "/next/ur/"]
 
 
-def test_lang_switch_sits_in_top_bar_after_docs_and_theme_before_star() -> None:
+def test_lang_switch_sits_in_the_resources_menu() -> None:
     html = SECTION.read_text(encoding="utf-8")
     assert html.count("top-lang") == 1
-    assert html.index("top.docs") < html.index("top-lang") < html.index("top-star")
-    assert html.index("top-theme") < html.index("top-lang")
+    start = html.index("{{top.resources}}")
+    assert "top-lang" in html[start : html.index("</details>", start)]
 
 
 def test_lang_switch_label_is_a_top_string_in_the_next_i18n() -> None:

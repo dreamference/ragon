@@ -1,7 +1,4 @@
-.comparison {
-  display: grid;
-  gap: 24px;
-}
+.comparison { padding: 0; }
 
 .comparison-headline {
   margin: 0;
@@ -9,19 +6,24 @@
 
 .comparison-scroll {
   overflow-x: auto;
+  margin: var(--gutter);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-card);
 }
 
 .comparison-table {
   border-collapse: collapse;
-  min-width: 100%;
+  width: 100%;
+  min-width: 650px;
+  table-layout: fixed;
   text-align: start;
 }
 
 .comparison-table th,
 .comparison-table td {
-  padding: 14px 18px;
+  padding: 24px 20px;
+  overflow-wrap: anywhere;
+  border-inline-end: 1px solid var(--color-line);
   vertical-align: top;
   text-align: start;
   border-bottom: 1px solid var(--color-line);
@@ -33,7 +35,7 @@
 
 .comparison-table tbody th {
   font-weight: 600;
-  white-space: nowrap;
+  font-size: 14px;
 }
 
 .comparison-table tbody tr:last-child > * {
@@ -56,27 +58,36 @@
 
 /* Sources of the comparison, listed under the table (spec §5). */
 .comparison-sources {
+  border-block-start: 1px solid var(--color-line);
   color: var(--color-ink-soft);
   font-size: 0.875rem;
 }
 
 .comparison-sources ul {
   margin: 0;
-  padding-inline-start: 1.25em;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
 }
 
 .comparison-sources li {
-  margin: 0 0 4px;
+  padding: 24px;
+  border-block-start: 1px solid var(--color-line);
+  border-inline-end: 1px solid var(--color-line);
+  overflow-wrap: anywhere;
 }
 
 .comparison-sources-heading {
-  margin: 0 0 8px;
+  padding: 24px var(--gutter);
+  margin: 0;
   color: var(--color-ink);
   font-weight: 600;
 }
 
 /* On a phone the table keeps readable columns and scrolls sideways inside its frame. */
 @media (max-width: 767px) {
+  .comparison-sources ul { grid-template-columns: minmax(0,1fr); }
   .comparison-table {
     min-width: 640px;
   }
@@ -90,4 +101,49 @@
   .comparison-table td {
     padding: 12px 14px;
   }
+}
+.comparison-picker { padding: var(--gutter); background: var(--color-bg-soft); }
+.comparison-picker fieldset { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; border: 0; margin: 0; }
+.comparison-picker legend { padding: 0 0 16px; font-size: 20px; font-weight: 600; }
+.comparison-picker label { display: inline-flex; position: relative; }
+.comparison-picker input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.comparison-picker span { display: grid; place-items: center; padding: 8px 16px; min-height: 44px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-bg); font-size: 14px; }
+.comparison-picker input:focus-visible + span { outline: 2px solid var(--color-accent-ink); outline-offset: 2px; }
+.comparison-picker input:checked + span { color: var(--color-accent-ink); border-color: currentColor; }
+.comparison-picker p { margin: 16px 0 0; color: var(--color-ink-soft); font-size: 14px; }
+.comparison:has([value=ollama]:checked) tr > :nth-child(3),
+.comparison:has([value=studio]:checked) tr > :nth-child(4),
+.comparison:has([value=cpp]:checked) tr > :nth-child(5) { background: var(--color-bg-soft); color: var(--color-ink); }
+@media (max-width: 900px) {
+  .comparison-table { min-width: 0; }
+  .comparison-table tr > :nth-child(n+3) { display: none; }
+  .comparison:has([value=ollama]:checked) tr > :nth-child(3),
+  .comparison:has([value=studio]:checked) tr > :nth-child(4),
+  .comparison:has([value=cpp]:checked) tr > :nth-child(5) { display: table-cell; }
+  .comparison-table tbody th { min-width: 0; }
+}
+/* At tablet width the comparison facts form a two-card row and a full-width final card. */
+@media (min-width: 600px) and (max-width: 900px) {
+  .comparison-scroll { border: 0; border-radius: 0; }
+  .comparison-table tbody { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+  .comparison-table tbody tr { display: flex; flex-direction: column; border: 1px solid var(--color-line); border-radius: 8px; overflow: hidden; }
+  .comparison-table tbody tr:last-child { grid-column: 1/-1; }
+  .comparison-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .comparison-table tbody th, .comparison-table tbody td { border: 0; padding: 18px 24px; }
+  .comparison-table tbody th { color: var(--color-ink); background: var(--color-bg-soft); font-size: 18px; }
+  .comparison-table tbody td { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .comparison-table tbody tr > :nth-child(n+3) { display: flex; }
+  .comparison-table tbody th { order: -3; }
+  .comparison-table tbody td:nth-child(2) { order: -2; }
+  .comparison-table td::before { font-weight: 600; color: var(--color-ink); }
+  .comparison-table td:nth-child(2)::before { content: 'Ragon'; }
+  .comparison-table td:nth-child(3)::before { content: 'Ollama'; }
+  .comparison-table td:nth-child(4)::before { content: 'LM Studio'; }
+  .comparison-table td:nth-child(5)::before { content: 'llama.cpp'; }
+  .comparison:has([value=ollama]:checked) tbody tr > :nth-child(3),
+  .comparison:has([value=studio]:checked) tbody tr > :nth-child(4),
+  .comparison:has([value=cpp]:checked) tbody tr > :nth-child(5) { display: flex; order: -1; }
+  .comparison-sources ul { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .comparison-sources li { padding: 32px 24px; min-height: 100px; }
+  .comparison-sources li:last-child { grid-column: 1/-1; }
 }

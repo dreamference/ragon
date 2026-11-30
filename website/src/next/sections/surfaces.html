@@ -1,5 +1,19 @@
 <section id="surfaces" class="surfaces">
+<div class="surface-intro">
 <h2>{{surfaces.heading}}</h2>
+<p>{{surfaces.terminal.body}}</p>
+<fieldset class="surface-choices" aria-label="{{surfaces.heading}}">
+<label><input type="radio" name="surface-view" value="terminal" checked><span>{{surfaces.terminal.title}}</span></label>
+<label><input type="radio" name="surface-view" value="web"><span>{{surfaces.web.title}}</span></label>
+<label><input type="radio" name="surface-view" value="desktop"><span>{{surfaces.desktop.title}}</span></label>
+<label><input type="radio" name="surface-view" value="phone"><span>{{surfaces.phone.title}}</span></label>
+<label><input type="radio" name="surface-view" value="remote"><span>{{surfaces.remote.title}}</span></label>
+</fieldset>
+<a class="surface-guide" href="/docs/desktop/">{{surfaces.desktop.title}} <span aria-hidden="true">↗</span></a>
+<a class="surface-guide" href="/docs/web/">{{surfaces.web.title}} <span aria-hidden="true">↗</span></a>
+</div>
+<div class="surface-stage">
+<div class="surface-row" data-side="left">
 <div class="terminal-row">
 <div class="terminal" data-terminal>
 <div class="terminal-tabs" role="tablist" aria-label="{{surfaces.tabs_label}}">
@@ -26,7 +40,6 @@
 </div>
 </div>
 </div>
-<div class="surface-row" data-side="left">
 <figure class="surface-pic term-pic" role="img" aria-label="{{surfaces.terminal.alt}}">
 <div class="win">
 <div class="bar"><i></i><i></i><i></i></div>
@@ -36,7 +49,7 @@
 <span class="anim d3">{{surfaces.term_ask}}</span></pre>
 </div>
 </figure>
-<div class="surface-text"><h3>{{surfaces.terminal.title}}</h3><p>{{surfaces.terminal.body}}</p></div>
+<div class="surface-text"><h3>{{surfaces.terminal.title}}</h3><p>{{surfaces.tabs_label}}</p></div>
 </div>
 <div class="surface-row" data-side="right">
 <figure class="surface-pic web-pic" role="img" aria-label="{{surfaces.web.alt}}">
@@ -88,5 +101,6 @@
 </svg>
 </figure>
 <div class="surface-text"><h3>{{surfaces.remote.title}}</h3><p>{{surfaces.remote.body}}</p></div>
+</div>
 </div>
 </section>

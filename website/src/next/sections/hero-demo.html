@@ -1,7 +1,106 @@
-<section id="hero-demo" data-src="/demo/session.json">
+<section id="hero-demo" aria-label="{{hero-demo.label}}">
 <div class="demo-window">
-<div class="demo-titlebar" aria-hidden="true"><span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-title">{{hero-demo.title}}</span></div>
-<pre class="demo-screen" data-demo-screen></pre>
+  <div class="demo-titlebar" aria-hidden="true">
+    <i class="demo-dot"></i><i class="demo-dot"></i><i class="demo-dot"></i>
+    <code class="demo-title" dir="ltr">{{hero-demo.address}}</code>
+  </div>
+  <div class="demo-layout">
+    <aside class="demo-side">
+      <strong class="demo-brand"><img src="/assets/favicon.svg" width="24" height="24" alt="">{{hero-demo.brand}}</strong>
+      <div class="demo-threads" data-demo-control>
+        <small>{{hero-demo.threads}}</small>
+        <button type="button" data-thread="test">{{hero-demo.test}}</button>
+        <button type="button" data-thread="code">{{hero-demo.question}}</button>
+        <button type="button" data-thread="night">{{hero-demo.night}}</button>
+      </div>
+      <div class="demo-project"><small>{{hero-demo.project}}</small><code dir="ltr">{{hero-demo.project_name}}</code></div>
+    </aside>
+    <div class="demo-main">
+      <div class="demo-bar">
+        <div class="demo-segments" data-demo-control>
+          <button type="button" data-mode="work">{{hero-demo.work}}</button>
+          <button type="button" data-mode="ask">{{hero-demo.ask}}</button>
+        </div>
+        <div class="demo-status" data-demo-control>
+          <button type="button" data-info="model" aria-expanded="false" aria-controls="demo-info">{{hero-demo.model}}</button>
+          <button type="button" data-info="airgap" aria-expanded="false" aria-controls="demo-info">{{hero-demo.airgap}}</button>
+        </div>
+      </div>
+      <p class="demo-info" id="demo-info" hidden></p>
+      <div class="demo-desk">
+        <div class="demo-crumb" dir="ltr"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="4" cy="3" r="1.7"/><circle cx="11" cy="5" r="1.7"/><circle cx="4" cy="13" r="1.7"/><path d="M4 5v6m0-2c4 0 7 0 7-2"/></svg>{{hero-demo.path}}</div>
+        <h2 class="demo-heading" data-heading tabindex="-1">{{hero-demo.test}}</h2>
+        <div class="demo-tabs" data-work data-demo-control aria-label="{{hero-demo.work}}" role="group">
+          <button type="button" data-pane="conversation">{{hero-demo.conversation}}</button>
+          <button type="button" data-pane="terminal">{{hero-demo.terminal}}</button>
+          <button type="button" data-pane="diff">{{hero-demo.diff}}</button>
+          <button type="button" data-pane="approvals">{{hero-demo.approvals}}</button>
+        </div>
+        <div class="demo-paper" data-view="conversation">
+          <small>{{hero-demo.terminal}}</small>
+          <pre class="demo-screen" dir="ltr" data-output>{{hero-demo.failure}}</pre>
+          <small>{{hero-demo.you}}</small>
+          <p data-prompt>{{hero-demo.test_prompt}}</p>
+          <small>{{hero-demo.brand}}</small>
+          <p data-reply>{{hero-demo.test_a}}</p>
+          <div data-static><p>{{hero-demo.test_b}}</p><p>{{hero-demo.approved}}</p><p>{{hero-demo.test_c}}</p><pre dir="ltr">{{hero-demo.success}}</pre></div>
+        </div>
+        <div class="demo-paper" data-view="terminal" hidden>
+          <small>{{hero-demo.terminal}}</small>
+          <pre dir="ltr" data-shell></pre>
+        </div>
+        <div class="demo-paper" data-view="diff" hidden>
+          <small>{{hero-demo.files}}</small>
+          <div class="demo-files" data-files><button type="button" data-file="0"></button><button type="button" data-file="1"></button></div>
+          <pre dir="ltr" data-diff-code></pre>
+        </div>
+        <div class="demo-paper" data-view="approvals" hidden>
+          <small>{{hero-demo.approvals}}</small><p data-verdict></p>
+        </div>
+        <div class="demo-decision" data-decision hidden>
+          <strong>{{hero-demo.pending}}</strong><span>{{hero-demo.approval_hint}}</span>
+          <div><button type="button" data-choice="approve">{{hero-demo.approve}}</button><button type="button" data-choice="reject">{{hero-demo.reject}}</button></div>
+        </div>
+        <div class="demo-paper" data-view="ask" hidden>
+          <p>{{hero-demo.ask_intro}}</p>
+          <div class="demo-questions">
+            <button type="button" data-question="0">{{hero-demo.q0}}</button>
+            <button type="button" data-question="1">{{hero-demo.q1}}</button>
+            <button type="button" data-question="2">{{hero-demo.q2}}</button>
+          </div>
+          <div class="demo-answer" hidden><p data-answer></p><small>{{hero-demo.sources}}</small><code dir="ltr" data-source></code></div>
+          <form class="demo-form">
+            <input aria-label="{{hero-demo.input}}" placeholder="{{hero-demo.input}}" maxlength="240" autocomplete="off">
+            <button type="submit">{{hero-demo.send}}</button>
+          </form>
+          <p role="status" data-sample hidden>{{hero-demo.sample}}</p>
+        </div>
+        <div class="demo-steps" data-demo-control data-work aria-label="{{hero-demo.steps}}" role="group">
+          <button type="button" data-step="0">{{hero-demo.check}}</button>
+          <button type="button" data-step="1">{{hero-demo.patch}}</button>
+          <button type="button" data-step="2">{{hero-demo.verify}}</button>
+        </div>
+      </div>
+      <div class="demo-playbar" data-demo-control>
+        <div class="demo-transport" data-work>
+          <button type="button" data-player="back" aria-label="{{hero-demo.prev}}" title="{{hero-demo.prev}}">‹</button>
+          <button type="button" data-player="play">{{hero-demo.play}}</button>
+          <button type="button" data-player="next" aria-label="{{hero-demo.next}}" title="{{hero-demo.next}}">›</button>
+          <button type="button" data-player="replay" aria-label="{{hero-demo.replay}}" title="{{hero-demo.replay}}">↻</button>
+          <output data-count></output>
+        </div>
+        <button type="button" data-reset>{{hero-demo.reset}}</button>
+      </div>
+    </div>
+  </div>
 </div>
-<script src="/demo/player.js" defer></script>
+<template id="demo-words">
+  <span data-word="testPrompt">{{hero-demo.test_prompt}}</span><span data-word="nightPrompt">{{hero-demo.night_prompt}}</span>
+  <span data-word="test0">{{hero-demo.test_a}}</span><span data-word="test1">{{hero-demo.test_b}}</span><span data-word="test2">{{hero-demo.test_c}}</span>
+  <span data-word="night0">{{hero-demo.night_a}}</span><span data-word="night1">{{hero-demo.night_b}}</span><span data-word="night2">{{hero-demo.night_c}}</span>
+  <span data-word="model">{{hero-demo.model_info}}</span><span data-word="airgap">{{hero-demo.airgap_info}}</span>
+  <span data-word="a0">{{hero-demo.a0}}</span><span data-word="a1">{{hero-demo.a1}}</span><span data-word="a2">{{hero-demo.a2}}</span>
+  <span data-word="play">{{hero-demo.play}}</span><span data-word="pause">{{hero-demo.pause}}</span>
+  <span data-word="approved">{{hero-demo.approved}}</span><span data-word="declined">{{hero-demo.declined}}</span><span data-word="pending">{{hero-demo.pending}}</span><span data-word="none">{{hero-demo.no_approval}}</span>
+</template>
 </section>

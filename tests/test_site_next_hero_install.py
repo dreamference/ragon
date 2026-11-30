@@ -1,4 +1,4 @@
-"""Tests of the new front page's hero buttons: the Install button (copy.js), the install line and the Docs button."""
+"""Tests of the new front page's hero buttons: the command, its Copy button and the link to the demo."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ INSTALL_COMMAND = (
     "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
 )
 INSTALL_BUTTON = re.compile(
-    r'<button class="copy hero-btn-solid" data-done="([^"]*)" data-copy="([^"]*)">Install</button>'
+    r'<button class="copy hero-btn-solid" data-done="([^"]*)" data-copy="([^"]*)">Copy</button>'
 )
 
 
@@ -57,20 +57,16 @@ def test_install_button_loads_copy_js_once_from_the_site_root() -> None:
 
 
 def test_install_button_install_line_sits_beside_the_button() -> None:
-    page = _english_page()
-    assert '<div class="hero-cmd"><button class="copy hero-btn-solid" data-done="' in page
-    assert (
-        f'>Install</button><code class="hero-install-line">{INSTALL_COMMAND}</code></div>' in page
-    )
+    joined = re.search(r'<div class="hero-cmd">(.*?)</div>', _english_page(), re.S)
+    assert joined and INSTALL_BUTTON.search(joined.group(1))
+    assert f">{INSTALL_COMMAND}</code>" in joined.group(1)
+    assert joined.group(1).index("<code") < joined.group(1).index("<button")
 
 
-def test_install_button_docs_is_a_second_solid_link_beside_install() -> None:
-    page = _english_page()
-    assert '<a class="hero-btn-solid" href="/docs/">Docs</a>' in page
-    actions = re.search(r'<div class="hero-actions">(.*?)</div>\n<script', page, re.S)
-    assert actions is not None
-    assert "hero-cmd" in actions.group(1)
-    assert 'href="/docs/"' in actions.group(1)
+def test_hero_has_one_accent_button_and_one_demo_link() -> None:
+    hero = _english_page().split('<section id="hero">', 1)[1].split("</section>", 1)[0]
+    assert hero.count("hero-btn-solid") == 1
+    assert hero.count('href="#hero-demo"') == 1
 
 
 def test_install_button_strings_are_under_hero_keys_only() -> None:

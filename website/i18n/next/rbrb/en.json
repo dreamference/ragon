@@ -1,5 +1,5 @@
 {
-  "rbrb.headline": "How much of Ragon's own development Ragon generates",
+  "rbrb.headline": "Ragon's share of its own development",
   "rbrb.sentence": "This is the share of the development tokens behind our commits that Ragon generated itself, in the newest closed week.",
   "rbrb.week_label": "Latest closed week:",
   "rbrb.chart_title": "Ragon's share of development tokens per ISO week",

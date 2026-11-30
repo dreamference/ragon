@@ -1,27 +1,17 @@
-/* The editor section: its labels and the one start-up snippet. */
-#editor .editor-labels {
-  list-style: none;
-  margin: 1rem 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+.integration-grid {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0,2fr);
+  border-block-end: 1px solid var(--color-line);
 }
-
-#editor .editor-labels li {
-  border: 1px solid var(--color-line);
-  background: var(--color-bg-soft);
-  border-radius: 4px;
-  padding: 0.25rem 0.75rem;
+#editor { padding: 96px var(--gutter); }
+#editor h2, #platforms h2 { margin: 0 0 24px; text-wrap: balance; }
+#editor p, #platforms > p { font-size: 16px; line-height: 1.65; color: var(--color-ink-soft); }
+#editor .editor-labels { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; margin: 24px 0; }
+#editor .editor-labels li { border: 1px solid var(--color-line); border-radius: 6px; padding: 5px 10px; font-size: 13px; }
+#editor .editor-snippet { padding: 20px; direction: ltr; text-align: left; font-size: 14px; line-height: 2; background: var(--color-bg-soft); border: 1px solid var(--color-line); border-radius: 8px; overflow-x: auto; }
+@media (max-width: 1023px) {
+  .integration-grid { grid-template-columns: minmax(0,1fr); }
+  #editor { padding-block: 80px; }
+  #editor > * { max-width: 28rem; }
 }
-
-#editor .editor-snippet {
-  overflow-x: auto;
-  padding: 1rem;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-button);
-  background: var(--color-code-bg);
-  color: var(--color-code-ink);
-  direction: ltr;
-  text-align: left;
-}
+@media (max-width: 599px) { #editor { padding-block: 64px; } }

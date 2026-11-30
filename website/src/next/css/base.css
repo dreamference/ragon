@@ -1,3 +1,11 @@
+@font-face {
+  font-family: Inter;
+  src: url("/assets/fonts/inter-latin-wght-normal.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /* Base rules of the new front page; each section's stylesheet sits beside this file. */
 html {
   box-sizing: border-box;
@@ -11,7 +19,7 @@ html {
 
 body {
   margin: 0;
-  font-family: system-ui, sans-serif;
+  font-family: Inter, system-ui, sans-serif;
   line-height: 1.5;
   background: var(--color-bg);
   color: var(--color-ink);
@@ -28,10 +36,10 @@ body {
 
 :where(main h2) {
   margin: 0 0 24px;
-  font-size: clamp(28px, 3.2vw, 40px);
+  font-size: 48px;
   font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
+  line-height: 1.04;
+  letter-spacing: -0.04em;
 }
 
 :where(main h3) {
@@ -59,25 +67,25 @@ pre {
 
 /* Design tokens (spec §1). Dark is the default; the light theme overrides the colours only. */
 :root {
-  --color-bg: #0f141c;
-  --color-bg-soft: #141b26;
-  --color-ink: #eef2f7;
-  --color-ink-soft: #a3adbb;
-  --color-line: #263142;
+  --color-bg: #0a0a0a;
+  --color-bg-soft: #171717;
+  --color-ink: #fafafa;
+  --color-ink-soft: #a3a3a3;
+  --color-line: #292929;
   --color-accent: #ff6b35;
   --color-accent-ink: #ff8a5c;
-  --color-header-bg: rgba(15, 20, 28, 0.95);
+  --color-header-bg: rgba(10, 10, 10, 0.95);
   --color-accent-solid: #c2410c;
   --color-on-accent: #ffffff;
-  --color-code-bg: #0a0e14;
-  --color-code-ink: #e6ebf2;
-  --color-code-dim: #8b96a5;
-  --color-add: #4ac26b;
-  --color-del: #ff7b72;
+  --color-code-bg: #141414;
+  --color-code-ink: #ededed;
+  --color-code-dim: #a3a3a3;
+  --color-add: #e4e4e4;
+  --color-del: #aaa;
   color-scheme: dark;
 
   --container: 1200px;
-  --gutter: 24px;
+  --gutter: 40px;
   --section-space: 72px;
 
   --header-height: 57px;
@@ -99,18 +107,18 @@ pre {
 
 [data-theme=light] {
   --color-bg: #ffffff;
-  --color-bg-soft: #f4f6f9;
-  --color-ink: #242a32;
-  --color-ink-soft: #5b6573;
-  --color-line: #e2e6ec;
+  --color-bg-soft: #f6f6f6;
+  --color-ink: #171717;
+  --color-ink-soft: #575757;
+  --color-line: #dedede;
   --color-accent: #ff6b35;
   --color-accent-ink: #b8461d;
   --color-header-bg: rgba(255, 255, 255, 0.95);
-  --color-code-bg: #161b22;
-  --color-code-ink: #eef2f7;
-  --color-code-dim: #9aa4b2;
-  --color-add: #1f7a3a;
-  --color-del: #b42318;
+  --color-code-bg: #f7f7f7;
+  --color-code-ink: #171717;
+  --color-code-dim: #666;
+  --color-add: #383838;
+  --color-del: #666;
   color-scheme: light;
 }
 
@@ -139,7 +147,45 @@ pre {
 /* Phones: a narrower gutter and less space between sections. */
 @media (max-width: 767px) {
   :root {
-    --gutter: 16px;
+    --gutter: 20px;
     --section-space: 48px;
   }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  :root { --gutter: 32px; }
+}
+
+main:has(> #hero), #footer, .top {
+  width: min(100%, var(--container));
+  margin-inline: auto;
+  border-inline: 1px solid var(--color-line);
+}
+
+main > section {
+  position: relative;
+  scroll-margin-top: var(--header-height);
+  border-block-end: 1px solid var(--color-line);
+}
+
+/* Alignment marks straddle the two frame rails. */
+@media (min-width: 1220px) {
+  main > section::before, main > section::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset-block-end: -6px;
+    width: 11px;
+    height: 11px;
+    pointer-events: none;
+    background: linear-gradient(var(--color-ink-soft), var(--color-ink-soft)) center / 1px 100% no-repeat,
+                linear-gradient(var(--color-ink-soft), var(--color-ink-soft)) center / 100% 1px no-repeat;
+    opacity: .48;
+  }
+  main > section::before { inset-inline-start: -6px; }
+  main > section::after { inset-inline-end: -6px; }
+}
+
+@media (max-width: 599px) {
+  :where(main h2) { font-size: 36px; }
 }

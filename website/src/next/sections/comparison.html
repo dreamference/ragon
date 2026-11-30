@@ -1,5 +1,13 @@
 <section id="comparison" class="comparison">
-<h2 class="comparison-headline">{{comparison.headline}}</h2>
+<header class="section-intro"><h2 class="comparison-headline">{{comparison.headline}}</h2><p>{{comparison.lead}}</p></header>
+<div class="comparison-picker">
+<fieldset aria-describedby="compare-help"><legend>{{comparison.select}}</legend>
+<label><input name="compare-project" type="radio" value="ollama" checked><span>Ollama</span></label>
+<label><input name="compare-project" type="radio" value="studio"><span>LM Studio</span></label>
+<label><input name="compare-project" type="radio" value="cpp"><span>llama.cpp</span></label>
+</fieldset>
+<p id="compare-help">{{comparison.select_hint}}</p>
+</div>
 <div class="comparison-scroll">
 <table class="comparison-table">
 <thead>

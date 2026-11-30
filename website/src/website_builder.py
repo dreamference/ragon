@@ -81,7 +81,7 @@ RBRB_PLOT_BOTTOM: Final[float] = 284.0
 RBRB_TICK_STEP: Final[int] = 10
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
 SIZE_BUDGET_BYTES: Final[int] = 200 * 1024
-ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/(?:assets|demo)/[^\s\"'<>()]+")
+ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.
 OG_SVG: Final[Path] = WEBSITE_DIR / "assets" / "og" / "main.svg"
@@ -323,6 +323,10 @@ class WebsiteBuilder:
             english = json.loads(
                 (section_dir / f"{DEFAULT_LANGUAGE}.json").read_text(encoding="utf-8")
             )
+            # English copy awaiting translation participates in the same locale override.
+            pending = NEXT_SRC_DIR / "pending" / f"{section_dir.name}.json"
+            if pending.is_file():
+                english = json.loads(pending.read_text(encoding="utf-8")) | english
             own = section_dir / f"{code}.json"
             if own.exists():
                 english.update(json.loads(own.read_text(encoding="utf-8")))
@@ -685,7 +689,7 @@ class WebsiteBuilder:
     ) -> None:
         """Fail when one new page with its shared files and referenced assets is over the size budget.
 
-        Counts the page's bytes, ``next.css`` and ``next.js``, and each ``/assets/`` or ``/demo/`` file the
+        Counts the page, its shared CSS and scripts (including copy.js), and each ``/assets/`` or ``/demo/`` file the
         page, the CSS or the JS references (once per file, when it exists under ``out_dir``).
 
         Args:

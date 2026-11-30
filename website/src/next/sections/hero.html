@@ -1,7 +1,32 @@
-<section id="hero"><a class="pill" href="#hero-demo">{{hero.demo_pill}}</a><h1>{{hero.title}}</h1><p class="lede">{{hero.lede}}</p>
-<div class="hero-actions">
-<div class="hero-cmd"><button class="copy hero-btn-solid" data-done="{{ui.copied}}" data-copy="{{hero.install_cmd}}">{{hero.install}}</button><code class="hero-install-line">{{hero.install_cmd}}</code></div>
-<a class="hero-btn-solid" href="/docs/">{{hero.docs}}</a>
-</div>
-<script src="/copy.js"></script>
+<section id="hero">
+  <div class="hero-heading">
+    <svg class="hero-trace" viewBox="0 0 680 180" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="trace-fade" x2="0" y2="1">
+          <stop stop-color="currentColor" stop-opacity=".14"/>
+          <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+        </linearGradient>
+        <pattern id="trace-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+          <path d="M24 0H0V24" fill="none" stroke="currentColor" opacity=".12"/>
+        </pattern>
+        <path id="trace-path" d="M0 164 30 164 50 160 75 162 106 151 134 156 155 139 180 134 207 98 230 104 257 98 277 105 297 93 326 89 347 60 372 58 386 65 420 55 447 62 476 41 502 46 528 30 551 30 567 35 595 22 623 25 645 19 673 14"/>
+        <clipPath id="trace-area"><path d="M0 164 30 164 50 160 75 162 106 151 134 156 155 139 180 134 207 98 230 104 257 98 277 105 297 93 326 89 347 60 372 58 386 65 420 55 447 62 476 41 502 46 528 30 551 30 567 35 595 22 623 25 645 19 673 14V180H0Z"/></clipPath>
+      </defs>
+      <g clip-path="url(#trace-area)"><rect width="100%" height="100%" fill="url(#trace-fade)"/><rect width="100%" height="100%" fill="url(#trace-grid)"/></g>
+      <use href="#trace-path" fill="none" stroke="currentColor" stroke-width="1.25"/>
+      <circle cx="673" cy="14" r="3.5" fill="currentColor"/>
+    </svg>
+    <a class="pill" href="https://github.com/dreamference/ragon" aria-label="{{top.star_label}}"><span aria-hidden="true">★</span> {{hero.github}}</a>
+    <h1>{{hero.title}}</h1>
+  </div>
+  <div class="hero-actions">
+    <p class="lede">{{hero.intro}}</p>
+    <p class="hero-hardware">{{hero-machines.caption}}</p>
+    <div class="hero-cmd">
+      <code class="hero-install-line" dir="ltr" tabindex="0">{{hero.install_cmd}}</code>
+      <button class="copy hero-btn-solid" data-done="{{ui.copied}}" data-copy="{{hero.install_cmd}}">{{hero.copy}}</button>
+    </div>
+    <a class="hero-demo-link" href="#hero-demo">{{hero.demo_pill}}</a>
+  </div>
+  <script src="/copy.js"></script>
 </section>
