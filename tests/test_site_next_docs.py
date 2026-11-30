@@ -80,3 +80,56 @@ def test_editor_strings_carry_the_section_prefix() -> None:
     assert strings, "the editor section has no strings"
     for key in strings:
         assert key.startswith("editor."), key
+
+
+PLATFORM_STRINGS = WEBSITE / "i18n" / "next" / "platforms" / "en.json"
+PLATFORM_TILE = re.compile(r'<li class="platform-tile">(.*?)</li>', re.DOTALL)
+PLATFORM_INSTALL = re.compile(r'<pre class="platform-install"><code>(.*?)</code></pre>', re.DOTALL)
+
+
+def _built_platforms_section(tmp_path: Path) -> str:
+    BUILDER.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    match = re.search(r'<section id="platforms">(.*?)</section>', page, re.DOTALL)
+    assert match is not None, "the built page has no platforms section"
+    return match.group(1)
+
+
+def test_platform_tiles_are_the_getting_started_platforms(tmp_path: Path) -> None:
+    getting_started = GETTING_STARTED.read_text(encoding="utf-8")
+    # Each platform the guide installs on has its own tile; the guide names them in these words.
+    for name in ("GB10", "Linux", "Mac", "Windows 11"):
+        assert name in getting_started, name
+    tiles = PLATFORM_TILE.findall(_built_platforms_section(tmp_path))
+    assert len(tiles) == 4
+    strings = json.loads(PLATFORM_STRINGS.read_text(encoding="utf-8"))
+    labels = [strings[key] for key in strings if key.startswith("platforms.tile_")]
+    assert labels == [
+        "NVIDIA GB10 node",
+        "Linux laptop client",
+        "Mac client",
+        "Windows 11 client (preview)",
+    ]
+
+
+def test_platform_tiles_commands_are_copied_from_the_docs(tmp_path: Path) -> None:
+    getting_started = GETTING_STARTED.read_text(encoding="utf-8")
+    # The docs indent their code blocks inside admonitions, so compare stripped lines.
+    doc_lines = {line.strip() for line in getting_started.splitlines()}
+    commands = PLATFORM_INSTALL.findall(_built_platforms_section(tmp_path))
+    assert len(commands) == 4
+    for command in commands:
+        for line in command.splitlines():
+            assert line.strip() in doc_lines, line
+    # The quickest-install block of the docs is the GB10 tile, verbatim.
+    assert commands[0] == (
+        "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\n"
+        "bash install.sh"
+    )
+
+
+def test_platform_tiles_strings_carry_the_section_prefix() -> None:
+    strings = json.loads(PLATFORM_STRINGS.read_text(encoding="utf-8"))
+    assert strings, "the platforms section has no strings"
+    for key in strings:
+        assert key.startswith("platforms."), key
