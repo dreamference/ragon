@@ -146,3 +146,47 @@ def test_site_next_i18n_e_values_strings_complete_e(section, lang, english, path
     for key, source in english.items():
         problems += _value_problems(lang, key, source, translated.get(key))
     assert not problems, f"{section}/{lang}: " + "; ".join(problems)
+
+
+# Function words of English. None of them may appear as a word in a tr, ur, vi or zh
+# value (names, commands and quoted terms are removed first, as in the checks above).
+ENGLISH_FUNCTION_WORDS = re.compile(
+    r"\b(the|and|with|your|are|of|to|from|that|this|it|be|by|when|which|you|not|all|any|or|for|is)\b"
+)
+
+
+@pytest.mark.parametrize("section", SECTIONS)
+@pytest.mark.parametrize("lang", LANGS)
+def test_tr_review_e_no_english_function_words(section, lang):
+    translated = _load(NEXT_DIR / section / f"{lang}.json")
+    problems = []
+    for key, value in translated.items():
+        if key in PINNED_ENGLISH or not isinstance(value, str):
+            continue
+        text = TOKEN_RE.sub(" ", value)
+        for name in sorted(NAMES, key=len, reverse=True):
+            text = text.replace(name, " ")
+        hits = ENGLISH_FUNCTION_WORDS.findall(text)
+        if hits:
+            problems.append(f"{key}: {sorted(set(hits))}")
+    assert not problems, f"{section}/{lang}: English left: " + "; ".join(problems)
+
+
+def test_tr_review_e_reviewed_wording_stays_fixed():
+    """Wording fixed by the review of the tr, ur, vi and zh values; the old forms must not return."""
+    fixed = {
+        ("hero", "ur"): "آپ کے اپنے ہارڈ ویئر پر",
+        ("proof", "ur"): "باہر جانے والے کنکشنز کی جانچ، یعنی audit egress",
+        ("features", "vi"): "không bao giờ phải trả tiền theo token.",
+        ("faq", "vi"): "một bộ dự đoán nhỏ gọi là drafter",
+    }
+    for (section, lang), phrase in fixed.items():
+        values = " ".join(_load(NEXT_DIR / section / f"{lang}.json").values())
+        assert phrase in values, f"{section}/{lang}: expected {phrase!r}"
+    stale = {"آپ کی اپنی ہارڈ ویئر", "egress check", "mãi mãi", "trợ lý đoán"}
+    for path in NEXT_DIR.glob("*/*.json"):
+        if path.stem not in LANGS:
+            continue
+        values = " ".join(_load(path).values())
+        for old in stale:
+            assert old not in values, f"{path.parent.name}/{path.stem}: stale {old!r}"
