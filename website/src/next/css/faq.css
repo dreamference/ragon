@@ -1,0 +1,8 @@
+/* FAQ: entries start closed; the open motion is in faq.js and is skipped under reduced motion. */
+#faq .faq-item { border: 1px solid var(--line, #d0d7de); border-radius: 6px; padding: 14px 18px; margin: 0 0 10px; }
+#faq .faq-item[open] { background: var(--bg-soft, #f6f8fa); }
+#faq .faq-item summary { cursor: pointer; font-weight: 600; }
+#faq .faq-item p { margin: 10px 0 0; color: var(--ink-soft, #57606a); }
+@media (prefers-reduced-motion: reduce) {
+  #faq .faq-item { transition: none; }
+}
