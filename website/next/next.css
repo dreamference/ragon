@@ -1,0 +1,1024 @@
+/* Base rules of the new front page; each section's stylesheet sits beside this file. */
+html {
+  box-sizing: border-box;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: inherit;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+/* Design tokens (spec §1). Dark is the default; the light theme overrides the colours only. */
+:root {
+  --color-bg: #0f141c;
+  --color-bg-soft: #141b26;
+  --color-ink: #eef2f7;
+  --color-ink-soft: #a3adbb;
+  --color-line: #263142;
+  --color-accent: #ff6b35;
+  --color-accent-ink: #ff8a5c;
+  --color-header-bg: rgba(15, 20, 28, 0.95);
+
+  --header-height: 57px;
+  --header-blur: 8px;
+
+  --radius-button: 6px;
+  --radius-card: 8px;
+  --radius-pill: 9999px;
+
+  --shadow: none;
+
+  --transition-fast: 150ms;
+  --transition-base: 200ms;
+  --transition-slow: 300ms;
+}
+
+/* Breakpoints (spec §2): desktop 1440 px, tablet 768 px, phone 390 px. A tablet sheet query stops at
+   767 px (max-width: 767px) and a phone query at 389 px (max-width: 389px). */
+
+[data-theme=light] {
+  --color-bg: #ffffff;
+  --color-bg-soft: #f4f6f9;
+  --color-ink: #242a32;
+  --color-ink-soft: #5b6573;
+  --color-line: #e2e6ec;
+  --color-accent: #ff6b35;
+  --color-accent-ink: #b8461d;
+  --color-header-bg: rgba(255, 255, 255, 0.95);
+}
+
+/* Skip link: the first focusable element of the page. Off screen until it takes focus, then visible. */
+.skip-link {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1000;
+  padding: 8px 16px;
+  border-radius: var(--radius-button);
+  background: var(--color-accent);
+  color: var(--color-bg);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--color-accent-ink);
+  outline-offset: 2px;
+}
+.comparison {
+  display: grid;
+  gap: 16px;
+}
+
+.comparison-headline {
+  margin: 0;
+}
+
+.comparison-scroll {
+  overflow-x: auto;
+}
+
+.comparison-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  text-align: left;
+}
+
+.comparison-table th,
+.comparison-table td {
+  padding: 8px 12px;
+  vertical-align: top;
+  border-bottom: 1px solid currentColor;
+}
+
+.comparison-table thead th {
+  font-weight: 600;
+}
+
+.comparison-table tbody th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* Closing band: the proof line, the INSTALL and DOCS buttons, then the install command. */
+#cta .cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+#cta .cta-command {
+  overflow-x: auto;
+  margin: 0;
+}
+/* The docs map: a title and four columns of links (Start, Use, Run, Build); 2 columns on tablets, 1 on phones. */
+.docs-map {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+.docs-map .docs-map-title {
+  margin: 0 0 24px;
+}
+.docs-map .docs-map-columns {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+}
+.docs-map .docs-map-col h3 {
+  margin: 0 0 12px;
+}
+.docs-map .docs-map-col ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.docs-map .docs-map-col li {
+  padding: 6px 0;
+}
+@media (max-width: 900px) {
+  .docs-map .docs-map-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .docs-map .docs-map-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* The editor section: its labels and the one start-up snippet. */
+#editor .editor-labels {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+#editor .editor-labels li {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 0.25rem 0.75rem;
+}
+
+#editor .editor-snippet {
+  overflow-x: auto;
+  padding: 1rem;
+  border-radius: 6px;
+  background: #f4f4f4;
+}
+/* FAQ: entries start closed; the open motion is in faq.js and is skipped under reduced motion. */
+#faq .faq-item { border: 1px solid var(--line, #d0d7de); border-radius: 6px; padding: 14px 18px; margin: 0 0 10px; }
+#faq .faq-item[open] { background: var(--bg-soft, #f6f8fa); }
+#faq .faq-item summary { cursor: pointer; font-weight: 600; }
+#faq .faq-item p { margin: 10px 0 0; color: var(--ink-soft, #57606a); }
+@media (prefers-reduced-motion: reduce) {
+  #faq .faq-item { transition: none; }
+}
+.features .feature-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+.features .feature-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  border: 1px solid #d9dee6;
+  border-radius: 12px;
+}
+.features .feature-card img {
+  width: 100%;
+  height: auto;
+}
+.features .feature-card h3 {
+  margin: 4px 0 0;
+}
+.features .feature-card a {
+  margin-top: auto;
+}
+@media (max-width: 900px) {
+  .features .feature-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .features .feature-cards {
+    grid-template-columns: 1fr;
+  }
+}
+/* Footer of the new front page: brand line and four link columns, then the trademark notice. */
+#footer {
+  margin: 0;
+  padding: 32px 24px;
+  border-top: 1px solid var(--line, #d0d7de);
+}
+#footer .footer-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+  justify-content: space-between;
+}
+#footer .footer-brand {
+  max-width: 320px;
+}
+#footer .footer-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: none;
+}
+#footer .footer-line {
+  margin: 8px 0 0;
+  color: var(--ink-soft, #57606a);
+}
+#footer .footer-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+}
+#footer .footer-col h2 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+#footer .footer-col ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+#footer .footer-col li {
+  margin: 0 0 6px;
+}
+#footer .footer-trademark {
+  margin: 24px 0 0;
+  font-size: 0.875rem;
+  color: var(--ink-soft, #57606a);
+}
+/* The hero demo slot: a terminal window frame; the recording is written into its screen by /demo/player.js. */
+#hero-demo {
+  margin: 2rem auto;
+  max-width: 48rem;
+}
+
+.demo-window {
+  overflow: hidden;
+  border-radius: 0.75rem;
+  background: #111;
+  color: #e6e6e6;
+  box-shadow: 0 1rem 2.5rem rgba(0, 0, 0, 0.25);
+}
+
+.demo-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  background: #1c1c1c;
+}
+
+.demo-dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: #444;
+}
+
+.demo-title {
+  margin-left: 0.5rem;
+  font-size: 0.8125rem;
+  color: #9a9a9a;
+}
+
+.demo-screen {
+  margin: 0;
+  min-height: 12rem;
+  padding: 1rem;
+  overflow-x: auto;
+  font: 0.9375rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+/* The machine strip: eight maker names in one row, four to a row under 1024 px and two to a row under 600 px. */
+.machines-caption {
+  margin: 0 0 0.75rem;
+  font-weight: 600;
+}
+
+.machines-names {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.75rem 1.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machines-names li {
+  text-align: center;
+}
+
+@media (max-width: 1023px) {
+  .machines-names {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 599px) {
+  .machines-names {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* Hero headline: the h1 clamps between 48 px (390 px wide) and 75.6 px (1440 px wide, 5.25 vw). */
+#hero h1 {
+  font-size: clamp(48px, 5.25vw, 75.6px);
+  line-height: 0.96;
+  letter-spacing: -0.04em;
+  font-weight: 600;
+  margin: 0 0 0.5em;
+
+
+/* The hero's buttons and install line; the classes carry the hero- prefix because every section's CSS is concatenated. */
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.hero-cmd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.hero-btn-solid {
+  display: inline-block;
+  padding: 0.7rem 1.2rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: #c2410c;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.hero-install-line {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+/* Picture motion of the new front page: each surface picture animates once, 1.4 s, when it scrolls
+   into view (motion.js adds .is-visible). Until then its animations stay paused at their first frame.
+   Reduced motion turns all animation and smooth scroll off. */
+.surface-pic .anim {
+  animation-duration: 1.4s;
+  animation-play-state: paused;
+}
+
+.surface-pic.is-visible .anim {
+  animation-play-state: running;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* Install tiles: one tile per platform, each with its install command. */
+#platforms {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 64px 24px;
+}
+
+#platforms > h2 {
+  font-size: 40px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+#platforms > p {
+  margin: 0 0 40px;
+  line-height: 1.6;
+}
+
+.platform-tiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 24px;
+}
+
+.platform-tile {
+  background: #f4f4f2;
+  border-radius: 8px;
+  padding: 24px;
+  min-width: 0;
+}
+
+.platform-tile h3 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 16px;
+}
+
+.platform-install {
+  margin: 0;
+  background: #fff;
+  border-radius: 8px;
+  padding: 16px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+/* The proof section: headline, one summary sentence, and a strip of three number cells. */
+.proof {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 48px 24px;
+}
+
+.proof-headline {
+  margin: 0 0 16px;
+  font-size: 2.25rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.proof-summary {
+  margin: 0 0 32px;
+  max-width: 60ch;
+}
+
+.proof-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proof-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.proof-value {
+  font-size: 2.5rem;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.proof-label {
+  font-size: 0.95rem;
+}
+
+@media (max-width: 600px) {
+  .proof-strip {
+    grid-template-columns: 1fr;
+  }
+}
+/* RBRB section: the curve takes 8 of 12 columns; the latest value and its sentence sit beside it. */
+.rbrb {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: 24px;
+  row-gap: 24px;
+  align-items: center;
+}
+
+.rbrb-headline {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  margin: 0;
+}
+
+.rbrb-figure {
+  grid-column: 1 / span 8;
+  grid-row: 2;
+  margin: 0;
+}
+
+.rbrb-text {
+  grid-column: 9 / span 4;
+  grid-row: 2;
+}
+
+.rbrb-value {
+  display: block;
+  font-size: 48px;
+  font-weight: 700;
+  color: var(--color-accent-ink);
+}
+
+.rbrb-sentence,
+.rbrb-week {
+  margin: 8px 0 0;
+  color: var(--color-ink-soft);
+}
+
+.rbrb-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.rbrb-line {
+  fill: none;
+  stroke: var(--color-accent);
+  stroke-width: 2;
+}
+
+.rbrb-dot {
+  fill: var(--color-accent);
+}
+
+.rbrb-dot-open {
+  fill: var(--color-bg);
+  stroke: var(--color-accent);
+  stroke-width: 2;
+}
+
+.rbrb-grid {
+  stroke: var(--color-line);
+}
+
+.rbrb-tick {
+  fill: var(--color-ink-soft);
+  font-size: 12px;
+}
+
+.rbrb-caption {
+  margin-top: 8px;
+  color: var(--color-ink-soft);
+  font-size: 14px;
+}
+
+@media (max-width: 767px) {
+  .rbrb {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rbrb-text,
+  .rbrb-figure {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}
+/* Five ways to use Ragon: alternating rows, each a drawn picture beside its text. */
+#surfaces {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 64px 24px;
+}
+
+#surfaces > h2 {
+  font-size: 40px;
+  font-weight: 600;
+  margin: 0 0 48px;
+}
+
+.surface-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 48px;
+  align-items: center;
+  margin-bottom: 64px;
+}
+
+.surface-row[data-side="right"] .surface-pic {
+  order: 2;
+}
+
+.surface-text h3 {
+  font-size: 24px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+
+.surface-text p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.surface-pic {
+  margin: 0;
+  background: #f4f4f2;
+  border-radius: 8px;
+  padding: 24px;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.surface-pic .win {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #d8d8d4;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.surface-pic .bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  background: #ecece8;
+}
+
+.surface-pic .bar i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #c4c4bf;
+}
+
+.surface-pic .addr {
+  flex: 1;
+  height: 10px;
+  margin-left: 8px;
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.term-body {
+  margin: 0;
+  padding: 16px;
+  background: #1d1d1b;
+  color: #f2f2ee;
+  font: 13px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+
+.term-body .prompt {
+  color: #f26b1d;
+}
+
+.term-body .dim {
+  color: #a9a9a3;
+}
+
+.page {
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.ask {
+  height: 28px;
+  border: 1px solid #d8d8d4;
+  border-radius: 8px;
+  background: #fafaf8;
+}
+
+.line {
+  height: 10px;
+  border-radius: 4px;
+  background: #e2e2dd;
+}
+
+.w60 { width: 60%; }
+.w80 { width: 80%; }
+.w90 { width: 90%; }
+
+.panes {
+  display: grid;
+  grid-template-columns: 35% 1fr;
+  min-height: 140px;
+}
+
+.list {
+  padding: 12px;
+  background: #fafaf8;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+.list .item {
+  height: 12px;
+  border-radius: 4px;
+  background: #e2e2dd;
+}
+
+.diff {
+  margin: 0;
+  padding: 12px;
+  font: 12px/1.6 ui-monospace, monospace;
+  white-space: pre;
+}
+
+.diff .add {
+  color: #1f7a3a;
+}
+
+.diff .del {
+  color: #b42318;
+}
+
+.phone {
+  width: 180px;
+  height: 260px;
+  margin: 0 auto;
+  padding: 36px 12px 24px;
+  border: 3px solid #1d1d1b;
+  border-radius: 24px;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.chat {
+  display: grid;
+  gap: 10px;
+}
+
+.bubble {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 88%;
+}
+
+.bubble.me {
+  justify-self: end;
+  background: #f26b1d;
+  color: #fff;
+}
+
+.bubble.them {
+  justify-self: start;
+  background: #ecece8;
+}
+
+.remote-pic svg {
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  font: 14px sans-serif;
+  fill: #1d1d1b;
+}
+
+.remote-pic .box {
+  fill: #fff;
+  stroke: #1d1d1b;
+  stroke-width: 2;
+}
+
+.remote-pic .box-accent {
+  stroke: #f26b1d;
+}
+
+.remote-pic .link {
+  stroke: #f26b1d;
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
+}
+
+.remote-pic .dot {
+  fill: #f26b1d;
+}
+
+.anim {
+  animation: surface-in 1.4s ease-out both;
+}
+
+.anim.d1 { animation-delay: 0s; }
+.anim.d2 { animation-delay: 0.2s; }
+.anim.d3 { animation-delay: 0.4s; }
+.anim.d4 { animation-delay: 0.6s; }
+
+@keyframes surface-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (max-width: 800px) {
+  .surface-row {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+
+  .surface-row[data-side="right"] .surface-pic {
+    order: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim {
+    animation: none;
+  }
+}
+/* Top bar: sticky, 57 px high (spec §1). Dropdowns are <details>, so they open without script. */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: var(--header-height);
+  padding: 0 24px;
+  background: var(--color-header-bg);
+  backdrop-filter: blur(var(--header-blur));
+  border-bottom: 1px solid var(--color-line);
+}
+
+.top-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.top-tagline {
+  flex: 1;
+  margin: 0;
+  color: var(--color-ink-soft);
+  font-size: 0.9rem;
+}
+
+.top-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: transparent;
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.top-btn:hover {
+  background: var(--color-bg-soft);
+}
+
+.top-menu {
+  position: static;
+}
+
+.top-menu > summary {
+  list-style: none;
+}
+
+.top-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.top-menu > summary::after {
+  content: "\25BE";
+  font-size: 0.7rem;
+  color: var(--color-ink-soft);
+}
+
+.top-menu-list {
+  position: absolute;
+  top: 44px;
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 700px;
+  max-width: calc(100vw - 48px);
+  padding: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 0;
+  background: var(--color-bg-soft);
+  box-shadow: none;
+  transition: none;
+}
+
+.top-menu-list a {
+  padding: 6px 10px;
+  border-radius: var(--radius-card);
+  color: var(--color-ink);
+  text-decoration: none;
+  font-size: 0.9rem;
+}
+
+.top-menu-list a:hover {
+  background: var(--color-bg);
+}
+
+.top-star {
+  border: 1px solid var(--color-line);
+}
+
+.top-star svg {
+  color: var(--color-accent);
+}
+
+@media (max-width: 720px) {
+  .top-tagline {
+    display: none;
+  }
+}
+
+/* Phone menu button: shown under 768 px only. Opening it folds the sticky header to 410 px. */
+.top-menu-toggle {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .top-menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin-left: auto;
+    padding: 0;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-ink);
+    cursor: pointer;
+  }
+
+  .top-nav {
+    display: none;
+  }
+
+  .top.is-open {
+    height: 410px;
+  }
+
+  .top.is-open .top-nav {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    position: absolute;
+    top: var(--header-height);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 8px 24px 16px;
+    overflow-y: auto;
+    background: var(--color-header-bg);
+  }
+
+  .top.is-open .top-menu-list {
+    position: static;
+    width: auto;
+    max-width: none;
+    border: 0;
+    background: transparent;
+    padding: 0 0 4px 12px;
+  }
+}
