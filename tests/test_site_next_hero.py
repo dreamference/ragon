@@ -267,8 +267,6 @@ def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
     # page interactions, browser extensions or live services run in this fixture.
     css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
     script = DEMO_JS.read_text(encoding="utf-8")
-    shutil.copyfile(WEBSITE / "assets" / "favicon.svg", tmp_path / "bird.svg")
-    section = section.replace("/assets/favicon.svg", "bird.svg")
     fixture = tmp_path / "workspace.html"
     fixture.write_text(
         '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -282,6 +280,33 @@ def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
             chrome,
             str(tmp_path / "profile"),
             str(fixture),
+        ],
+        check=True,
+        timeout=45,
+    )
+
+
+@pytest.mark.parametrize("check", ["pictures", "live-controls"])
+def test_product_picture_rules_and_live_controls(tmp_path: Path, check: str) -> None:
+    """Check all built preview pages and walk the additional product controls in Chromium."""
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    node = shutil.which("node")
+    if not chrome or not node:
+        pytest.skip("the browser integration test needs Chrome and Node")
+    page = _built_next_page(tmp_path)
+    # Use the built bundles through file URLs so a test never needs a listening server.
+    for path in ("/next/next.js", "/next/next.css"):
+        page = page.replace(f'"{path}"', f'".{path}"')
+    fixture = tmp_path / "live.html"
+    fixture.write_text(page, encoding="utf-8")
+    subprocess.run(
+        [
+            str(Path(node).resolve()),
+            str(ROOT / "tests" / "fixtures" / "site_demo_browser.mjs"),
+            chrome,
+            str(tmp_path / "profile"),
+            str(fixture),
+            check,
         ],
         check=True,
         timeout=45,

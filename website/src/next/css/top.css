@@ -155,24 +155,10 @@
   .top-star { inset-inline-end: var(--gutter); }
 }
 
-.top-theme {
-  font-size: 0;
-  min-width: 48px;
-  height: 26px;
-  padding: 2px;
-  border-radius: 20px;
-  background: var(--color-bg-soft);
-}
-.top-theme::before, .top-theme::after {
-  border-radius: 50%;
-  font-size: 13px;
-  line-height: 18px;
-  width: 18px;
-}
-.top-theme::before { content: "☼"; }
-.top-theme::after { content: "☾"; background: var(--color-line); }
-.top-theme[aria-pressed=true]::before { background: var(--color-line); }
-.top-theme[aria-pressed=true]::after { background: transparent; }
+.top-theme { min-width: 48px; height: 26px; padding: 2px; gap: 2px; border-radius: 20px; }
+.top-theme svg { box-sizing: content-box; border-radius: 50%; padding: 2px; }
+.top-theme[aria-pressed=false] svg:last-child,
+.top-theme[aria-pressed=true] svg:first-child { background: var(--color-line); }
 
 /* Phone menu button: shown under 1024 px only. Opening it folds the sticky header to 410 px. */
 .top-menu-toggle {

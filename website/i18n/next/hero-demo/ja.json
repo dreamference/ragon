@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "再生",
+  "hero-demo.pause": "一時停止",
+  "hero-demo.approve": "承認",
+  "hero-demo.reject": "拒否",
+  "hero-demo.reset": "デモをリセット",
+  "hero-demo.pending": "ファイルの変更案を適用しますか？",
+  "hero-demo.approved": "ファイルの変更を承認しました。",
+  "hero-demo.declined": "変更を拒否しました。作業ツリーは元のままです。",
+  "hero-demo.airgap": "ネットワーク隔離",
+  "hero-demo.q0": "空行はどこで処理されますか？",
+  "hero-demo.a0": "パーサーは各行の前後の空白を取り除きます。文字が残っている行だけをレコードとして追加します。"
 }

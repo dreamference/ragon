@@ -1,4 +1,4 @@
-"""Tests of the new front page's surfaces section: five alternating rows, drawn pictures, their strings."""
+"""Tests of the new front page's surfaces section: five alternating rows, live views, their strings."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ SURFACES_CSS = WEBSITE / "src" / "next" / "css" / "surfaces.css"
 SURFACES_EN = WEBSITE / "i18n" / "next" / "surfaces" / "en.json"
 ROW = re.compile(r'<div class="surface-row" data-side="(left|right)">')
 PLACEHOLDER = re.compile(r"\{\{([a-z0-9_.-]+)\}\}")
-ANIMATION = re.compile(r"animation:\s*[^;]*?(\d+(?:\.\d+)?)s\b")
 NUMBER_WORDS = re.compile(
     r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", re.IGNORECASE
 )
@@ -48,13 +47,13 @@ def test_surfaces_section_has_five_alternating_rows() -> None:
     assert sides == ["left", "right", "left", "right", "left"]
 
 
-def test_surfaces_each_row_has_a_drawn_picture_and_text() -> None:
+def test_surfaces_each_row_has_a_live_view_and_text() -> None:
     html = SURFACES_HTML.read_text(encoding="utf-8")
     rows = html.split('<div class="surface-row"')[1:]
     assert len(rows) == 5
     for row in rows:
-        assert '<figure class="surface-pic' in row, row[:120]
-        assert "<svg" in row or 'class="win"' in row or 'class="phone"' in row, row[:120]
+        assert row.count("data-product-view=") == 1
+        assert '<button type="button"' in row
         assert '<div class="surface-text"><h3>{{surfaces.' in row
         assert "</p></div>" in row
 
@@ -91,7 +90,7 @@ def test_surfaces_every_placeholder_has_a_string() -> None:
     html = SURFACES_HTML.read_text(encoding="utf-8")
     used = set(PLACEHOLDER.findall(html))
     assert used, "the section should use its strings"
-    assert used <= set(_strings()), sorted(used - set(_strings()))
+    assert used <= set(_load_builder().WebsiteBuilder.next_strings("en"))
 
 
 def test_surfaces_text_names_no_other_product() -> None:
@@ -102,16 +101,6 @@ def test_surfaces_text_names_no_other_product() -> None:
 def test_surfaces_numbers_are_digits_not_words() -> None:
     assert not NUMBER_WORDS.search("\n".join(_strings().values()))
     assert _strings()["surfaces.heading"].startswith("5 ")
-
-
-def test_surfaces_picture_animations_run_1_2_to_1_6_seconds_and_stop_under_reduced_motion() -> None:
-    css = SURFACES_CSS.read_text(encoding="utf-8")
-    durations = [float(match) for match in ANIMATION.findall(css)]
-    assert durations, css
-    assert all(1.2 <= seconds <= 1.6 for seconds in durations), durations
-    assert re.search(
-        r"@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.anim\s*\{\s*animation:\s*none;", css
-    ), css
 
 
 def test_surfaces_css_has_no_shadows() -> None:

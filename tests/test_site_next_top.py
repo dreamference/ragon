@@ -247,8 +247,8 @@ def test_theme_is_dark_by_default_and_light_only_when_stored_as_light() -> None:
 def test_theme_switch_sits_in_the_top_bar_after_docs_before_the_star() -> None:
     html = SECTION.read_text(encoding="utf-8")
     switch = re.search(
-        r'<button type="button" class="top-btn top-theme" aria-pressed="false">'
-        r"\{\{(top\.[a-z_]+)\}\}</button>",
+        r'<button type="button" class="top-btn top-theme" aria-pressed="false" '
+        r'aria-label="\{\{top\.theme_light\}\}">',
         html,
     )
     assert switch, "no theme switch button in the top bar"

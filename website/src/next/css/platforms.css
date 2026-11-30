@@ -50,7 +50,6 @@
 .hardware-list p { margin: 4px 0 20px; padding-inline: 24px; color: var(--color-ink-soft); font-size: 14px; }
 .hardware-list ul { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 0; margin: 0; list-style: none; }
 .hardware-list li { display: flex; align-items: center; gap: 10px; min-height: 72px; border-block-start: 1px solid var(--color-line); border-inline-end: 1px solid var(--color-line); padding: 12px; font-size: 13px; overflow-wrap: anywhere; }
-.hardware-list li::before { content: ""; flex: none; width: 14px; height: 14px; background: repeating-linear-gradient(90deg, transparent 0 3px,var(--color-line) 3px 4px); border: 1px solid var(--color-ink-soft); border-radius: 3px; }
 @media (max-width: 1023px) {
   .hardware-list ul { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .hardware-list li { min-height: 80px; padding: 16px; }

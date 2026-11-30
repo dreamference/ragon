@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Воспроизвести",
+  "hero-demo.pause": "Приостановить",
+  "hero-demo.approve": "Одобрить",
+  "hero-demo.reject": "Отклонить",
+  "hero-demo.reset": "Сбросить пример",
+  "hero-demo.pending": "Применить предложенные изменения?",
+  "hero-demo.approved": "Изменения одобрены.",
+  "hero-demo.declined": "Правка отклонена. Рабочая копия не изменилась.",
+  "hero-demo.airgap": "Изоляция сети",
+  "hero-demo.q0": "Где обрабатываются пустые строки?",
+  "hero-demo.a0": "Парсер удаляет пробелы по краям каждой строки. Запись добавляется, только если в строке остался текст."
 }

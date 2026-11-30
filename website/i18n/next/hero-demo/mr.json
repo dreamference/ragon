@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "चालवा",
+  "hero-demo.pause": "विराम द्या",
+  "hero-demo.approve": "मंजूर करा",
+  "hero-demo.reject": "नाकारा",
+  "hero-demo.reset": "नमुना पुन्हा सुरू करा",
+  "hero-demo.pending": "फाइलमधील सुचवलेले बदल लागू करायचे का?",
+  "hero-demo.approved": "फाइलचे बदल मंजूर झाले.",
+  "hero-demo.declined": "बदल नाकारला. कामाची प्रत तशीच आहे.",
+  "hero-demo.airgap": "नेटवर्क विलगीकरण",
+  "hero-demo.q0": "रिकाम्या ओळी कुठे हाताळल्या जातात?",
+  "hero-demo.a0": "पार्सर प्रत्येक ओळीच्या दोन्ही टोकांवरील रिकाम्या जागा काढतो. मजकूर उरला तरच नोंद जोडतो."
 }

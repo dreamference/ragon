@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "تشغيل",
+  "hero-demo.pause": "إيقاف مؤقت",
+  "hero-demo.approve": "موافقة",
+  "hero-demo.reject": "رفض",
+  "hero-demo.reset": "إعادة ضبط العرض",
+  "hero-demo.pending": "هل تريد تطبيق تغييرات الملفات المقترحة؟",
+  "hero-demo.approved": "تمت الموافقة على تغييرات الملفات.",
+  "hero-demo.declined": "تم رفض التعديل. بقيت نسخة العمل كما هي.",
+  "hero-demo.airgap": "عزل الشبكة",
+  "hero-demo.q0": "أين تعالج الأسطر الفارغة؟",
+  "hero-demo.a0": "يزيل المحلل الفراغات من طرفي كل سطر. ولا يضيف سجلًا إلا إذا بقي نص في السطر."
 }

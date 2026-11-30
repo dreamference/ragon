@@ -395,14 +395,16 @@ def _rbrb_section(page: str) -> str:
     return match.group(0)
 
 
-def test_rbrb_curve_is_inline_svg_with_one_dot_per_week(tmp_path: Path) -> None:
+def test_rbrb_table_shows_every_week_and_marks_provisional_values(tmp_path: Path) -> None:
     BUILDER.build_next(tmp_path)
     for code in CODES:
         section = _rbrb_section(
             (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
         )
-        assert "<svg" in section and "<img" not in section and "rbrb.svg" not in section, code
-        assert section.count('class="rbrb-dot') == len(_rbrb_points()), code
+        assert "<table" in section and "<svg" not in section and "<img" not in section, code
+        for point in _rbrb_points():
+            marker = " ○" if point.get("provisional") else ""
+            assert f"{point['week']}{marker}</th>" in section, code
 
 
 def test_rbrb_source_is_named_in_a_comment() -> None:

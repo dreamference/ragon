@@ -1,12 +1,12 @@
 <section id="hero-demo" aria-label="{{hero-demo.label}}">
-<div class="demo-window">
+<div class="demo-window" data-product-view="workspace">
   <div class="demo-titlebar" aria-hidden="true">
     <i class="demo-dot"></i><i class="demo-dot"></i><i class="demo-dot"></i>
     <code class="demo-title" dir="ltr">{{hero-demo.address}}</code>
   </div>
   <div class="demo-layout">
     <aside class="demo-side">
-      <strong class="demo-brand"><img src="/assets/favicon.svg" width="24" height="24" alt="">{{hero-demo.brand}}</strong>
+      <strong class="demo-brand">{{hero-demo.brand}}</strong>
       <div class="demo-threads" data-demo-control>
         <small>{{hero-demo.threads}}</small>
         <button type="button" data-thread="test">{{hero-demo.test}}</button>
@@ -28,7 +28,7 @@
       </div>
       <p class="demo-info" id="demo-info" hidden></p>
       <div class="demo-desk">
-        <div class="demo-crumb" dir="ltr"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="4" cy="3" r="1.7"/><circle cx="11" cy="5" r="1.7"/><circle cx="4" cy="13" r="1.7"/><path d="M4 5v6m0-2c4 0 7 0 7-2"/></svg>{{hero-demo.path}}</div>
+        <div class="demo-crumb" dir="ltr"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10m0-4c7 0 11 0 11-4"/></svg>{{hero-demo.path}}</div>
         <h2 class="demo-heading" data-heading tabindex="-1">{{hero-demo.test}}</h2>
         <div class="demo-tabs" data-work data-demo-control aria-label="{{hero-demo.work}}" role="group">
           <button type="button" data-pane="conversation">{{hero-demo.conversation}}</button>
@@ -51,7 +51,7 @@
         </div>
         <div class="demo-paper" data-view="diff" hidden>
           <small>{{hero-demo.files}}</small>
-          <div class="demo-files" data-files><button type="button" data-file="0"></button><button type="button" data-file="1"></button></div>
+          <div class="demo-files" data-files><button type="button" data-file="0">{{features.patch_file}}</button><button type="button" data-file="1">{{features.test_file}}</button></div>
           <pre dir="ltr" data-diff-code></pre>
         </div>
         <div class="demo-paper" data-view="approvals" hidden>

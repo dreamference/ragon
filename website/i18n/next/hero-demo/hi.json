@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "चलाएँ",
+  "hero-demo.pause": "विराम दें",
+  "hero-demo.approve": "मंज़ूर करें",
+  "hero-demo.reject": "अस्वीकार करें",
+  "hero-demo.reset": "नमूना फिर शुरू करें",
+  "hero-demo.pending": "क्या फ़ाइलों में प्रस्तावित बदलाव लागू करें?",
+  "hero-demo.approved": "फ़ाइलों के बदलाव मंज़ूर हुए।",
+  "hero-demo.declined": "बदलाव अस्वीकार हुआ। कार्य प्रतिलिपि वैसी ही है।",
+  "hero-demo.airgap": "नेटवर्क अलगाव",
+  "hero-demo.q0": "खाली पंक्तियों को कहाँ सँभाला जाता है?",
+  "hero-demo.a0": "पार्सर हर पंक्ति के दोनों सिरों से खाली जगह हटाता है। वह रिकॉर्ड तभी जोड़ता है जब पंक्ति में कुछ पाठ बचता है।"
 }

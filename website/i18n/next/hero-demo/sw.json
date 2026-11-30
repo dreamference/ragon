@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Cheza",
+  "hero-demo.pause": "Sitisha",
+  "hero-demo.approve": "Idhinisha",
+  "hero-demo.reject": "Kataa",
+  "hero-demo.reset": "Anza mfano upya",
+  "hero-demo.pending": "Tekeleza mabadiliko ya faili yaliyopendekezwa?",
+  "hero-demo.approved": "Mabadiliko ya faili yameidhinishwa.",
+  "hero-demo.declined": "Badiliko limekataliwa. Nakala ya kazi haijabadilika.",
+  "hero-demo.airgap": "Kutengwa na mtandao",
+  "hero-demo.q0": "Mistari mitupu hushughulikiwa wapi?",
+  "hero-demo.a0": "Kichanganuzi huondoa nafasi mwanzoni na mwishoni mwa kila mstari. Huongeza rekodi ikiwa tu maandishi yamebaki."
 }

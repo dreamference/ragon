@@ -1,15 +1,3 @@
-/* Picture motion of the new front page: each surface picture animates once, 1.4 s, when it scrolls
-   into view (motion.js adds .is-visible). Until then its animations stay paused at their first frame.
-   Reduced motion turns all animation and smooth scroll off. */
-.surface-pic .anim {
-  animation-duration: 1.4s;
-  animation-play-state: paused;
-}
-
-.surface-pic.is-visible .anim {
-  animation-play-state: running;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   html {
     scroll-behavior: smooth;

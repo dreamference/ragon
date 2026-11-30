@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Play",
+  "hero-demo.pause": "Pause",
+  "hero-demo.approve": "Approve",
+  "hero-demo.reject": "Reject",
+  "hero-demo.reset": "Reset demo",
+  "hero-demo.pending": "Apply the proposed file changes?",
+  "hero-demo.approved": "File changes approved.",
+  "hero-demo.declined": "Patch declined. The working tree is unchanged.",
+  "hero-demo.airgap": "Air-gapped",
+  "hero-demo.q0": "Where are blank lines handled?",
+  "hero-demo.a0": "The parser strips whitespace from each line. It appends a record only when the stripped line contains text."
 }

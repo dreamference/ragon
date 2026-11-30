@@ -261,3 +261,6 @@
 /website/src/next/pending/hero-demo.json                            @dreamference/docs
 /website/src/next/pending/hero.json                                 @dreamference/docs
 /website/src/next/pending/platforms.json                            @dreamference/docs
+/website/src/next/js/live-views.js                                  @dreamference/docs
+/website/src/next/pending/surfaces.json                             @dreamference/docs
+/tests/fixtures/site_live_browser.mjs                               @dreamference/docs

@@ -1,4 +1,4 @@
-/* RBRB section: the curve takes 8 of 12 columns; the latest value and its sentence sit beside it. */
+/* RBRB section: the weekly values take 8 of 12 columns; the latest value and its sentence sit beside it. */
 .rbrb {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -47,37 +47,10 @@
   color: var(--color-ink-soft);
 }
 
-.rbrb-chart {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 272px;
-}
-
-.rbrb-line {
-  fill: none;
-  stroke: var(--color-accent);
-  stroke-width: 2;
-}
-
-.rbrb-dot {
-  fill: var(--color-accent);
-}
-
-.rbrb-dot-open {
-  fill: var(--color-bg);
-  stroke: var(--color-accent);
-  stroke-width: 2;
-}
-
-.rbrb-grid {
-  stroke: var(--color-line);
-}
-
-.rbrb-tick {
-  fill: var(--color-ink-soft);
-  font-size: 12px;
-}
+.rbrb-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.rbrb-table td, .rbrb-table th { padding: 10px; border-block-end: 1px solid var(--color-line); }
+.rbrb-table th { text-align: start; font-weight: 500; }
+.rbrb-table td { text-align: end; }
 
 .rbrb-caption {
   margin-top: 8px;

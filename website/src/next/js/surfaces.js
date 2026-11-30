@@ -1,46 +1,33 @@
-// Terminal tabs: one tab per workflow. Arrow keys, Home and End move between tabs and show the
-// chosen panel at once (automatic activation, as the ARIA tabs pattern describes). Only the
-// selected tab sits in the Tab order.
-(function () {
-  "use strict";
-  var terminals = document.querySelectorAll("[data-terminal]");
-  terminals.forEach(function (terminal) {
-    var tabs = Array.prototype.slice.call(terminal.querySelectorAll('[role="tab"]'));
-    if (tabs.length === 0) {
-      return;
+// Handle terminal tabs only when a visitor uses them.
+(() => {
+  function activate(tab) {
+    const tabs = tab.closest("[data-terminal]").querySelectorAll('[role="tab"]');
+    for (const other of tabs) {
+      const active = tab === other;
+      other.setAttribute("aria-selected", String(active));
+      other.tabIndex = active ? 0 : -1;
+      document.getElementById(other.getAttribute("aria-controls")).hidden = !active;
     }
-    function select(tab) {
-      tabs.forEach(function (other) {
-        var active = other === tab;
-        other.setAttribute("aria-selected", active ? "true" : "false");
-        other.tabIndex = active ? 0 : -1;
-        var panel = document.getElementById(other.getAttribute("aria-controls"));
-        if (panel) {
-          panel.hidden = !active;
-        }
-      });
-      tab.focus();
+    tab.focus();
+  }
+  document.addEventListener("click", event => {
+    const tab = event.target.closest('[data-terminal] [role="tab"]');
+    if (tab) activate(tab);
+  });
+  document.addEventListener("keydown", event => {
+    const tab = event.target.closest('[data-terminal] [role="tab"]');
+    if (!tab) return;
+    const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')];
+    const index = tabs.indexOf(tab);
+    let next;
+    switch (event.key) {
+      case "ArrowRight": next = (index + 1) % tabs.length; break;
+      case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+      case "Home": next = 0; break;
+      case "End": next = tabs.length - 1; break;
+      default: return;
     }
-    tabs.forEach(function (tab, index) {
-      tab.addEventListener("click", function () {
-        select(tab);
-      });
-      tab.addEventListener("keydown", function (event) {
-        var next = null;
-        if (event.key === "ArrowRight") {
-          next = tabs[(index + 1) % tabs.length];
-        } else if (event.key === "ArrowLeft") {
-          next = tabs[(index - 1 + tabs.length) % tabs.length];
-        } else if (event.key === "Home") {
-          next = tabs[0];
-        } else if (event.key === "End") {
-          next = tabs[tabs.length - 1];
-        }
-        if (next) {
-          event.preventDefault();
-          select(next);
-        }
-      });
-    });
+    event.preventDefault();
+    activate(tabs[next]);
   });
 })();

@@ -1,5 +1,4 @@
-<!-- Data: docs/rbrb.json, the points behind the README's RBRB figure (images/rbrb.svg, drawn by scripts/rbrb.py).
-The curve and the latest value are drawn from it by website/src/website_builder.py (WebsiteBuilder.rbrb_values). -->
+<!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">{{rbrb.headline}}</h2>
 <div class="rbrb-text">
@@ -8,10 +7,7 @@ The curve and the latest value are drawn from it by website/src/website_builder.
 <p class="rbrb-week">{{rbrb.week_label}} [[rbrb:week]]</p>
 </div>
 <figure class="rbrb-figure">
-<svg class="rbrb-chart" viewBox="0 0 640 320" role="img" aria-label="{{rbrb.chart_title}}">
-<title id="rbrb-chart-title">{{rbrb.chart_title}}</title>
-[[rbrb:chart]]
-</svg>
+<table class="rbrb-table" aria-label="{{rbrb.chart_title}}"><tbody>[[rbrb:rows]]</tbody></table>
 <figcaption class="rbrb-caption">{{rbrb.caption}}</figcaption>
 </figure>
 </section>

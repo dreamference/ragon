@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Abspielen",
+  "hero-demo.pause": "Anhalten",
+  "hero-demo.approve": "Genehmigen",
+  "hero-demo.reject": "Ablehnen",
+  "hero-demo.reset": "Demo zurücksetzen",
+  "hero-demo.pending": "Vorgeschlagene Dateiänderungen anwenden?",
+  "hero-demo.approved": "Dateiänderungen genehmigt.",
+  "hero-demo.declined": "Änderung abgelehnt. Die Arbeitskopie bleibt unverändert.",
+  "hero-demo.airgap": "Netzwerkisolierung",
+  "hero-demo.q0": "Wo werden Leerzeilen behandelt?",
+  "hero-demo.a0": "Der Parser entfernt Leerraum am Anfang und Ende jeder Zeile. Er fügt nur dann einen Datensatz hinzu, wenn Text übrig bleibt."
 }

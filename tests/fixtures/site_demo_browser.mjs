@@ -91,6 +91,18 @@ try {
   await send("Runtime.enable");
   await send("Network.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  if (process.argv[5]) {
+    const { checkLivePage } = await import("./site_live_browser.mjs");
+    await checkLivePage({send, evaluate, navigate, point, text, visible, requests, errors},
+      process.argv[5], documentFile);
+  } else {
+    await checkWorkspace();
+  }
+} finally {
+  browser.kill();
+}
+
+async function checkWorkspace() {
   await send("Emulation.setScriptExecutionDisabled", {value: true});
   await navigate();
   assert.ok((await text("[data-static]")).includes("Both parser tests pass."));
@@ -198,6 +210,4 @@ try {
   assert.deepEqual(requests.filter(url => !url.startsWith("file:")), []);
   assert.deepEqual(errors, []);
   console.log(`Checked ${selectors.length} controls, static HTML, keyboard and touch.`);
-} finally {
-  browser.kill();
 }

@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Phát",
+  "hero-demo.pause": "Tạm dừng",
+  "hero-demo.approve": "Duyệt",
+  "hero-demo.reject": "Từ chối",
+  "hero-demo.reset": "Đặt lại bản mẫu",
+  "hero-demo.pending": "Áp dụng các thay đổi tệp được đề xuất?",
+  "hero-demo.approved": "Đã duyệt các thay đổi tệp.",
+  "hero-demo.declined": "Đã từ chối bản vá. Bản làm việc vẫn nguyên vẹn.",
+  "hero-demo.airgap": "Cách ly mạng",
+  "hero-demo.q0": "Dòng trống được xử lý ở đâu?",
+  "hero-demo.a0": "Bộ phân tích bỏ khoảng trắng ở hai đầu mỗi dòng. Nó chỉ thêm bản ghi khi dòng vẫn còn văn bản."
 }

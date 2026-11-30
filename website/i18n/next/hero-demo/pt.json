@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Reproduzir",
+  "hero-demo.pause": "Pausar",
+  "hero-demo.approve": "Aprovar",
+  "hero-demo.reject": "Recusar",
+  "hero-demo.reset": "Reiniciar demonstração",
+  "hero-demo.pending": "Aplicar as alterações propostas?",
+  "hero-demo.approved": "Alterações aprovadas.",
+  "hero-demo.declined": "Alteração recusada. Os ficheiros mantêm-se intactos.",
+  "hero-demo.airgap": "Isolamento de rede",
+  "hero-demo.q0": "Onde são tratadas as linhas vazias?",
+  "hero-demo.a0": "O analisador remove os espaços no início e no fim de cada linha. Só acrescenta um registo se ainda houver texto."
 }

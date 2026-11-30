@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Play am",
+  "hero-demo.pause": "Pause am",
+  "hero-demo.approve": "Agree",
+  "hero-demo.reject": "Reject am",
+  "hero-demo.reset": "Start di demo again",
+  "hero-demo.pending": "Make we apply di file changes wey dem suggest?",
+  "hero-demo.approved": "You don approve di file changes.",
+  "hero-demo.declined": "You don reject di patch. Di working copy still dey as e be.",
+  "hero-demo.airgap": "Network dey isolated",
+  "hero-demo.q0": "Where dem dey handle empty line?",
+  "hero-demo.a0": "Di parser dey comot space for di beginning and end of each line. E dey add record only if text still dey inside."
 }

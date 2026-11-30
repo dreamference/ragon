@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Lire",
+  "hero-demo.pause": "Suspendre",
+  "hero-demo.approve": "Approuver",
+  "hero-demo.reject": "Refuser",
+  "hero-demo.reset": "Réinitialiser la démo",
+  "hero-demo.pending": "Appliquer les modifications proposées ?",
+  "hero-demo.approved": "Modifications approuvées.",
+  "hero-demo.declined": "Correctif refusé. Les fichiers restent intacts.",
+  "hero-demo.airgap": "Mode isolé",
+  "hero-demo.q0": "Où les lignes vides sont-elles traitées ?",
+  "hero-demo.a0": "L’analyseur retire les espaces en début et fin de ligne. Il ajoute un enregistrement uniquement si la ligne contient encore du texte."
 }

@@ -111,8 +111,10 @@
   icon.setAttribute("height", "20");
   icon.setAttribute("viewBox", "0 0 24 24");
   var bars = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  bars.setAttribute("fill", "currentColor");
-  bars.setAttribute("d", "M4 7h16v2H4zM4 11h16v2H4zM4 15h16v2H4z");
+  icon.setAttribute("fill", "none");
+  icon.setAttribute("stroke", "currentColor");
+  icon.setAttribute("stroke-width", "2");
+  bars.setAttribute("d", "M4 6h16M4 12h16M4 18h16");
   icon.appendChild(bars);
   button.appendChild(icon);
   header.insertBefore(button, nav);

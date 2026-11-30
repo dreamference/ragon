@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "播放",
+  "hero-demo.pause": "暂停",
+  "hero-demo.approve": "批准",
+  "hero-demo.reject": "拒绝",
+  "hero-demo.reset": "重置演示",
+  "hero-demo.pending": "应用这些文件修改吗？",
+  "hero-demo.approved": "文件修改已获批准。",
+  "hero-demo.declined": "已拒绝补丁，工作树保持原样。",
+  "hero-demo.airgap": "网络隔离",
+  "hero-demo.q0": "在哪里处理空行？",
+  "hero-demo.a0": "解析器会移除每行两端的空白字符，仅在行内仍有文本时添加记录。"
 }

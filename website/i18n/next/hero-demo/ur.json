@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "چلائیں",
+  "hero-demo.pause": "وقفہ دیں",
+  "hero-demo.approve": "منظور کریں",
+  "hero-demo.reject": "مسترد کریں",
+  "hero-demo.reset": "نمونہ دوبارہ چلائیں",
+  "hero-demo.pending": "کیا فائلوں میں تجویز کردہ تبدیلیاں لاگو کریں؟",
+  "hero-demo.approved": "فائل کی تبدیلیاں منظور ہو گئیں۔",
+  "hero-demo.declined": "تبدیلی مسترد ہو گئی۔ کام کی نقل ویسی ہی ہے۔",
+  "hero-demo.airgap": "نیٹ ورک کی علیحدگی",
+  "hero-demo.q0": "خالی سطریں کہاں سنبھالی جاتی ہیں؟",
+  "hero-demo.a0": "پارسر ہر سطر کے دونوں سروں سے خالی جگہ ہٹاتا ہے۔ اگر متن باقی ہو تو ہی وہ ریکارڈ شامل کرتا ہے۔"
 }

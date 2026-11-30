@@ -6,90 +6,108 @@
 <p>{{features.c1_a}}</p>
 <p>{{features.c1_b}}</p>
 <a href="https://github.com/dreamference/ragon/blob/main/docs/models.md">{{features.c1_link}}</a>
-<figure class="feature-preview">
-<figcaption><code>{{features.c1_command}}</code></figcaption>
-<div class="feature-readout"><img src="/assets/svg/feature-1.svg" alt="{{features.c1_alt}}" width="280" height="180" loading="lazy"><dl>
-<div><dt>{{features.c1_label1}}</dt><dd>{{features.c1_value1}}</dd></div>
-<div><dt>{{features.c1_label2}}</dt><dd>{{features.c1_value2}}</dd></div>
-<div><dt>{{features.c1_label3}}</dt><dd>{{features.c1_value3}}</dd></div>
-<div><dt>{{features.c1_label4}}</dt><dd>{{features.c1_value4}}</dd></div>
-</dl></div>
-</figure>
+<div class="demo-window live-window" data-product-view="agents">
+<div class="demo-titlebar"><code dir="auto">{{features.agents}}</code></div>
+<div class="live-body">
+<strong>{{features.sample}}</strong>
+<ul class="live-stream">
+<li><code dir="ltr"><b>01</b> · {{features.agent1}}</code><span dir="ltr"><b data-rate="18">18</b> {{features.unit}}</span></li>
+<li><code dir="ltr"><b>02</b> · {{features.agent2}}</code><span dir="ltr"><b data-rate="21">21</b> {{features.unit}}</span></li>
+<li><code dir="ltr"><b>03</b> · {{features.agent3}}</code><span dir="ltr"><b data-rate="19">19</b> {{features.unit}}</span></li>
+<li><code dir="ltr"><b>04</b> · {{features.agent4}}</code><span dir="ltr"><b data-rate="20">20</b> {{features.unit}}</span></li>
+</ul>
+<button type="button" data-clock data-play="{{hero-demo.play}}" data-pause="{{hero-demo.pause}}">{{hero-demo.pause}}</button>
+</div>
+</div>
 </article>
 <article class="feature-card" id="feature-2">
 <h3>{{features.c2_h}}</h3>
 <p>{{features.c2_a}}</p>
 <p>{{features.c2_b}}</p>
 <a href="https://github.com/dreamference/ragon/blob/main/docs/privacy.md">{{features.c2_link}}</a>
-<figure class="feature-preview">
-<figcaption><code>{{features.c2_command}}</code></figcaption>
-<div class="feature-readout"><img src="/assets/svg/feature-2.svg" alt="{{features.c2_alt}}" width="280" height="180" loading="lazy"><dl>
-<div><dt>{{features.c2_label1}}</dt><dd>{{features.c2_value1}}</dd></div>
-<div><dt>{{features.c2_label2}}</dt><dd>{{features.c2_value2}}</dd></div>
-<div><dt>{{features.c2_label3}}</dt><dd>{{features.c2_value3}}</dd></div>
-<div><dt>{{features.c2_label4}}</dt><dd>{{features.c2_value4}}</dd></div>
-</dl></div>
-</figure>
+<div class="demo-window live-window" data-product-view="audit">
+<div class="demo-titlebar"><code dir="auto">{{features.audit_cmd}}</code></div>
+<div class="live-body">
+<strong>{{features.audit_pass}}</strong>
+<pre dir="auto">{{features.destinations}}:
+   {{features.none}}
+{{features.lookups}}: {{features.none}}</pre>
+<div class="live-actions"><button type="button" role="switch" aria-checked="false" aria-label="{{hero-demo.airgap}}" data-airgap><code dir="ltr">{{features.gap_cmd}} <span data-level>{{features.off}}</span></code></button></div>
+<p data-net-off>{{features.available}}</p><p data-net-on hidden>{{features.blocked}}</p>
+</div>
+</div>
 </article>
 <article class="feature-card" id="feature-3">
 <h3>{{features.c3_h}}</h3>
 <p>{{features.c3_a}}</p>
 <p>{{features.c3_b}}</p>
 <a href="https://github.com/dreamference/ragon/blob/main/docs/night-shift.md">{{features.c3_link}}</a>
-<figure class="feature-preview">
-<figcaption><code>{{features.c3_command}}</code></figcaption>
-<div class="feature-readout"><img src="/assets/svg/feature-3.svg" alt="{{features.c3_alt}}" width="280" height="180" loading="lazy"><dl>
-<div><dt>{{features.c3_label1}}</dt><dd>{{features.c3_value1}}</dd></div>
-<div><dt>{{features.c3_label2}}</dt><dd>{{features.c3_value2}}</dd></div>
-<div><dt>{{features.c3_label3}}</dt><dd>{{features.c3_value3}}</dd></div>
-<div><dt>{{features.c3_label4}}</dt><dd>{{features.c3_value4}}</dd></div>
-</dl></div>
-</figure>
+<div class="demo-window live-window" data-product-view="night">
+<div class="demo-titlebar"><code dir="auto">{{features.night_cmd}}</code></div>
+<div class="live-body">
+<strong>{{features.night_report}}</strong>
+<button type="button" aria-expanded="false" aria-controls="night-t1" data-disclose><code>{{features.branch_name1}}</code> {{features.task1}}</button>
+<div id="night-t1" class="live-detail" hidden><strong>{{features.branch_state}}</strong> · <code dir="ltr">{{features.branch_name1}}</code><pre dir="ltr">{{features.test1}}</pre><p>{{features.tests_pass}}</p></div>
+<button type="button" aria-expanded="false" aria-controls="night-t2" data-disclose><code>{{features.branch_name2}}</code> {{features.task2}}</button>
+<div id="night-t2" class="live-detail" hidden><strong>{{features.branch_state}}</strong> · <code dir="ltr">{{features.branch_name2}}</code><pre dir="ltr">{{features.test2}}</pre><p>{{features.tests_pass}}</p></div>
+<button type="button" aria-expanded="false" aria-controls="night-t3" data-disclose><code>{{features.branch_name3}}</code> {{features.task3}}</button>
+<div id="night-t3" class="live-detail" hidden><strong>{{features.branch_state}}</strong> · <code dir="ltr">{{features.branch_name3}}</code><pre dir="ltr">{{features.test3}}</pre><p>{{features.tests_pass}}</p></div>
+</div>
+</div>
 </article>
 <article class="feature-card" id="feature-4">
 <h3>{{features.c4_h}}</h3>
 <p>{{features.c4_a}}</p>
 <p>{{features.c4_b}}</p>
 <a href="https://github.com/dreamference/ragon/blob/main/docs/web.md">{{features.c4_link}}</a>
-<figure class="feature-preview">
-<figcaption><code>{{features.c4_command}}</code></figcaption>
-<div class="feature-readout"><img src="/assets/svg/feature-4.svg" alt="{{features.c4_alt}}" width="280" height="180" loading="lazy"><dl>
-<div><dt>{{features.c4_label1}}</dt><dd>{{features.c4_value1}}</dd></div>
-<div><dt>{{features.c4_label2}}</dt><dd>{{features.c4_value2}}</dd></div>
-<div><dt>{{features.c4_label3}}</dt><dd>{{features.c4_value3}}</dd></div>
-<div><dt>{{features.c4_label4}}</dt><dd>{{features.c4_value4}}</dd></div>
-</dl></div>
-</figure>
+<div class="demo-window live-window" data-product-view="web">
+<div class="demo-titlebar"><code dir="auto">{{features.c4_h}}</code></div>
+<div class="live-body">
+<div class="live-actions"><button type="button" role="switch" aria-checked="false" aria-label="{{hero-demo.airgap}}" data-airgap><code dir="ltr">{{features.gap_cmd}} <span data-level>{{features.off}}</span></code></button></div>
+<div data-net-off>
+<label class="live-query"><code dir="ltr">{{features.search_cmd}}</code><input type="search" data-query aria-label="{{features.c4_h}}" value="Ragon Night Shift" dir="ltr"></label>
+<p data-empty hidden role="status">{{features.no_results}}</p>
+<div data-hit="Ragon Night Shift report"><button type="button" aria-expanded="true" aria-controls="fetch-1" data-disclose>{{features.c3_h}}</button>
+<div id="fetch-1" class="live-detail"><pre dir="ltr">{{features.fetch1}}</pre><p>{{features.c3_a}} {{features.c3_b}}</p></div></div>
+<div data-hit="Ragon Night Shift terminal agent"><button type="button" aria-expanded="false" aria-controls="fetch-2" data-disclose>{{surfaces.terminal.title}}</button>
+<div id="fetch-2" class="live-detail" hidden><pre dir="ltr">{{features.fetch2}}</pre><p>{{surfaces.terminal.body}}</p></div></div>
+</div><div data-net-on hidden><pre dir="ltr">{{features.refused_tools}}</pre><p>{{features.refusal}}</p></div>
+</div>
+</div>
 </article>
 <article class="feature-card" id="feature-5">
 <h3>{{features.c5_h}}</h3>
 <p>{{features.c5_a}}</p>
 <p>{{features.c5_b}}</p>
 <a href="https://github.com/dreamference/ragon/blob/main/docs/ragon.md">{{features.c5_link}}</a>
-<figure class="feature-preview">
-<figcaption><code>{{features.c5_command}}</code></figcaption>
-<div class="feature-readout"><img src="/assets/svg/feature-5.svg" alt="{{features.c5_alt}}" width="280" height="180" loading="lazy"><dl>
-<div><dt>{{features.c5_label1}}</dt><dd>{{features.c5_value1}}</dd></div>
-<div><dt>{{features.c5_label2}}</dt><dd>{{features.c5_value2}}</dd></div>
-<div><dt>{{features.c5_label3}}</dt><dd>{{features.c5_value3}}</dd></div>
-<div><dt>{{features.c5_label4}}</dt><dd>{{features.c5_value4}}</dd></div>
-</dl></div>
-</figure>
+<div class="demo-window live-window" data-product-view="index">
+<div class="demo-titlebar"><code dir="auto">{{features.index_cmd}}</code></div>
+<div class="live-body">
+<label class="live-query"><code dir="ltr">{{features.query}}</code><input type="search" data-query aria-label="{{features.index_cmd}}" value="parse_lines" dir="ltr"></label>
+<p data-empty hidden role="status">{{features.no_results}}</p>
+<div data-hit="parse_lines"><strong>{{features.definition}}</strong>
+<button type="button" aria-expanded="true" aria-controls="definition" data-disclose>{{features.definition_file}}</button>
+<div id="definition" class="live-detail"><pre dir="ltr">{{features.definition_code}}</pre></div>
+<strong>{{features.callers}}</strong>
+<button type="button" aria-expanded="false" aria-controls="callers" data-disclose>{{features.callers_file}}</button>
+<div id="callers" class="live-detail" hidden><pre dir="ltr">{{features.callers_code}}</pre></div></div>
+</div>
+</div>
 </article>
 <article class="feature-card" id="feature-6">
 <h3>{{features.c6_h}}</h3>
 <p>{{features.c6_a}}</p>
 <p>{{features.c6_b}}</p>
 <a href="https://github.com/dreamference/ragon/blob/main/docs/desktop.md">{{features.c6_link}}</a>
-<figure class="feature-preview">
-<figcaption><code>{{features.c6_command}}</code></figcaption>
-<div class="feature-readout"><img src="/assets/svg/feature-6.svg" alt="{{features.c6_alt}}" width="280" height="180" loading="lazy"><dl>
-<div><dt>{{features.c6_label1}}</dt><dd>{{features.c6_value1}}</dd></div>
-<div><dt>{{features.c6_label2}}</dt><dd>{{features.c6_value2}}</dd></div>
-<div><dt>{{features.c6_label3}}</dt><dd>{{features.c6_value3}}</dd></div>
-<div><dt>{{features.c6_label4}}</dt><dd>{{features.c6_value4}}</dd></div>
-</dl></div>
-</figure>
+<div class="demo-window live-window" data-product-view="approval">
+<div class="demo-titlebar"><code dir="auto">{{features.desktop_title}}</code></div>
+<div class="live-body">
+<div class="demo-decision"><strong>{{features.waiting}}</strong><p data-verdict-text>{{hero-demo.pending}}</p><div class="live-actions"><button type="button" data-verdict="{{hero-demo.approved}}">{{hero-demo.approve}}</button>
+<button type="button" data-verdict="{{hero-demo.declined}}">{{hero-demo.reject}}</button></div><button type="button" data-undo="{{hero-demo.pending}}" hidden>{{hero-demo.reset}}</button></div>
+<button type="button" aria-expanded="false" aria-controls="desktop-diff" data-disclose>{{hero-demo.diff}} · {{features.patch_file}}</button>
+<div id="desktop-diff" class="live-detail" hidden><pre dir="ltr">{{features.patch}}</pre></div>
+</div>
+</div>
 </article>
 </div>
 </section>

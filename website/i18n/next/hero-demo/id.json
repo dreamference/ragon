@@ -1,3 +1,14 @@
 {
-  "hero-demo.title": "ragon"
+  "hero-demo.title": "ragon",
+  "hero-demo.play": "Putar",
+  "hero-demo.pause": "Jeda",
+  "hero-demo.approve": "Setujui",
+  "hero-demo.reject": "Tolak",
+  "hero-demo.reset": "Atur ulang demo",
+  "hero-demo.pending": "Terapkan usulan perubahan berkas?",
+  "hero-demo.approved": "Perubahan berkas disetujui.",
+  "hero-demo.declined": "Tambalan ditolak. Salinan kerja tetap utuh.",
+  "hero-demo.airgap": "Isolasi jaringan",
+  "hero-demo.q0": "Di mana baris kosong ditangani?",
+  "hero-demo.a0": "Pengurai memangkas spasi di awal dan akhir tiap baris. Rekaman ditambahkan hanya jika masih ada teks."
 }

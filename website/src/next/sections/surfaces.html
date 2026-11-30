@@ -15,7 +15,7 @@
 <div class="surface-stage">
 <div class="surface-row" data-side="left">
 <div class="terminal-row">
-<div class="terminal" data-terminal>
+<div class="terminal" data-terminal data-product-view="terminal">
 <div class="terminal-tabs" role="tablist" aria-label="{{surfaces.tabs_label}}">
 <button type="button" role="tab" id="terminal-tab-1" aria-controls="terminal-panel-1" aria-selected="true" tabindex="0">{{surfaces.t1_label}}</button>
 <button type="button" role="tab" id="terminal-tab-2" aria-controls="terminal-panel-2" aria-selected="false" tabindex="-1">{{surfaces.t2_label}}</button>
@@ -40,66 +40,47 @@
 </div>
 </div>
 </div>
-<figure class="surface-pic term-pic" role="img" aria-label="{{surfaces.terminal.alt}}">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i></div>
-<pre class="term-body"><span class="prompt">$</span> {{surfaces.term_cmd}}
-<span class="dim anim d1">{{surfaces.term_read}}</span>
-<span class="dim anim d2">{{surfaces.term_run}}</span>
-<span class="anim d3">{{surfaces.term_ask}}</span></pre>
-</div>
-</figure>
 <div class="surface-text"><h3>{{surfaces.terminal.title}}</h3><p>{{surfaces.tabs_label}}</p></div>
 </div>
 <div class="surface-row" data-side="right">
-<figure class="surface-pic web-pic" role="img" aria-label="{{surfaces.web.alt}}">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i><span class="addr"></span></div>
-<div class="page">
-<div class="ask anim d1"></div>
-<div class="line w80 anim d2"></div>
-<div class="line w60 anim d3"></div>
-<div class="line w90 anim d4"></div>
+<div class="demo-window live-window" data-product-view="browser">
+<div class="demo-titlebar"><code dir="auto">{{hero-demo.ask}}</code></div>
+<div class="live-body">
+<button type="button" aria-expanded="true" aria-controls="surface-web" data-disclose>{{hero-demo.q0}}</button>
+<div id="surface-web" class="live-detail"><p>{{hero-demo.a0}}</p></div>
 </div>
 </div>
-</figure>
 <div class="surface-text"><h3>{{surfaces.web.title}}</h3><p>{{surfaces.web.body}}</p></div>
 </div>
 <div class="surface-row" data-side="left">
-<figure class="surface-pic desk-pic" role="img" aria-label="{{surfaces.desktop.alt}}">
-<div class="win">
-<div class="bar"><i></i><i></i><i></i></div>
-<div class="panes">
-<div class="list">
-<div class="item anim d1"></div>
-<div class="item anim d2"></div>
-<div class="item anim d3"></div>
-</div>
-<pre class="diff"><span class="del anim d2">{{surfaces.diff_del}}</span>
-<span class="add anim d3">{{surfaces.diff_add}}</span>
-<span class="anim d4">{{surfaces.diff_run}}</span></pre>
+<div class="demo-window live-window" data-product-view="desktop">
+<div class="demo-titlebar"><code dir="auto">{{hero-demo.work}}</code></div>
+<div class="live-body">
+<button type="button" aria-expanded="true" aria-controls="surface-desktop" data-disclose>{{hero-demo.diff}}</button>
+<div id="surface-desktop" class="live-detail"><pre dir="ltr">{{surfaces.diff_del}}
+{{surfaces.diff_add}}</pre></div>
 </div>
 </div>
-</figure>
 <div class="surface-text"><h3>{{surfaces.desktop.title}}</h3><p>{{surfaces.desktop.body}}</p></div>
 </div>
 <div class="surface-row" data-side="right">
-<figure class="surface-pic phone-pic" role="img" aria-label="{{surfaces.phone.alt}}">
-<object class="phone" type="image/svg+xml" data="/assets/svg/phone-status.svg" aria-label="{{surfaces.phone.alt}}"></object>
-</figure>
+<div class="demo-window live-window" data-product-view="phone">
+<div class="demo-titlebar"><code dir="auto">{{surfaces.phone.title}}</code></div>
+<div class="live-body">
+<button type="button" aria-expanded="true" aria-controls="surface-phone" data-disclose>{{surfaces.status_command}}</button>
+<div id="surface-phone" class="live-detail"><pre dir="ltr">{{surfaces.phone_reply}}</pre></div>
+</div>
+</div>
 <div class="surface-text"><h3>{{surfaces.phone.title}}</h3><p>{{surfaces.phone.body}}</p></div>
 </div>
 <div class="surface-row" data-side="left">
-<figure class="surface-pic remote-pic" role="img" aria-label="{{surfaces.remote.alt}}">
-<svg viewBox="0 0 320 160" aria-hidden="true">
-<rect class="box" x="10" y="40" width="100" height="72" rx="8"/>
-<text x="60" y="82" text-anchor="middle">{{surfaces.remote.client}}</text>
-<rect class="box box-accent" x="210" y="40" width="100" height="72" rx="8"/>
-<text x="260" y="82" text-anchor="middle">{{surfaces.remote.server}}</text>
-<line class="link anim d2" x1="110" y1="76" x2="210" y2="76"/>
-<circle class="dot anim d3" cx="110" cy="76" r="5"/>
-</svg>
-</figure>
+<div class="demo-window live-window" data-product-view="remote">
+<div class="demo-titlebar"><code dir="auto">{{surfaces.remote.client}}</code></div>
+<div class="live-body">
+<button type="button" aria-expanded="true" aria-controls="surface-remote" data-disclose>{{surfaces.client_command}}</button>
+<div id="surface-remote" class="live-detail"><pre dir="ltr">{{surfaces.client_answer}}</pre></div>
+</div>
+</div>
 <div class="surface-text"><h3>{{surfaces.remote.title}}</h3><p>{{surfaces.remote.body}}</p></div>
 </div>
 </div>

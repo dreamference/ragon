@@ -36,16 +36,6 @@
 .surface-text { padding: 24px; border-block-start: 1px solid var(--color-line); }
 .surface-text h3 { margin: 0 0 8px; font-size: 18px; }
 .surface-text p { margin: 0; color: var(--color-ink-soft); font-size: 14px; }
-.surface-pic {
-  margin: 0;
-  padding: 24px;
-  min-width: 0;
-  min-height: 200px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 @media (max-width: 1023px) {
   .surfaces { grid-template-columns: minmax(0,1fr); }
   .surface-intro { padding: 80px var(--gutter); }
@@ -54,220 +44,7 @@
 @media (max-width: 599px) {
   .surface-intro { padding-block: 64px; }
   .surface-stage { padding: 16px; }
-  .surface-pic { padding: 16px; }
 }
-.surface-pic .win {
-  width: 100%;
-  max-width: 100%;
-  background: var(--color-bg);
-  border: 1px solid var(--color-line);
-  border-radius: 8px 8px 5px 5px;
-  overflow: hidden;
-}
-
-.surface-pic .bar {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  height: 28px;
-  padding: 0 10px;
-  background: var(--color-line);
-}
-
-.surface-pic .bar i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-ink-soft);
-  opacity: 0.5;
-}
-
-.surface-pic .addr {
-  flex: 1;
-  height: 10px;
-  margin-inline-start: 8px;
-  border-radius: 4px;
-  background: var(--color-bg);
-}
-
-.term-body {
-  margin: 0;
-  padding: 16px;
-  background: var(--color-code-bg);
-  color: var(--color-code-ink);
-  font: 13px/1.6 ui-monospace, monospace;
-  white-space: pre-wrap;
-  direction: ltr;
-  text-align: left;
-}
-
-/* Arabic and Hebrew narration lines need a proportional face: monospace fallbacks break the letter joins. */
-[dir=rtl] .term-body .anim {
-  font-family: system-ui, sans-serif;
-}
-
-.term-body .prompt {
-  color: var(--color-accent);
-}
-
-.term-body .dim {
-  color: var(--color-code-dim);
-}
-
-.page {
-  padding: 16px;
-  display: grid;
-  gap: 10px;
-}
-
-.ask {
-  height: 28px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-bg-soft);
-}
-
-.line {
-  height: 10px;
-  border-radius: 4px;
-  background: var(--color-line);
-}
-
-.w60 { width: 60%; }
-.w80 { width: 80%; }
-.w90 { width: 90%; }
-
-.panes {
-  display: grid;
-  grid-template-columns: 35% 1fr;
-  min-height: 140px;
-}
-
-.list {
-  padding: 12px;
-  background: var(--color-bg-soft);
-  display: grid;
-  align-content: start;
-  gap: 8px;
-}
-
-.list .item {
-  height: 12px;
-  border-radius: 4px;
-  background: var(--color-line);
-}
-
-.diff {
-  margin: 0;
-  padding: 12px;
-  font: 12px/1.6 ui-monospace, monospace;
-  white-space: pre;
-  overflow-x: auto;
-  color: var(--color-ink);
-  direction: ltr;
-  text-align: left;
-}
-
-.diff .add {
-  color: var(--color-add);
-}
-
-.diff .del {
-  color: var(--color-del);
-}
-
-.phone {
-  width: 180px;
-  height: 260px;
-  margin: 0 auto;
-  padding: 36px 12px 24px;
-  border: 3px solid var(--color-ink-soft);
-  border-radius: 24px;
-  background: var(--color-bg);
-  box-sizing: border-box;
-}
-
-.chat {
-  display: grid;
-  gap: 10px;
-}
-
-.bubble {
-  padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 1.4;
-  max-width: 88%;
-}
-
-.bubble.me {
-  justify-self: end;
-  background: var(--color-accent);
-  color: #fff;
-}
-
-.bubble.them {
-  justify-self: start;
-  background: var(--color-bg-soft);
-}
-
-.remote-pic svg {
-  width: 100%;
-  max-width: 320px;
-  height: auto;
-  font: 14px sans-serif;
-  fill: var(--color-ink);
-}
-
-.remote-pic .box {
-  fill: var(--color-bg);
-  stroke: var(--color-ink-soft);
-  stroke-width: 2;
-}
-
-.remote-pic .box-accent {
-  stroke: var(--color-accent);
-}
-
-.remote-pic .link {
-  stroke: var(--color-accent);
-  stroke-width: 2;
-  stroke-dasharray: 4 4;
-}
-
-.remote-pic .dot {
-  fill: var(--color-accent);
-}
-
-/* Per-picture details: the terminal window is dark in both themes, the browser page gets room for its
-   lines, the desktop panes keep their diff inside the frame, and the phone frame is centred. */
-.term-pic .win {
-  border-color: var(--color-code-bg);
-  background: var(--color-code-bg);
-}
-
-.term-pic .bar {
-  background: color-mix(in srgb, var(--color-code-bg) 80%, var(--color-code-dim));
-}
-
-.web-pic .page {
-  min-height: 140px;
-  align-content: start;
-}
-
-.desk-pic .panes {
-  overflow: hidden;
-}
-
-.phone-pic {
-  padding-block: 32px;
-}
-
-.phone-pic .phone {
-  display: block;
-  max-width: 100%;
-}
-
 /* The terminal row: four tabs over one panel each (surfaces.js switches them). */
 .terminal-row {
   margin: 0;
@@ -290,6 +67,7 @@
 }
 
 .terminal-tabs [role=tab] {
+  min-height: 44px;
   padding: 8px 14px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -351,31 +129,6 @@
   font-family: system-ui, sans-serif;
 }
 
-.anim {
-  animation: surface-in 1.4s ease-out both;
-}
-
-.anim.d1 { animation-delay: 0s; }
-.anim.d2 { animation-delay: 0.2s; }
-.anim.d3 { animation-delay: 0.4s; }
-.anim.d4 { animation-delay: 0.6s; }
-
-@keyframes surface-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .anim {
-    animation: none;
-  }
-}
 .surface-intro > p { margin: 0 0 32px; color: var(--color-ink-soft); line-height: 1.65; max-width: 35ch; }
 .surface-guide { display: inline-flex; gap: 5px; align-items: center; margin-block-start: 24px; margin-inline-end: 16px; color: var(--color-ink); font-size: 13px; text-decoration-color: var(--color-line); }
 .surface-guide:hover { text-decoration-color: var(--color-accent); }
