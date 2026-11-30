@@ -2,5 +2,6 @@
   "hero.title": "A coding helper that runs on your own machine.",
   "hero.lede": "Nothing leaves the machine.",
   "hero.install": "Install",
-  "hero.docs": "Docs"
+  "hero.docs": "Docs",
+  "hero.demo_pill": "Live demo"
 }
