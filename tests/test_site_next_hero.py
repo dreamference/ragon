@@ -100,3 +100,55 @@ def test_demo_pill_target_section_is_on_the_built_page(tmp_path: Path) -> None:
     assert 'href="#hero-demo"' in page
     assert 'id="hero-demo"' in page
     assert ">Live demo</a>" in page
+
+
+MACHINES_HTML = WEBSITE / "src" / "next" / "sections" / "hero-machines.html"
+MACHINES_CSS = WEBSITE / "src" / "next" / "css" / "hero-machines.css"
+MACHINES_EN = WEBSITE / "i18n" / "next" / "hero-machines" / "en.json"
+MAKERS = ["NVIDIA", "ASUS", "Dell", "Acer", "Gigabyte", "HP", "Lenovo", "MSI"]
+
+
+def _machines_strings() -> dict[str, str]:
+    return json.loads(MACHINES_EN.read_text(encoding="utf-8"))
+
+
+def _media_block(css: str, width: str) -> str:
+    match = re.search(r"@media \(max-width: " + width + r"\) \{(.*?)\n\}", css, re.S)
+    assert match is not None, width
+    return match.group(1)
+
+
+def test_machines_strip_names_the_eight_makers_as_plain_text_in_order() -> None:
+    html = MACHINES_HTML.read_text(encoding="utf-8")
+    items = re.findall(r"<li>([^<]*)</li>", html)
+    assert items == MAKERS
+    assert "<img" not in html and "<svg" not in html
+
+
+def test_machines_strip_caption_is_runs_on_every_gb10() -> None:
+    assert _machines_strings()["hero-machines.caption"] == "Runs on every GB10"
+    assert "{{hero-machines.caption}}" in MACHINES_HTML.read_text(encoding="utf-8")
+
+
+def test_machines_strings_are_prefixed_with_the_section_id() -> None:
+    keys = list(_machines_strings())
+    assert keys and all(key.startswith("hero-machines.") for key in keys), keys
+
+
+def test_machines_row_is_eight_columns_on_desktop() -> None:
+    css = MACHINES_CSS.read_text(encoding="utf-8")
+    assert re.search(r"\.machines-names \{[^}]*grid-template-columns:\s*repeat\(8,", css)
+
+
+def test_machines_row_is_four_columns_under_1024_px_and_two_under_600_px() -> None:
+    css = MACHINES_CSS.read_text(encoding="utf-8")
+    assert re.search(r"grid-template-columns:\s*repeat\(4,", _media_block(css, "1023px"))
+    assert re.search(r"grid-template-columns:\s*repeat\(2,", _media_block(css, "599px"))
+
+
+def test_machines_built_page_carries_the_strip(tmp_path: Path) -> None:
+    builder = _load_builder().WebsiteBuilder
+    builder.build_next(tmp_path)
+    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
+    assert "Runs on every GB10" in page
+    assert "<li>NVIDIA</li>" in page and "<li>MSI</li>" in page
