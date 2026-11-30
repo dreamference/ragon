@@ -89,10 +89,11 @@ def test_next_scaffold_shows_the_top_tagline() -> None:
     english = json.loads(
         (WEBSITE / "i18n" / "next" / "top" / "en.json").read_text(encoding="utf-8")
     )
-    assert english == {"top.tagline": "Nothing leaves the machine."}
+    assert english["top.tagline"] == "Nothing leaves the machine."
+    assert all(key.startswith("top.") for key in english)
     page = BUILDER.render_next(LANGUAGES[0], LANGUAGES)
     assert "Nothing leaves the machine." in page
-    assert '<header id="top"><p>Nothing leaves the machine.</p></header>' in page
+    assert '<header id="top" class="top">' in page
 
 
 def test_next_scaffold_old_pages_are_byte_identical_with_the_switch_on_and_off(

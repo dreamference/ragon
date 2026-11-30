@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -74,3 +75,69 @@ def test_tokens_accent_is_the_old_ragon_orange() -> None:
     assert old_accent, "old style.css no longer names --accent"
     assert _root()["--color-accent"].strip().lower() == old_accent.group(1).lower()
     assert _light()["--color-accent"].strip().lower() == old_accent.group(1).lower()
+
+
+SECTION = REPO / "website" / "src" / "next" / "sections" / "top.html"
+TOP_CSS = REPO / "website" / "src" / "next" / "css" / "top.css"
+TOP_STRINGS = REPO / "website" / "i18n" / "next" / "top" / "en.json"
+
+
+def _rule(css: str, selector: str) -> dict[str, str]:
+    body = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert body, f"{selector} has no rule in top.css"
+    pairs = re.findall(r"([a-z-]+)\s*:\s*([^;]+);", body.group(1))
+    return {name: value.strip() for name, value in pairs}
+
+
+def test_header_is_sticky_and_57_px_high() -> None:
+    css = TOP_CSS.read_text(encoding="utf-8")
+    rule = _rule(css, ".top")
+    assert rule["position"] == "sticky"
+    assert rule["top"] == "0"
+    assert rule["height"] == "var(--header-height)"
+    assert _root()["--header-height"].strip() == "57px"
+
+
+def test_header_dropdown_buttons_are_32_px_high_with_8_px_radius() -> None:
+    css = TOP_CSS.read_text(encoding="utf-8")
+    rule = _rule(css, ".top-btn")
+    assert rule["height"] == "32px"
+    assert rule["border-radius"] == "var(--radius-card)"
+    assert _root()["--radius-card"].strip() == "8px"
+
+
+def test_header_top_links_are_features_platforms_resources_then_plain_docs() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    summaries = re.findall(r'<summary class="top-btn">\{\{(top\.[a-z_]+)\}\}</summary>', html)
+    assert summaries == ["top.features", "top.platforms", "top.resources"]
+    # Docs is a plain link, not a dropdown: it sits outside every <details>.
+    plain = re.search(r'<a class="top-btn top-plain" href="[^"]+">\{\{top\.docs\}\}</a>', html)
+    assert plain, "Docs is not a plain top-btn link"
+    assert html.count("<details") == 3
+    assert html.index("</details>") < plain.start()
+
+
+def test_header_shows_the_tagline_in_plain_words() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    assert '<p class="top-tagline">{{top.tagline}}</p>' in html
+    strings = json.loads(TOP_STRINGS.read_text(encoding="utf-8"))
+    assert strings["top.tagline"] == "Nothing leaves the machine."
+
+
+def test_header_star_button_links_to_the_repository_with_no_count() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    star = re.search(r'<a class="top-btn top-star" href="([^"]+)"[^>]*>(.*?)</a>', html)
+    assert star, "no star button"
+    assert star.group(1) == "https://github.com/dreamference/ragon"
+    visible = re.sub(r"<[^>]+>", "", star.group(2))
+    assert not re.search(r"\d", visible), "the star button shows a number"
+
+
+def test_header_strings_live_in_the_next_i18n_under_the_section_prefix() -> None:
+    html = SECTION.read_text(encoding="utf-8")
+    used = set(re.findall(r"\{\{([a-z_.]+)\}\}", html))
+    strings = json.loads(TOP_STRINGS.read_text(encoding="utf-8"))
+    assert used, "the header uses no strings"
+    assert all(key.startswith("top.") for key in strings)
+    assert used <= set(strings)
+    assert "<script" not in html and "style=" not in html
