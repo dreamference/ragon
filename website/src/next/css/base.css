@@ -50,3 +50,25 @@ body {
   --color-accent-ink: #b8461d;
   --color-header-bg: rgba(255, 255, 255, 0.95);
 }
+
+/* Skip link: the first focusable element of the page. Off screen until it takes focus, then visible. */
+.skip-link {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1000;
+  padding: 8px 16px;
+  border-radius: var(--radius-button);
+  background: var(--color-accent);
+  color: var(--color-bg);
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--color-accent-ink);
+  outline-offset: 2px;
+}
