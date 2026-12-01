@@ -601,6 +601,17 @@ Move the threads a person's Signal bridge started out of the owner's Ragon home 
 | `--dry-run` | Plan and measure; change nothing. |
 | `--restore` | Undo the move this manifest records (only while the owner's home was not used since) |
 
+#### `ragon-admin node user home`
+
+Write the unit and root script that give a further account its own Unix user, home and `ragon web` (runs nothing; prints the command to run as root).
+
+| Option | Description |
+|---|---|
+| `name` |  |
+| `--port` | Its ragon web's loopback port. |
+| `--install` | Default: the ragon on PATH. |
+| `--out` | Default: accounts/homes/<id>. |
+
 #### `ragon-admin node user log`
 
 The audit lines from the journal.

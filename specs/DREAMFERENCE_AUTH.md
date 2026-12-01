@@ -659,6 +659,24 @@ Forgejo uses the gate as its OAuth2 provider in 0.9.9 (owner 2026-11-19). Today 
 ### 14.5 Local tools
 
 The IDE MCP server (`dreamference/mcp_server/mcp_server.py`), the context engine and the code index (`ragon-code-rs/`, which reaches the gate through `vllm_host`) read `~/.ragon/auth.json` like ragon and send the entry's token or key. They have no screen of their own; with no entry they print "Not signed in. Run ragon login." The desktop app and the terminal share the same `auth.json` (owner 2026-11-19).
+
+### 14.6 One home per account (0.9.9.2)
+
+What 0.9.9.2 built so that two people on one node never read each other's data (owner 2026-12-02).
+
+- **A `ragon web` serves one account.** It is the one named in its state folder's `served-account.json`, else the one its home is signed in as (`auth.json`). Another account's JWT or key, and the node's service key, open nothing there: not `/ws`, not the files, not `/api/auth/session` (that would re-sign the tabs as them), not logout.
+- A home that names no account opens to no Bearer at all. Its first sign-in handed over from this machine's own session, or from a paired device, names it (`served-account.json`).
+- A Signal bridge cannot pair as a device on a home with an account: it binds through that account (§14.1).
+- **The storage root is the account's Ragon home.** Threads, Ask folders with the phone's files and voice notes, and the chat-to-thread maps all live there, never in a bridge's folder.
+  - A bound Signal bridge keeps its conversation (current thread, recent ones, messages seen) there through `ragon web` (`/api/bridge/conversation`, binding key only, `chat/bridges/<key name>.json`).
+  - The bridge's folder keeps only its Signal keys, its settings and its binding key. Its old `conversation.json` is handed over at the first bound start, read back, and then removed.
+- **A further account gets its own Unix user.** A sandboxed command reads whatever its Unix user can read, so a folder of the owner's user would be readable from the owner's phone sessions, and the reverse.
+  - `ragon-admin node user home NAME --port N` writes a unit and a root script, and runs neither. They make the Unix user `ragon-acct-<id>` and the 0700 home `/var/lib/ragon-accounts/<id>`.
+  - The unit runs that account's own `ragon web` on a loopback port. The install is bound read-only and the owner's `/home` is hidden.
+  - The account's bridges reach it with their binding keys (`ragon signal migrate --port N`).
+- **Reading across messengers stays inside one account.** A thread started from Telegram can read what a Signal thread stored, and the web and app Ask threads, read-only, through `ragon threads list|show`. That command reads only the home the thread runs in.
+- Not built: a web sign-in page for a further account's own `ragon web` beyond loopback. Such a person reaches Ragon from the phone.
+
 ## 15. The launcher and the Codex patches
 
 **The provider entry replaces `--oss`.** Today the launcher prepends `--oss --local-provider openai-custom` to every Codex run (`ragon-rs/src/lib.rs:14`, the `PROVIDER` constant at `:106`, the injection at `:1653-1682`). In 0.9.9 it writes a provider entry instead into `~/.ragon/config.toml` at every start (§5.1), `chatgpt_base_url` as a top-level key beside it:
