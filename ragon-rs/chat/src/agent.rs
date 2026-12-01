@@ -31,6 +31,17 @@ use ragon_web_server::ask_client::Saved;
 /// The event the link sends after every successful (re)connection.
 pub const CONNECTED: &str = "ragon/connected";
 
+/// The event a keyed link sends when `ragon web` refuses its binding key with 403 (the key's account
+/// is not the one this home belongs to): `{"method": FORBIDDEN_EVENT, "params": {"key": <key>}}`.
+pub const FORBIDDEN_EVENT: &str = "ragon/forbidden";
+
+/// The error every request of a refused keyed link gets, until its next attempt.
+pub const FORBIDDEN_ERROR: &str = "ragon web on this machine does not serve this account (403)";
+
+/// How long a refused keyed link waits before it asks `ragon web` again: the home's account can
+/// change, so the link is not left dead, but it does not loop either.
+pub const FORBIDDEN_RETRY: Duration = Duration::from_secs(600);
+
 /// What the hub asks of the agent.
 pub enum AgentCommand {
     Request { method: String, params: Value, reply: oneshot::Sender<Result<Value, String>> },
@@ -159,7 +170,10 @@ async fn open(target: &WebTarget) -> Result<(Socket, u16, String), String> {
         None => (header::COOKIE, cookie.as_str()),
     };
     headers.insert(name, HeaderValue::from_str(value).map_err(|err| err.to_string())?);
-    let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))?;
+    let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| match err {
+        tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 403 => FORBIDDEN_ERROR.to_string(),
+        err => format!("ragon web refused the bridge: {err}"),
+    })?;
     Ok((socket, port, cookie))
 }
 
@@ -326,9 +340,17 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
         let mut session = match connect(&target, &events).await {
             Ok(session) => session,
             Err(err) => {
-                eprintln!("ragon chat: could not reach ragon web ({err}); retrying in {}s", backoff.as_secs());
+                // A keyed link that `ragon web` refuses with 403 serves another account: say so once to
+                // the hub and ask again only after a long wait, not in a loop.
+                let forbidden = target.key.is_some() && err == FORBIDDEN_ERROR;
+                let wait = if forbidden { FORBIDDEN_RETRY } else { backoff };
+                if forbidden {
+                    let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": target.key } }));
+                } else {
+                    eprintln!("ragon chat: could not reach ragon web ({err}); retrying in {}s", backoff.as_secs());
+                }
                 // Requests made meanwhile fail fast rather than wait for a connection.
-                let deadline = tokio::time::sleep(backoff);
+                let deadline = tokio::time::sleep(wait);
                 tokio::pin!(deadline);
                 loop {
                     tokio::select! {
@@ -345,7 +367,9 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                         },
                     }
                 }
-                backoff = (backoff * 2).min(Duration::from_secs(60));
+                if !forbidden {
+                    backoff = (backoff * 2).min(Duration::from_secs(60));
+                }
                 continue;
             }
         };

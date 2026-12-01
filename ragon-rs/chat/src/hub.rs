@@ -94,6 +94,9 @@ impl Outbound {
     }
 }
 
+/// What a chat bound to another account is told, once a day, when `ragon web` here refuses its account.
+pub const OTHER_ACCOUNT: &str = "Your account's sessions do not run on this machine.";
+
 /// The adapter a chat key belongs to: the part before the first `:`.
 pub fn adapter_of(chat: &str) -> &str {
     chat.split(':').next().unwrap_or_default()
@@ -397,6 +400,11 @@ pub struct Hub {
     agents: std::sync::Mutex<HashMap<String, AgentHandle>>,
     /// Starts a link that signs in with a binding key; `None` keeps every chat on `agent`.
     factory: Option<Box<dyn Fn(&str) -> AgentHandle + Send + Sync>>,
+    /// The user name of the account that owns this home, read when asked (with accounts on, the
+    /// hub's own link acts only for chats bound to it); `None` inside means unknown, which is no one.
+    owner: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
+    /// Binding keys `ragon web` refused with 403, and when: their chats are told once a day.
+    refused: HashMap<String, Instant>,
     threads: Threads,
     adapters: HashMap<String, mpsc::UnboundedSender<Outbound>>,
     turns: HashMap<String, Turn>,
@@ -485,6 +493,8 @@ impl Hub {
             agent,
             agents: std::sync::Mutex::new(HashMap::new()),
             factory: None,
+            owner: None,
+            refused: HashMap::new(),
             threads,
             adapters: HashMap::new(),
             turns: HashMap::new(),
@@ -509,11 +519,31 @@ impl Hub {
         self
     }
 
-    /// The link a chat's messages go through: its user's, when the chat is bound, else the node's.
+    /// How the hub learns which account owns this home (the signed-in user name); asked at every
+    /// use, so a new sign-in counts at once. Without it no chat is the owner's.
+    pub fn with_owner_account(mut self, owner: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Hub {
+        self.owner = Some(owner);
+        self
+    }
+
+    /// Whether the hub's own link (the owner's, with the bridge cookie) may act for `chat`: always on
+    /// a node without accounts; with accounts only for a chat bound to the account that owns this home.
+    /// An unknown owner is no owner: `ragon web` refuses every other account's key (403).
+    fn owner_bound(&self, chat: &str) -> bool {
+        if self.factory.is_none() {
+            return true;
+        }
+        let Some(owner) = self.owner.as_ref().and_then(|owner| owner()) else { return false };
+        crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).is_some_and(|binding| binding.username == owner)
+    }
+
+    /// The link a chat's messages go through: its user's, when the chat is bound, else (without
+    /// accounts) the node's. With accounts an unbound chat gets a link that is already closed: its
+    /// requests fail, and it never rides on the owner's.
     fn agent_for(&self, chat: &str) -> AgentHandle {
         let Some(factory) = &self.factory else { return self.agent.clone() };
         let bindings = crate::bindings::Bindings::load(&self.config.dir);
-        let Some(binding) = bindings.for_chat(base_of(chat)) else { return self.agent.clone() };
+        let Some(binding) = bindings.for_chat(base_of(chat)) else { return AgentHandle::channel().0 };
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
@@ -523,7 +553,22 @@ impl Hub {
         let chat = self.threads.chats.iter().find(|(_, c)| c.current.as_deref() == Some(thread) || c.recent.iter().any(|t| t.id == thread)).map(|(key, _)| key.clone());
         match chat {
             Some(chat) => self.agent_for(&chat),
+            None if self.factory.is_some() => AgentHandle::channel().0,
             None => self.agent.clone(),
+        }
+    }
+
+    /// Whether `ragon web` refused this chat's binding key lately (it serves another account).
+    fn chat_refused(&self, chat: &str) -> bool {
+        let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).cloned() else { return false };
+        self.refused.get(&binding.key).is_some_and(|at| at.elapsed() < crate::agent::FORBIDDEN_RETRY)
+    }
+
+    /// The reply of a chat whose account does not run on this machine: once a day per chat.
+    fn other_account(&self, chat: &str) {
+        let key = format!("other-account:{}", base_of(chat));
+        if crate::bindings::hint_due(&self.config.dir, &key, crate::store::now_secs()) {
+            self.notice(chat, OTHER_ACCOUNT);
         }
     }
 
@@ -771,6 +816,19 @@ impl Hub {
         }
     }
 
+    /// A revoked session: its binding leaves `bindings.json` and its link is dropped, so the open
+    /// socket closes and the chat is unbound from now on.
+    fn forget_binding(&mut self, kind: &str, identity: &str) {
+        let mut bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let Some(binding) = bindings.get(kind, identity).cloned() else { return };
+        bindings.remove(kind, identity);
+        if bindings.save(&self.config.dir).is_err() {
+            eprintln!("ragon chat: could not remove the revoked binding from bindings.json");
+        }
+        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&binding.key);
+        self.refused.remove(&binding.key);
+    }
+
     /// `/sessions`: the chats bound to this chat's user; `/sessions revoke <n>` unbinds one.
     async fn sessions(&mut self, chat: &str, args: &[&str]) -> String {
         let dir = self.config.dir.clone();
@@ -782,11 +840,14 @@ impl Hub {
         let Ok(listed) = primary.sessions(&binding.key).await else { return "The accounts server did not answer; try again.".to_string() };
         match args {
             ["revoke", n] => {
-                let Some((id, kind, _)) = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| listed.get(n)) else {
+                let Some((id, kind, identity)) = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| listed.get(n)) else {
                     return "No such session: /sessions lists them.".to_string();
                 };
                 match primary.revoke(&binding.key, id).await {
-                    Ok(()) => format!("Revoked the {kind} session."),
+                    Ok(()) => {
+                        self.forget_binding(kind, identity);
+                        format!("Revoked the {kind} session.")
+                    }
                     Err(_) => "The accounts server refused that.".to_string(),
                 }
             }
@@ -904,12 +965,20 @@ impl Hub {
     }
 
     async fn message(&mut self, chat: &str, text: &str) {
+        if self.chat_refused(chat) {
+            self.other_account(chat);
+            return;
+        }
         self.fresh_after_silence(chat);
         if !self.current_open_here(chat).await {
             return;
         }
         let thread = match self.ensure_thread(chat, text).await {
             Ok(thread) => thread,
+            Err(err) if err.contains(crate::agent::FORBIDDEN_ERROR) => {
+                self.other_account(chat);
+                return;
+            }
             Err(err) => {
                 self.notice(chat, format!("Ragon is not reachable right now: {err}"));
                 return;
@@ -921,6 +990,10 @@ impl Hub {
     /// A message with attachments: each goes into the thread's folder through `ragon web`, then the
     /// turn is built from what came back (attachments.rs). Nothing usable: the bridge says so.
     async fn media(&mut self, chat: &str, text: &str, files: Vec<Media>) {
+        if self.chat_refused(chat) {
+            self.other_account(chat);
+            return;
+        }
         // Recordings first: each is transcribed on this machine and its text joins the question,
         // with a line saying what was heard (MOONSHOT §3.4).
         let (recordings, files): (Vec<Media>, Vec<Media>) = files.into_iter().partition(Media::is_audio);
@@ -982,7 +1055,7 @@ impl Hub {
             let expected = turn.id.clone().filter(|_| !turn.watch.final_turn);
             let steered = match expected {
                 Some(turn_id) => self
-                    .agent
+                    .agent_for(chat)
                     .request("turn/steer", json!({ "threadId": thread, "input": input, "expectedTurnId": turn_id }))
                     .await
                     .is_ok(),
@@ -1022,7 +1095,11 @@ impl Hub {
             Err(err) => {
                 self.turns.remove(thread);
                 self.send(Outbound::TurnEnded { chat: chat.to_string() });
-                self.notice(chat, format!("Could not start the answer: {err}"));
+                if err.contains(crate::agent::FORBIDDEN_ERROR) {
+                    self.other_account(chat);
+                } else {
+                    self.notice(chat, format!("Could not start the answer: {err}"));
+                }
             }
         }
     }
@@ -1032,6 +1109,16 @@ impl Hub {
         let params = event.get("params").cloned().unwrap_or(Value::Null);
         if method == CONNECTED {
             self.reconnected().await;
+            return;
+        }
+        if method == crate::agent::FORBIDDEN_EVENT {
+            // A binding's link was refused (403): its chats are told once a day, and no turn waits on it.
+            let Some(key) = params.get("key").and_then(Value::as_str) else { return };
+            self.refused.insert(key.to_string(), Instant::now());
+            let chats: Vec<String> = crate::bindings::Bindings::load(&self.config.dir).chats_of_key(key);
+            for chat in chats {
+                self.other_account(&chat);
+            }
             return;
         }
         if let Some(id) = event.get("id").cloned() {
@@ -1325,6 +1412,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.night_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
@@ -1362,6 +1450,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.sync_notices_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
@@ -1423,6 +1512,10 @@ impl Hub {
                 _ => {}
             }
             if off_node(adapter_of(&notice.chat_key)) && self.airgapped {
+                continue;
+            }
+            // The owner's link sees every chat's notices: only the owner's chats get theirs.
+            if !self.owner_bound(&notice.chat_key) {
                 continue;
             }
             let chat = notice.chat_key.clone();
@@ -1610,10 +1703,13 @@ impl Hub {
             ) else {
                 continue;
             };
+            let chat = format!("telegram:{user}");
+            if !self.owner_bound(&chat) {
+                continue;
+            }
             if !self.seen_pairs.insert(id.to_string()) {
                 continue;
             }
-            let chat = format!("telegram:{user}");
             let prior: Vec<String> = self
                 .approvals
                 .iter()
@@ -1749,10 +1845,12 @@ impl Hub {
         self.subscribed.clear();
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
-            if self.agent.request("thread/resume", json!({ "threadId": thread })).await.is_ok() {
+            // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
+            let agent = self.agent_for_thread(&thread);
+            if agent.request("thread/resume", json!({ "threadId": thread })).await.is_ok() {
                 self.subscribed.insert(thread.clone());
             }
-            let listed = self.agent.request("thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await;
+            let listed = agent.request("thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await;
             if let Ok(listed) = listed
                 && let Some(last) = listed.pointer("/data/0")
                 && last.get("status").and_then(Value::as_str).is_some_and(|status| status != "inProgress")

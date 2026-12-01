@@ -237,3 +237,46 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }
+
+/// `ragon web` refusing a binding key's upgrade with 403 (the key's account is not the one this
+/// home belongs to): the link tells the hub once, fails the requests made meanwhile with a plain
+/// error, and does not loop on the refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_403_on_a_bound_link_is_reported_once_and_not_retried_in_a_loop() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+    let scratch = scratch("forbidden");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = scratch.dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = attempts.clone();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let heard_in = heard.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buffer = [0u8; 2048];
+            let n = stream.read(&mut buffer).await.unwrap_or(0);
+            *heard_in.lock().unwrap() = String::from_utf8_lossy(&buffer[..n]).to_ascii_lowercase();
+            let body = "This ragon web belongs to another account.";
+            let reply = format!("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, mut events) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: Some("key-other".into()) }, commands, events_tx));
+    let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("no event").unwrap();
+    assert_eq!(event["method"], ragon_chat::agent::FORBIDDEN_EVENT);
+    assert_eq!(event["params"]["key"], "key-other");
+    let error = agent.request("thread/start", json!({})).await.unwrap_err();
+    assert!(error.contains(ragon_chat::agent::FORBIDDEN_ERROR), "{error}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "one attempt, no loop");
+    assert!(events.try_recv().is_err(), "told once");
+    let request = heard.lock().unwrap().clone();
+    assert!(request.contains("authorization: bearer key-other"), "{request}");
+}

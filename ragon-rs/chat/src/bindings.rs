@@ -116,6 +116,11 @@ impl Bindings {
         self.map.values().find(|b| b.chat == chat)
     }
 
+    /// The chat keys of every binding that holds `key`.
+    pub fn chats_of_key(&self, key: &str) -> Vec<String> {
+        self.map.values().filter(|b| b.key == key).map(|b| b.chat.clone()).collect()
+    }
+
     /// The identities bound for one chat kind.
     pub fn identities(&self, kind: &str) -> Vec<String> {
         let prefix = format!("{kind}:");
