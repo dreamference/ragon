@@ -12,7 +12,7 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch } from "./apps";
 
-import { projectFolders, received, runs, writeStandIn } from "./stand-in";
+import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
@@ -105,8 +105,8 @@ test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approva
     await page.keyboard.press("Control+Shift+M");
     await expect(page.getByRole("menu", { name: "Model and effort" })).toBeVisible();
     await shoot("4-composer-model-picker.png");
-    await page.getByRole("menuitemradio", { name: /^high/ }).click();
-    await expect(page.locator(".model-chip")).toContainText("high");
+    await page.getByRole("menuitemradio", { name: /^high/i }).click();
+    await expect(page.locator(".model-chip")).toContainText(/high/i);
 
     // The follow-up preference (Settings › General), then a message into a running turn waits.
     await page.keyboard.press("Control+,");
@@ -347,8 +347,8 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
   gitIn(root, "commit", "-q", "-m", "Work in progress");
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(root);
-    const options = page.getByLabel("Where the new thread works");
+    await workIn(page, root);
+    const options = page.getByLabel("Where the new chat works");
     await expect(options).toBeVisible();
     await options.getByRole("radio", { name: "Worktree" }).click();
     await options.getByRole("combobox", { name: "Local environment" }).selectOption({ label: "Fetcher" });
@@ -520,7 +520,7 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
 
     // Find in the thread.
     await page.keyboard.press("Control+f");
-    await page.getByRole("textbox", { name: "Find in this thread" }).fill("retry");
+    await page.getByRole("textbox", { name: "Find in this chat" }).fill("retry");
     await expect(page.locator(".find-count")).toContainText(/1 of \d+/);
     await page.keyboard.press("Enter");
     await expect(page.locator(".find-count")).toContainText(/2 of \d+/);
@@ -559,8 +559,11 @@ test("5 plan mode: the Plan chip and /plan send the turn in Plan mode", async ()
     await expect.poll(() => received(home).some((m) => m.method === "thread/read" && m.params?.threadId === "w3")).toBe(true);
     expect(received(home).some((m) => m.method === "thread/resume" && m.params?.threadId === "w3")).toBe(false);
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
-    await page.getByRole("button", { name: "Plan" }).click();
-    await expect(page.getByRole("button", { name: "Plan" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Plan mode/ }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("menuitemcheckbox", { name: /Plan mode/ })).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
     await composer.fill("Plan how to serve the hero image in three sizes.");
     await shoot("5-plan-mode.png");
     await composer.press("Enter");
@@ -571,7 +574,9 @@ test("5 plan mode: the Plan chip and /plan send the turn in Plan mode", async ()
     // /plan switches it off again for the next turn.
     await composer.fill("/plan");
     await composer.press("Enter");
-    await expect(page.getByRole("button", { name: "Plan" })).toHaveAttribute("aria-pressed", "false");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("menuitemcheckbox", { name: /Plan mode/ })).toHaveAttribute("aria-checked", "false");
+    await page.keyboard.press("Escape");
   } finally {
     await close();
   }
@@ -799,7 +804,7 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
     await page.keyboard.press("Escape");
     // A new thread's turn runs and finishes: sleep was held, and a notification names it.
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).website);
+    await workIn(page, projectFolders(home).website);
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("Shrink the hero image.");
     await composer.press("Enter");
@@ -961,7 +966,7 @@ test("8 terminal: a tab in the thread's folder under its permissions, typing, an
 
     // Send to the thread puts the first tab's output in the composer.
     await panel.getByRole("tab", { name: "Terminal" }).click();
-    await panel.getByRole("button", { name: "Send to the thread" }).click();
+    await panel.getByRole("button", { name: "Send to the chat" }).click();
     await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(/Here is what my terminal in .* shows:[\s\S]*hello from the tab/);
 
     // Close terminates the shell.
@@ -1011,7 +1016,7 @@ test("decision 7: a finished run opens on its result, changes and transcript, a 
     await expect(view.locator("tr", { hasText: "Bump the dependencies" })).toHaveCount(0);
 
     // The finished run opened as a thread.
-    await details.getByRole("button", { name: "Open as a thread" }).click();
+    await details.getByRole("button", { name: "Open as a chat" }).click();
     await expect(view).toHaveCount(0);
     await expect(page.locator(".bar .title")).toHaveText("Log every retry at debug level");
 

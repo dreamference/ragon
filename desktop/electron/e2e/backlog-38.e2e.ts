@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { main, open } from "./backlog-session";
-import { projectFolders, received } from "./stand-in";
+import { projectFolders, received, workIn } from "./stand-in";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -20,7 +20,7 @@ test("B38: /init writes AGENTS.md as the turn's change, and with one there propo
     const { fetcher } = projectFolders(home);
     const agents = path.join(fetcher, "AGENTS.md");
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(fetcher);
+    await workIn(page, fetcher);
     const composer = page.locator(".composer textarea");
     // In Work's / menu.
     await composer.fill("/ini");

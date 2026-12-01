@@ -12,7 +12,7 @@ export function showsWelcome(welcomed: boolean, threads: number, fullWindow: boo
 
 const CHOICES: { id: Exclude<WelcomeChoice, "later">; icon: IconName; title: string; body: string }[] = [
   { id: "folder", icon: "folder", title: "Open a project folder", body: "Work on code: the agent reads, edits and runs it in that folder, asking before anything you have not allowed." },
-  { id: "chat", icon: "squarePen", title: "Start a thread with no folder", body: "Think something through with the agent before there is a project." },
+  { id: "chat", icon: "squarePen", title: "Start a chat with no folder", body: "Think something through with the agent before there is a project." },
   { id: "import", icon: "arrowDown", title: "Bring over another agent's setup", body: "Instructions, skills, MCP servers and earlier sessions from an agent you used before, chosen one by one." },
   { id: "ask", icon: "messageSquare", title: "Ask a question", body: "A question with no project: answered in a folder of its own, with web search unless airgapped is on." },
 ];
@@ -34,7 +34,7 @@ export function WelcomeDialog(props: { quickShortcut: string; onChoose: (choice:
             </button>
           ))}
         </div>
-        <p className="dialog-note">Two things worth knowing: <code>/airgapped on</code> in a thread closes the network to everything the agent runs, and Settings › General turns on Quick Entry, a question from any app with {props.quickShortcut}.</p>
+        <p className="dialog-note">Two things worth knowing: <code>/airgapped on</code> in a chat closes the network to everything the agent runs, and Settings › General turns on Quick Entry, a question from any app with {props.quickShortcut}.</p>
         <div className="buttons dialog-buttons"><button onClick={() => props.onChoose("later")}>Not now</button></div>
       </section>
     </div>

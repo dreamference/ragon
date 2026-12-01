@@ -22,12 +22,12 @@ test("B19: the Codex app's other links: a new thread with its words and folder, 
     const fetcher = projectFolders(home).fetcher;
     await link(app, `ragon://threads/new?prompt=${encodeURIComponent("Bump the retry limit")}&path=${encodeURIComponent(fetcher)}`);
     await expect(page.locator(".composer textarea")).toHaveValue("Bump the retry limit");
-    await expect(page.getByRole("textbox", { name: "Project folder" })).toHaveValue(fetcher);
+    await expect(page.getByRole("button", { name: "fetcher", exact: true })).toBeVisible();
     // A folder that is not there is ignored: the words come, the folder named before stays.
     await link(app, `ragon://new?path=${encodeURIComponent(fetcher + "-gone")}&prompt=x`);
     await expect(page.locator(".composer textarea")).toHaveValue("x");
     await page.waitForTimeout(300);
-    await expect(page.getByRole("textbox", { name: "Project folder" })).toHaveValue(fetcher);
+    await expect(page.getByRole("button", { name: "fetcher", exact: true })).toBeVisible();
     await link(app, "ragon://settings/notifications");
     const settings = page.getByRole("region", { name: "Settings" });
     await expect(settings.getByRole("group", { name: "Notifications" })).toBeVisible();

@@ -184,7 +184,7 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
             </button>
           ))}
         </nav>
-        {changed ? <div className="notice">Saved to config.toml: new threads use it; a running thread keeps what it started with.</div> : null}
+        {changed ? <div className="notice">Saved to config.toml: new chats use it; a running chat keeps what it started with.</div> : null}
         {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); }} /> : null}
         {props.tab === "skills" ? (
           <>

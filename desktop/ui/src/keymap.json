@@ -230,7 +230,7 @@
   {
    "id": "newChat",
    "group": "Chats",
-   "label": "New thread",
+   "label": "New chat",
    "keys": [
     "Ctrl+N",
     "Ctrl+Shift+O"
@@ -241,7 +241,7 @@
   {
    "id": "standaloneChat",
    "group": "Chats",
-   "label": "Thread with no project",
+   "label": "Chat with no project",
    "keys": [
     "Ctrl+Alt+O"
    ],
@@ -261,7 +261,7 @@
   {
    "id": "archiveChat",
    "group": "Chats",
-   "label": "Archive thread",
+   "label": "Archive chat",
    "keys": [
     "Ctrl+Shift+A"
    ],
@@ -291,7 +291,7 @@
   {
    "id": "renameChat",
    "group": "Chats",
-   "label": "Rename thread",
+   "label": "Rename chat",
    "keys": [
     "Ctrl+Alt+R"
    ],
@@ -311,7 +311,7 @@
   {
    "id": "searchChats",
    "group": "Chats",
-   "label": "Search threads",
+   "label": "Search chats",
    "keys": [],
    "context": "global",
    "status": "built"
@@ -319,7 +319,7 @@
   {
    "id": "findInChat",
    "group": "Chats",
-   "label": "Find in thread",
+   "label": "Find in chat",
    "keys": [
     "Ctrl+F"
    ],
@@ -443,7 +443,7 @@
   {
    "id": "goToChat1",
    "group": "Chats",
-   "label": "Go to thread 1",
+   "label": "Go to chat 1",
    "keys": [
     "Ctrl+1"
    ],
@@ -453,7 +453,7 @@
   {
    "id": "goToChat2",
    "group": "Chats",
-   "label": "Go to thread 2",
+   "label": "Go to chat 2",
    "keys": [
     "Ctrl+2"
    ],
@@ -463,7 +463,7 @@
   {
    "id": "goToChat3",
    "group": "Chats",
-   "label": "Go to thread 3",
+   "label": "Go to chat 3",
    "keys": [
     "Ctrl+3"
    ],
@@ -473,7 +473,7 @@
   {
    "id": "goToChat4",
    "group": "Chats",
-   "label": "Go to thread 4",
+   "label": "Go to chat 4",
    "keys": [
     "Ctrl+4"
    ],
@@ -483,7 +483,7 @@
   {
    "id": "goToChat5",
    "group": "Chats",
-   "label": "Go to thread 5",
+   "label": "Go to chat 5",
    "keys": [
     "Ctrl+5"
    ],
@@ -493,7 +493,7 @@
   {
    "id": "goToChat6",
    "group": "Chats",
-   "label": "Go to thread 6",
+   "label": "Go to chat 6",
    "keys": [
     "Ctrl+6"
    ],
@@ -503,7 +503,7 @@
   {
    "id": "goToChat7",
    "group": "Chats",
-   "label": "Go to thread 7",
+   "label": "Go to chat 7",
    "keys": [
     "Ctrl+7"
    ],
@@ -513,7 +513,7 @@
   {
    "id": "goToChat8",
    "group": "Chats",
-   "label": "Go to thread 8",
+   "label": "Go to chat 8",
    "keys": [
     "Ctrl+8"
    ],
@@ -523,7 +523,7 @@
   {
    "id": "goToChat9",
    "group": "Chats",
-   "label": "Go to thread 9",
+   "label": "Go to chat 9",
    "keys": [
     "Ctrl+9"
    ],

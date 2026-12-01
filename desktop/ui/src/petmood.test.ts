@@ -9,6 +9,6 @@ describe("the pet's mood", () => {
   it("is blocked when a thread waits for an answer this app cannot give, after waiting", () => {
     expect(mood(state({ needs: [{ id: "b", title: "x", why: "blocked" }] }))).toBe("blocked");
     expect(mood(state({ waiting: 1, needs: [{ id: "b", title: "x", why: "blocked" }] }))).toBe("waiting");
-    expect(moodText(state({ working: 1, needs: [{ id: "b", title: "x", why: "blocked" }] }))).toBe("One thread is blocked, one thread working.");
+    expect(moodText(state({ working: 1, needs: [{ id: "b", title: "x", why: "blocked" }] }))).toBe("One chat is blocked, one chat working.");
   });
 });

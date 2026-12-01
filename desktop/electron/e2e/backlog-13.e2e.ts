@@ -6,7 +6,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { appServers, main, open } from "./backlog-session";
-import { projectFolders, received } from "./stand-in";
+import { projectFolders, received, workIn } from "./stand-in";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -15,7 +15,7 @@ test("B13: an image pasted in Work is attached, written under CODEX_HOME and sen
   const { page, home, close } = await open();
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).fetcher);
+    await workIn(page, projectFolders(home).fetcher);
     const composer = page.locator(".composer textarea");
     await composer.focus();
     // A screenshot on the clipboard: a PNG with no file behind it.

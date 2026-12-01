@@ -299,16 +299,17 @@ describe("the permission picker", () => {
     { id: ":danger-full-access", description: null, allowed: true },
   ];
 
-  it("disables Full Access at airgapped on, with the reason", () => {
+  it("lists Codex's three names in order and disables Full access at airgapped on, with the reason", () => {
     const at = (on: boolean) => permissionChoices(profiles, on).map((c) => [c.label, c.disabled]);
-    expect(at(false)).toEqual([["Read only", false], ["Workspace", false], ["Full Access", false]]);
-    expect(at(true)).toEqual([["Read only", false], ["Workspace", false], ["Full Access", true]]);
+    expect(at(false)).toEqual([["Ask for approval", false], ["Approve for me", true], ["Full access", false]]);
+    expect(at(true)).toEqual([["Ask for approval", false], ["Approve for me", true], ["Full access", true]]);
     expect(permissionChoices(profiles, true)[2].reason).toContain("airgapped is on");
+    expect(permissionChoices(profiles, false)[2].warning).toBe(true);
   });
 
   it("keeps the server's own refusal", () => {
     const choices = permissionChoices([{ id: ":danger-full-access", description: null, allowed: false }], false);
-    expect(choices[0].disabled).toBe(true);
+    expect(choices[2].disabled).toBe(true);
   });
 });
 

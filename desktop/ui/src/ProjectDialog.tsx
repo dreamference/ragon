@@ -68,7 +68,7 @@ export function ProjectDialog(props: {
           <input value={name} autoFocus onChange={(event) => setName(event.target.value)} aria-label="Project name" />
         </label>
         <h3>Folders</h3>
-        <p className="dialog-note">New threads start in the primary folder, and git and AGENTS.md come from it; the agent may read and change the others too. A project with no folder is for questions (Ask).</p>
+        <p className="dialog-note">New chats start in the primary folder, and git and AGENTS.md come from it; the agent may read and change the others too. A project with no folder is for questions (Ask).</p>
         {roots.length === 0 ? <p className="empty small">No folders.</p> : (
           <ul className="project-folders">
             {roots.map((root, index) => (
@@ -97,7 +97,7 @@ export function ProjectDialog(props: {
           onChange={(event) => setInstructions(event.target.value)} />
         <h3>Knowledge files</h3>
         {!desktop ? <p className="dialog-note">Knowledge files are added in the desktop app.</p> : !project ? (
-          <p className="dialog-note">Save the project first, then add files here: they are copied into Ragon's own folder for the project, and its threads read them when they bear on a request.</p>
+          <p className="dialog-note">Save the project first, then add files here: they are copied into Ragon's own folder for the project, and its chats read them when they bear on a request.</p>
         ) : (
           <>
             {files.length === 0 ? <p className="empty small">No knowledge files.</p> : (

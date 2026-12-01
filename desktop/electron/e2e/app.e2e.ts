@@ -11,6 +11,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch } from "./apps";
+import { workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -49,10 +50,18 @@ if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); proc
 const log = ${JSON.stringify(path.join(home, "received.jsonl"))};
 const rl = require("readline").createInterface({ input: process.stdin });
 let started = null;
+const projects = [];
 rl.on("line", (line) => {
   fs.appendFileSync(log, line + "\\n");
   const m = JSON.parse(line);
   if (m.method === "initialize") console.log(JSON.stringify({ id: m.id, result: { userAgent: "stand-in" } }));
+  else if (m.method === "project/list") console.log(JSON.stringify({ id: m.id, result: { data: projects, nextCursor: null } }));
+  else if (m.method === "project/create") {
+    const made = { id: "proj-" + (projects.length + 1), name: m.params.name, roots: m.params.roots || [], metadata: m.params.metadata || {}, position: projects.length, createdAt: 0, updatedAt: 0, recencyAt: null };
+    projects.push(made);
+    console.log(JSON.stringify({ method: "project/changed", params: { projectId: made.id, changeType: "created" } }));
+    console.log(JSON.stringify({ id: m.id, result: { project: made } }));
+  }
   else if (m.method === "thread/start") {
     started = { id: "thread-1", cwd: m.params.cwd, preview: "", name: null, turns: [], status: { type: "idle" }, ephemeral: false,
       parentThreadId: null, createdAt: 1, updatedAt: 1, recencyAt: null, model: "m", modelProvider: "p" };
@@ -270,8 +279,8 @@ test("New thread with a folder named starts nothing until the first message, whi
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(() => received(home).some((m) => m.method === "initialize"), { timeout: 30_000 }).toBe(true);
-    await page.getByLabel("Project folder").fill(project);
-    await page.getByRole("button", { name: "New thread" }).click();
+    await workIn(page, project);
+    await page.getByRole("button", { name: "New chat" }).click();
     await page.waitForTimeout(1_000);
     // No empty thread was started by the click.
     expect(received(home).filter((m) => m.method === "thread/start")).toEqual([]);
@@ -284,11 +293,11 @@ test("New thread with a folder named starts nothing until the first message, whi
     // Drafts are the thread's: one typed here stays here, and New thread opens an empty composer
     // (it once came up holding the message that started the last thread).
     // The new thread is the one in front (its title), so what is typed now is its draft.
-    await expect(page.locator(".bar .title")).toHaveText("New thread");
+    await expect(page.locator(".bar .title")).toHaveText("New chat");
     await page.getByPlaceholder(/^Ask Ragon/).fill("half a thought");
-    await page.getByRole("button", { name: "New thread", exact: true }).click();
+    await page.getByRole("button", { name: "New chat", exact: true }).click();
     await expect(page.getByPlaceholder(/^Ask Ragon/)).toHaveValue("");
-    await page.getByRole("button", { name: "(new thread)" }).click();
+    await page.getByRole("button", { name: "(new chat)" }).click();
     await expect(page.getByPlaceholder(/^Ask Ragon/)).toHaveValue("half a thought");
   } finally {
     await closeApp(app);

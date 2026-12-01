@@ -14,7 +14,7 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch } from "./apps";
 
-import { DIFF, projectFolders, received, runs, writeStandIn } from "./stand-in";
+import { DIFF, projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
@@ -429,7 +429,7 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
     await page.locator(".composer textarea").fill("Try WebP at 80% quality.");
     await page.keyboard.press("Enter");
     await expect(body).toHaveClass(/mood-working/);
-    await expect(body).toHaveAttribute("aria-label", /One thread working/);
+    await expect(body).toHaveAttribute("aria-label", /One chat working/);
     if (out) {
       fs.mkdirSync(out, { recursive: true });
       await pet.screenshot({ path: path.join(out, "6-pet-working.png"), omitBackground: true });
@@ -437,7 +437,7 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
     // A click: the bubble, and a quick question that lands in Ask's composer.
     await body.click();
     const bubble = pet.getByRole("dialog", { name: "Ragon pet" });
-    await expect(bubble).toContainText("One thread working.");
+    await expect(bubble).toContainText("One chat working.");
     if (out) await pet.screenshot({ path: path.join(out, "6-pet-bubble.png"), omitBackground: true });
     await bubble.getByRole("textbox", { name: "A quick question" }).fill("How big is the hero image now?");
     await bubble.getByRole("textbox", { name: "A quick question" }).press("Enter");
@@ -457,7 +457,7 @@ test("7 suggested prompts: off by default; on, a finished turn brings the predic
   const { page, home, shoot, close } = await open();
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).fetcher);
+    await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent").last()).toContainText("Done: the retry counter");
@@ -641,7 +641,7 @@ test("a finished turn keeps its question and its commands when ragon's turn/comp
   const { page, home, close } = await open();
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).fetcher);
+    await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Run the tests with a command, then fix the retry.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent").last()).toContainText("Done: the retry counter");
@@ -658,7 +658,7 @@ test("item 14: an MCP server's question shows in its thread, a form answered and
   const { page, home, close } = await open();
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).fetcher);
+    await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("File the bug with a form, then with a link.");
     await page.keyboard.press("Enter");
     const form = page.locator(".approval.elicitation", { hasText: "Which ticket should this go under?" });
@@ -700,7 +700,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
       name: "Launch", roots: [{ path: fetcher }, { path: website }], metadata: { "ragon.instructions": "Write for nurses, not doctors." },
     });
     await expect(page.locator(".server-project h2", { hasText: "Launch" })).toBeVisible();
-    await expect(page.locator(".empty", { hasText: "A new thread in the project Launch" })).toBeVisible();
+    await expect(page.locator(".work-empty", { hasText: "Launch" })).toBeVisible();
     // A knowledge file, as Add files… would have copied it.
     const knowledge = path.join(home, ".ragon", "projects", "proj-1", "knowledge");
     fs.mkdirSync(knowledge, { recursive: true });
@@ -855,7 +855,7 @@ test("decision 5: a new thread may read its terminal tab and the preview's conso
   const { page, home, close } = await open();
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).fetcher);
+    await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Start the dev server.");
     await page.keyboard.press("Enter");
     // The policy wrote the two tools' own definitions; the page only named them.
@@ -892,7 +892,7 @@ test("decision 6: a thread exported to Markdown, redacted, read before saving, w
     await row.hover();
     await row.getByRole("button", { name: "More" }).click();
     await page.getByRole("menuitem", { name: "Export…" }).click();
-    const dialog = page.getByRole("dialog", { name: "Export the thread" });
+    const dialog = page.getByRole("dialog", { name: "Export the chat" });
     const preview = dialog.getByLabel("What will be saved");
     await expect(preview).toContainText("# Fix the flaky retry test");
     await expect(preview).toContainText("The retry test fails one run in ten.");

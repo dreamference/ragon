@@ -20,11 +20,11 @@ export interface SelectionBarProps {
 export function SelectionBar({ count, projects, inProject, busy, onArchive, onMove, onDelete, onClear }: SelectionBarProps) {
   const [moving, setMoving] = useState(false);
   return (
-    <div className="selection-bar" role="toolbar" aria-label="Chosen threads">
+    <div className="selection-bar" role="toolbar" aria-label="Chosen chats">
       <span className="selection-count" aria-live="polite">{count} selected</span>
-      <button title="Archive the chosen threads (Ctrl+Z brings them back)" disabled={busy} onClick={onArchive}>Archive</button>
+      <button title="Archive the chosen chats (Ctrl+Z brings them back)" disabled={busy} onClick={onArchive}>Archive</button>
       <span className="menu-anchor">
-        <button title="Move the chosen threads to a project" aria-haspopup="menu" disabled={busy || (projects.length === 0 && !inProject)}
+        <button title="Move the chosen chats to a project" aria-haspopup="menu" disabled={busy || (projects.length === 0 && !inProject)}
           onClick={() => setMoving(!moving)}>Move</button>
         {moving ? (
           <span className="menu" role="menu" aria-label="Move chosen" onClick={() => setMoving(false)}>
@@ -33,7 +33,7 @@ export function SelectionBar({ count, projects, inProject, busy, onArchive, onMo
           </span>
         ) : null}
       </span>
-      <button className="danger-button" title="Delete the chosen threads for good, after a confirmation" disabled={busy} onClick={onDelete}>Delete…</button>
+      <button className="danger-button" title="Delete the chosen chats for good, after a confirmation" disabled={busy} onClick={onDelete}>Delete…</button>
       <button className="icon" title="Clear the choice (Escape)" aria-label="Clear the choice" onClick={onClear}><Icon name="x" size={14} /></button>
     </div>
   );

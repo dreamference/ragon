@@ -26,8 +26,8 @@ test("B20: File › New Thread, Open Folder… and Settings…, and Help › Sho
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await clickMenu(app, "File", "New Thread");
-    await expect(page.getByRole("textbox", { name: "Project folder" })).toBeVisible();
+    await clickMenu(app, "File", "New Chat");
+    await expect(page.locator(".start-row")).toBeVisible();
     await app.evaluate(({ shell }) => {
       const g = globalThis as unknown as { opened: string[] };
       g.opened = [];

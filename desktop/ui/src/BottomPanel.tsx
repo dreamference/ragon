@@ -91,13 +91,13 @@ export function BottomPanel(props: BottomPanelProps) {
         ))}
         <button className="icon" aria-label="New terminal" title={`New terminal (${shortcutLabel("terminal")})`} onClick={props.onNewTerminal}><Icon name="plus" size={14} /></button>
         <span className="spacer" />
-        {terminal ? <button className="link-button" title="Put this terminal's recent output in the composer, for the agent to read" onClick={() => props.onSendToThread(terminal.processId)}>Send to the thread</button> : null}
+        {terminal ? <button className="link-button" title="Put this terminal's recent output in the composer, for the agent to read" onClick={() => props.onSendToThread(terminal.processId)}>Send to the chat</button> : null}
         {props.environment?.actions.map((action) => (
           <button key={action.name} className="link-button" title={action.script} onClick={() => props.onRun(action)}><Icon name={actionIcon(action.icon)} size={12} /> {action.name}</button>
         ))}
         {props.project ? <button className="link-button" onClick={props.onEdit}>Environment…</button> : null}
         {props.detach ? (
-          <button className="icon" aria-label={props.detach.docks ? "Dock the terminal" : "Terminal in its own window"} title={props.detach.docks ? "Back into the thread's window" : "Open the terminal in a window of its own"} onClick={props.detach.run}>
+          <button className="icon" aria-label={props.detach.docks ? "Dock the terminal" : "Terminal in its own window"} title={props.detach.docks ? "Back into the chat's window" : "Open the terminal in a window of its own"} onClick={props.detach.run}>
             <Icon name={props.detach.docks ? "dock" : "externalLink"} size={14} />
           </button>
         ) : null}
@@ -115,7 +115,7 @@ export function BottomPanel(props: BottomPanelProps) {
         {!task && !terminal ? (
           <p className="empty small panel-empty">{props.environment
             ? `${props.environment.name}: its actions run here (${shortcutLabel("environmentAction1")} runs the first); + opens a terminal.`
-            : props.project ? "+ opens a terminal in this thread's folder. This project has no local environment yet: Environment… makes one in .ragon/." : "Open a thread in a project to run a terminal here."}</p>
+            : props.project ? "+ opens a terminal in this chat's folder. This project has no local environment yet: Environment… makes one in .ragon/." : "Open a chat in a project to run a terminal here."}</p>
         ) : null}
       </div>
     </section>

@@ -89,7 +89,7 @@ export function NightCards(props: {
             {card.ended ? (
               <div className="buttons">
                 {card.canApply ? (
-                  <button className="primary" disabled={!props.cwd} title={props.cwd ? `Bring ${card.branch} into ${props.cwd} as uncommitted changes, all or nothing` : "Open the thread's folder first"}
+                  <button className="primary" disabled={!props.cwd} title={props.cwd ? `Bring ${card.branch} into ${props.cwd} as uncommitted changes, all or nothing` : "Open the chat's folder first"}
                     onClick={() => {
                       if (!props.cwd) return;
                       bridge.night.apply(props.cwd, id).then((text) => { setSaid((current) => ({ ...current, [id]: text })); load(); }).catch(notice);

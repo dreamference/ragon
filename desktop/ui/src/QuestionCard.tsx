@@ -37,7 +37,7 @@ export function QuestionCard(props: { params: unknown; onAnswer: (result: unknow
                 onChange={(event) => set(question.id, { text: event.target.value })}
               />
             ) : null}
-            {question.isSecret ? <span className="question-description">Hidden as you type; it goes to the agent and stays in the thread's record.</span> : null}
+            {question.isSecret ? <span className="question-description">Hidden as you type; it goes to the agent and stays in the chat's record.</span> : null}
           </fieldset>
         );
       })}

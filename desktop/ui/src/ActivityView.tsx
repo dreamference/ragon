@@ -71,7 +71,7 @@ function NeedsYouTab(props: { needs: NeedsYou; onOpen: (threadId: string) => voi
         <button className="link-button" disabled={!unread && needs.scheduled === 0} onClick={needs.onMarkAllRead}>Mark all as read</button>
       </div>
       <div className="activity-list" role="list" aria-label="What needs you">
-        {shown.length === 0 && !showScheduled ? <p className="empty small">Nothing needs you: no thread is waiting, working or unread.</p> : null}
+        {shown.length === 0 && !showScheduled ? <p className="empty small">Nothing needs you: no chat is waiting, working or unread.</p> : null}
         {showScheduled ? (
           <button role="listitem" className="activity-row attention-row" onClick={() => { props.onClose(); needs.onOpenScheduled(); }}>
             <Icon name="clock" size={14} />
@@ -121,7 +121,7 @@ function Timeline(props: { client: RpcClient; threads: Thread[]; projects: strin
 
   return (
     <>
-        <p className="dialog-note">What the agent did in the {recent.length} most recent threads, newest first, read from this machine's session files.</p>
+        <p className="dialog-note">What the agent did in the {recent.length} most recent chats, newest first, read from this machine's session files.</p>
         <div className="activity-filters">
           {(Object.keys(KIND_LABELS) as ActivityKind[]).map((kind) => (
             <button key={kind} className={`chip-toggle${kinds.has(kind) ? " on" : ""}`} aria-pressed={kinds.has(kind)} onClick={() => toggle(kind)}>
@@ -134,7 +134,7 @@ function Timeline(props: { client: RpcClient; threads: Thread[]; projects: strin
           </select>
         </div>
         <div className="activity-list" role="list" aria-label="What the agent did">
-          {lists === null ? <p className="empty small">Reading the threads…</p> : null}
+          {lists === null ? <p className="empty small">Reading the chats…</p> : null}
           {lists !== null && shown.length === 0 ? <p className="empty small">Nothing to show for these filters.</p> : null}
           {shown.slice(0, 400).map((entry) => {
             const day = dayLabel(entry.at);

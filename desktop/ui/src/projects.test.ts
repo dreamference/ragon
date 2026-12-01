@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  INSTRUCTIONS_KEY, REMOVED_KEY, contextItem, contextStamp, isContextText, isRemoved, movedBefore, nameFromFolder, canComposeHere, needsFolder, ordered, primaryFolder, projectContext,
+  INSTRUCTIONS_KEY, REMOVED_KEY, contextItem, contextStamp, isContextText, isRemoved, movedBefore, nameFromFolder, canComposeHere, needsFolder, startsWithoutFolder, ordered, primaryFolder, projectContext,
   secondaryFolders, shownProjects, withMetadata, withPrimary, withoutContext,
 } from "./projects";
 import { userTexts } from "./composer";
@@ -80,13 +80,18 @@ describe("a project without a folder", () => {
     expect(needsFolder(rooted, "work")).toBe(false);
     expect(needsFolder(null, "work")).toBe(false);
   });
-  it("shows no message box until a folder is added, even with a stale folder typed", () => {
-    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "/old", project: bare })).toBe(false);
-    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "/work/app", project: rooted })).toBe(true);
-  });
-  it("keeps Ask and open threads composable", () => {
+  it("always shows the message box, with or without a folder", () => {
+    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "/old", project: bare })).toBe(true);
+    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "", project: null })).toBe(true);
     expect(canComposeHere({ view: "ask", hasThread: false, newCwd: "", project: bare })).toBe(true);
     expect(canComposeHere({ view: "work", hasThread: true, newCwd: "", project: bare })).toBe(true);
-    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "", project: null })).toBe(false);
+  });
+  it("starts a chat with no workspace only in Work, with nothing open and no folder", () => {
+    expect(startsWithoutFolder({ view: "work", hasThread: false, newCwd: "", project: null })).toBe(true);
+    expect(startsWithoutFolder({ view: "work", hasThread: false, newCwd: "/old", project: bare })).toBe(true);
+    expect(startsWithoutFolder({ view: "work", hasThread: false, newCwd: "/work/app", project: rooted })).toBe(false);
+    expect(startsWithoutFolder({ view: "work", hasThread: false, newCwd: "/work/app", project: null })).toBe(false);
+    expect(startsWithoutFolder({ view: "work", hasThread: true, newCwd: "", project: null })).toBe(false);
+    expect(startsWithoutFolder({ view: "ask", hasThread: false, newCwd: "", project: null })).toBe(false);
   });
 });

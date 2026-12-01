@@ -36,7 +36,7 @@ export function NightRunDetails(props: {
             {{ result: "Result", diff: "Changes", transcript: "Transcript" }[each]}
           </button>
         ))}
-        {details?.session && props.onOpenThread ? <button className="link-button" onClick={() => props.onOpenThread?.(details.session!)}>Open as a thread</button> : null}
+        {details?.session && props.onOpenThread ? <button className="link-button" onClick={() => props.onOpenThread?.(details.session!)}>Open as a chat</button> : null}
       </nav>
       {props.archived ? <p className="planned-note">Archived: the run's branch stays, <code>{entry.branch}</code> in {name(entry.repo)}.</p> : entry.status === "done" ? <p className="planned-note">Not merged: the changes are on <code>{entry.branch}</code>. <code>ragon night apply {entry.id}</code> in {name(entry.repo)} brings them into your checkout as uncommitted changes.</p> : null}
       {details === null ? <p className="empty small">Reading the run…</p> : tab === "result" ? (

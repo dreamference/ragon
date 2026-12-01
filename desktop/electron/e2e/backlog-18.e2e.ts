@@ -29,7 +29,7 @@ test("B18: the pet lists the threads that need you, opens one, and keeps its pla
     const body = pet.locator(".pet-body");
     await expect(body).toHaveClass(/mood-waiting/);
     await body.click();
-    const needs = pet.getByRole("list", { name: "Threads that need you" });
+    const needs = pet.getByRole("list", { name: "Chats that need you" });
     await expect(needs).toContainText("Waiting Fix the flaky retry test");
     await needs.getByRole("button", { name: /Fix the flaky retry test/ }).click();
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");

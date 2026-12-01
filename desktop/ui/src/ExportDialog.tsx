@@ -66,8 +66,8 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
 
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog export-dialog" role="dialog" aria-label="Export the thread" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Export the thread</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+      <section className="dialog export-dialog" role="dialog" aria-label="Export the chat" onClick={(event) => event.stopPropagation()}>
+        <header><h2>Export the chat</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <p className="dialog-note">A file on this computer, nothing uploaded. Read it below before saving: what is redacted is redacted in the text you see.</p>
         <div className="export-options">
           <label className="field">Format
@@ -82,7 +82,7 @@ export function ExportDialog(props: { client: RpcClient; thread: Thread; title: 
           {check("includeCommands", "Include the commands and their output")}
           {check("includeReasoning", "Include the agent's thinking")}
         </div>
-        <pre className="export-preview" aria-label="What will be saved">{turns === null ? "Reading the thread…" : text}</pre>
+        <pre className="export-preview" aria-label="What will be saved">{turns === null ? "Reading the chat…" : text}</pre>
         <div className="buttons">
           <button className="primary" disabled={turns === null} onClick={() => void save()}>Save…</button>
           <button onClick={props.onClose}>Close</button>

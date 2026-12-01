@@ -44,10 +44,9 @@ test("an incognito question: not listed, not saved, deleted with its files when 
     expect(() => fs.lstatSync(path.join(askRoot, "i-crashed"))).toThrow();
 
     // The switch on a new question, and what it says before anything is sent.
-    const toggle = page.getByRole("button", { name: "Incognito" });
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-pressed", "true");
-    const banner = page.getByRole("note");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Temporary chat/ }).click();
+    const banner = page.locator(".incognito-banner");
     await expect(banner).toContainText("deleted for good");
     await page.locator(".composer textarea").fill("Explain the GB10's memory with a report");
     await page.keyboard.press("Enter");
@@ -68,12 +67,13 @@ test("an incognito question: not listed, not saved, deleted with its files when 
     await expect.poll(() => fs.existsSync(path.join(askRoot, folder))).toBe(false);
     await expect.poll(() => received(home).some((line) => line.method === "thread/unsubscribe")).toBe(true);
     expect(fs.readdirSync(askRoot).filter((name) => { try { return fs.lstatSync(path.join(askRoot, name)).isSymbolicLink() && !fs.existsSync(path.join(askRoot, name)); } catch { return false; } })).toEqual([]);
-    await expect(page.getByRole("button", { name: "Incognito" })).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".incognito-banner")).toHaveCount(0);
     // A saved question is untouched.
     expect(fs.existsSync(path.join(askRoot, "q-1a2b3c"))).toBe(true);
 
     // One open when the app quits goes too.
-    await page.getByRole("button", { name: "Incognito" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: /Temporary chat/ }).click();
     await page.locator(".composer textarea").fill("Another question with a report");
     await page.keyboard.press("Enter");
     await expect(page.locator(".made-file", { hasText: "report.md" })).toBeVisible({ timeout: 15_000 });

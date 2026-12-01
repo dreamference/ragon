@@ -35,10 +35,10 @@ export function mood(state: PetState | null): "waiting" | "blocked" | "working" 
 export function moodText(state: PetState | null): string {
   if (!state) return "Resting.";
   const parts: string[] = [];
-  if (state.waiting) parts.push(`${state.waiting === 1 ? "A thread is" : `${state.waiting} threads are`} waiting for you`);
+  if (state.waiting) parts.push(`${state.waiting === 1 ? "A chat is" : `${state.waiting} threads are`} waiting for you`);
   const blocked = state.needs?.filter((need) => need.why === "blocked").length ?? 0;
-  if (blocked) parts.push(`${blocked === 1 ? "one thread is" : `${blocked} threads are`} blocked`);
-  if (state.working) parts.push(`${state.working === 1 ? "one thread" : `${state.working} threads`} working`);
+  if (blocked) parts.push(`${blocked === 1 ? "one chat is" : `${blocked} threads are`} blocked`);
+  if (state.working) parts.push(`${state.working === 1 ? "one chat" : `${state.working} threads`} working`);
   if (!parts.length && state.finished) parts.push(`${state.finished === 1 ? "A turn" : `${state.finished} turns`} finished`);
   if (!parts.length) return "Resting: nothing is running.";
   const text = parts.join(", ");
@@ -74,7 +74,7 @@ export function PetView() {
         <section className="pet-bubble" role="dialog" aria-label="Ragon pet">
           <p className="pet-mood">{moodText(state)}</p>
           {state?.needs?.length ? (
-            <ul className="pet-needs" aria-label="Threads that need you">
+            <ul className="pet-needs" aria-label="Chats that need you">
               {state.needs.map((need) => (
                 <li key={need.id}>
                   <button title={need.why === "blocked" ? "It waits for an answer this app cannot give, or the agent stopped with an error: open it to see" : "It waits for your answer"}

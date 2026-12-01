@@ -4,6 +4,7 @@
 // it is run with to `runs.jsonl`. Never the real `ragon`, never the model server.
 import fs from "node:fs";
 import path from "node:path";
+import type { Page } from "@playwright/test";
 
 const thread = (id: string, cwd: string, name: string | null, preview: string, updatedAt: number, turns: unknown[] = []) => ({
   id, cwd, name, preview, turns, status: { type: "idle" }, ephemeral: false, parentThreadId: null,
@@ -626,3 +627,19 @@ export const runs = (home: string): string[][] => {
     return [];
   }
 };
+
+/** Work in a folder: a project named after it (made once, through the project dialog), selected as the place a new chat starts. */
+export async function workIn(page: Page, folder: string): Promise<void> {
+  const name = folder.split("/").filter(Boolean).pop() ?? folder;
+  const existing = page.locator(".server-project h2", { hasText: name });
+  if ((await existing.count()) === 0) {
+    await page.getByRole("button", { name: "New project" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByRole("textbox", { name: "Project name" }).fill(name);
+    await dialog.getByRole("textbox", { name: "Folder to add" }).fill(folder);
+    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Create project" }).click();
+    await existing.first().waitFor();
+  }
+  await existing.first().click();
+}

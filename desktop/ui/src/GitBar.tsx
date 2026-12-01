@@ -137,7 +137,7 @@ export function GitBar(props: GitBarProps) {
         </span>
         <span
           className={fullAccessGranted ? "git-bar-sandbox full-access" : "git-bar-sandbox"}
-          title={!fullAccessAllowed && !fullAccessGranted ? "Full Access is off for phone threads" : undefined}
+          title={!fullAccessAllowed && !fullAccessGranted ? "Full Access is off for phone chats" : undefined}
         >
           {fullAccessGranted ? "Full Access" : "Workspace"}
         </span>

@@ -30,7 +30,7 @@ export function NewThreadOptions(props: {
 }) {
   const { choice, onChange, branches } = props;
   return (
-    <div className="new-thread-options" aria-label="Where the new thread works">
+    <div className="new-thread-options" aria-label="Where the new chat works">
       <span className="segmented" role="radiogroup" aria-label="Checkout">
         <button role="radio" aria-checked={choice.mode === "local"} className={choice.mode === "local" ? "selected" : ""} onClick={() => onChange({ ...choice, mode: "local" })}>Local</button>
         <button role="radio" aria-checked={choice.mode === "worktree"} className={choice.mode === "worktree" ? "selected" : ""} onClick={() => onChange({ ...choice, mode: "worktree" })}><Icon name="gitFork" size={12} /> Worktree</button>
@@ -152,7 +152,7 @@ export function WorktreeHeader(props: {
       ) : null}
       {props.inGit ? (
         <span className="menu-anchor">
-          <button className="link-button" disabled={!props.canHandOff} title={props.canHandOff ? "Move this thread and its work to the other checkout" : "Wait for the turn to end"} onClick={() => setMenu(menu === "handoff" ? null : "handoff")}>Hand off</button>
+          <button className="link-button" disabled={!props.canHandOff} title={props.canHandOff ? "Move this chat and its work to the other checkout" : "Wait for the turn to end"} onClick={() => setMenu(menu === "handoff" ? null : "handoff")}>Hand off</button>
           {menu === "handoff" ? (
             <span className="menu" role="menu" aria-label="Hand off">
               <button role="menuitem" disabled={!inWorktree} onClick={() => props.onHandOff("toLocal")}>To the local checkout</button>
@@ -162,7 +162,7 @@ export function WorktreeHeader(props: {
         </span>
       ) : null}
       <span className="menu-anchor">
-        <button className="icon bar-action" aria-label="Open" title="Open the thread's folder" onClick={() => setMenu(menu === "open" ? null : "open")}><Icon name="folder" size={16} /></button>
+        <button className="icon bar-action" aria-label="Open" title="Open the chat's folder" onClick={() => setMenu(menu === "open" ? null : "open")}><Icon name="folder" size={16} /></button>
         {menu === "open" ? (
           <span className="menu" role="menu" aria-label="Open">
             <button role="menuitem" onClick={() => { props.onOpen("editor"); setMenu(null); }}>In the editor</button>

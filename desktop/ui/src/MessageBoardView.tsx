@@ -29,7 +29,7 @@ export function MessageBoardView(props: { sqliteHome: string | null; threads: Re
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog board" role="dialog" aria-label="Message board" onClick={(event) => event.stopPropagation()}>
         <header><h2>Message board</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <p className="dialog-note">What subagents posted for each other, by the thread that started them, read from this machine's board file. Read only: the agents write it.</p>
+        <p className="dialog-note">What subagents posted for each other, by the chat that started them, read from this machine's board file. Read only: the agents write it.</p>
         {boards === null ? <p className="empty small">Reading…</p> : boards.length === 0 ? <p className="empty small">Nothing has been posted yet.</p> : (
           <div className="board-columns">
             <nav className="board-nav" aria-label="Boards">
@@ -44,7 +44,7 @@ export function MessageBoardView(props: { sqliteHome: string | null; threads: Re
               <button className="link-button" onClick={() => void load()}>Read again</button>
             </nav>
             <div className="board-posts" role="feed" aria-label="Discussions">
-              {shown && props.threads[shown.board] ? <button className="link-button" onClick={() => { props.onClose(); props.onOpen(shown.board); }}>Open the thread</button> : null}
+              {shown && props.threads[shown.board] ? <button className="link-button" onClick={() => { props.onClose(); props.onOpen(shown.board); }}>Open the chat</button> : null}
               {shown ? discussions(shown.posts, channel).map((entry) => (
                 <article key={entry.root.id} className="board-discussion">
                   {[entry.root, ...entry.replies].map((post) => (

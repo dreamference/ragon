@@ -9,7 +9,7 @@ import path from "node:path";
 
 /** The files shown, in order, with what each is for. */
 export const MEMORY_FILES = [
-  { name: "memory_summary.md", about: "What every new thread starts with" },
+  { name: "memory_summary.md", about: "What every new chat starts with" },
   { name: "MEMORY.md", about: "The index the agent searches when a task needs it" },
 ] as const;
 

@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
-import { projectFolders, received, runs } from "./stand-in";
+import { projectFolders, received, runs, workIn } from "./stand-in";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -30,7 +30,7 @@ test("B40: a task queued from a thread shows in it as a card, then the night's r
     const { fetcher } = projectFolders(home);
     const composer = page.locator(".composer textarea");
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(fetcher);
+    await workIn(page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent")).toHaveCount(1, { timeout: 15_000 });

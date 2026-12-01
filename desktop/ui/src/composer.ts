@@ -278,6 +278,20 @@ export function effortChoices(model: Model | null): { efforts: string[]; preferr
   return { efforts: model.supportedReasoningEfforts.map((option) => option.reasoningEffort), preferred: model.defaultReasoningEffort };
 }
 
+/** An effort's name as the chip shows it: "high" reads "High". */
+export function effortWord(effort: string): string {
+  return effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+/**
+ * The model chip's label (APP_UI_MATCH R6): the model, then the effort in use (the chosen one, else
+ * the model's own default), as "model · Medium".
+ */
+export function modelChipLabel(model: Model | null, fallbackName: string | null, effort: string | null): string {
+  const used = effort ?? effortChoices(model).preferred;
+  return `${model?.displayName || fallbackName || "model"}${used ? ` · ${effortWord(used)}` : ""}`;
+}
+
 /** What the picker says about a third-party adapter: the line `/adapter` prints (ragon-rs/src/adapter.rs). */
 export const THIRD_PARTY_ADAPTER_WARNING = "Third-party adapter: not signed by Dreamference; what it answers is its publisher's, not Ragon's.";
 

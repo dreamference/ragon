@@ -8,7 +8,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch } from "./apps";
-import { projectFolders, received, writeStandIn } from "./stand-in";
+import { projectFolders, received, writeStandIn, workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -31,7 +31,7 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
 
     // Two turns in a new Work thread.
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(fetcher);
+    await workIn(page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".turn")).toHaveCount(1, { timeout: 15_000 });
@@ -52,10 +52,10 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
     expect(fork.lastTurnId).toMatch(/^turn-/);
     await expect(page.locator(".bar .title")).toContainText("(fork)");
 
-    // Edit in a new thread on the second turn of the original: before it, its words in the new composer.
+    // Edit in a new chat on the second turn of the original: before it, its words in the new composer.
     await page.locator(".thread", { hasText: "Make the retry test deterministic" }).first().click();
     await page.locator(".turn").nth(1).hover();
-    await page.locator(".turn").nth(1).getByRole("button", { name: "Edit in a new thread" }).click();
+    await page.locator(".turn").nth(1).getByRole("button", { name: "Edit in a new chat" }).click();
     await expect.poll(() => received(home).filter((line) => line.method === "thread/fork").length).toBe(2);
     const before = received(home).filter((line) => line.method === "thread/fork")[1]?.params as { beforeTurnId?: string; lastTurnId?: string };
     expect(before.beforeTurnId).toMatch(/^turn-/);

@@ -471,32 +471,41 @@ export function projects(state: WorkState, askRoot: string | null = null, folder
 export interface PermissionChoice {
   id: string;
   label: string;
+  /** One line of our own under the name. */
+  detail: string;
   disabled: boolean;
   reason: string | null;
+  /** Drawn in the warning colour. */
+  warning?: boolean;
 }
-
-const PROFILE_LABELS: Record<string, string> = {
-  ":read-only": "Read only",
-  ":workspace": "Workspace",
-  ":danger-full-access": "Full Access",
-};
 
 export const FULL_ACCESS_AT_ON =
   "airgapped is on, and Full Access runs commands with no sandbox, which is what takes their network away";
 
+/** The picker's rows, in Codex's order and under Codex's names (APP_UI_MATCH R5): the profile each one runs under, or null. */
+const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warning?: boolean }[] = [
+  { id: ":workspace", label: "Ask for approval", detail: "Edits inside the project folder run; anything else asks you first." },
+  { id: null, label: "Approve for me", detail: "A second reviewer on this machine answers the requests that can be." },
+  { id: ":danger-full-access", label: "Full access", detail: "Commands run with no sandbox and no questions.", warning: true },
+];
+
 /**
- * The permission picker's rows (§8.2). At `/airgapped on` Full Access is shown disabled with the
- * reason. That is a courtesy: the refusal that binds is the server's.
+ * The permission picker's rows (§8.2). Read only is not listed (the picker follows Codex's three
+ * names; the profile stays in the engine). At `/airgapped on` Full access is shown disabled with the
+ * reason. That is a courtesy: the refusal that binds is the server's. "Approve for me" waits for the
+ * automatic reviewer and is shown disabled until the server offers a profile for it.
  */
 export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean): PermissionChoice[] {
-  return profiles.map((profile) => {
-    const fullAccess = profile.id === ":danger-full-access";
-    const reason = !profile.allowed
-      ? "not allowed by this machine's requirements"
-      : airgappedOn && fullAccess
-        ? FULL_ACCESS_AT_ON
-        : null;
-    return { id: profile.id, label: PROFILE_LABELS[profile.id] ?? profile.id, disabled: reason !== null, reason };
+  return PERMISSION_ROWS.map((row) => {
+    const profile = row.id === null ? undefined : profiles.find((entry) => entry.id === row.id);
+    const reason = row.id === null
+      ? "not available in this build yet"
+      : profile && !profile.allowed
+        ? "not allowed by this machine's requirements"
+        : airgappedOn && row.id === ":danger-full-access"
+          ? FULL_ACCESS_AT_ON
+          : null;
+    return { id: row.id ?? ":approve-for-me", label: row.label, detail: row.detail, disabled: reason !== null, reason, ...(row.warning ? { warning: true } : {}) };
   });
 }
 

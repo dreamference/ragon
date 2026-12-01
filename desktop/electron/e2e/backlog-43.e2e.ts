@@ -17,7 +17,7 @@ const SUMMARY = "Wanted the CSV import made faster\nDone: rows read in batches o
 const summaries = (home: string): Record<string, { text: string }> => (fs.existsSync(prefsFile(home)) ? (readPrefs(home).threadSummaries as Record<string, { text: string }> | undefined) ?? {} : {});
 const summaryTurns = (home: string) => received(home).filter((line) => line.method === "turn/start" && String((line.params?.input as { text?: string }[] | undefined)?.[0]?.text ?? "").startsWith("Below is a conversation"));
 
-test("B43: a chat idle for a day gets a two-line summary from the served model, shown on hover and in Search threads", async () => {
+test("B43: a chat idle for a day gets a two-line summary from the served model, shown on hover and in Search chats", async () => {
   const { page, home, close } = await open({
     env: { RAGON_STAND_IN_IDLE: "1" },
     prepare: (scratch) => {
@@ -43,13 +43,13 @@ test("B43: a chat idle for a day gets a two-line summary from the served model, 
     const row = page.locator(".thread", { hasText: "Speed up the CSV import" });
     await expect(row).toHaveAttribute("title", `Speed up the CSV import\n${SUMMARY}`);
 
-    // In Search threads: found by a word only its summary has, the summary under its title.
-    await page.getByRole("searchbox", { name: "Search threads" }).fill("batches");
+    // In Search chats: found by a word only its summary has, the summary under its title.
+    await page.getByRole("searchbox", { name: "Search chats" }).fill("batches");
     const found = page.locator(".project", { has: page.getByRole("heading", { name: "Found" }) });
     await expect(found.locator(".thread", { hasText: "Speed up the CSV import" })).toBeVisible();
     await expect(found.locator(".thread-summary")).toHaveText(SUMMARY);
     expect(received(home).some((line) => line.method === "thread/search")).toBe(true);
-    await page.getByRole("searchbox", { name: "Search threads" }).fill("");
+    await page.getByRole("searchbox", { name: "Search chats" }).fill("");
 
     // Settings › Suggested prompts turns it off (on by default): the summary is no longer shown.
     await page.keyboard.press("Control+,");

@@ -184,7 +184,7 @@ export function PullRequestsTab(props: {
     }
   };
 
-  if (!root) return <p className="empty small">Open a thread in a GitHub repository to see its pull requests.</p>;
+  if (!root) return <p className="empty small">Open a chat in a GitHub repository to see its pull requests.</p>;
   const files = diff && !diff.startsWith("(") ? parseDiff(diff) : [];
   const checks = (chosen?.statusCheckRollup ?? []).map(checkState);
 

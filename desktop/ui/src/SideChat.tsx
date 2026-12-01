@@ -40,12 +40,12 @@ export function SideChat(props: SideChatProps) {
         <strong>Side chat</strong>
         <span className="side-chat-of" title={props.title}>{props.title}</span>
         <span className="spacer" />
-        <button className="link-button" disabled={props.keepDisabled} onClick={props.onKeep} title="Copy this side chat into a saved thread">Keep as a thread</button>
+        <button className="link-button" disabled={props.keepDisabled} onClick={props.onKeep} title="Copy this side chat into a saved chat">Keep as a chat</button>
         <button className="icon" aria-label="Close the side chat" title="Close: the side chat is deleted" onClick={props.onClose}><Icon name="x" size={14} /></button>
       </header>
       <div className="side-chat-turns">
         <p className="side-chat-note" role="note">
-          Not saved: closing it deletes it. {props.recapped ? `Your first message carries this thread's recap, its ${props.recapped} latest message${props.recapped > 1 ? "s" : ""}.` : "This thread has said nothing yet, so there is no recap to carry."}
+          Not saved: closing it deletes it. {props.recapped ? `Your first message carries this chat's recap, its ${props.recapped} latest message${props.recapped > 1 ? "s" : ""}.` : "This chat has said nothing yet, so there is no recap to carry."}
         </p>
         {props.messages.map((message) => message.role === "user" ? (
           <div key={message.id} className="side-chat-message user">{message.text}</div>
@@ -56,7 +56,7 @@ export function SideChat(props: SideChatProps) {
         <div ref={end} />
       </div>
       <div className="side-chat-composer">
-        <textarea ref={box} value={draft} rows={2} placeholder="Ask beside the thread…" aria-label="Side chat message"
+        <textarea ref={box} value={draft} rows={2} placeholder="Ask beside the chat…" aria-label="Side chat message"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

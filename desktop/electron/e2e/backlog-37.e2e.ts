@@ -60,7 +60,7 @@ test("B37: Ctrl+Alt+S opens an unkept side chat beside the thread, its first mes
     await pane.getByRole("textbox", { name: "Side chat message" }).fill("What is left?");
     await pane.getByRole("textbox", { name: "Side chat message" }).press("Enter");
     await expect(pane).toContainText("Left: the docs.");
-    await pane.getByRole("button", { name: "Keep as a thread" }).click();
+    await pane.getByRole("button", { name: "Keep as a chat" }).click();
     await expect(pane).toHaveCount(0);
     await expect.poll(() => received(home).some((line) => line.method === "thread/start" && !line.params?.ephemeral && line.params?.cwd === fetcher)).toBe(true);
     const kept = received(home).filter((line) => line.method === "turn/start" && String(line.params?.threadId).startsWith("n")).pop();

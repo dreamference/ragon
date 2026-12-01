@@ -26,7 +26,7 @@ export function ContinueDialog(props: { question: string; targets: ContinueTarge
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog continue-dialog" role="dialog" aria-label="Continue in a project" onClick={(event) => event.stopPropagation()}>
         <h3>Continue in a project</h3>
-        <p className="dialog-note">A copy of “{props.question}” becomes a Work thread in the project's primary folder, where the agent may read and change files. The question stays in Ask.</p>
+        <p className="dialog-note">A copy of “{props.question}” becomes a Work chat in the project's primary folder, where the agent may read and change files. The question stays in Ask.</p>
         {props.targets.length ? (
           <div className="continue-targets">
             {props.targets.map((target, index) => (

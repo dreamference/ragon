@@ -12,7 +12,10 @@ const open = new Set<ElectronApplication>();
 
 /** `electron.launch`, recorded so that `closeLeftovers` can end it. */
 export async function launch(options: Parameters<typeof electron.launch>[0]): Promise<ElectronApplication> {
-  const app = await electron.launch(options);
+  // RAGON_E2E_ELECTRON: a wrapper that starts Electron with `--ozone-platform=headless`, so a run needs
+  // no display (and never touches a person's).
+  const executablePath = process.env.RAGON_E2E_ELECTRON;
+  const app = await electron.launch(executablePath ? { executablePath, ...options } : options);
   open.add(app);
   return app;
 }

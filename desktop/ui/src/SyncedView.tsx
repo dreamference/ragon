@@ -234,7 +234,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
           <div className="buttons">
             {live?.models.length ? (
               <select aria-label="Model" value={model} onChange={(event) => setModel(event.target.value)}>
-                <option value="">The thread's model</option>
+                <option value="">The chat's model</option>
                 {live.models.map((name) => <option key={name} value={name}>{name}</option>)}
               </select>
             ) : null}
@@ -284,7 +284,7 @@ function StartForm(props: { device: SyncDevice; onStarted: (thread: string | nul
 
   return (
     <details className="synced-start">
-      <summary>New thread on {device.name}</summary>
+      <summary>New chat on {device.name}</summary>
       <label className="field">Folder
         <select value={folder} onChange={(event) => setCwd(event.target.value)}>
           {device.projects.map((project) => <option key={project} value={project}>{project}</option>)}
@@ -381,10 +381,10 @@ export function SyncedView(props: { status: SyncStatus; onClose: () => void; onC
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog synced" role="dialog" aria-label="Other devices" onClick={(event) => event.stopPropagation()}>
         <header><h2>Other devices</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <p className="dialog-note">Threads your other devices synced to this node. Each runs on the device that holds its code; {control ? "from here you can follow a turn, answer it, or start a new one there, and archiving or deleting a thread does it on every device." : "this device may watch them, not answer or change them."}</p>
+        <p className="dialog-note">Chats your other devices synced to this node. Each runs on the device that holds its code; {control ? "from here you can follow a turn, answer it, or start a new one there, and archiving or deleting a chat does it on every device." : "this device may watch them, not answer or change them."}</p>
         {starts.map((device) => <StartForm key={device.id} device={device} onStarted={(thread) => { if (thread) setAwaited(thread); load(); }} />)}
-        <label className="night-context"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Archived threads</label>
-        {threads === null ? <p className="empty small">…</p> : groups.length === 0 ? <p className="empty small">{showArchived ? "No archived threads from other devices." : "No threads from other devices yet. `ragon sync enable` on another computer publishes its threads here."}</p> : groups.map((group) => (
+        <label className="night-context"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Archived chats</label>
+        {threads === null ? <p className="empty small">…</p> : groups.length === 0 ? <p className="empty small">{showArchived ? "No archived chats from other devices." : "No chats from other devices yet. `ragon sync enable` on another computer publishes its chats here."}</p> : groups.map((group) => (
           <Fragment key={group.device}>
             <h3>On {group.name}</h3>
             <table className="shortcut-table">
@@ -403,7 +403,7 @@ export function SyncedView(props: { status: SyncStatus; onClose: () => void; onC
                     </tr>
                     {opened?.thread === thread.thread ? (
                       <tr className="synced-transcript"><td colSpan={3}>
-                        {opened.items === null ? <p className="empty small">Reading the thread…</p> : <LiveThread key={thread.thread} thread={thread} items={opened.items} control={control} reread={reread} />}
+                        {opened.items === null ? <p className="empty small">Reading the chat…</p> : <LiveThread key={thread.thread} thread={thread} items={opened.items} control={control} reread={reread} />}
                       </td></tr>
                     ) : null}
                   </Fragment>

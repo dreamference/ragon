@@ -36,7 +36,7 @@ export function installMenu(actions: ShellActions): void {
       submenu: [
         ...(actions.newWindow ? [{ label: "New Window", ...shown("CmdOrCtrl+Shift+N"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.newWindow?.(window instanceof BrowserWindow ? window : null) }, { type: "separator" } as const] : []),
         ...(actions.command ? [
-          { label: "New Thread", ...shown("CmdOrCtrl+N"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.command?.("newChat", window instanceof BrowserWindow ? window : null) },
+          { label: "New Chat", ...shown("CmdOrCtrl+N"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.command?.("newChat", window instanceof BrowserWindow ? window : null) },
           { label: "Open Folder…", ...shown("CmdOrCtrl+O"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.command?.("openFolder", window instanceof BrowserWindow ? window : null) },
           { type: "separator" } as const,
         ] : []),

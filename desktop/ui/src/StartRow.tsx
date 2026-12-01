@@ -1,0 +1,79 @@
+// The row above a new chat's composer (APP_UI_MATCH R2, R3): the project chip with its popover
+// (search, the projects, New project) and the location chip. A project with no folder says so here,
+// with a button that opens Edit project. Names follow the Codex app; the words around them are ours.
+
+import { useState } from "react";
+
+import { Icon } from "./icons";
+
+export interface StartProject {
+  id: string;
+  name: string;
+  hasFolder: boolean;
+}
+
+/** Projects whose name contains the query, case-insensitively; an empty query keeps all. */
+export function matchProjects<T extends { name: string }>(projects: T[], query: string): T[] {
+  const needle = query.trim().toLowerCase();
+  return needle ? projects.filter((project) => project.name.toLowerCase().includes(needle)) : projects;
+}
+
+/** What the project chip reads: the project's name, else the folder's last part, else "Choose project". */
+export function projectChipName(project: StartProject | null, folder: string): string {
+  if (project) return project.name;
+  const last = folder.split(/[\\/]/).filter(Boolean).pop();
+  return last ?? "Choose project";
+}
+
+export function StartRow(props: {
+  projects: StartProject[];
+  project: StartProject | null;
+  folder: string;
+  onChoose: (id: string) => void;
+  onNewProject: () => void;
+  onAddFolder: () => void;
+}) {
+  const [menu, setMenu] = useState<"project" | "location" | null>(null);
+  const [query, setQuery] = useState("");
+  const shown = matchProjects(props.projects, query);
+  const close = () => { setMenu(null); setQuery(""); };
+  return (
+    <div className="start-row">
+      <span className="picker-anchor">
+        <button className="chip project-chip" aria-haspopup="menu" aria-expanded={menu === "project"} aria-label={projectChipName(props.project, props.folder)}
+          onClick={() => (menu === "project" ? close() : setMenu("project"))}>
+          <Icon name="folderTree" size={12} /><span className="chip-label">{projectChipName(props.project, props.folder)}</span><Icon name="chevronDown" size={12} />
+        </button>
+        {menu === "project" ? (
+          <div className="picker project-menu" role="menu" aria-label="Projects" onKeyDown={(event) => event.key === "Escape" && close()}>
+            <input type="search" role="searchbox" autoFocus aria-label="Search projects" placeholder="Search projects" value={query} onChange={(event) => setQuery(event.target.value)} />
+            {shown.length === 0 ? <p className="empty small">{props.projects.length === 0 ? "No projects yet." : "Nothing matches."}</p> : null}
+            {shown.map((project) => (
+              <button key={project.id} role="menuitemradio" aria-checked={project.id === props.project?.id} onClick={() => { close(); props.onChoose(project.id); }}>
+                <span className="picker-name">{project.name}</span>
+              </button>
+            ))}
+            <button role="menuitem" onClick={() => { close(); props.onNewProject(); }}><Icon name="plus" size={12} /> New project</button>
+          </div>
+        ) : null}
+      </span>
+      <span className="picker-anchor">
+        <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => (menu === "location" ? close() : setMenu("location"))}>
+          <Icon name="monitor" size={12} /><span className="chip-label">This computer</span><Icon name="chevronDown" size={12} />
+        </button>
+        {menu === "location" ? (
+          <div className="picker location-menu" role="menu" aria-label="Work in" onKeyDown={(event) => event.key === "Escape" && close()}>
+            <h3>Work in</h3>
+            <button role="menuitemradio" aria-checked="true" onClick={close}>This computer</button>
+          </div>
+        ) : null}
+      </span>
+      {props.project && !props.project.hasFolder ? (
+        <span className="start-note" role="status">
+          This project has no folder.
+          <button className="link-button" onClick={props.onAddFolder}>Add folder</button>
+        </span>
+      ) : null}
+    </div>
+  );
+}

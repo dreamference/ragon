@@ -9,7 +9,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch } from "./apps";
-import { projectFolders, received, runs, writeStandIn } from "./stand-in";
+import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -60,7 +60,7 @@ test("a long paste is an attachment: a file in the question's folder in Ask, a b
 
     // Work: the same chip; the text goes into the message, fenced, after the words.
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(fetcher);
+    await workIn(page, fetcher);
     await composer.fill("");
     await paste(page, LOG);
     await expect(page.locator(".attachment", { hasText: "Pasted text · 60 lines" })).toBeVisible();

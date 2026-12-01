@@ -8,7 +8,7 @@ import { expect, type ElectronApplication, type Page } from "@playwright/test";
 
 import { closeApp, launch } from "./apps";
 
-import { projectFolders, runs, writeStandIn } from "./stand-in";
+import { projectFolders, runs, writeStandIn, workIn } from "./stand-in";
 
 export const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -68,7 +68,7 @@ export const readPrefs = (home: string): Record<string, unknown> => JSON.parse(f
 /** Starts a new Work thread in the fetcher project with `text` as its first message. */
 export async function startWork(page: Page, home: string, text: string): Promise<void> {
   await page.getByRole("button", { name: "Work", exact: true }).click();
-  await page.getByRole("textbox", { name: "Project folder" }).fill(projectFolders(home).fetcher);
+  await workIn(page, projectFolders(home).fetcher);
   await page.locator(".composer textarea").fill(text);
   await page.keyboard.press("Enter");
   await expect(page.locator(".composer textarea")).toHaveValue("");

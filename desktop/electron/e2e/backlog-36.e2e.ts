@@ -20,7 +20,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
     const row = (text: string) => page.locator(".sidebar .thread-row", { hasText: text }).first();
-    const bar = page.getByRole("toolbar", { name: "Chosen threads" });
+    const bar = page.getByRole("toolbar", { name: "Chosen chats" });
 
     // A project to move threads into.
     await page.getByRole("button", { name: "New project" }).click();

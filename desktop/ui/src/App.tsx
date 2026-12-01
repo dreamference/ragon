@@ -15,7 +15,8 @@ import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseN
 import * as bridge from "./bridge";
 import { needsNodeChoice, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { Composer, type ComposerAttachment } from "./ComposerView";
+import { StartRow } from "./StartRow";
+import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, withPastes, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
@@ -113,7 +114,8 @@ import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMen
 import { QuestionCard } from "./QuestionCard";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, isGate, type AccountState } from "./account";
-import { AccountChip, AccountGate } from "./AccountGate";
+import { AccountGate, AccountMenu } from "./AccountGate";
+import { StatusButton, statusLines } from "./StatusButton";
 import { AskFiles } from "./AskFiles";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
@@ -122,7 +124,7 @@ import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
 import { ProjectDialog } from "./ProjectDialog";
 import { ProjectPage } from "./ProjectPage";
-import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
+import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
@@ -187,7 +189,7 @@ let nextPendingId = 1;
 const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 
 /** The notice a new thread without a folder gets; it goes once a folder is named. */
-const NAME_THE_FOLDER = "Name the project folder for the new thread.";
+const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
 export function App() {
   const [state, dispatch] = useReducer(reduce, initialState);
@@ -872,7 +874,8 @@ export function App() {
 
   const choices = permissionChoices(profiles, airgap?.level === "on");
   useEffect(() => {
-    if (choices.find((choice) => choice.id === profile)?.disabled) setProfile(":workspace");
+    const current = choices.find((choice) => choice.id === profile);
+    if (!current || current.disabled) setProfile(":workspace");
   }, [choices, profile]);
 
   // Search over every thread's text (`thread/search`), Ask threads only in the Ask list.
@@ -1145,13 +1148,10 @@ export function App() {
   };
 
   // New thread, like Ctrl+N, only clears the selection: the thread starts with its first message
-  // (`sendWork`), so a click never leaves an empty "(new thread)" behind. Without a folder yet, the
-  // folder field takes the focus.
-  const folderField = useRef<HTMLInputElement>(null);
+  // (`sendWork`), so a click never leaves an empty "(new thread)" behind.
   const newThread = () => {
     dispatch({ type: "select", threadId: null });
     setDrawer(false);
-    if (!newCwd.trim()) folderField.current?.focus();
   };
 
   const addFiles = (files: Iterable<File>, paths: (string | null)[] = []) => {
@@ -1302,6 +1302,11 @@ export function App() {
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
     // The draft this message came from: a new thread's is cleared, not the thread's it starts.
+    // No folder to start in (APP_UI_MATCH Q1): the first message runs as a chat with no workspace.
+    if (startsWithoutFolder({ view, hasThread: selected !== null, newCwd, project: startingProject })) {
+      setView("ask");
+      return sendAsk(message, mode);
+    }
     const from = draftKeyRef.current;
     const starting = !selected;
     const target = selected?.thread ?? (await startThread());
@@ -1503,8 +1508,8 @@ export function App() {
   /** A project's menu: Archive chats archives every thread of it (one undo brings them back). */
   const archiveProjectChats = async (project: Project) => {
     const ids = Object.values(state.threads).filter((view) => view.thread.projectId === project.id && !view.thread.ephemeral).map((view) => view.thread.id);
-    if (ids.length === 0) return notice(`${project.name} has no threads to archive.`);
-    if (!window.confirm(`Archive the ${ids.length} thread${ids.length === 1 ? "" : "s"} of ${project.name}? Ctrl+Z brings them back.`)) return;
+    if (ids.length === 0) return notice(`${project.name} has no chats to archive.`);
+    if (!window.confirm(`Archive the ${ids.length} chat${ids.length === 1 ? "" : "s"} of ${project.name}? Ctrl+Z brings them back.`)) return;
     const done: string[] = [];
     try {
       for (const id of ids) {
@@ -1514,7 +1519,7 @@ export function App() {
     } catch (error) {
       notice(error);
     }
-    if (done.length) archiveUndo(`Archive ${project.name}'s threads`, done);
+    if (done.length) archiveUndo(`Archive ${project.name}'s chats`, done);
   };
 
   /** A project's metadata changed (Remove from the sidebar, Restore), the change undoable. */
@@ -1559,7 +1564,7 @@ export function App() {
   const deleteThreads = async (ids: string[]): Promise<string[]> => {
     const chosen = ids.map((id) => state.threads[id]?.thread).filter((thread): thread is Thread => Boolean(thread));
     if (chosen.length === 0) return [];
-    const labels = chosen.map((thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : thread.name || thread.preview || "(new thread)"));
+    const labels = chosen.map((thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : thread.name || thread.preview || "(new chat)"));
     if (!window.confirm(deleteQuestion(labels, chosen.some((thread) => isAskThread(thread, askRoot))))) return [];
     const done: string[] = [];
     try {
@@ -1590,7 +1595,7 @@ export function App() {
     } catch (error) {
       notice(error);
     }
-    if (done.length) archiveUndo(done.length === 1 ? "Archive" : `Archive ${done.length} threads`, done);
+    if (done.length) archiveUndo(done.length === 1 ? "Archive" : `Archive ${done.length} chats`, done);
     return done;
   };
   /** Runs the choice's bar action on the chosen threads still known; the choice is cleared once something was done. */
@@ -1790,7 +1795,7 @@ export function App() {
       openPreview("");
     },
     searchFiles: () => {
-      if (!composeRoot) return notice(view === "ask" ? "Search files looks in a question's folder: open a question first." : "Search files looks in a thread's folder: open a thread in Work, or name a project folder.");
+      if (!composeRoot) return notice(view === "ask" ? "Search files looks in a question's folder: open a question first." : "Search files looks in a chat's folder: open a chat in Work, or name a project folder.");
       setFileSearch((open) => (open === null ? "" : null));
     },
     fileTree: () => {
@@ -1837,7 +1842,7 @@ export function App() {
     for (const entry of Object.values(state.threads)) {
       const thread = entry.thread;
       if (thread.ephemeral || thread.parentThreadId) continue;
-      entries.push({ id: thread.id, kind: "thread", label: thread.name || thread.preview || "(new thread)", detail: isAskThread(thread, askRoot) ? "Ask" : thread.cwd, shortcut: null });
+      entries.push({ id: thread.id, kind: "thread", label: thread.name || thread.preview || "(new chat)", detail: isAskThread(thread, askRoot) ? "Ask" : thread.cwd, shortcut: null });
     }
     for (const project of projects(state, askRoot, (thread) => projectFolder(thread, links))) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
@@ -1888,7 +1893,7 @@ export function App() {
     }
     updatePrefs({ sections: moveToSection(sections, threadId, target).filter((section) => section.threads.length > 0) });
   };
-  const copyLink = (threadId: string) => void copyText(threadLink(threadId)).then((done) => done && dispatch({ type: "notice", message: "Copied a link to the thread." }));
+  const copyLink = (threadId: string) => void copyText(threadLink(threadId)).then((done) => done && dispatch({ type: "notice", message: "Copied a link to the chat." }));
 
   /** A saved recap (the thread's menu; Ctrl+Alt+S's before DESKTOP §16 B37): a copy of the thread asked for a short recap, beside the running one, never interrupting it. */
   const savedRecap = async (source: Thread) => {
@@ -2188,7 +2193,7 @@ export function App() {
   /** Hand-off (§2.6): the thread and its work move between its worktree and the local checkout. */
   const handOff = async (direction: "toLocal" | "toWorktree") => {
     if (!selected) return;
-    if (selected.activeTurnId) return notice("Stop the turn before handing the thread off.");
+    if (selected.activeTurnId) return notice("Stop the turn before handing the chat off.");
     const threadId = selected.thread.id;
     try {
       let link = links[threadId];
@@ -2255,7 +2260,7 @@ export function App() {
 
   /** Runs an action of the project's environment in the bottom panel, in the folder the thread works in. */
   const runAction = (action: bridge.EnvironmentAction) => {
-    if (!workFolder || !environment || !envProject) return notice("Open a thread in a project with a local environment first.");
+    if (!workFolder || !environment || !envProject) return notice("Open a chat in a project with a local environment first.");
     // An action runs in a terminal tab of its own, under the composer's permissions (§2.6, §2.7).
     openTerminal(action.name, action.script);
   };
@@ -2268,7 +2273,7 @@ export function App() {
   const openTerminal = (title = "Terminal", script: string | null = null, forThread: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
     const other = forThread !== null && forThread !== selected?.thread.id ? state.threads[forThread]?.thread ?? null : null;
     const cwd = other ? other.cwd : workFolder ?? (view === "work" ? newCwd.trim() || null : null);
-    if (!cwd) return notice("Open a thread in a project, or name a project folder, to open a terminal there.");
+    if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
     const session = hub.start({ threadId: other ? other.id : selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
@@ -2310,7 +2315,7 @@ export function App() {
       return;
     }
     const thread = selected?.thread.id ?? null;
-    if (!thread || view !== "work") return notice(`Open a thread in Work first: its ${kind === "terminal" ? "terminal" : "diff"} moves into a window of its own.`);
+    if (!thread || view !== "work") return notice(`Open a chat in Work first: its ${kind === "terminal" ? "terminal" : "diff"} moves into a window of its own.`);
     const key = paneKey(kind, thread);
     if (detached.has(key)) {
       bridge.windows.dock(kind, thread).catch(notice);
@@ -2343,7 +2348,7 @@ export function App() {
       if (action.kind === "newTerminal") openTerminal("Terminal", null, action.thread);
       else if (action.kind === "compose") setDraftFor(draftKeyOf("work", action.thread), (text) => (text.trim() ? `${text.trimEnd()}\n\n${action.text}` : action.text));
       else if (action.thread === selectedRef.current) openFile(action.path, action.line);
-      else notice("Show the thread in this window to open its file.");
+      else notice("Show the chat in this window to open its file.");
     },
   };
 
@@ -2434,7 +2439,7 @@ export function App() {
 
   /** `/review` (§2.5): the server reviews on the served model, inline in this thread or in a review thread of its own. */
   const startReview = async (target: ReturnType<typeof reviewTarget>) => {
-    if (!selected) return notice("Open a thread to review its folder's changes.");
+    if (!selected) return notice("Open a chat to review its folder's changes.");
     try {
       const answer = (await client.request("review/start", { threadId: selected.thread.id, target, delivery: prefs.reviewDelivery })) as { reviewThreadId?: string };
       if (answer.reviewThreadId && answer.reviewThreadId !== selected.thread.id) await openThread(answer.reviewThreadId);
@@ -2563,7 +2568,7 @@ export function App() {
         }
         case "agents":
           setAgentsHidden(false);
-          if (selected && subagents(state, selected.thread.id).length === 0) setInfo({ title: "Subagents", body: <p className="empty small">This thread has started no subagents.</p> });
+          if (selected && subagents(state, selected.thread.id).length === 0) setInfo({ title: "Subagents", body: <p className="empty small">This chat has started no subagents.</p> });
           return;
         case "review":
           return startReview(reviewTarget(args));
@@ -2571,7 +2576,7 @@ export function App() {
           const words = args.match(/^add\s+([\s\S]+)$/);
           if (words) {
             const folder = workFolder ?? composeRoot;
-            if (!folder) return notice("Open a thread in a project to queue a task for it.");
+            if (!folder) return notice("Open a chat in a project to queue a task for it.");
             // From a thread, the task carries what was said there (tonight.ts; the owner's decision 7).
             const task = selected ? withThreadContext(words[1], workLabel(selected.thread), threadContext(selected)) : words[1];
             const said = await bridge.night.add(folder, task, null);
@@ -2584,7 +2589,7 @@ export function App() {
         case "side":
           return commands.sideChat();
         case "init":
-          if (view !== "work") return notice("/init is Work's: open a thread in a project.");
+          if (view !== "work") return notice("/init is Work's: open a chat in a project.");
           return initRepo(args);
         case "pin":
           return commands.pinChat();
@@ -2596,10 +2601,10 @@ export function App() {
           return commands.standaloneChat();
         case "worktree":
         case "local": {
-          if (!selected) return notice(`Open a thread to hand it off to ${command.name === "worktree" ? "a worktree" : "the local checkout"}.`);
+          if (!selected) return notice(`Open a chat to hand it off to ${command.name === "worktree" ? "a worktree" : "the local checkout"}.`);
           const at = links[selected.thread.id]?.location ?? "local";
-          if (command.name === "local" && at === "local") return notice("This thread already works in the local checkout.");
-          if (command.name === "worktree" && at === "worktree") return notice("This thread already works in its worktree.");
+          if (command.name === "local" && at === "local") return notice("This chat already works in the local checkout.");
+          if (command.name === "worktree" && at === "worktree") return notice("This chat already works in its worktree.");
           return handOff(command.name === "worktree" ? "toWorktree" : "toLocal");
         }
         case "reasoning": {
@@ -2622,7 +2627,7 @@ export function App() {
             setAirgap(await bridge.airgapped(threadId));
             return setInfo({ title: "Airgapped", body: <pre className="info-pre">{lines}</pre> });
           }
-          if (words.length) return setInfo({ title: "Airgapped", body: <p>In the app a thread's level follows the default; set it with <code>/airgapped default on</code> or <code>off</code>, or inside a <code>ragon</code> session.</p> });
+          if (words.length) return setInfo({ title: "Airgapped", body: <p>In the app a chat's level follows the default; set it with <code>/airgapped default on</code> or <code>off</code>, or inside a <code>ragon</code> session.</p> });
           const level = await bridge.airgapped(threadId);
           setAirgap(level);
           return setInfo({ title: "Airgapped", body: <p>Airgapped is <strong>{level.level}</strong> ({level.source}).</p> });
@@ -2968,7 +2973,7 @@ export function App() {
   const workThreads = Object.values(state.threads).map((entry) => entry.thread).filter((thread) => !thread.ephemeral && !thread.parentThreadId && !isAskThread(thread, askRoot));
   const pinnedHere = prefs.pinnedThreads.map((id) => state.threads[id]?.thread).filter((thread): thread is Thread => Boolean(thread) && !thread!.ephemeral && isAskThread(thread!, askRoot) === (view === "ask"));
   const sectioned = new Set(prefs.sections.flatMap((section) => section.threads));
-  const workLabel = (thread: Thread) => thread.name || thread.preview || "(new thread)";
+  const workLabel = (thread: Thread) => thread.name || thread.preview || "(new chat)";
   const folderName = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
 
   /** A project in the sidebar: its name (a click makes it where the next thread or question starts), its menu, its threads. */
@@ -2987,7 +2992,7 @@ export function App() {
             onClick={(event) => { event.stopPropagation(); setProjectMenu(projectMenu === project.id ? null : project.id); }}><Icon name="more" size={12} /></button>
           {projectMenu === project.id ? (
             <span className="menu" role="menu" aria-label={`Project ${project.name}`} onClick={(event) => { event.stopPropagation(); setProjectMenu(null); }}>
-              <button role="menuitem" onClick={() => { setNewProject(project.id); const primary = primaryFolder(project); if (where === "work" && primary) setNewCwd(primary); dispatch({ type: "select", threadId: null }); }}>{where === "ask" ? "New question in this project" : "New thread in this project"}</button>
+              <button role="menuitem" onClick={() => { setNewProject(project.id); const primary = primaryFolder(project); if (where === "work" && primary) setNewCwd(primary); dispatch({ type: "select", threadId: null }); }}>{where === "ask" ? "New question in this project" : "New chat in this project"}</button>
               <button role="menuitem" onClick={() => setProjectDialog({ project, folder: null })}>Edit project…</button>
               <button role="menuitem" onClick={() => void archiveProjectChats(project)}>Archive chats</button>
               <button role="menuitem" onClick={() => { if (newProject === project.id) setNewProject(null); void setProjectMetadata(project, { [REMOVED_KEY]: "1" }, `Remove ${project.name}`); }}>Remove from the sidebar</button>
@@ -3001,7 +3006,7 @@ export function App() {
 
   const threadRow = (thread: Thread, label: string) => (
     renaming?.id === thread.id ? (
-      <input key={thread.id} className="rename" autoFocus value={renaming.name} aria-label="Thread name"
+      <input key={thread.id} className="rename" autoFocus value={renaming.name} aria-label="Chat name"
         onChange={(event) => setRenaming({ id: thread.id, name: event.target.value })}
         onBlur={() => void rename(thread.id, renaming.name)}
         onKeyDown={(event) => {
@@ -3026,12 +3031,12 @@ export function App() {
           <span className="menu-anchor">
             <button className="icon" title="More" aria-label="More" aria-haspopup="menu" onClick={() => setRowMenu(rowMenu === thread.id ? null : thread.id)}><Icon name="more" size={14} /></button>
             {rowMenu === thread.id ? (
-              <span className="menu" role="menu" aria-label="Thread" onClick={() => setRowMenu(null)}>
+              <span className="menu" role="menu" aria-label="Chat" onClick={() => setRowMenu(null)}>
                 <button role="menuitem" onClick={() => setRenaming({ id: thread.id, name: renameStart(thread) })}>Rename</button>
                 <button role="menuitem" onClick={() => markUnread(thread.id)}>Mark unread</button>
                 {HOST === "electron" ? <button role="menuitem" onClick={() => void bridge.popOut(thread.id).catch(notice)}>Open in a window of its own</button> : null}
                 <button role="menuitem" onClick={() => copyLink(thread.id)}>Copy link</button>
-                <button role="menuitem" onClick={() => void savedRecap(thread)} title="A saved copy of the thread, asked where the work stands">Recap in a saved copy</button>
+                <button role="menuitem" onClick={() => void savedRecap(thread)} title="A saved copy of the chat, asked where the work stands">Recap in a saved copy</button>
                 <button role="menuitem" onClick={() => void bridge.homeFolder().catch(() => null).then((home) => setExporting({ thread, title: label, home }))}>Export…</button>
                 {view === "ask" && !thread.ephemeral ? <button role="menuitem" onClick={() => setContinuing({ thread, label, busy: false })}>Continue in a project…</button> : null}
                 {view === "work" ? (
@@ -3056,7 +3061,7 @@ export function App() {
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
-  const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? "New question" : "New thread") : view === "ask" ? (incognitoNext ? "New incognito question" : "New question") : "Ragon";
+  const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? "New question" : "New chat") : view === "ask" ? (incognitoNext ? "New incognito question" : "New question") : "Ragon";
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
     ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
@@ -3071,9 +3076,9 @@ export function App() {
       <div className={`work view-work pane-window pane-${PANE.kind}`}>
         <main className="thread-pane">
           <header className="bar" onDoubleClick={() => bridge.windowControl("maximize").catch(() => {})}>
-            <span className="title">{PANE.kind === "terminal" ? "Terminal" : "Diff"} · {paneThread ? workLabel(paneThread) : "Thread"}</span>
+            <span className="title">{PANE.kind === "terminal" ? "Terminal" : "Diff"} · {paneThread ? workLabel(paneThread) : "Chat"}</span>
             <span className="spacer" />
-            <button className="icon bar-action" aria-label="Dock" title="Back into the thread's window" onClick={dockPane}><Icon name="dock" size={16} /></button>
+            <button className="icon bar-action" aria-label="Dock" title="Back into the chat's window" onClick={dockPane}><Icon name="dock" size={16} /></button>
           </header>
           {state.notices.map((message, index) => (
             <div key={index} className="notice" onClick={() => dispatch({ type: "dismissNotice", index })}>{message}</div>
@@ -3132,7 +3137,7 @@ export function App() {
       const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable;
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
-      <aside className="sidebar" aria-label="Threads">
+      <aside className="sidebar" aria-label="Chats">
         <nav className="views" aria-label="View">
           <button className={view === "ask" ? "selected" : ""} onClick={() => switchView("ask")}>Ask</button>
           <button className={view === "work" ? "selected" : ""} onClick={() => switchView("work")}>Work</button>
@@ -3169,20 +3174,16 @@ export function App() {
           </>
         ) : (
           <>
-            <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />New thread</button>
+            <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />New chat</button>
             {HOST === "web" ? (
               <button className="nav-row repos-button" onClick={() => openRepos(selectedRepo)}><Icon name="gitFork" />Repositories</button>
             ) : null}
             <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null, folder: newCwd.trim() || null })}><Icon name="folderTree" />New project</button>
-            <label className="new-thread" title="The project folder a new thread starts in">
-              <Icon name="folder" size={14} />
-              <input ref={folderField} value={startingProject && view === "work" ? `${startingProject.name} (project)` : newCwd} onChange={(event) => { setNewProject(null); setNewCwd(event.target.value); }} placeholder="/path/to/project" aria-label="Project folder" />
-            </label>
             <label className="search">
               <Icon name="search" size={14} />
-              <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search threads" aria-label="Search threads" />
+              <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search chats" aria-label="Search chats" />
               <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"}
-                title={prefs.threadOrder === "chronological" ? "List threads by project" : "List every thread by date, across projects"} aria-label="Chronological"
+                title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"} aria-label="Chronological"
                 onClick={(event) => { event.preventDefault(); updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" }); }}><Icon name="clock" size={14} /></button>
             </label>
             <DrawerFiles
@@ -3199,7 +3200,7 @@ export function App() {
             {found ? (
               <section className="project">
                 <h2>Found</h2>
-                {found.map((result) => threadRow(result.thread, result.thread.name || result.thread.preview || "(new thread)"))}
+                {found.map((result) => threadRow(result.thread, result.thread.name || result.thread.preview || "(new chat)"))}
               </section>
             ) : (
               <>
@@ -3210,7 +3211,7 @@ export function App() {
                   </section>
                 ) : null}
                 <section className="project recents">
-                  <h2 onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })} title="The most recent threads of every project"
+                  <h2 onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })} title="The most recent chats of every project"
                     role="button" tabIndex={0} aria-expanded={prefs.recentsOpen}
                     onKeyDown={(event) => {
                       if (event.key !== "Enter" && event.key !== " ") return;
@@ -3282,8 +3283,8 @@ export function App() {
           </button>
         ) : null}
         {!POPOUT && board.on && HOST === "electron" ? <button className="nav-row board-button" onClick={() => setBoardOpen(true)} title="What subagents posted for each other"><Icon name="messageSquare" size={14} />Message board</button> : null}
-        {!POPOUT && synced.status ? <button className="nav-row synced-button" onClick={() => setSyncedOpen(true)} title="Threads your other devices synced to this node"><Icon name="monitor" size={14} />Other devices{synced.count ? <span className="count" aria-label={`${synced.count} threads`}>{synced.count}</span> : null}</button> : null}
-        {!POPOUT ? <button className="nav-row activity-button" onClick={() => setActivityOpen(true)} title={`What needs you, and what the agent did, across threads (${shortcutLabel("activityView")})`}><Icon name="activity" size={14} />Activity{attentionCount ? <span className="count" aria-label={`${attentionCount} need you`}>{attentionCount}</span> : null}</button> : null}
+        {!POPOUT && synced.status ? <button className="nav-row synced-button" onClick={() => setSyncedOpen(true)} title="Chats your other devices synced to this node"><Icon name="monitor" size={14} />Other devices{synced.count ? <span className="count" aria-label={`${synced.count} chats`}>{synced.count}</span> : null}</button> : null}
+        {!POPOUT ? <button className="nav-row activity-button" onClick={() => setActivityOpen(true)} title={`What needs you, and what the agent did, across chats (${shortcutLabel("activityView")})`}><Icon name="activity" size={14} />Activity{attentionCount ? <span className="count" aria-label={`${attentionCount} need you`}>{attentionCount}</span> : null}</button> : null}
         {!POPOUT ? <button className="nav-row skills-button" onClick={() => setExtensions("skills")} title="Skills, MCP servers and apps"><Icon name="info" size={14} />Skills and tools</button> : null}
         <button className="nav-row settings-button" onClick={() => setSettingsOpen(true)} title={`Settings (${shortcutLabel("settings")})`}><Icon name="settings" size={14} />Settings</button>
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
@@ -3292,21 +3293,15 @@ export function App() {
 
       <main className={`thread-pane${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
-          <button className="icon menu-toggle" aria-label="Threads" onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
+          <button className="icon menu-toggle" aria-label="Chats" onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
           <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show the sidebar" : "Hide the sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} the sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>
           <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
           <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
           <span className="title">{title}</span>
           {selected && view === "work" ? <span className="cwd">{selected.thread.cwd}</span> : null}
           <span className="spacer" />
-          {view === "ask" && !selected && bridge.incognito.available() ? (
-            <button className={`chip incognito-toggle${incognitoNext ? " active" : ""}`} aria-pressed={incognitoNext} onClick={() => setIncognitoNext((on) => !on)}
-              title="An incognito question is not saved: not in your history, your memories or a later search. When you leave it, it is deleted for good, with every file in its folder.">
-              <Icon name="eyeOff" size={14} />Incognito
-            </button>
-          ) : null}
-          {selected && !incognitoShown ? <button className="icon bar-action" title="Fork: continue in a copy of this thread" aria-label="Fork" onClick={() => void fork()}><Icon name="gitFork" size={16} /></button> : null}
-          {selected && !incognitoShown && view === "ask" ? <button className="icon bar-action continue-action" title="Continue in a project: a copy of this question as a Work thread in a project's folder" aria-label="Continue in a project" onClick={() => setContinuing({ thread: selected.thread, label: title, busy: false })}><Icon name="code" size={16} /></button> : null}
+          {selected && !incognitoShown ? <button className="icon bar-action" title="Fork: continue in a copy of this chat" aria-label="Fork" onClick={() => void fork()}><Icon name="gitFork" size={16} /></button> : null}
+          {selected && !incognitoShown && view === "ask" ? <button className="icon bar-action continue-action" title="Continue in a project: a copy of this question as a Work chat in a project's folder" aria-label="Continue in a project" onClick={() => setContinuing({ thread: selected.thread, label: title, busy: false })}><Icon name="code" size={16} /></button> : null}
           {selected && !incognitoShown && HOST === "electron" && !POPOUT ? <button className="icon bar-action" title="Open in a window of its own" aria-label="Pop out" onClick={() => void bridge.popOut(selected.thread.id).catch(notice)}><Icon name="externalLink" size={16} /></button> : null}
           {POPOUT ? <button className={`icon bar-action${onTop ? " active" : ""}`} aria-pressed={onTop} title="Keep this window above the others" aria-label="Always on top" onClick={() => void bridge.alwaysOnTop(!onTop).then(setOnTop).catch(notice)}><Icon name="pin" size={16} /></button> : null}
           {askFolder ? (
@@ -3326,21 +3321,16 @@ export function App() {
           ) : null}
           {view === "work" && prefs.pullRequests && bridge.prs.available() && composeRoot ? <button className={`icon bar-action${tabs.some((tab) => tab.kind === "prs") ? " active" : ""}`} title="Pull requests, through your GitHub CLI" aria-label="Pull requests" onClick={openPullRequests}><Icon name="gitPullRequest" size={16} /></button> : null}
           {view === "work" ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
-          {workingCount(state) > 1 ? <span className="chip optional" title="Threads and subagents working at once share the one model server">{workingCount(state)} working</span> : null}
-          {monitor && monitor.state !== "unknown" && monitor.state !== "off" ? <span className={`chip monitor-${monitor.state}`} title={monitor.lines.length ? monitor.lines.join("\n") : "Node monitor: everything is ok"}>node {monitor.state}</span> : null}
+          <StatusButton lines={statusLines({
+            working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
+            onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
+          })} />
           {account && accountFace.kind === "signedIn" ? (
-            <AccountChip state={account} view={accountFace} busy={signingOut} onSignOut={() => {
+            <AccountMenu state={account} view={accountFace} busy={signingOut} settingsKey={shortcutLabel("settings")} onSettings={() => setSettingsOpen(true)} onSignOut={() => {
               setSigningOut(true);
               void bridge.account.signOut().then((done) => { if (!done.ok && done.message) notice(new Error(done.message)); })
                 .catch(notice).finally(() => { setSigningOut(false); void readAccountRef.current(); });
             }} />
-          ) : null}
-          {airgap ? <span className={`chip airgap-${airgap.level}`} title={airgap.source}>airgapped {airgap.level}</span> : null}
-          {usage ? (
-            <span className="chip optional" title={`${usage.used.toLocaleString()} of ${usage.window.toLocaleString()} tokens`}>
-              context {usage.percent}%
-              <button className="link-button" onClick={() => selected && client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice)}>compress</button>
-            </span>
           ) : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
@@ -3372,7 +3362,7 @@ export function App() {
         {findOpen ? (
           <div className="find-bar" role="search">
             <Icon name="search" size={14} />
-            <input autoFocus value={findQuery} placeholder="Find in this thread" aria-label="Find in this thread" onChange={(event) => setFindQuery(event.target.value)}
+            <input autoFocus value={findQuery} placeholder="Find in this chat" aria-label="Find in this chat" onChange={(event) => setFindQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") { event.preventDefault(); (event.shiftKey ? commands.findPrevious : commands.findNext)(); }
                 if (event.key === "Escape") { event.preventDefault(); setFindOpen(false); }
@@ -3431,14 +3421,15 @@ export function App() {
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
               <h1>Ask Ragon</h1>
-              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}. Attach images or files with the paperclip, or paste a screenshot.</p>
+              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}. Attach images or files with +, or paste a screenshot.</p>
             </div>
-          ) : needsFolder(startingProject, view) && startingProject ? (
-            <div className="empty folder-needed" role="status">
-              <p>The project {startingProject.name} has no folder yet. Add a folder before work can start.</p>
-              <button className="primary" onClick={() => setProjectDialog({ project: startingProject, folder: null })}>Add folder</button>
+          ) : (
+            <div className="empty ask-empty work-empty">
+              <RagonMark size={56} />
+              <h1>What should we work on?</h1>
+              {startingProject ? <p>{startingProject.name}{primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}</p> : newCwd.trim() ? <p>{newCwd.trim()}</p> : null}
             </div>
-          ) : <p className="empty">{startingProject ? `A new thread in the project ${startingProject.name}${primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}: write the first message below.` : newCwd.trim() ? `A new thread in ${newCwd.trim()}: write the first message below.` : "Open a thread, or name a project folder for a new one."}</p>}
+          )}
           {selected && view === "work" && bridge.host() === "electron" ? (
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
@@ -3454,7 +3445,7 @@ export function App() {
               />
             </div>
           ))}
-          {otherRequests > 0 ? <div className="notice">{otherRequests} other thread(s) are waiting for an answer.</div> : null}
+          {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
         </OpenFileContext.Provider>
 
@@ -3484,11 +3475,11 @@ export function App() {
           return (
             <div className="checkout-clash" role="status">
               <Icon name="info" size={14} />
-              <span>{others.length === 1 ? <>Another thread is working in this checkout: <strong>{workLabel(first)}</strong>.</> : <>{others.length} other threads are working in this checkout, among them <strong>{workLabel(first)}</strong>.</>} Two threads changing the same files can undo each other's work.</span>
+              <span>{others.length === 1 ? <>Another chat is working in this checkout: <strong>{workLabel(first)}</strong>.</> : <>{others.length} other chats are working in this checkout, among them <strong>{workLabel(first)}</strong>.</>} Two chats changing the same files can undo each other's work.</span>
               <span className="spacer" />
               <button className="link-button" onClick={() => void openThread(first.id)}>Open it</button>
               {selected ? (
-                <button disabled={Boolean(selected.activeTurnId)} title={selected.activeTurnId ? "Stop this thread's turn first" : "Move this thread's work to a worktree of its own"} onClick={() => void handOff("toWorktree")}>Hand off to a worktree</button>
+                <button disabled={Boolean(selected.activeTurnId)} title={selected.activeTurnId ? "Stop this chat's turn first" : "Move this chat's work to a worktree of its own"} onClick={() => void handOff("toWorktree")}>Hand off to a worktree</button>
               ) : (
                 <button onClick={() => setNewChoice((choice) => ({ ...choice, mode: "worktree" }))}>Start it in a worktree</button>
               )}
@@ -3499,10 +3490,24 @@ export function App() {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
+        {canCompose && !selected ? (
+          <StartRow projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
+            project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
+            folder={view === "work" ? newCwd.trim() : ""}
+            onChoose={(id) => {
+              const chosen = listedProjects.find((project) => project.id === id);
+              if (!chosen) return;
+              setNewProject(id);
+              const primary = primaryFolder(chosen);
+              if (view === "work" && primary) setNewCwd(primary);
+            }}
+            onNewProject={() => setProjectDialog({ project: null, folder: null })}
+            onAddFolder={() => startingProject && setProjectDialog({ project: startingProject, folder: null })} />
+        ) : null}
         {canCompose && !composerHere && selected ? (
           // Another window holds this thread's composer (several windows, §13): this one follows the thread read-only.
           <div className="composer-mirror" role="status">
-            <span>This thread's composer is in another window. This one follows the thread, read-only.</span>
+            <span>This chat's composer is in another window. This one follows the chat, read-only.</span>
             <span className="spacer" />
             <button className="link-button" onClick={() => void bridge.windows.showThread(selected.thread.id).catch(notice)}>Go to that window</button>
             <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(setWindowsState).catch(notice)}>Use the composer here</button>
@@ -3537,16 +3542,15 @@ export function App() {
               else workFiles(picked);
               event.target.value = "";
             }} />
-            <button className="icon attach" onClick={() => fileInput.current?.click()} title={view === "ask" ? "Attach images or files" : "Attach images, or name files for the agent to read"} aria-label="Attach"><Icon name="paperclip" size={18} /></button>
             {view === "ask" ? null : (
-              <select value={profile} onChange={(event) => setProfile(event.target.value)} aria-label="Permissions">
-                {choices.map((choice) => (
-                  <option key={choice.id} value={choice.id} disabled={choice.disabled} title={choice.reason ?? undefined}>
-                    {choice.label}{choice.disabled ? " (disabled)" : ""}
-                  </option>
-                ))}
-              </select>
+              <PermissionPicker choices={choices} value={profile} onChange={setProfile}
+                onLearn={() => setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
             )}
+            </>}
+            incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
+            onAttach={() => fileInput.current?.click()}
+            onWorkInProject={() => setProjectDialog({ project: null, folder: null })}
+            trailing={<>
             {canDictate ? (
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
                 disabled={dictation === "transcribing"} aria-pressed={dictation === "recording"}
@@ -3561,7 +3565,7 @@ export function App() {
         ) : null}
         {prefs.bottomPanel && view === "work" && HOST === "electron" && bridge.git.available() && selected && detached.has(paneKey("terminal", selected.thread.id)) ? (
           <div className="pane-away" role="status">
-            <Icon name="terminal" size={14} /><span>This thread's terminal is in a window of its own.</span>
+            <Icon name="terminal" size={14} /><span>This chat's terminal is in a window of its own.</span>
             <span className="spacer" />
             <button className="link-button" onClick={() => detachPane("terminal")}>Dock it here</button>
           </div>
@@ -3798,7 +3802,7 @@ function StatusInfo(props: { model: string | null; effort: string | null; profil
     ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
     ["Context", props.usage ? `${props.usage.percent}% (${props.usage.used.toLocaleString()} of ${props.usage.window.toLocaleString()} tokens)` : "no turn yet"],
     ["Follow-ups", props.followUp === "queue" ? "queue for the next turn" : "steer the running turn"],
-    ["Thread", props.threadId ?? "none yet"],
+    ["Chat", props.threadId ?? "none yet"],
   ];
   return <dl className="info-rows">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
@@ -3878,8 +3882,8 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
         <span className={`turn-actions${props.last ? "" : " earlier"}`}>
           {props.last ? <button className="icon revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" size={14} />Revert</button> : null}
           {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" size={14} />Edit</button> : null}
-          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new thread with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} />Fork from here</button> : null}
-          {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new thread with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} />Edit in a new thread</button> : null}
+          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} />Fork from here</button> : null}
+          {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} />Edit in a new chat</button> : null}
         </span>
       ) : null}
     </section>
@@ -3895,9 +3899,9 @@ function VersionSwitch(props: { versions: MessageVersions; onVersion?: (threadId
   };
   return (
     <nav className="message-versions" aria-label="Versions of this message">
-      <button className="icon" aria-label="Previous version" title="The version before this one, in the thread it was sent in" disabled={versions.at <= 1} onClick={() => go(-1)}><Icon name="chevronLeft" size={14} /></button>
+      <button className="icon" aria-label="Previous version" title="The version before this one, in the chat it was sent in" disabled={versions.at <= 1} onClick={() => go(-1)}><Icon name="chevronLeft" size={14} /></button>
       <span aria-label={`Version ${versions.at} of ${versions.of}`}>{versions.at} / {versions.of}</span>
-      <button className="icon" aria-label="Next version" title="The version after this one, in the thread it was sent in" disabled={versions.at >= versions.of} onClick={() => go(1)}><Icon name="chevronRight" size={14} /></button>
+      <button className="icon" aria-label="Next version" title="The version after this one, in the chat it was sent in" disabled={versions.at >= versions.of} onClick={() => go(1)}><Icon name="chevronRight" size={14} /></button>
     </nav>
   );
 }

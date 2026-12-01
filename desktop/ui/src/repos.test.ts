@@ -810,7 +810,7 @@ describe("G7: Full Access typed confirmation and sandbox chip", () => {
     expect(matchesFullAccessConfirmation("FULL ACCESS org/alpha-service ", "org/alpha-service")).toBe(false);
     expect(matchesFullAccessConfirmation("FULL ACCESS org/other", "org/alpha-service")).toBe(false);
 
-    // 1. Not allowed: Workspace chip with title "Full Access is off for phone threads" and no Full Access button.
+    // 1. Not allowed: Workspace chip with title "Full Access is off for phone chats" and no Full Access button.
     const disallowedHtml = renderToStaticMarkup(
       createElement(GitBar, {
         thread: "01234567",
@@ -819,7 +819,7 @@ describe("G7: Full Access typed confirmation and sandbox chip", () => {
       }),
     );
     expect(disallowedHtml).toContain(">Workspace<");
-    expect(disallowedHtml).toContain('title="Full Access is off for phone threads"');
+    expect(disallowedHtml).toContain('title="Full Access is off for phone chats"');
     expect(disallowedHtml).not.toContain("Full Access…");
     expect(disallowedHtml).not.toContain("Back to Workspace");
 

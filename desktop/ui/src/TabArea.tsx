@@ -67,7 +67,7 @@ export function TabArea(props: TabAreaProps) {
         ) : null}
         <span className="spacer" />
         <span className="segmented layout-switch" role="radiogroup" aria-label="Layout">
-          <button role="radio" aria-checked={props.workspaceLayout === "split"} className={props.workspaceLayout === "split" ? "selected" : ""} title={`Beside the thread (${shortcutLabel("cycleLayout")} cycles)`} onClick={() => props.setWorkspaceLayout("split")}>Split</button>
+          <button role="radio" aria-checked={props.workspaceLayout === "split"} className={props.workspaceLayout === "split" ? "selected" : ""} title={`Beside the chat (${shortcutLabel("cycleLayout")} cycles)`} onClick={() => props.setWorkspaceLayout("split")}>Split</button>
           <button role="radio" aria-checked={props.workspaceLayout === "tabs"} className={props.workspaceLayout === "tabs" ? "selected" : ""} title={`The tabs in full (${shortcutLabel("fullView")})`} onClick={() => props.setWorkspaceLayout("tabs")}>Full</button>
           <button role="radio" aria-checked={false} title={`Hide the tabs, keep them open (${shortcutLabel("chatTabsToggle")})`} onClick={() => props.setWorkspaceLayout("chat")}>Hide</button>
         </span>

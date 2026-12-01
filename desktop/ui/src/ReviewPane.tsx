@@ -554,7 +554,7 @@ export function ReviewPane(props: ReviewPaneProps) {
           void load();
         }}><Icon name="undo" size={14} /></button>
         {props.detach ? (
-          <button className="icon" aria-label={props.detach.docks ? "Dock the diff" : "Diff in its own window"} title={props.detach.docks ? "Back into the thread's window" : "Open the diff in a window of its own"} onClick={props.detach.run}>
+          <button className="icon" aria-label={props.detach.docks ? "Dock the diff" : "Diff in its own window"} title={props.detach.docks ? "Back into the chat's window" : "Open the diff in a window of its own"} onClick={props.detach.run}>
             <Icon name={props.detach.docks ? "dock" : "externalLink"} size={14} />
           </button>
         ) : null}

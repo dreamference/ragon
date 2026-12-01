@@ -30,11 +30,18 @@ export function needsFolder(project: Pick<Project, "roots"> | null, view: "ask" 
   return view === "work" && project !== null && primaryFolder(project) === null;
 }
 
-/** Whether the message box shows: Ask always; an open thread; or a new thread with a folder to start in. */
-export function canComposeHere(input: { view: "ask" | "work"; hasThread: boolean; newCwd: string; project: Pick<Project, "roots"> | null }): boolean {
-  if (input.view === "ask" || input.hasThread) return true;
-  if (needsFolder(input.project, input.view)) return false;
-  return input.newCwd.trim() !== "";
+/**
+ * Whether the message box shows: always (APP_UI_MATCH R1, R2). A new Work chat with no folder, or in a
+ * project with none, runs as a chat with no workspace; the row above the box offers the folder.
+ */
+export function canComposeHere(_input: { view: "ask" | "work"; hasThread: boolean; newCwd: string; project: Pick<Project, "roots"> | null }): boolean {
+  return true;
+}
+
+/** Whether a message sent now starts a chat with no workspace: Work, nothing open, and no folder to start in. */
+export function startsWithoutFolder(input: { view: "ask" | "work"; hasThread: boolean; newCwd: string; project: Pick<Project, "roots"> | null }): boolean {
+  if (input.view !== "work" || input.hasThread) return false;
+  return input.project ? primaryFolder(input.project) === null : input.newCwd.trim() === "";
 }
 
 export function secondaryFolders(project: Pick<Project, "roots">): string[] {

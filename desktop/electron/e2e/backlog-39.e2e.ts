@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
 import { main, open } from "./backlog-session";
-import { projectFolders, received } from "./stand-in";
+import { projectFolders, received, workIn } from "./stand-in";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -15,13 +15,13 @@ test.afterEach(closeLeftovers);
 const prefsFile = (home: string) => path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json");
 const storedVersions = (home: string) => (JSON.parse(fs.readFileSync(prefsFile(home), "utf-8")) as { messageVersions?: Record<string, string[]> }).messageVersions ?? {};
 
-test("B39: Edit and Edit in a new thread keep the message as sent; ‹ n / m › opens each version's thread", async () => {
+test("B39: Edit and Edit in a new chat keep the message as sent; ‹ n / m › opens each version's thread", async () => {
   const { page, home, close } = await open();
   try {
     const { fetcher } = projectFolders(home);
     const composer = page.locator(".composer textarea");
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("textbox", { name: "Project folder" }).fill(fetcher);
+    await workIn(page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent")).toHaveCount(1, { timeout: 15_000 });
@@ -31,9 +31,9 @@ test("B39: Edit and Edit in a new thread keep the message as sent; ‹ n / m ›
     const original = String(received(home).find((line) => line.method === "turn/start")?.params?.threadId);
     await expect(page.locator(".message-versions")).toHaveCount(0);
 
-    // Edit in a new thread on the second message, sent changed: the second version, in the fork.
+    // Edit in a new chat on the second message, sent changed: the second version, in the fork.
     await page.locator(".turn").nth(1).hover();
-    await page.locator(".turn").nth(1).getByRole("button", { name: "Edit in a new thread" }).click();
+    await page.locator(".turn").nth(1).getByRole("button", { name: "Edit in a new chat" }).click();
     await expect(composer).toHaveValue("Now log every retry.");
     await composer.fill("Now log every retry at debug level.");
     await page.keyboard.press("Enter");

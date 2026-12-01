@@ -125,7 +125,7 @@ export class PetStatus {
   /** The threads that need the user: waiting for an answer this window holds, then blocked ones. */
   needs(): PetNeed[] {
     const waiting = new Set([...this.asking.values()].filter((owner): owner is string => Boolean(owner)));
-    const title = (id: string) => this.names.get(id) ?? "A thread";
+    const title = (id: string) => this.names.get(id) ?? "A chat";
     const list: PetNeed[] = [...waiting].map((id) => ({ id, title: title(id), why: "waiting" as const }));
     for (const id of this.flagged.keys()) {
       if (waiting.has(id)) continue;
