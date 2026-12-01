@@ -1,6 +1,6 @@
 # Ragon Output Preprocessing
 
-**Status:** decided by the owner on 2026-11-20 (a question round of 100 questions, §0.1); the stage inside Ragon (§2.6) is built ahead of stage 1 and off by default (owner, 2026-11-20 14:25); the rest is spec only. This is revision 3: revision 2 replaced the first draft of the same day wherever the owner chose differently, and revision 3 adds the owner's four answers of the same evening (§0.4): line numbers instead of quotes, the last good run, hiding old outputs and the SWE arms. The points the answers leave open are in §0.3, each with a proposed default. The replay set starts at once; the product code starts after the 0.9.9 release (decision 99).
+**Status:** decided by the owner on 2026-11-20 (a question round of 100 questions, §0.1); the stage inside Ragon (§2.6) is built ahead of stage 1 and off by default (owner, 2026-11-20 14:25); the rest is spec only. This is revision 3: revision 2 replaced the first draft of the same day wherever the owner chose differently, and revision 3 adds the owner's four answers of the same evening (§0.4): line numbers instead of quotes, the last good run, hiding old outputs and the SWE arms. The points the answers leave open are in §0.3, each with a proposed default. The replay set starts at once; the product code starts after the 0.9.9 release (decision 99). Revision 4 folds in the owner's 14 answers of 2026-12-01 (§0.5, short name "12-01 answer N"): it supersedes the whole-digest fallback on a wrong line number, the three-opens switch-off, the retelling's first sentence and the window reading of the first revision, and adds a character limit, context lines, an order of the result, open-logging, parallel windows, instruction tuning and the LogChunks licence.
 
 **User-facing name:** **Ragon Digest**. The command is `ragon digest`. This spec keeps the title Ragon Output Preprocessing (decision 97).
 
@@ -41,7 +41,7 @@ Each answer in one line, with its number. Where a later answer refines an earlie
 | 12 | Raw outputs kept for one day, and rotated earlier when they take too much space (a size cap). |
 | 13 | While the model serves a user's session, preprocessing runs at the same time, sharing the model; it never waits for the user's turn to end. |
 | 14 | Time limit per output: 20 seconds, then plain truncation. |
-| 15 | Very long outputs: plain search first (windows around the errors and the end); the model reads only those windows. |
+| 15 | Very long outputs: plain search first (windows around the errors and the end); the model reads only those windows. *(Refined 12-01 by answer 13: the windows are read in parallel, §3.3.)* |
 | 16 | Works under `/airgapped on` (local model, nothing leaves). |
 | 17 | RBRB: preprocessing is counted together with all other Ragon work, in one figure, with no separate line. |
 | 18 | Void: the owner reverted it in the same round; the RBRB measure stays generated tokens only (row 25-28). |
@@ -65,7 +65,7 @@ Each answer in one line, with its number. Where a later answer refines an earlie
 | 39 | Node unreachable or model still loading: truncation at once, no waiting, marked "the model did not take part" (made by the same code on the client, decision 89). |
 | 40 | A local-only journal of preprocessing failures (a number out of range; the agent opened the raw file afterwards); never sent anywhere. |
 | 41 | The retelling is always in English. |
-| 42 | The retelling is at most three sentences. |
+| 42 | The retelling is at most three sentences. *(Refined 12-01 by answer 8: the first sentence is written by the program, the model adds at most two, §2.2.)* |
 | 43 | The retelling states what happened only; no advice on what to do next. |
 | 44 | Repeated similar lines are collapsed by a plain rule before the model ("lines like Compiling: 1340"). |
 | 45 | No special protection against text in the output that reads like an order to the model; security work goes to version 3.0. The correctness rules (quote verification, mandatory lines) still apply. |
@@ -73,7 +73,7 @@ Each answer in one line, with its number. Where a later answer refines an earlie
 | 47 | On the node the output is held in memory only during processing, never stored. |
 | 48 | With accounts on the node (0.9.9), preprocessing requires sign-in like any model request and is attributed to the user. |
 | 49 | Follow-up: a second question to the same raw file, and reading lines by number without the model; the command is not run again. |
-| 50 | The agent opens the raw file anyway three times in a row: preprocessing is switched off for that kind of command until the session ends, and the case goes to the journal. |
+| 50 | The agent opens the raw file anyway three times in a row: preprocessing is switched off for that kind of command until the session ends, and the case goes to the journal. *(Superseded 12-01 by answer 7: the rule is dropped; full-file opens are only logged, §5.4.)* |
 | 51 | The project's worker agents must use it for builds, tests and logs once the replay check has passed (the coordinator is not made to). |
 | 52 | No cap on concurrent preprocessing jobs per node; a request goes to the least busy available node (decision 90). |
 | 53 | Savings shown in tokens and reduction factor; no money figures. |
@@ -135,7 +135,7 @@ Each answer in one line, with its number. Where a later answer refines an earlie
 - **C6. The retelling's length** (decisions 6, 42, 80). At most three sentences.
 - **C7. The mandatory lines are in every result** (decisions 9, 11, 39, 45). The exit code, the last 20 lines, every error and failure line, the raw path and the line count are computed by code before the model is asked, and they appear in every result: the full digest, the plain truncation after a failed check or a timeout, and the truncation made on the client when the model did not take part. "Plain truncation" therefore means the mandatory lines plus the first lines of the output, within the size limit.
 - **C8. Secrets** (decisions 30, 46). The feature adds no masking and removes none: the local model and the raw file see the output as it is, and whatever masking the strong model's side applies today stays where it is.
-- **C10. Line numbers, not quotes** (decisions 9, 84, P1). The model answers with line numbers and a retelling; code copies every shown line from the output. A reply that does not parse is asked once more (decision 84). A number that names no line of the output, or a line the model was not shown, discards the whole answer at once, with no retry: the caller gets the result made without the model (C7), and the case goes to the journal.
+- **C10. Line numbers, not quotes** (decisions 9, 84, P1). The model answers with line numbers and a retelling; code copies every shown line from the output. A reply that does not parse is asked once more (decision 84). A number that names no line of the output, or a line the model was not shown, discards the whole answer at once, with no retry: the caller gets the result made without the model (C7), and the case goes to the journal. *(Superseded 12-01 by answer 2: there is no whole-digest fallback on a wrong number; the program drops that number, keeps the rest of the answer and journals the case, §3.4.)*
 - **C9. The start** (decisions 69, 70, 99). The replay set track starts at once. The command and the node interface start after the 0.9.9 release. The plugin's automatic mode follows the command.
 
 ### 0.4 Decided by the owner on the evening of 2026-11-20 (the papers study)
@@ -148,6 +148,27 @@ Four answers to the questions of the study of published work similar to Ragon Di
 | P2 | Compare with the last good run: keep line samples of the last successful run of the same command and leave out of a digest the lines that run printed too. No model takes part; the samples are bounded and kept for one day (§3.8). |
 | P3 | The SWE check counts resolved tasks, steps and the paid model's tokens per task, and has a third arm that only hides old outputs (§9). |
 | P4 | Inside Ragon, every output older than the last 10 steps is replaced by one line naming where the whole output is: a separate setting, off by default (§2.6). |
+
+### 0.5 Decided by the owner on 2026-12-01 (the answers to the 14 questions of the papers study)
+
+Short name for citing: **12-01 answer N** (the owner's file `digest-papers-answers`; the questions are in `digest-papers-questions`; the sources are in `digest-papers-study`). All 14 are the recommended options. Where an answer changes an earlier rule, the old text stays and says "superseded 12-01 by answer N".
+
+| N | Decision | Where it lives in this spec |
+|---|---|---|
+| 1 | Last good run: yes. Keep line patterns of the last successful run of the same command and drop the matching lines; no model, on the node. Confirms P2. | §3.8 |
+| 2 | Quotes: the model gives line numbers and a summary; the program copies the line text. No whole-digest fallback on a wrong quote. Confirms P1 and supersedes its discard rule. | C10, §3.3, §3.4 |
+| 3 | SWE check measures resolved share, steps and the strong model's tokens per task, and has an arm that only hides old outputs. Confirms P3. | §9 |
+| 4 | Hiding old outputs inside Ragon: yes, its own setting beside Digest, off by default. Confirms P4. | §2.6 |
+| 5 | Size: trigger at 200 lines or a character limit; one overlong line keeps its start, its end and the error spot; the full line stays in the file. | §2.6, §3.2, §6 |
+| 6 | Context: 2 to 3 lines before and after each of the first few error lines. | §2.2, §2.6 |
+| 7 | The three-opens rule is dropped. Only full-file opens are logged and looked at in review; Digest never switches itself off. | §5.4 |
+| 8 | Summary: the first sentence is written by the program (exit code, error count, failed test count and names); the model adds at most two sentences. | §2.2, §3.3 |
+| 9 | A per-line scorer layer: yes, as research after the first Digest release. | §9, §12 (E12) |
+| 10 | Order of the result: exit code and first error on top, the rest in order, the last output lines at the bottom. | §2.2 |
+| 11 | LogChunks goes into the test set if its licence allows; checked 12-01: CC BY 4.0, so it does (attribution kept, changes marked). | §8.1 |
+| 12 | Instruction tuning from the failure log: yes, before each release, accepted only if the held-out score improves. | §8.3, §12 (E11) |
+| 13 | Very long outputs: windows read in parallel, one simple task each, results merged. | §3.3 |
+| 14 | Injection: kept for 3.0; the observation is in the 3.0 task list of the security review. | §3.5 |
 
 ### 0.3 Open points
 
@@ -181,6 +202,9 @@ The answers leave these open. Each has a proposed default, which the work list u
 | One prompt inside Ragon | at most 1,500 lines and 40,000 characters of output, each line cut at 300 characters; a longer output is shown as its head (15 %), its error lines with the two lines after each (45 %) and its tail (40 %) |
 | The last good run's samples (P2) | at most 20,000 line hashes per command, 32 MB for all commands together; a line is compared with its leading time stamps removed and every run of digits made one `#` |
 | The steps kept whole (P4) | the last 10 tool outputs |
+| The character limit (12-01 answer 5) | 20,000 characters, beside the 200 lines; either one triggers the digest |
+| The line limit (12-01 answer 5) | 300 characters; a longer line shows its first 100, the 100 around the error spot (or its last 100 when none) and its last 100, with the cut counted |
+| Context lines (12-01 answer 6) | 3 before and 3 after each of the first 5 error lines |
 
 ---
 
@@ -238,6 +262,9 @@ Last 20 lines:
 Retelling (not verified): <at most three sentences, in English>
 ```
 
+- **Order** (12-01 answer 10): the exit code and the first error on top (the first line and the opening of the selected block), the rest of the selected lines in the order of the output, the last output lines at the bottom. The block above shows that order.
+- **Context** (12-01 answer 6): the first few error lines (the first 5, as the warnings) come with 2 to 3 lines before and 2 to 3 after, marked as context; the lines count against the 40 places.
+- **The retelling's first sentence is the program's** (12-01 answer 8): exit code, error count, failed-test count and the failed tests' names, counted by code from the output. The model adds at most two sentences, marked "not verified"; the sentence of the program is not. This replaces the three sentences of the model (decision 42) with one of the program and two of the model.
 - **At most 60 lines** (decision 24): the 20 last lines plus up to 40 selected ones. Error and failure lines are selected first and in full (decision 32); the model's choices fill the rest of the 40 places; X4 covers a log with more error lines than fit.
 - **Warnings** are given as a count and the first five distinct ones (decision 32).
 - **The retelling** comes after the selected lines and is marked "not verified" (decision 10): at most three sentences (decision 42), in English (decision 41), stating what happened and never what to do next (decision 43). The user may switch it off and get the verbatim lines only (decision 76).
@@ -271,12 +298,12 @@ The outputs of the commands the agent runs in a `ragon` session (decision 3), bu
 
 | Key | Variable | What it does |
 |---|---|---|
-| `inside` | `DREAMFERENCE_DIGEST_INSIDE` | An output of at least `min_lines` lines (200) reaches the model as a digest without a model: the mandatory lines, the error lines with their context, a few warnings and the last 20 lines, at most 60 lines, with the raw file's path. The raw files are kept for one day. |
+| `inside` | `DREAMFERENCE_DIGEST_INSIDE` | An output of at least `min_lines` lines (200) or `min_chars` characters (a character limit, 12-01 answer 5; the value is set by the replay set) reaches the model as a digest without a model: the mandatory lines, the error lines with their context, a few warnings and the last 20 lines, at most 60 lines, with the raw file's path. The raw files are kept for one day. |
 | `model` | `DREAMFERENCE_DIGEST_MODEL` | With `inside` on: the node's model picks further lines by number and retells the output (P1, §3.3, §3.4). Any failure, a timeout or a number out of range leaves the digest made without it. |
 | `last_good` | `DREAMFERENCE_DIGEST_LAST_GOOD` | With `inside` on: the lines the last successful run of the same command printed too are left out of the digest (P2, §3.8). |
 | `hide_old` | `DREAMFERENCE_DIGEST_HIDE_OLD` | Separate from the others (P4): in what is sent to the model, every tool output older than the last 10 steps becomes one line naming where the whole output is, the digest's raw file or a copy kept for one day. What the session stores is unchanged, and a resumed session sends the same view. |
 
-A step is one tool call and its output. Each decision is journalled locally (`digest/journal.jsonl` beside the raw files), never sent anywhere.
+The `hide_old` setting is the owner's confirmed design (12-01 answers 3 and 4): its own switch beside the others, off by default, and the third arm of the SWE check (§9). A step is one tool call and its output. Each decision is journalled locally (`digest/journal.jsonl` beside the raw files), never sent anywhere.
 
 ---
 
@@ -295,6 +322,7 @@ They appear in every result, including every fallback (C7).
 
 ### 3.2 Cleaning before the model and the check
 
+- **One overlong line** (12-01 answer 5): a line longer than the line limit (the design value of §0.3) is shown as its start, its end and the spot where the error was found, joined with a marker that says how many characters were cut; the full line stays in the raw file.
 - **Colours, progress bars and terminal control characters are stripped** before the model sees the output and before the number check; the raw file keeps them (decision 62). A carriage-return progress line keeps only its last state.
 - **Repeated similar lines are collapsed** by a plain rule before the model: a run of lines that differ only in a name, a number or a path becomes one line, "lines like Compiling: 1340" (decision 44). The line numbers of the run stay known, so a selected line inside it is still quoted from the raw file.
 - **Long lines are not shortened** (decision 63).
@@ -305,19 +333,19 @@ The cleaning rules live in one Rust file with a test per rule on a sample output
 ### 3.3 The model step
 
 - **The model is the one already loaded on the node**; no second model is loaded (decision 93). **Thinking is off** (decision 94).
-- **Very long outputs**: plain search first; the model reads only windows around the error lines and the end (decision 15; window sizes in the design values of §0.3).
+- **Very long outputs**: plain search first; the model reads only windows around the error lines and the end (decision 15; window sizes in the design values of §0.3). **The windows are read in parallel** (12-01 answer 13), one simple task each ("which lines of this window answer the question"), and code merges the answers into one list of numbers. The time limit below covers the whole step. Supersedes the single prompt over all windows of the first revision for outputs that do not fit one request.
 - **The question**: the caller's; inside Ragon, the command itself (X7).
-- **What the model returns** (P1): line numbers, single or as ranges, and the retelling, in the fixed form `LINES: 12, 40-45` and `SUMMARY: <at most three sentences>`. It never supplies the text that is shown: code copies every shown line from the cleaned output, beside the mandatory lines, which stay whatever the model picks (C7). A retelling longer than three sentences or 400 characters is cut, not refused.
+- **What the model returns** (P1): line numbers, single or as ranges, and the retelling, in the fixed form `LINES: 12, 40-45` and `SUMMARY: <at most three sentences>`. It never supplies the text that is shown: code copies every shown line from the cleaned output, beside the mandatory lines, which stay whatever the model picks (C7). A retelling longer than the model's two sentences or 400 characters is cut, not refused (12-01 answer 8: the program writes the first sentence, §2.2).
 - **A reply in the wrong format** (it does not parse): one retry inside the same 20 seconds, then plain truncation (decision 84).
 - **The time limit** is 20 seconds per output, from the end of the command to the result, the retry included; past it, plain truncation (decision 14).
 
 ### 3.4 The number check
 
-Every number must name a line of the output that the model was shown (P1). **One number out of range discards the whole answer** (decision 9, refined by P1), with no retry: the caller gets the plain truncation (C7) with the note `preprocessing failed: line number out of range`, and the case goes to the journal (§5.3). A model that named a line it never saw may have misread the rest. Inside Ragon the result is the digest made without the model.
+Every number must name a line of the output that the model was shown (P1). **One number out of range discards the whole answer** (decision 9, refined by P1), with no retry: the caller gets the plain truncation (C7) with the note `preprocessing failed: line number out of range`, and the case goes to the journal (§5.3). A model that named a line it never saw may have misread the rest. *Superseded 12-01 by answer 2: there is no fallback of the whole digest on a wrong number. The program copies the text of each valid number; a number out of range is dropped, the rest of the answer stands, the digest carries the note `1 line number out of range, dropped` and the case goes to the journal. Only a reply with no valid number at all gives the digest without the model (C7).* Inside Ragon the result is the digest made without the model.
 
 ### 3.5 Orders written into the output
 
-Text in the output that reads like an order to the model gets no special protection (decision 45); security work on this goes to version 3.0. What reaches the caller stays bounded by the rules above: shown lines are copied by code and checked, the mandatory lines are code's, and the retelling is marked "not verified".
+Text in the output that reads like an order to the model gets no special protection (decision 45); security work on this goes to version 3.0 (12-01 answer 14, kept for 3.0; the observation is in the 3.0 task list of [the security review](./DREAMFERENCE_SECURITY_REVIEW.md): the retelling is where outside text can reach the strong model as Ragon's own words, and a cheap label on the model's sentences is the first mitigation). What reaches the caller stays bounded by the rules above: shown lines are copied by code and checked, the mandatory lines are code's, and the retelling is marked "not verified".
 
 ### 3.6 Retelling switched off
 
@@ -373,7 +401,7 @@ A local-only journal of preprocessing failures, never sent anywhere (decision 40
 
 ### 5.4 Switching itself off
 
-When the agent opens the raw file anyway after three digests in a row of the same kind of command, preprocessing is switched off for that kind of command until the session ends, and the case goes to the journal (decision 50).
+*Superseded 12-01 by answer 7: the three-opens rule (decision 50) is dropped.* Digest never switches itself off. Every time the agent opens the whole raw file the journal logs it (command kind, digest size, file size); these cases are looked at in the review of the journal and may become replay cases (§8.1). The earlier rule was: after three digests in a row of the same kind of command that the agent opened anyway, preprocessing was switched off for that kind until the session ended.
 
 ---
 
@@ -383,7 +411,7 @@ When the agent opens the raw file anyway after three digests in a row of the sam
 - **Three levels** (decision 35): the user setting, the project setting, and the flag for one run (`--off`, or `digest: off` in the run tool). Off at any level wins (design value, §0.3).
 - **By command and in the settings file** (decision 73): `ragon digest on|off|status` for the user setting; the same keys in the user's and the project's settings files (`digest.enabled`, `digest.threshold_lines`, `digest.retelling`, `digest.important_patterns`).
 - **Important-line patterns** (decision 74): a project may list patterns of lines that are always important there; the stricter rule wins, so the patterns of both the project and the user apply.
-- **Threshold**: any value, no lower bound (decision 75).
+- **Threshold**: any value, no lower bound (decision 75); beside it a character limit (12-01 answer 5, `digest.threshold_chars`) and the line limit of §3.2.
 - **Retelling** on or off (decision 76).
 
 ---
@@ -414,7 +442,7 @@ A public claim on the site and in the README, with the project's own measured fi
 ### 8.1 The set
 
 - **100 outputs** for the first switch-on (decision 59), each with a known important line: `{command, exit_code, output, question, important: [{line, text}], kind, source, public}`.
-- **Sources** (decision 20): real failures from the project's own work (the four Windows build failures of 2026-11-20, each of which sat on one line among thousands; land-queue rejections; CI failures) plus public build and test logs in several languages.
+- **Sources** (decision 20): real failures from the project's own work (the four Windows build failures of 2026-11-20, each of which sat on one line among thousands; land-queue rejections; CI failures) plus public build and test logs in several languages, and the LogChunks data set (the owner's answer of 12-01): 797 failing build logs of 80 repositories in 29 languages, each with the failure chunk labelled by hand. Its Zenodo record (version 1.0.0, 2020) is licensed **CC BY 4.0**, which allows copying and adapting part of it into the test set when the authors are named (as named on the record, MSR 2020 data track), cite the record and mark the changes (a log cut to its labelled window counts as a change). The logs themselves are Travis CI output of public repositories; a fixture keeps the record's attribution line beside it, and a log that shows a secret is left out. The data set is not downloaded into the repository as a whole.
 - **Only public material is committed**, as test fixtures in the repository; the cases from the project's own work stay in the coordinator's private files.
 - **Labelling** (decision 60): a strong model labels the important line of each case; the coordinator re-checks one tenth of the labels.
 - **Controls** run beside the 100 and are reported with them: green runs (the result must not show an error that is not in the output), machine formats and diffs (must pass through unchanged), outputs a few lines under the threshold (must be unchanged), and one forced case of each fallback.
@@ -433,12 +461,18 @@ A public claim on the site and in the README, with the project's own measured fi
 
 ---
 
+### 8.4 Instruction tuning from the failure log
+
+Before each release (12-01 answer 12) the model's instructions (the prompt and the fixed form of §3.3) are rewritten from the failure log of the journal and the replay misses, and the new text is accepted only if the held-out score improves. The held-out cases are never used to write the text.
+
+---
+
 ## 9. Stages and release
 
 - **Release** (decision 36): the first release after the replay check passes, and no later than version 1.0.
 - **Stage 1**: `ragon digest`, the node interface, and the plugin's automatic mode with the field `what I want to learn` for Claude Code and Codex (decisions 5, 33, 68, 86, 92). Long-running commands are preprocessed at their end (decision 61). The documentation page with three real before-and-after examples (a build, a test run, a service log) ships with it (decision 87).
 - **Stage 2**, inside Ragon:
-  - The outputs of the commands `ragon` runs (decision 3): a numbered patch in `codex-patches/`, never a change to `codex/` (§2.6, built first). One SWE slice runs with and without it; it is switched on inside Ragon only if the result is at or above the middle of the band (decision 66). The comparison has three arms (P3): off, the digest, and hiding old outputs only; it reports per task whether it was resolved, the steps and the paid model's tokens. A night holds two arms, so the three are two nights that share the off arm.
+  - The outputs of the commands `ragon` runs (decision 3): a numbered patch in `codex-patches/`, never a change to `codex/` (§2.6, built first). One SWE slice runs with and without it; it is switched on inside Ragon only if the result is at or above the middle of the band (decision 66). The comparison has three arms (P3): off, the digest, and hiding old outputs only; it reports per task whether it was resolved, the steps and the paid model's tokens. A night holds two arms, so the three are two nights that share the off arm. The owner confirmed the three arms and the three measures on 12-01 (answers 3 and 4). After the first Digest release, a per-line scorer layer is researched (12-01 answer 9, row E12); it is not part of the release.
   - Night Shift gets it with this stage (decision 65).
   - The phone bridges: long command outputs sent to the phone are preprocessed too (decision 67).
   - Streaming preprocessing of long-running commands (decision 61).
@@ -503,3 +537,21 @@ One job each. Two tracks run in parallel, one agent each (decision 70); the orde
 | C4 | **Switch on by default** once the check passes (decision 4); the project's worker agents use it for builds, tests and logs (decision 51). | product, coordinator tools | the default setting; the worker rules | the check's report at 100 % | C1, C2 |
 
 **Stage 2** (planned after stage 1 ships, except D1): D1 inside Ragon, a numbered patch with the SWE slice comparison (decisions 3, 66; built first, §2.6: the digest without a model, the model step, the last good run and hiding old outputs, each off by default, and the SWE harness's three arms; the comparison round is still to run); D2 Night Shift (decision 65); D3 the phone bridges (decision 67); D4 streaming preprocessing (decision 61).
+
+**Rows the 12-01 answers need** (listed, not dispatched; sizes are estimates; each depends on B3 unless noted)
+
+| # | Item | Size |
+|---|---|---|
+| E1 | **Program-copied quotes**: the model's `LINES:` numbers only; code copies the text; out-of-range numbers dropped and journalled (answer 2; §3.4). Replaces the discard path in B5. | S (0.5 day) |
+| E2 | **Last-good-run filter**: bounded hash samples, same-command key, dropped lines counted and named by number (answer 1; §3.8). | M (1 day) |
+| E3 | **Character limit and the overlong-line trim**: `min_chars`, the line limit, start / error spot / end (answer 5; §3.2). | S (0.5 day) |
+| E4 | **Context lines** around the first error lines (answer 6; §2.2). | S (0.5 day) |
+| E5 | **Result order**: exit code and first error on top, the rest in order, the last lines at the bottom (answer 10; §2.2). | S (0.5 day) |
+| E6 | **Program-written first sentence**: exit code, error count, failed-test count and names, parsed per runner; the model limited to two sentences (answer 8). | M (1 to 2 days) |
+| E7 | **Open-logging** in place of the three-opens switch-off: log full-file opens, remove the switch-off, a journal report for review (answer 7; §5.4). | S (0.5 day) |
+| E8 | **Parallel windows**: one small task per window, merged list, one time limit (answer 13; §3.3). | M (1 day) |
+| E9 | **Hide-old setting** with its own key, off by default (answers 3 and 4; §2.6, built as `hide_old`; the row is its tests and the `ragon digest status` line). | S (0.5 day) |
+| E10 | **SWE arms**: off, digest and hide-old-only, with resolved share, steps and strong-model tokens per task (answer 3; §9). | L (two nights plus the report) |
+| E11 | **Instruction tuning before each release**: rewrite from the failure log, accept on a held-out gain (answer 12; §8.4); needs the replay set (A1, A2) and LogChunks fixtures. | M (1 to 2 days) |
+| E12 | **Per-line scorer research** after the first release (answer 9). | L (research, 3 to 5 days) |
+| E13 | **LogChunks fixtures**: a selected part of the data set with the CC BY 4.0 attribution (answer 11; §8.1). Depends on A3. | S (0.5 day) |

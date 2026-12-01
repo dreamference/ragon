@@ -169,6 +169,7 @@ work goes:
 - **Cross-site form posts** to the node's sign-in routes from a browser on the LAN; CORS limits
   scripted reads only.
 - **Nodes without a gate** (Windows, Mac) serve with no check.
+- **Outside text reaching the strong model through Ragon Digest** (owner 2026-12-01, [Digest spec](./DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md) §3.5): the digest's summary is where text from a command's output can reach the strong model as Ragon's own words; the program-copied lines are marked as output, the model's sentences are not. First mitigation: a cheap label that marks the model's sentences as "not verified, from the output"; then a check of the sentences for order-like text.
 
 ## Not changed and checked
 
