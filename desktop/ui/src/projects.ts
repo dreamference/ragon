@@ -25,6 +25,18 @@ export function primaryFolder(project: Pick<Project, "roots">): string | null {
 }
 
 /** The folders after the primary one: a thread of the project may read and change them too (`runtimeWorkspaceRoots`). */
+/** A new Work thread cannot start in a project that has no folder (Ask needs none). */
+export function needsFolder(project: Pick<Project, "roots"> | null, view: "ask" | "work"): boolean {
+  return view === "work" && project !== null && primaryFolder(project) === null;
+}
+
+/** Whether the message box shows: Ask always; an open thread; or a new thread with a folder to start in. */
+export function canComposeHere(input: { view: "ask" | "work"; hasThread: boolean; newCwd: string; project: Pick<Project, "roots"> | null }): boolean {
+  if (input.view === "ask" || input.hasThread) return true;
+  if (needsFolder(input.project, input.view)) return false;
+  return input.newCwd.trim() !== "";
+}
+
 export function secondaryFolders(project: Pick<Project, "roots">): string[] {
   return project.roots.slice(1).map((root) => root.path);
 }

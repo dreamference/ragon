@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  INSTRUCTIONS_KEY, REMOVED_KEY, contextItem, contextStamp, isContextText, isRemoved, movedBefore, nameFromFolder, ordered, primaryFolder, projectContext,
+  INSTRUCTIONS_KEY, REMOVED_KEY, contextItem, contextStamp, isContextText, isRemoved, movedBefore, nameFromFolder, canComposeHere, needsFolder, ordered, primaryFolder, projectContext,
   secondaryFolders, shownProjects, withMetadata, withPrimary, withoutContext,
 } from "./projects";
 import { userTexts } from "./composer";
@@ -70,3 +70,23 @@ describe("projects", () => {
   });
 });
 
+
+describe("a project without a folder", () => {
+  const bare = { roots: [] };
+  const rooted = { roots: [{ path: "/work/app" }] };
+  it("needs a folder in Work, not in Ask", () => {
+    expect(needsFolder(bare, "work")).toBe(true);
+    expect(needsFolder(bare, "ask")).toBe(false);
+    expect(needsFolder(rooted, "work")).toBe(false);
+    expect(needsFolder(null, "work")).toBe(false);
+  });
+  it("shows no message box until a folder is added, even with a stale folder typed", () => {
+    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "/old", project: bare })).toBe(false);
+    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "/work/app", project: rooted })).toBe(true);
+  });
+  it("keeps Ask and open threads composable", () => {
+    expect(canComposeHere({ view: "ask", hasThread: false, newCwd: "", project: bare })).toBe(true);
+    expect(canComposeHere({ view: "work", hasThread: true, newCwd: "", project: bare })).toBe(true);
+    expect(canComposeHere({ view: "work", hasThread: false, newCwd: "", project: null })).toBe(false);
+  });
+});

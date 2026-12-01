@@ -317,6 +317,7 @@ html[data-host="electron"] .bar button, html[data-host="electron"] .bar input, h
 .turns { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 16px 8px; }
 .turns > * { max-width: var(--column); margin-left: auto; margin-right: auto; }
 .empty { color: var(--muted); }
+.empty.folder-needed { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .turn { margin-bottom: 28px; }
 .item { margin: 8px 0; }
 .item.agent, .item.plan { font-size: var(--size-prose); line-height: 1.62; }
