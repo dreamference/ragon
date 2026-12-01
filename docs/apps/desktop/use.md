@@ -12,11 +12,11 @@ the agent, `ragon`, bundled inside, so typing stays smooth whatever graphics dri
 The app window talks to one `ragon app-server` of its own, the `ragon` bundled in the app. Its
 sidebar switches between the two views:
 
-- **Ask**: a question with no project. Each question is a thread in a scratch folder of its own
+- **Ask**: a question with no project. Each question is a chat in a scratch folder of its own
   under `~/.ragon/ask/`, answered with the `ask` prompt (web search with numbered sources, your
   files, your apps). Attach images or files with the clip button or by pasting a screenshot; they
   are copied into the question's folder. Search, rename and archive questions in the sidebar.
-- **Work**: projects and their threads, as below.
+- **Work**: projects and their chats, as below.
 
 A file the agent writes for a question (a report, a page, a picture) shows in the answer as a card;
 **Open** shows it beside the answer, and it opens there by itself when **Settings › General › Open a
@@ -25,10 +25,10 @@ document, PDF or image the agent creates** is on (the default). The question's h
 manager. Work never shows a question's files, and a question shows only its own.
 
 **Continue in a project** (on a question's menu in the sidebar, and on its header) carries a
-question into Work: pick a project, and a copy of the question becomes a Work thread in that
+question into Work: pick a project, and a copy of the question becomes a Work chat in that
 project's primary folder, opened in Work, where the agent may read and change the project's files.
 The question stays in Ask. The copy starts with the sandbox a question has (it may write in that
-folder only, nothing broader); change its permissions there as for any Work thread. A project with no
+folder only, nothing broader); change its permissions there as for any Work chat. A project with no
 folder is not offered, and a folder that is gone is refused with a note.
 
 **Quick Entry** asks a question from any app. Turn it on in **Settings › General › Quick Entry**: its
@@ -51,17 +51,17 @@ searches. A dashed frame and a note stay on it as a reminder. When you leave it 
 a new one, Work, or closing the app), the question, its answers and its folder with every file in
 it are deleted for good. The desktop app only.
 
-**Side chat.** **Ctrl+Alt+S** (or `/side`) opens a side chat beside the thread you are in: a free
-chat that is not saved, with no folder of its own (it may read the thread's folder, and changes
-nothing). Your first message in it carries a recap of the thread, its latest messages. Closing it,
-or going to another thread, deletes it; **Keep as a thread** copies it into a saved thread first.
-The saved recap of a thread, a copy of it asked where the work stands, is **Recap in a saved copy**
-on the thread's menu.
+**Side chat.** **Ctrl+Alt+S** (or `/side`) opens a side chat beside the chat you are in: a free
+chat that is not saved, with no folder of its own (it may read the chat's folder, and changes
+nothing). Your first message in it carries a recap of the chat, its latest messages. Closing it,
+or going to another chat, deletes it; **Keep as a chat** copies it into a saved chat first.
+The saved recap of a chat, a copy of it asked where the work stands, is **Recap in a saved copy**
+on the chat's menu.
 
 **An AGENTS.md for a repository.** `/init` in Work asks the agent to read the repository (its
 build, test and lint commands, its layout and conventions) and write a short `AGENTS.md` at its
 root. When it already has one, the agent keeps it and edits only what is wrong or missing. Either
-way the file is the turn's change, in the diff, under the thread's permissions: keep it or undo it
+way the file is the turn's change, in the diff, under the chat's permissions: keep it or undo it
 there. Words after `/init` go to the agent as your note.
 
 **Earlier questions.** In **Settings › Memories**, **Let the agent search your earlier Ask
@@ -74,14 +74,14 @@ ones are removed, and turning it off deletes the copies.
 file in the question's folder, in Work a block after your words (Settings › General turns this
 off). With **Settings › Suggested prompts** on, the message you are likely to send next shows in
 grey in the empty composer; Tab takes it. Every finished turn offers **Fork from here** (a new
-thread with the conversation up to there) and **Edit in a new thread** (the conversation before
-that message, the message in the composer to change), leaving the thread as it is. A queued
+chat with the conversation up to there) and **Edit in a new chat** (the conversation before
+that message, the message in the composer to change), leaving the chat as it is. A queued
 message can be edited and moved up or down.
 
 **Summaries of finished chats.** A chat left alone for a day gets a two-line summary, what you
-wanted and what came of it, written by this machine's model in a read-only thread that is not kept,
+wanted and what came of it, written by this machine's model in a read-only chat that is not kept,
 one chat at a time and only while nothing else is running. Point at the chat in the sidebar to see
-it under the title; Search threads shows it too and finds a chat by it. A chat that changes is
+it under the title; Search chats shows it too and finds a chat by it. A chat that changes is
 summarized again a day later. **Settings › Suggested prompts** turns it off (it is on by default).
 
 **Several chats at once, and deleting for good.** Ctrl-click (Cmd-click on a Mac) chats in the
@@ -93,13 +93,13 @@ chats it started go with it. A worktree made for it is removed as Archive remove
 wrote in a question's folder stay on disk. Nothing is sent anywhere, so it works at `/airgapped on`.
 
 **Earlier versions of a message.** Editing a message, with **Edit** on the last one (or Esc Esc)
-or **Edit in a new thread** on any, keeps the message as you sent it: the new words go to a copy of
-the thread made before it, and the message then shows `‹ 2 / 3 ›`. Each version is the thread it was
-sent in; the arrows open that thread as you left it. Nothing is deleted. An incognito question is
+or **Edit in a new chat** on any, keeps the message as you sent it: the new words go to a copy of
+the chat made before it, and the message then shows `‹ 2 / 3 ›`. Each version is the chat it was
+sent in; the arrows open that chat as you left it. Nothing is deleted. An incognito question is
 never copied, so its Edit still takes the message back.
 
-The app itself decides what an Ask thread is: the window only names the `ask` prompt, and the app
-composes its text, makes the folder and keeps the thread inside it, with the same rules `ragon web`
+The app itself decides what an Ask chat is: the window only names the `ask` prompt, and the app
+composes its text, makes the folder and keeps the chat inside it, with the same rules `ragon web`
 applies. So a question asked in the app and one asked in a browser live in the same place.
 
 ```bash
@@ -112,7 +112,7 @@ ragon app                      # the app window on Ask
 ### Several windows
 
 **File › New Window** (Ctrl+Shift+N) opens another window, and each window shows its own question,
-thread or project. All of them talk to the app's one agent server: no window starts a second one,
+chat or project. All of them talk to the app's one agent server: no window starts a second one,
 and everything a window sends is checked by the same rules. The menu's **Ask** and **Work** entries
 (Alt+1 and Alt+2), the tray icon's and `ragon app` bring the window you used last forward on the view
 asked for, or open one if none is open; a second `ragon app` or a `ragon://` link never starts a
@@ -120,23 +120,23 @@ second copy of the app. The windows you had open when you quit come back where t
 view they showed. Closing the last window quits the app, as before (unless Settings › General keeps
 it in the tray).
 
-A thread open in two windows has **one composer**: the window that showed it first, or the one it
+A chat open in two windows has **one composer**: the window that showed it first, or the one it
 was popped out into, sends its messages, answers its approvals and stops its turns. The other
-window follows the thread read-only and says so above where the composer would be, with **Go to
+window follows the chat read-only and says so above where the composer would be, with **Go to
 that window** and **Use the composer here**, which moves the composer to it.
 
 The **terminal** and the **diff** can each have a window of their own: the button in the terminal
 panel's or the review pane's header, or **Window › Terminal in Its Own Window** and **Diff in Its
 Own Window**. The detached pane stays live (its terminals are the same shells, its diff follows the
-thread's turns); close its window, or press its **Dock** button, and it goes back where it was. A
-new terminal opened from a detached pane runs with the thread's permissions, as one opened in the
-thread's window does.
+chat's turns); close its window, or press its **Dock** button, and it goes back where it was. A
+new terminal opened from a detached pane runs with the chat's permissions, as one opened in the
+chat's window does.
 
 The app does not start or use [`ragon web`](../web.md#ragon-web-ask-and-work-in-a-browser), which
 serves browsers and phones.
 
 Shortcuts are written here as on Linux and Windows. On a Mac, Ctrl is the Command key (Cmd+P
-searches files, Cmd+T opens a preview) and Alt is Option; Control+Tab still cycles threads and
+searches files, Cmd+T opens a preview) and Alt is Option; Control+Tab still cycles chats and
 Control+L still clears a terminal tab. Settings › Keyboard shortcuts shows each one with the Mac's keys.
 
 ### Light and dark
@@ -149,7 +149,7 @@ accent, background and text colours of the theme in front; each theme keeps its 
 
 ### Work
 
-- **Threads grouped by project**, with replies, commands and their output, file changes and the
+- **Chats grouped by project**, with replies, commands and their output, file changes and the
   turn's diff as they stream.
 - **Approvals in the conversation**, Stop (or Esc), steering while a turn runs, and undo of the last
   turn.
@@ -157,20 +157,20 @@ accent, background and text colours of the theme in front; each theme keeps its 
 - **A permission picker** with Read only, Workspace and Full Access, as in Codex. Full Access is
   greyed out only at `/airgapped on`; the server itself refuses that combination for every client.
 - **`!` commands:** `!git status` in the composer runs the command in your own shell, in the
-  thread's folder and with no sandbox, as in the Codex app, and shows its output in the thread. It
+  chat's folder and with no sandbox, as in the Codex app, and shows its output in the chat. It
   is refused at `/airgapped on`, since nothing would keep it off the network.
 - **One app:** opening `ragon app` again brings the running window forward; `ragon://thread/<id>`
-  links open Work on that thread.
-- **Local or Worktree** under the composer of a new thread in a git project. **Local**, the
+  links open Work on that chat.
+- **Local or Worktree** under the composer of a new chat in a git project. **Local**, the
   default as in Codex's app, edits your checkout in place, so your editor sees every change.
-  **Worktree** gives the thread its own checkout from the branch you pick; the thread's header says
+  **Worktree** gives the chat its own checkout from the branch you pick; the chat's header says
   where its work is, and **Hand off** brings it to your local checkout. `/worktree on` in `ragon`
   (or `ragon worktree on`) makes Worktree the default here too.
-- **Night Shift inside a thread:** `/night add <task>` in a Work thread (or Queue in Scheduled
-  with "With what was said in …" ticked) queues the task for tonight and shows it in that thread
+- **Night Shift inside a chat:** `/night add <task>` in a Work chat (or Queue in Scheduled
+  with "With what was said in …" ticked) queues the task for tonight and shows it in that chat
   as a card: queued, running, then done with its attempts and the branch chosen. The next morning
   the card carries the task's part of the night's report as a note, for you to read; it is never
-  sent to the model. **Apply** runs `ragon night apply` in the thread's folder, bringing the branch
+  sent to the model. **Apply** runs `ragon night apply` in the chat's folder, bringing the branch
   there as uncommitted changes, and **Open the result** opens the run in Scheduled.
 - **Night results in the inbox:** each finished run in Scheduled's inbox stays unread until you open
   it, counted on Scheduled in the sidebar and in the tray's menu; **Mark all as read** clears them.
@@ -197,23 +197,23 @@ accent, background and text colours of the theme in front; each theme keeps its 
   servers; nothing is downloaded, so it works with `/airgapped on` too, except a bundle whose command
   is a package runner such as `npx`. **Remove** takes it out again. Settings you fill in, secrets
   included, are kept in `~/.ragon/config.toml` with the server.
-- **First run:** a window with no threads yet shows a welcome page once, with four ways in: open a
-  project folder, start a thread with no folder, bring over another agent's setup, or ask a
-  question. Each choice, or **Not now**, marks it seen; an upgrade with threads never shows it.
+- **First run:** a window with no chats yet shows a welcome page once, with four ways in: open a
+  project folder, start a chat with no folder, bring over another agent's setup, or ask a
+  question. Each choice, or **Not now**, marks it seen; an upgrade with chats never shows it.
 - **The plan as a checklist:** while a turn runs, the agent's plan shows above the composer as steps
   with their status, updated in place, and stays folded in the turn afterwards.
 - **Always allow from an approval:** when the server proposes a rule, a command's approval offers
   **Always allow commands starting with …** (naming the command), and a network request
   **Always allow <host>** or **Always block <host>** (the allow choice is not shown at `/airgapped on`).
-- **Two threads on one checkout:** starting a turn in a folder where another thread's turn is
+- **Two chats on one checkout:** starting a turn in a folder where another chat's turn is
   running tells you which, with **Open** and **Hand off to a worktree**; nothing is blocked.
-- **Several threads at once:** Ctrl/Cmd-click and Shift-click choose rows in the sidebar for
-  **Archive**, **Move to a project** and **Delete**. **Delete for good…** (also on a thread's menu)
-  names the threads first and cannot be undone; an Ask question's files stay.
+- **Several chats at once:** Ctrl/Cmd-click and Shift-click choose rows in the sidebar for
+  **Archive**, **Move to a project** and **Delete**. **Delete for good…** (also on a chat's menu)
+  names the chats first and cannot be undone; an Ask question's files stay.
 - **Edited messages keep their versions:** editing an earlier message keeps what was sent; the
-  message shows `‹ 2 / 3 ›`, and each version opens as the thread it was sent in.
+  message shows `‹ 2 / 3 ›`, and each version opens as the chat it was sent in.
 - **Summaries:** a chat left alone for a day gets a two-line summary from the local model, only
-  while the model server has nothing else to do. It shows on hover and in Search threads; turn it
+  while the model server has nothing else to do. It shows on hover and in Search chats; turn it
   off in Settings › Suggested prompts.
 - **Dictation:** Ctrl+Shift+V starts and stops it (in a terminal the same keys paste). Settings ›
   Voice keeps a word list of names, paths and symbols for the speech-to-text step.

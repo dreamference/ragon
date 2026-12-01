@@ -1,7 +1,7 @@
 # Telegram
 
 **Topics.** If you turn on topics for your bot in @BotFather's settings for it, each
-topic is its own thread: `/new` makes one, a topic you create starts one, and it is named after
+topic is its own chat: `/new` makes one, a topic you create starts one, and it is named after
 your first message in it. Two topics can answer at once. Outside topics the chat works as before.
 
 **Rich answers** (tables, headings, lists) are off until they have been checked on real clients;
@@ -58,8 +58,8 @@ outside that server is reachable: no other Git host and no folder on the machine
   reaches Telegram's servers; everything else stays inside the app, which your phone loads straight
   from your machine. Text you type to the bot in a repository's topic is refused: type it in the
   app.
-- **Full Access is off for phone threads.** To allow it, run `ragon chat repos full-access on` at
-  the machine's own terminal and type `yes`. Even then, each thread asks you to type
+- **Full Access is off for phone chats.** To allow it, run `ragon chat repos full-access on` at
+  the machine's own terminal and type `yes`. Even then, each chat asks you to type
   `FULL ACCESS <repo>` in the app; it lasts until you go back to Workspace, ends when `ragon web`
   restarts, and is never offered by the bot. It is refused while `/airgapped` is `on`. Turn the
   setting off with `ragon chat repos full-access off`.

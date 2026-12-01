@@ -1,7 +1,7 @@
 # Phone messengers
 
 You can ask Ragon questions from your phone, through **Signal**, **Matrix**, **Telegram** or **Discord**.
-A question you send becomes an Ask thread on the node, the same kind `ragon web` opens, and the
+A question you send becomes an Ask chat on the node, the same kind `ragon web` opens, and the
 answer comes back in the same chat.
 
 Every messenger is **off by default**. Installing or updating Ragon turns none of them on. Until
@@ -28,10 +28,10 @@ is not a preview.
 
 - **Text, images and files.** A screenshot or photo is read on the node: its text goes to
   Ragon as `[Screenshot text: …]`, and the image itself too when the model being served takes
-  images. If nothing can be read from it, the bridge says so (`"I can't read this image; describe it or paste the text."`) instead of asking Ragon about nothing. A file is saved in the thread's
+  images. If nothing can be read from it, the bridge says so (`"I can't read this image; describe it or paste the text."`) instead of asking Ragon about nothing. A file is saved in the chat's
   folder. What a bridge cannot take (a video, a sticker) is named in one line, never
   dropped silently.
-- **A new thread after a pause.** A message after four hours of silence starts a new thread, and
+- **A new chat after a pause.** A message after four hours of silence starts a new chat, and
   the bridge says so: "New thread (the last message was 16h00m ago); /use 2 to go back." Change
   the pause, or switch it off with 0, in `~/.config/dreamference/config.toml`:
 

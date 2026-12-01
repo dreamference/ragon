@@ -17,7 +17,7 @@ a per-output cap (built, off by default).
 
 *Status: Phases 1–3 built.*
 
-The desktop app's **Work** window drives `ragon` sessions: threads, approvals, diffs, review, git
+The desktop app's **Work** window drives `ragon` sessions: chats, approvals, diffs, review, git
 worktrees, settings pages, Stop, steer and undo. Still to come: choosing a model from the window.
 
 ## Keeping long tasks inside the context window

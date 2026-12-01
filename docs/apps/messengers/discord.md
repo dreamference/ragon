@@ -19,7 +19,7 @@ that the bot is private; servers it is added to are left at once, except one you
 button shows while an answer is written, and approvals come as buttons.
 
 With `discord_web_url` under `[chat]` set to your HTTPS front for `ragon web`, `/app` and the
-repository notices carry an **Open** button that opens the thread in `ragon web`. Signing in there
+repository notices carry an **Open** button that opens the chat in `ragon web`. Signing in there
 is the same as from any browser: `ragon web pair`, or a code confirmed from Signal or Matrix.
 
 `ragon chat status` lists the paired accounts, `ragon chat discord users` and

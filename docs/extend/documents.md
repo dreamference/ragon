@@ -1,7 +1,7 @@
 # Your documents
 
 Ragon indexes **your own files** on the machine that holds them, so the agent (in the terminal,
-in Ask threads and in Work) can search them and cite what it uses. Nothing is sent anywhere: the
+in Ask chats and in Work) can search them and cite what it uses. Nothing is sent anywhere: the
 index works at `/airgapped on`, and `ragon-admin audit egress --docs` proves it opens no connection.
 The index is `ragon-docs`, on Linux; a node gets its run-time files at install, or from
 `ragon-admin docs setup`.

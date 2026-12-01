@@ -40,7 +40,7 @@ ragon-serve explicitly.
 What it gives you:
 
 - **Four conversations at once**, each with a 196,608-token context (the model's full 262,144 comes
-  with paged memory in a later release). A fourth task, a phone thread or the desktop app's
+  with paged memory in a later release). A fourth task, a phone chat or the desktop app's
   second window does not queue behind the others.
 - **Memory sized at start** from what the machine has free (see [Memory](#memory)).
 - **Conversations take fair turns**: a long prompt being read does not stall the answers of the

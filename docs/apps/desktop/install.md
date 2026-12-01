@@ -133,7 +133,7 @@ update.
 
 Work in a project under `~/Documents`, `~/Desktop` or `~/Downloads` waits on macOS's folder-access
 dialog ("Ragon would like to access files in your Documents folder"): until you allow it, the
-thread shows nothing and the agent cannot read the project (System Settings → Privacy & Security →
+chat shows nothing and the agent cannot read the project (System Settings → Privacy & Security →
 Files and Folders changes it later). Projects anywhere else in your home folder need no dialog.
 
 The review pane, worktrees and commits need Apple's Command Line Tools, which give the Mac its `git`.
@@ -201,7 +201,7 @@ anyway**. Smart App Control must be off (Windows Security → App & browser cont
 Control settings).
 
 The app keeps its own data (window positions, preferences, its browser profile) in
-`%LOCALAPPDATA%\dev.dreamference.ragon`, and your threads and settings are in
+`%LOCALAPPDATA%\dev.dreamference.ragon`, and your chats and settings are in
 `%USERPROFILE%\.ragon`. Removing the app leaves both, so a reinstall picks up where you were;
 delete the folders yourself to remove them too.
 

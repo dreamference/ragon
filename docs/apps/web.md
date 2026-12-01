@@ -13,7 +13,7 @@ ragon web stop
 ```
 
 The page opens on **Ask**, questions with no project, each in a scratch folder of its own; **Work**,
-your projects and their threads, is one click away. Every request needs a sign-in, on this machine
+your projects and their chats, is one click away. Every request needs a sign-in, on this machine
 too: `ragon web open` signs your browser in with a link that works once. Work behaves as in the
 desktop app: Full Access can be chosen unless `/airgapped` is on, and `!command` in the composer runs
 in your own shell on the machine running `ragon web`, with no sandbox (refused at `/airgapped on`).
