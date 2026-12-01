@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Di install command</a> dey put Ragon for Applications beside <code>ragon</code>, and e dey open like any oda app. Apple silicon and Intel, macOS 12 or newer. <code>ragon update</code> dey update am.",
  "new.h305": "Linux",
  "new.p06": "For di GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> dey install di app, im launcher entry and di <code>ragon-app</code> command, with di sandbox profile wey e need:",
- "new.p07": "Then open am from di application menu, or with <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">More</a>.",
+ "new.p07": "Then open am from di application menu, or with <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">More</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">preview</span>",
  "new.p09": "<a href=\"#install\">Di PowerShell line</a> dey install di app too, for you alone and without administrator rights, with Start menu entry; Settings → Apps go remove am; <code>ragon update</code> dey update am. Smart App Control must dey off.",
  "new.summary10": "Oda ways to install",

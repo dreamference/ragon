@@ -35,8 +35,9 @@ CODES = [lang["code"] for lang in LANGUAGES]
 @pytest.fixture(scope="module")
 def built_docs(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Build the MkDocs site (strict, as the workflow does) into a temporary folder."""
-    if importlib.util.find_spec("mkdocs") is None:
-        pytest.skip("mkdocs is not installed here; the docs workflow builds the site")
+    for module in ("mkdocs", "material", "mkdocs_redirects"):
+        if importlib.util.find_spec(module) is None:
+            pytest.skip(f"{module} is not installed here; the docs workflow builds the site")
     out = tmp_path_factory.mktemp("docs") / "site"
     result = subprocess.run(
         [sys.executable, "-m", "mkdocs", "build", "--strict", "--site-dir", str(out)],
@@ -59,6 +60,8 @@ def test_mkdocs_site_url_carries_the_docs_path() -> None:
 def test_built_docs_canonical_links_start_with_the_docs_path(built_docs: Path) -> None:
     pages = sorted(built_docs.rglob("*.html"))
     pages = [page for page in pages if page.name != "404.html"]  # the error page has no canonical
+    # An old address is a redirect stub whose canonical is its new page, relative to it.
+    pages = [page for page in pages if "<title>Redirecting...</title>" not in page.read_text()]
     assert len(pages) > 5
     for page in pages:
         found = re.findall(
@@ -102,3 +105,20 @@ def test_build_writes_robots_and_sitemap_into_the_root(tmp_path: Path) -> None:
     assert (tmp_path / "sitemap.xml").read_text(encoding="utf-8") == BUILDER.sitemap(
         LANGUAGES, privacy=True
     )
+
+
+def test_docs_ship_the_product_stylesheet_tokens(built_docs: Path) -> None:
+    """The browser loads the exact same token declarations as the product page."""
+    tokens = WEBSITE / "src/next/css/tokens.css"
+    assert (built_docs / "stylesheets/tokens.css").read_bytes() == tokens.read_bytes()
+    assert 'href="stylesheets/tokens.css"' in (built_docs / "index.html").read_text()
+    assert tokens.read_text().strip() in BUILDER.concat_files(tokens.parent, ".css")
+
+
+def test_architecture_diagrams_render_without_a_remote_script(built_docs: Path) -> None:
+    """The documentation ships diagrams that can be read with scripting disabled."""
+    page = (built_docs / "reference/architecture/index.html").read_text(encoding="utf-8")
+    assert 'class="mermaid"' not in page
+    for name in ("service-routes.svg", "build-route.svg"):
+        assert f'src="../../assets/{name}"' in page
+        assert (built_docs / "assets" / name).is_file()

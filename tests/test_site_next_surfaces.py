@@ -77,8 +77,10 @@ def test_surfaces_names_the_five_ways_the_docs_list() -> None:
         "Another computer",
     ]
     docs = (ROOT / "docs" / "index.md").read_text(encoding="utf-8")
-    assert "### Terminal agent" in docs and "### Web UI" in docs and "### Desktop app" in docs
-    assert "Phone messengers" in (ROOT / "docs" / "messengers.md").read_text(encoding="utf-8")
+    assert "**[Terminal agent](" in docs and "**[Web UI](" in docs and "**[Desktop app](" in docs
+    assert "Phone messengers" in (ROOT / "docs" / "apps" / "messengers" / "overview.md").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_surfaces_strings_are_prefixed_with_the_section_id() -> None:

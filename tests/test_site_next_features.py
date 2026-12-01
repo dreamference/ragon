@@ -14,9 +14,7 @@ CARD_COUNT = 6
 CARD = re.compile(r'<article class="feature-card" id="feature-(\d)">(.*?)</article>', re.S)
 HEADING = re.compile(r"<h3>\{\{(features\.[a-z0-9_]+)\}\}</h3>")
 PARAGRAPH = re.compile(r"<p>\{\{(features\.[a-z0-9_]+)\}\}</p>")
-LINK = re.compile(
-    r'<a href="https://github\.com/dreamference/ragon/blob/main/(docs/[a-z0-9-]+\.md)">\{\{(features\.[a-z0-9_]+)\}\}</a>'
-)
+LINK = re.compile(r'<a href="/docs/([a-z0-9/-]+)/">\{\{(features\.[a-z0-9_]+)\}\}</a>')
 PLACEHOLDER = re.compile(r"\{\{([a-z0-9_.]+)\}\}")
 
 
@@ -58,7 +56,8 @@ def test_feature_cards_docs_links_point_to_existing_pages() -> None:
     for number, body in _cards():
         link = LINK.search(body)
         assert link is not None, f"card {number}: no docs link"
-        assert (ROOT / link.group(1)).is_file(), f"card {number}: {link.group(1)} does not exist"
+        page = ROOT / "docs" / f"{link.group(1)}.md"
+        assert page.is_file(), f"card {number}: {link.group(1)} is not a docs page"
 
 
 def test_feature_cards_strings_are_prefixed_and_present() -> None:
@@ -131,7 +130,7 @@ def test_terminal_tabs_strings_prefixed_and_present() -> None:
 
 def test_terminal_tabs_commands_appear_in_docs() -> None:
     strings = json.loads(SURFACES_STRINGS.read_text(encoding="utf-8"))
-    docs = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "docs").glob("*.md"))
+    docs = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "docs").rglob("*.md"))
     commands = [
         strings[f"surfaces.t{number}_cmd"] for number in range(1, len(TERMINAL_COMMANDS) + 1)
     ]

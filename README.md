@@ -12,10 +12,10 @@ Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB
 **A fully local alternative to cloud coding agents.** A coding agent, a chat assistant and a desktop
 app, running entirely on your own GB10. No cloud. No account. No API bill. No telemetry.
 
-[**Install**](#install) · [**Try it**](#try-these-first) · [**Proof**](#-your-code-never-leaves-your-desk) · [**Docs**](docs/getting-started.md) · [**Releases**](https://github.com/dreamference/ragon/releases)
+[**Install**](#install) · [**Try it**](#try-these-first) · [**Proof**](#-your-code-never-leaves-your-desk) · [**Docs**](https://ragon.dreamference.ai/docs/get-started/installation/) · [**Releases**](https://github.com/dreamference/ragon/releases)
 
 [![Latest release](https://img.shields.io/github/v/release/dreamference/ragon?label=release&color=FF6B35)](https://github.com/dreamference/ragon/releases/latest)
-[![Telemetry: none](https://img.shields.io/badge/telemetry-none-242A32)](docs/privacy.md)
+[![Telemetry: none](https://img.shields.io/badge/telemetry-none-242A32)](https://ragon.dreamference.ai/docs/reference/privacy/)
 [![Runs on any GB10](https://img.shields.io/badge/runs%20on-any%20GB10%20%C2%B7%20128%20GB-555555)](#runs-on-every-gb10)
 [![GitHub stars](https://img.shields.io/github/stars/dreamference/ragon?style=flat&color=FFB400)](https://github.com/dreamference/ragon/stargazers)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL%20v3-blue)](LICENSE)
@@ -70,7 +70,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 `ragon update` then updates the terminal agent and the app together.
 Other ways to install: the release page's dmg and Windows installer are unsigned previews that
-macOS and Windows stop the first time ([first-launch steps](docs/desktop.md#other-ways-to-install)).
+macOS and Windows stop the first time ([first-launch steps](https://ragon.dreamference.ai/docs/apps/desktop/install/#other-ways-to-install)).
 
 Already using a coding agent? Paste this into it:
 
@@ -136,7 +136,7 @@ Everything stayed on `127.0.0.1`. Not one DNS lookup.
 
 Need a hard guarantee? Type `/airgapped on` and every command the agent runs gets an empty network
 namespace from the Linux kernel. It isn't a polite request to the model: there is simply no network
-to reach. [Privacy & security →](docs/privacy.md)
+to reach. [Privacy & security →](https://ragon.dreamference.ai/docs/reference/privacy/)
 
 ### ⚡ Fast, with no rate limits and no bill
 
@@ -159,13 +159,13 @@ nothing to pay per token, ever.
 
 | | |
 |---|---|
-| 🖥️ **`ragon`, the terminal agent** | Reads your repository, runs commands and tests, edits code, and asks before anything risky. [More →](docs/ragon.md) |
+| 🖥️ **`ragon`, the terminal agent** | Reads your repository, runs commands and tests, edits code, and asks before anything risky. [More →](https://ragon.dreamference.ai/docs/terminal/overview/) |
 | 🌙 **Night Shift** | `/night add <task>` before bed; each task done on its own git branch by morning. Nothing is merged or pushed without you. |
 | 🔎 **Web search and fetch** | Through a private SearXNG on your own machine: no search account, no API key. |
 | 🧭 **A code index** | Definitions, callers and impact across your repository, so the agent finds code instead of grepping for it. |
 | 🧩 **Your existing skills** | Skills you already wrote for Claude Code, Gemini CLI, OpenClaw or Hermes work in Ragon unchanged. |
-| 💬 **Ask, in a browser** | `ragon web`: questions with web search, image search and dictation, and your agent sessions, from this machine or a paired phone. [More →](docs/web.md) |
-| 🪟 **Desktop app** | Ask and Work in a window of its own, with approvals, diffs and undo for agent sessions. [More →](docs/desktop.md) |
+| 💬 **Ask, in a browser** | `ragon web`: questions with web search, image search and dictation, and your agent sessions, from this machine or a paired phone. [More →](https://ragon.dreamference.ai/docs/apps/web/) |
+| 🪟 **Desktop app** | Ask and Work in a window of its own, with approvals, diffs and undo for agent sessions. [More →](https://ragon.dreamference.ai/docs/apps/desktop/use/) |
 | 📬 **Gmail, Drive, Calendar** (preview) | Read-only, through a sign-in that stays on your machine. Switched off entirely at `/airgapped on`. |
 
 ## Runs on every GB10
@@ -225,7 +225,7 @@ A search query is written by the model and can contain fragments of your context
 Ragon serves one model, chosen and tuned for the GB10: **Qwen3.8-27B** in NVIDIA's 4-bit NVFP4
 format (`qwen3.8-27b-nvfp4-dflash2`), served by ragon-serve (SGLang with `--engine sglang`) with the DFlash2 drafter, a 262K-token
 context and about 20 GB of weights. While it serves, roughly 38 GB of the machine's memory stays
-free. [More about the model →](docs/models.md)
+free. [More about the model →](https://ragon.dreamference.ai/docs/models/overview/)
 
 </details>
 
@@ -246,7 +246,7 @@ ragon_gmail = false        # never offer Gmail to the agent
 
 The same model server also drives Cline, Continue and OpenHands:
 `ragon-admin run --agent cline "add type hints to utils.py"`. The web UI and the desktop app are
-set up in [Get started](docs/getting-started.md).
+set up in [Get started](https://ragon.dreamference.ai/docs/get-started/installation/).
 
 </details>
 
@@ -266,9 +266,9 @@ cd ~/my-project && ragon
 ```
 
 `ragon-admin` is the Python package that runs the model server, the sidecars and the builds
-([command reference](docs/admin.md)); `ragon` and its web and code-index tools are Rust. Tests need
+([command reference](https://ragon.dreamference.ai/docs/reference/admin/)); `ragon` and its web and code-index tools are Rust. Tests need
 no GPU or Docker: `.venv/bin/python -m pytest tests/`. Design specs are in [`specs/`](specs/README.md),
-and [How it works](docs/architecture.md) explains the pieces.
+and [How it works](https://ragon.dreamference.ai/docs/reference/architecture/) explains the pieces.
 
 </details>
 

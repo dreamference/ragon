@@ -13,8 +13,8 @@ def test_docs_admin_reference_matches_the_cli():
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    with pathlib.Path(ROOT, "docs", "admin.md").open() as handle:
+    with pathlib.Path(ROOT, "docs", "reference", "admin.md").open() as handle:
         committed = handle.read()
     assert module.generate() == committed, (
-        "docs/admin.md is out of date: run `.venv/bin/python scripts/gen_admin_reference.py`"
+        "docs/reference/admin.md is out of date: run `.venv/bin/python scripts/gen_admin_reference.py`"
     )

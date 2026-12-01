@@ -47,6 +47,23 @@
 .pill svg { color: var(--color-accent-ink); }
 .pill:hover { background: var(--color-bg-soft); border-color: var(--color-ink-soft); }
 
+.release-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  margin-inline-start: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  color: var(--color-accent-ink);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.release-badge:hover { background: var(--color-bg-soft); border-color: var(--color-ink-soft); }
+
 .hero-actions {
   display: flex;
   flex-direction: column;

@@ -5,7 +5,8 @@ copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later.
 
 theme:
   name: material
-  logo: assets/ragon.svg
+  custom_dir: docs/overrides
+  logo: assets/bird.svg
   favicon: assets/ragon.svg
   # System fonts: a privacy-first product should not send every visitor to a font CDN.
   font: false
@@ -26,6 +27,7 @@ theme:
         name: Switch to light mode
   features:
     - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.sections
     - navigation.top
     - navigation.footer
@@ -36,38 +38,107 @@ theme:
 # docs/dev/ holds developer notes linked from AGENTS.md, not pages for the user site.
 exclude_docs: |
   dev/
+  overrides/
 
 validation:
   anchors: warn
 
+hooks:
+  - docs/overrides/brand.py
+
 extra_css:
+  - stylesheets/tokens.css
   - stylesheets/extra.css
 
+extra_javascript:
+  - javascripts/navigation.js
+  - javascripts/moved-anchors.js
+
+plugins:
+  - search
+  # Every page's address before the docs took their current shape keeps working.
+  - redirects:
+      redirect_maps:
+        getting-started.md: get-started/installation.md
+        ragon.md: terminal/overview.md
+        night-shift.md: night-shift/overview.md
+        web.md: apps/web.md
+        desktop.md: apps/desktop/use.md
+        documents.md: extend/documents.md
+        accounts.md: nodes/accounts.md
+        messengers.md: apps/messengers/overview.md
+        remote.md: nodes/remote.md
+        admin.md: reference/admin.md
+        models.md: models/overview.md
+        benchmarks.md: reference/benchmarks.md
+        monitoring.md: nodes/monitoring.md
+        benchmarks/swe-bench-history.md: reference/swe-bench-history.md
+        architecture.md: reference/architecture.md
+        privacy.md: reference/privacy.md
+        roadmap.md: community/roadmap.md
+
 nav:
-  - Home: index.md
-  - Get started: getting-started.md
-  - Use Ragon:
-      - Terminal agent: ragon.md
-      - Night Shift: night-shift.md
-      - Web UI: web.md
-      - Desktop app: desktop.md
-      - Your documents: documents.md
-      - Accounts: accounts.md
-      - Phone messengers: messengers.md
-      - Away from home: remote.md
+  - Home:
+      - Get started:
+          - Introduction: index.md
+          - Quick start: get-started/quickstart.md
+          - Installation: get-started/installation.md
+      - Night Shift:
+          - Overview: night-shift/overview.md
+          - Queue tasks: night-shift/queue-tasks.md
+          - The morning report: night-shift/morning-report.md
+          - Manage Night Shift: night-shift/manage.md
+      - Extend Ragon:
+          - Overview: extend/overview.md
+          - Skills: extend/skills.md
+          - Your documents: extend/documents.md
+      - Model server:
+          - Overview: models/overview.md
+          - Changing models: models/changing-models.md
+      - Community:
+          - FAQ: community/faq.md
+          - Feedback and help: community/feedback.md
+          - Roadmap: community/roadmap.md
+      - Contributing:
+          - How to contribute: community/contributing.md
+  - Terminal agent:
+      - Overview: terminal/overview.md
+      - Use:
+          - Commands and flags: terminal/commands.md
+      - Contribute and troubleshoot:
+          - Troubleshooting: terminal/troubleshooting.md
+  - Apps:
+      - Overview: apps/overview.md
+      - Web UI: apps/web.md
+      - Desktop app:
+          - Install: apps/desktop/install.md
+          - Use: apps/desktop/use.md
+      - Phone messengers:
+          - Overview: apps/messengers/overview.md
+          - Signal: apps/messengers/signal.md
+          - Matrix: apps/messengers/matrix.md
+          - Telegram: apps/messengers/telegram.md
+          - Discord: apps/messengers/discord.md
+  - Nodes:
+      - Overview: nodes/overview.md
+      - Connect from another computer: nodes/connect.md
+      - Accounts: nodes/accounts.md
+      - Away from home: nodes/remote.md
+      - Monitoring: nodes/monitoring.md
+      - Troubleshooting: nodes/troubleshooting.md
   - Reference:
-      - ragon-admin: admin.md
-      - Models: models.md
-      - Benchmarks: benchmarks.md
-      - Run the benchmarks yourself: run-benchmarks.md
-      - Node monitoring: monitoring.md
-      - SWE-bench history: benchmarks/swe-bench-history.md
-  - How it works:
-      - Architecture: architecture.md
-      - Privacy & security: privacy.md
-      - Roadmap: roadmap.md
-  - Compare:
-      - Ollama: compare/ollama.md
+      - Overview: reference/overview.md
+      - Architecture:
+          - Architecture: reference/architecture.md
+          - Privacy & security: reference/privacy.md
+      - CLI:
+          - ragon-admin: reference/admin.md
+      - Benchmarks:
+          - Benchmarks: reference/benchmarks.md
+          - Run the benchmarks yourself: run-benchmarks.md
+          - SWE-bench history: reference/swe-bench-history.md
+      - Compare:
+          - Ollama: compare/ollama.md
 
 markdown_extensions:
   - admonition
@@ -79,8 +150,4 @@ markdown_extensions:
   - pymdownx.details
   - pymdownx.highlight
   - pymdownx.inlinehilite
-  - pymdownx.superfences:
-      custom_fences:
-        - name: mermaid
-          class: mermaid
-          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.superfences

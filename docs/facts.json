@@ -68,7 +68,7 @@
       "date": "2026-11-29",
       "release": "0.9.9",
       "method": "The model's full context length, as set in the served configuration.",
-      "evidence": "docs/models.md"
+      "evidence": "docs/models/overview.md"
     },
     {
       "id": "context_default",
@@ -78,7 +78,7 @@
       "date": "2026-11-29",
       "release": "0.9.9",
       "method": "The default setup serves four conversations at once, each with this context.",
-      "evidence": "docs/models.md"
+      "evidence": "docs/models/overview.md"
     },
     {
       "id": "cost_per_token",
@@ -108,7 +108,7 @@
       "date": "2026-11-29",
       "release": "0.9.9",
       "method": "The one model Ragon serves, `qwen3.8-27b-nvfp4-dflash2`, read from the model documentation.",
-      "evidence": "docs/models.md"
+      "evidence": "docs/models/overview.md"
     },
     {
       "id": "drafter_tokens",
@@ -118,7 +118,7 @@
       "date": "2026-11-29",
       "release": "0.9.9",
       "method": "The DFlash2 drafter proposes this many tokens at a time and the model checks them in one pass.",
-      "evidence": "docs/models.md"
+      "evidence": "docs/models/overview.md"
     },
     {
       "id": "weights_size",

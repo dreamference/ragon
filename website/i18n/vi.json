@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Lệnh cài đặt</a> đặt Ragon vào Applications cạnh <code>ragon</code>, và nó mở như mọi ứng dụng khác. Hỗ trợ Apple silicon và Intel, macOS 12 trở lên. <code>ragon update</code> sẽ cập nhật nó.",
  "new.h305": "Linux",
  "new.p06": "Trên GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> cài ứng dụng, mục khởi chạy của nó và lệnh <code>ragon-app</code>, cùng hồ sơ sandbox cần thiết:",
- "new.p07": "Sau đó mở từ menu ứng dụng, hoặc bằng <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">Xem thêm</a>.",
+ "new.p07": "Sau đó mở từ menu ứng dụng, hoặc bằng <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">Xem thêm</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">bản xem trước</span>",
  "new.p09": "<a href=\"#install\">Dòng PowerShell</a> cài luôn ứng dụng, chỉ cho riêng bạn và không cần quyền quản trị, kèm mục trong menu Start; Settings → Apps sẽ gỡ nó; <code>ragon update</code> cập nhật nó. Phải tắt Smart App Control.",
  "new.summary10": "Các cách cài đặt khác",

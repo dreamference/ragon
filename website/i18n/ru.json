@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Команда установки</a> кладёт Ragon в «Программы» рядом с <code>ragon</code>, и оно открывается как любое другое приложение. Apple silicon и Intel, macOS 12 или новее. <code>ragon update</code> обновляет его.",
  "new.h305": "Linux",
  "new.p06": "На GB10 пакет <code>ragon_&lt;version&gt;_arm64.deb</code> ставит приложение, его запись в меню и команду <code>ragon-app</code> вместе с нужным профилем песочницы:",
- "new.p07": "Затем откройте его из меню приложений или командой <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">Подробнее</a>.",
+ "new.p07": "Затем откройте его из меню приложений или командой <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">Подробнее</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">превью</span>",
  "new.p09": "<a href=\"#install\">Строка PowerShell</a> ставит и приложение: только для вас, без прав администратора, с записью в меню «Пуск»; удаляется через «Параметры → Приложения»; <code>ragon update</code> обновляет его. Smart App Control должен быть выключен.",
  "new.summary10": "Другие способы установки",

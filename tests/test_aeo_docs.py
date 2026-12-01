@@ -34,4 +34,4 @@ def test_compare_ollama_sources_and_navigation() -> None:
         assert re.search(r"\]\(https://(?:docs\.)?ollama\.com/[^\s)]*\)", ollama), row
 
     nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
-    assert "      - Ollama: compare/ollama.md" in nav.splitlines()
+    assert "- Ollama: compare/ollama.md" in [line.strip() for line in nav.splitlines()]

@@ -165,7 +165,9 @@ def test_cta_has_install_and_docs_buttons(tmp_path: Path) -> None:
     copied = BUILDER.next_strings("en")["ui.copied"]
     assert f'data-done="{copied}"' in match.group(1)
     assert f'data-copy="{INSTALL_COMMAND}"' in match.group(1)
-    assert re.search(r'<a class="btn ghost" href="[^"]*getting-started\.md">Docs</a>', section)
+    assert re.search(
+        r'<a class="btn ghost" href="/docs/get-started/installation/">Docs</a>', section
+    )
 
 
 def test_cta_repeats_install_command(tmp_path: Path) -> None:

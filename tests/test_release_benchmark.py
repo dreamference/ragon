@@ -82,7 +82,7 @@ def test_file_name_must_match_version(bench):
 
 def test_record_requires_the_night_and_writes_entry_and_page(bench, tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "ROOT", tmp_path)
-    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "reference").mkdir(parents=True)
     common = [
         "record",
         "--version",
@@ -102,6 +102,6 @@ def test_record_requires_the_night_and_writes_entry_and_page(bench, tmp_path, mo
         bench.main(common)
     assert bench.main([*common, "--night", "21"]) == 0
     assert json.loads((tmp_path / "docs/releases/0.10.0.json").read_text())["night"] == "21"
-    assert "330 of 500" in (tmp_path / "docs/benchmarks.md").read_text()
+    assert "330 of 500" in (tmp_path / "docs/reference/benchmarks.md").read_text()
     assert bench.main(["check", "--version", "0.10.0"]) == 0
     assert bench.main(["check", "--version", "0.9.0"]) == 1

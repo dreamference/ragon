@@ -65,62 +65,8 @@ pre {
   outline-offset: 2px;
 }
 
-/* Design tokens (spec §1). Dark is the default; the light theme overrides the colours only. */
-:root {
-  --color-bg: #0a0a0a;
-  --color-bg-soft: #171717;
-  --color-ink: #fafafa;
-  --color-ink-soft: #a3a3a3;
-  --color-line: #292929;
-  --color-accent: #ff6b35;
-  --color-accent-ink: #ff8a5c;
-  --color-header-bg: rgba(10, 10, 10, 0.95);
-  --color-accent-solid: #c2410c;
-  --color-on-accent: #ffffff;
-  --color-code-bg: #141414;
-  --color-code-ink: #ededed;
-  --color-code-dim: #a3a3a3;
-  --color-add: #e4e4e4;
-  --color-del: #aaa;
-  color-scheme: dark;
-
-  --container: 1200px;
-  --gutter: 40px;
-  --section-space: 72px;
-
-  --header-height: 57px;
-  --header-blur: 8px;
-
-  --radius-button: 6px;
-  --radius-card: 8px;
-  --radius-pill: 9999px;
-
-  --shadow: none;
-
-  --transition-fast: 150ms;
-  --transition-base: 200ms;
-  --transition-slow: 300ms;
-}
-
 /* Breakpoints (spec §2): desktop 1440 px, tablet 768 px, phone 390 px. A tablet sheet query stops at
    767 px (max-width: 767px) and a phone query at 389 px (max-width: 389px). */
-
-[data-theme=light] {
-  --color-bg: #ffffff;
-  --color-bg-soft: #f6f6f6;
-  --color-ink: #171717;
-  --color-ink-soft: #575757;
-  --color-line: #dedede;
-  --color-accent: #ff6b35;
-  --color-accent-ink: #b8461d;
-  --color-header-bg: rgba(255, 255, 255, 0.95);
-  --color-code-bg: #f7f7f7;
-  --color-code-ink: #171717;
-  --color-code-dim: #666;
-  --color-add: #383838;
-  --color-del: #666;
-  color-scheme: light;
-}
 
 /* Skip link: the first focusable element of the page. Off screen until it takes focus, then visible. */
 .skip-link {
@@ -142,18 +88,6 @@ pre {
   transform: translateY(0);
   outline: 2px solid var(--color-accent-ink);
   outline-offset: 2px;
-}
-
-/* Phones: a narrower gutter and less space between sections. */
-@media (max-width: 767px) {
-  :root {
-    --gutter: 20px;
-    --section-space: 48px;
-  }
-}
-
-@media (min-width: 640px) and (max-width: 1023px) {
-  :root { --gutter: 32px; }
 }
 
 main:has(> #hero), #footer, .top {
@@ -798,6 +732,23 @@ main > section {
 .pill svg { color: var(--color-accent-ink); }
 .pill:hover { background: var(--color-bg-soft); border-color: var(--color-ink-soft); }
 
+.release-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  margin-inline-start: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  color: var(--color-accent-ink);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.release-badge:hover { background: var(--color-bg-soft); border-color: var(--color-ink-soft); }
+
 .hero-actions {
   display: flex;
   flex-direction: column;
@@ -1246,6 +1197,71 @@ main > section {
 .surface-intro > p { margin: 0 0 32px; color: var(--color-ink-soft); line-height: 1.65; max-width: 35ch; }
 .surface-guide { display: inline-flex; gap: 5px; align-items: center; margin-block-start: 24px; margin-inline-end: 16px; color: var(--color-ink); font-size: 13px; text-decoration-color: var(--color-line); }
 .surface-guide:hover { text-decoration-color: var(--color-accent); }
+/* Shared by the product page and documentation. */
+:root {
+  --color-bg: #0a0a0a;
+  --color-bg-soft: #171717;
+  --color-ink: #fafafa;
+  --color-ink-soft: #a3a3a3;
+  --color-line: #292929;
+  --color-accent: #ff6b35;
+  --color-accent-ink: #ff8a5c;
+  --color-header-bg: rgba(10, 10, 10, 0.95);
+  --color-accent-solid: #c2410c;
+  --color-on-accent: #ffffff;
+  --color-code-bg: #141414;
+  --color-code-ink: #ededed;
+  --color-code-dim: #a3a3a3;
+  --color-add: #e4e4e4;
+  --color-del: #aaa;
+  color-scheme: dark;
+
+  --container: 1200px;
+  --gutter: 40px;
+  --section-space: 72px;
+
+  --header-height: 57px;
+  --header-blur: 8px;
+
+  --radius-button: 6px;
+  --radius-card: 8px;
+  --radius-pill: 9999px;
+
+  --shadow: none;
+
+  --transition-fast: 150ms;
+  --transition-base: 200ms;
+  --transition-slow: 300ms;
+}
+
+[data-md-color-scheme="default"],
+[data-theme=light] {
+  --color-bg: #ffffff;
+  --color-bg-soft: #f6f6f6;
+  --color-ink: #171717;
+  --color-ink-soft: #575757;
+  --color-line: #dedede;
+  --color-accent: #ff6b35;
+  --color-accent-ink: #b8461d;
+  --color-header-bg: rgba(255, 255, 255, 0.95);
+  --color-code-bg: #f7f7f7;
+  --color-code-ink: #171717;
+  --color-code-dim: #666;
+  --color-add: #383838;
+  --color-del: #666;
+  color-scheme: light;
+}
+
+@media (max-width: 767px) {
+  :root {
+    --gutter: 20px;
+    --section-space: 48px;
+  }
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  :root { --gutter: 32px; }
+}
 /* Top bar: sticky, 57 px high (spec §1). Dropdowns are <details>, so they open without script. */
 .top {
   position: sticky;

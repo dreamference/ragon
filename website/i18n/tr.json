@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Kurulum komutu</a> Ragon'i <code>ragon</code>'in yanında Uygulamalar klasörüne koyar ve diğer uygulamalar gibi açılır. Apple silicon ve Intel, macOS 12 veya üstü. <code>ragon update</code> onu da günceller.",
  "new.h305": "Linux",
  "new.p06": "GB10'da <code>ragon_&lt;version&gt;_arm64.deb</code> uygulamayı, başlatıcı girdisini ve <code>ragon-app</code> komutunu, ihtiyaç duyduğu korumalı alan profiliyle birlikte kurar:",
- "new.p07": "Sonra uygulama menüsünden ya da <code>ragon app</code> ile aç. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">Daha fazlası</a>.",
+ "new.p07": "Sonra uygulama menüsünden ya da <code>ragon app</code> ile aç. <a href=\"/docs/apps/desktop/install/#install-and-run\">Daha fazlası</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">önizleme</span>",
  "new.p09": "<a href=\"#install\">PowerShell satırı</a> uygulamayı da kurar; yalnızca senin için, yönetici hakları olmadan, Başlat menüsü girdisiyle; Ayarlar → Uygulamalar'dan kaldırılır; <code>ragon update</code> günceller. Smart App Control kapalı olmalı.",
  "new.summary10": "Diğer kurulum yolları",

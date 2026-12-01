@@ -92,7 +92,7 @@ def test_speed_schema_release_rows():
 def test_speed_schema_sglang_rows():
     """Keep SGLang's standalone decode and approximate prompt-reading figures."""
     sglang = json.loads((REPO / "docs/speed.json").read_text(encoding="utf-8"))["series"][2]
-    assert sglang["evidence"] == "docs/models.md"
+    assert sglang["evidence"] == "docs/models/overview.md"
     models = (REPO / sglang["evidence"]).read_text(encoding="utf-8")
     assert sglang["method"].removesuffix(".") in models.replace("`", "")
     assert sglang["columns"] == ["SGLang"]

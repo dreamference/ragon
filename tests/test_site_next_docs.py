@@ -11,8 +11,8 @@ from types import ModuleType
 WEBSITE = Path(__file__).resolve().parent.parent / "website"
 REPO = WEBSITE.parent
 EDITOR_SECTION = re.compile(r'<section id="editor">(.*?)</section>', re.DOTALL)
-GETTING_STARTED = REPO / "docs" / "getting-started.md"
-ADMIN_DOCS = REPO / "docs" / "admin.md"
+GETTING_STARTED = REPO / "docs" / "get-started" / "installation.md"
+ADMIN_DOCS = REPO / "docs" / "reference" / "admin.md"
 EDITOR_STRINGS = WEBSITE / "i18n" / "next" / "editor" / "en.json"
 
 

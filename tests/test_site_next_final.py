@@ -223,7 +223,7 @@ def test_site_next_final_responsive_reference_values_are_spec_section_1() -> Non
     menu 410 px, and the hero headline clamp.
     """
     css = _next_css()
-    base = (NEXT_SRC / "css" / "base.css").read_text(encoding="utf-8")
+    base = (NEXT_SRC / "css" / "tokens.css").read_text(encoding="utf-8")
     assert "--header-height: 57px" in base
     assert "rgba(10, 10, 10, 0.95)" in base
     assert "--header-blur: 8px" in base

@@ -323,14 +323,14 @@ jobs:
             {
               echo "### Mac desktop app (preview)"
               echo
-              echo "\`Ragon-${VERSION}-arm64-preview.dmg\` (Apple silicon) and \`Ragon-${VERSION}-x64-preview.dmg\` (Intel) are a preview of the desktop app for macOS 12 or later, a client of a Ragon node on your network. They are signed with an Apple Developer ID and notarised by Apple, so macOS opens the app normally: drag Ragon to Applications and open it. Check the dmg against SHA256SUMS first; steps in docs/desktop.md."
+              echo "\`Ragon-${VERSION}-arm64-preview.dmg\` (Apple silicon) and \`Ragon-${VERSION}-x64-preview.dmg\` (Intel) are a preview of the desktop app for macOS 12 or later, a client of a Ragon node on your network. They are signed with an Apple Developer ID and notarised by Apple, so macOS opens the app normally: drag Ragon to Applications and open it. Check the dmg against SHA256SUMS first; steps in docs/apps/desktop/install.md."
               echo
             } >> notes.md
           elif printf '%s\n' "${files[@]}" | grep -q -- '-preview\.dmg$'; then
             {
               echo "### Mac desktop app (preview, unsigned)"
               echo
-              echo "\`Ragon-${VERSION}-arm64-preview.dmg\` (Apple silicon) and \`Ragon-${VERSION}-x64-preview.dmg\` (Intel) are a preview of the desktop app for macOS 12 or later, a client of a Ragon node on your network. They are signed ad hoc only, with no Apple Developer ID and no notarization, so macOS refuses to open the app the first time. Drag Ragon to Applications, try to open it once, then allow it in System Settings → Privacy & Security → Open Anyway (on macOS 14 and earlier, Control-click the app and choose Open instead). Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Ragon.app\`. Check the dmg against SHA256SUMS first; steps in docs/desktop.md."
+              echo "\`Ragon-${VERSION}-arm64-preview.dmg\` (Apple silicon) and \`Ragon-${VERSION}-x64-preview.dmg\` (Intel) are a preview of the desktop app for macOS 12 or later, a client of a Ragon node on your network. They are signed ad hoc only, with no Apple Developer ID and no notarization, so macOS refuses to open the app the first time. Drag Ragon to Applications, try to open it once, then allow it in System Settings → Privacy & Security → Open Anyway (on macOS 14 and earlier, Control-click the app and choose Open instead). Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/Ragon.app\`. Check the dmg against SHA256SUMS first; steps in docs/apps/desktop/install.md."
               echo
             } >> notes.md
           fi

@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Umarnin shigarwa</a> yana sanya Ragon a Applications kusa da <code>ragon</code>, kuma yana buɗewa kamar kowace manhaja. Apple silicon da Intel, macOS 12 ko sama. <code>ragon update</code> yana sabunta shi.",
  "new.h305": "Linux",
  "new.p06": "A kan GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> yana shigar da manhajar, mazauninta a menu na farawa da umarnin <code>ragon-app</code>, tare da tsarin sandbox profile da take buƙata:",
- "new.p07": "Sannan ka buɗe ta daga menu na manhajoji, ko da <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">Ƙari</a>.",
+ "new.p07": "Sannan ka buɗe ta daga menu na manhajoji, ko da <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">Ƙari</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">samfoti</span>",
  "new.p09": "<a href=\"#install\">Layin PowerShell</a> yana shigar da manhajar ita ma, don kai kaɗai kuma ba tare da haƙƙin mai gudanarwa ba, da shigarwa a menu na Start; Settings → Apps yana cire ta; <code>ragon update</code> yana sabunta ta. Dole a kashe Smart App Control.",
  "new.summary10": "Sauran hanyoyin shigarwa",

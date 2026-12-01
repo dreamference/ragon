@@ -41,7 +41,7 @@
       "date": "2026-11-01",
       "date_basis": "first recorded in repository",
       "release": "0.9.0",
-      "evidence": "docs/models.md",
+      "evidence": "docs/models/overview.md",
       "method": "Measured on a GB10, single-stream, with 12 draft tokens (scripts/decode_speed.py).",
       "columns": ["SGLang"],
       "rows": [

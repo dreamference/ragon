@@ -1,4 +1,4 @@
-"""Tests of the new front page's design tokens (spec §1), read from its base stylesheet."""
+"""Tests of the new front page's design tokens (spec §1), read from its shared stylesheet."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-BASE_CSS = REPO / "website" / "src" / "next" / "css" / "base.css"
+BASE_CSS = REPO / "website" / "src" / "next" / "css" / "tokens.css"
 OLD_STYLE = REPO / "website" / "style.css"
 
 
 def _block(css: str, selector: str) -> dict[str, str]:
     """Return the custom properties declared in the first block for ``selector``."""
     match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
-    assert match, f"no {selector} block in base.css"
+    assert match, f"no {selector} block in tokens.css"
     return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", match.group(1)))
 
 

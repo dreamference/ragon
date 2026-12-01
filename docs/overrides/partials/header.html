@@ -1,0 +1,58 @@
+{% macro resource_links() %}
+  <a href="{{ 'get-started/quickstart/' | url }}">Getting started</a>
+  <a href="{{ 'reference/privacy/' | url }}">Privacy</a>
+  <details class="language-list">
+    <summary>Language</summary>
+    {% for locale in config.extra.product_languages %}
+      <a href="{{ '/' if locale.code == 'en' else '/' ~ locale.code ~ '/' }}" lang="{{ locale.html | default(locale.code) }}" hreflang="{{ locale.html | default(locale.code) }}">{{ locale.name }}</a>
+    {% endfor %}
+  </details>
+{% endmacro %}
+<header class="md-header product-header" data-md-component="header">
+  <div class="product-bar">
+    <a class="wordmark" href="/" aria-label="Ragon home">
+      <img src="{{ config.theme.logo | url }}" width="36" height="22" alt="">Ragon
+    </a>
+    <div class="md-header__title" data-md-component="header-title"><span data-md-component="header-topic"></span></div>
+    {% include "partials/search.html" %}
+    <nav class="product-links" aria-label="Product">
+      <details><summary>Features</summary><div class="product-menu"><a href="/#features">Features</a><a href="/#surfaces">Surfaces</a></div></details>
+      <details><summary>Platforms</summary><div class="product-menu"><a href="/#platforms">Platforms</a></div></details>
+      <details><summary>Resources</summary><div class="product-menu">{{ resource_links() }}</div></details>
+      <a class="docs-link" href="{{ nav.homepage.url | url }}">Docs</a>
+    </nav>
+    <details class="compact-product">
+      <summary aria-label="Product menu" title="Product menu">{% include ".icons/material/dots-horizontal.svg" %}</summary>
+      <nav class="product-menu" aria-label="Product">
+        <a href="/#features">Features</a><a href="/#surfaces">Surfaces</a><a href="/#platforms">Platforms</a>
+        {{ resource_links() }}<a href="{{ nav.homepage.url | url }}">Docs</a>
+        <a href="https://github.com/dreamference/ragon">Star on GitHub</a>
+      </nav>
+    </details>
+    {% include "partials/palette.html" %}
+    {% include "partials/javascripts/palette.html" %}
+    <a href="https://github.com/dreamference/ragon" class="repo-link" aria-label="Star Ragon on GitHub">{% include ".icons/material/star-outline.svg" %} Star</a>
+    <button class="doc-control search-trigger" type="button" aria-label="Search documentation" data-doc-control="__search">{% include ".icons/material/magnify.svg" %}<span>Search</span><kbd>/</kbd></button>
+    <button class="doc-control docs-drawer" type="button" aria-label="Documentation navigation" data-doc-control="__drawer">{% include ".icons/material/menu.svg" %}</button>
+  </div>
+  {% include "partials/tabs.html" %}
+  <div class="compact-context">
+    <details class="section-picker">
+      <summary>{% set current = nav.items | selectattr("active") | first %}{{ current.title if current else "Documentation" }}</summary>
+      <nav class="product-menu" aria-label="Documentation sections">
+        {% for tab in nav.items %}
+          {% set first = tab.children | first %}
+          <a href="{{ (first.children[0].url if first.children else first.url) | url }}">{{ tab.title }}</a>
+        {% endfor %}
+      </nav>
+    </details>
+  {% if page and page.toc and page.toc.items and page.toc.items[0].children %}
+    <details class="compact-toc">
+      <summary>On this page</summary>
+      <nav class="product-menu" aria-label="On this page">
+        {% for heading in page.toc.items[0].children %}<a href="{{ heading.url }}">{{ heading.title }}</a>{% endfor %}
+      </nav>
+    </details>
+  {% endif %}
+  </div>
+</header>

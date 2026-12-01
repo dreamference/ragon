@@ -15,6 +15,14 @@
 
 # Docs & Specs
 /docs/                                          @dreamference/docs
+/docs/javascripts/navigation.js                 @dreamference/docs
+/docs/assets/build-route.svg                    @dreamference/docs
+/docs/assets/service-routes.svg                 @dreamference/docs
+/docs/assets/bird.svg                           @dreamference/docs
+/docs/overrides/brand.py                        @dreamference/docs
+/docs/overrides/main.html                       @dreamference/docs
+/docs/overrides/partials/header.html            @dreamference/docs
+/website/src/next/css/tokens.css                @dreamference/docs
 /specs/                                         @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
@@ -28,6 +36,7 @@
 /scripts/rbrb_refresh.py                        @dreamference/docs
 /scripts/swe_bench_history.py                   @dreamference/docs
 /scripts/site_quality.py                        @dreamference/docs
+/scripts/docs_quality.py                        @dreamference/docs
 /scripts/site_rollback.sh                       @dreamference/docs
 /AGENTS.md                                      @dreamference/docs
 /mkdocs.yml                                     @dreamference/docs

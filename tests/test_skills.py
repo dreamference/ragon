@@ -46,7 +46,7 @@ def test_the_user_guide_names_every_command_the_launcher_parses():
         "source",
         "adopt",
     ]
-    guide = (REPO / "docs" / "ragon.md").read_text()
+    guide = (REPO / "docs" / "extend" / "skills.md").read_text()
     for command in commands:
         assert f"ragon skill {command}" in guide or f"/ `{command} <name>`" in guide, command
 

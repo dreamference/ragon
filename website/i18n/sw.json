@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Amri ya usakinishaji</a> inaweka Ragon kwenye Applications kando ya <code>ragon</code>, na inafunguka kama programu nyingine yoyote. Apple silicon na Intel, macOS 12 au mpya zaidi. <code>ragon update</code> inaisasisha.",
  "new.h305": "Linux",
  "new.p06": "Kwenye GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> inasakinisha programu, kiingilio chake cha kuzindua na amri ya <code>ragon-app</code>, pamoja na wasifu wa sandbox unaohitajika:",
- "new.p07": "Kisha ifungue kutoka menyu ya programu, au kwa <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">Zaidi</a>.",
+ "new.p07": "Kisha ifungue kutoka menyu ya programu, au kwa <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">Zaidi</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">onyesho</span>",
  "new.p09": "<a href=\"#install\">Mstari wa PowerShell</a> unasakinisha programu pia, kwa ajili yako peke yako na bila haki za msimamizi, ukiwa na kiingilio kwenye menyu ya Start; Settings → Apps inaiondoa; <code>ragon update</code> inaisasisha. Smart App Control lazima izimwe.",
  "new.summary10": "Njia nyingine za kusakinisha",

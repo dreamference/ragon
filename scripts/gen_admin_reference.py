@@ -1,5 +1,5 @@
 """
-Generates docs/admin.md, the `ragon-admin` command reference on the product site.
+Generates docs/reference/admin.md, the `ragon-admin` command reference on the product site.
 
 The page is built from the real argparse parser, not typed by hand, so it cannot drift from the
 CLI: rerun this after adding or changing a subcommand and commit the result.
@@ -17,7 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController  # noqa: E402
 
-OUTPUT: Final[str] = str(pathlib.Path(__file__).resolve().parent.parent / "docs" / "admin.md")
+OUTPUT: Final[str] = str(
+    pathlib.Path(__file__).resolve().parent.parent / "docs" / "reference" / "admin.md"
+)
 
 HEADER: Final[str] = (
     "# `ragon-admin` reference\n"
@@ -28,7 +30,7 @@ HEADER: Final[str] = (
     "models, and the mail commands the agent calls (`gmail`). The agent itself is "
     "`ragon`, and its web\n"
     "commands are programs of their own, `ragon-search` and `ragon-fetch`; "
-    "see [Terminal agent](ragon.md).\n"
+    "see [Terminal agent](../terminal/overview.md).\n"
     "\n"
     '!!! note "Generated from the CLI"\n'
     "    This page is generated from `ragon-admin`'s own argument parser by\n"

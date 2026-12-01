@@ -1,7 +1,7 @@
 """The history of every published SWE-bench number, regenerated from docs/swe-bench-runs.json.
 
 The coordinator appends one entry to docs/swe-bench-runs.json after each graded run; this script
-rewrites docs/benchmarks/swe-bench-history.md from it. The page holds one table per slice with every
+rewrites docs/reference/swe-bench-history.md from it. The page holds one table per slice with every
 run (date, build/engine, recipe, resolved out of the slice's tasks, timeouts, starved, and the gross
 flips against the previous run on that slice), the spread statement, and a one-paragraph method.
 
@@ -11,7 +11,7 @@ report held on a box.
 
 Usage::
 
-    python3 scripts/swe_bench_history.py            # rewrite docs/benchmarks/swe-bench-history.md
+    python3 scripts/swe_bench_history.py            # rewrite docs/reference/swe-bench-history.md
     python3 scripts/swe_bench_history.py --check    # fail when the page is not what the data renders to
 
 Standard library only. Exit 0 on success; 1 with one line on standard error otherwise.
@@ -28,7 +28,7 @@ from typing import Final
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 DATA: Final[Path] = ROOT / "docs" / "swe-bench-runs.json"
-PAGE: Final[Path] = ROOT / "docs" / "benchmarks" / "swe-bench-history.md"
+PAGE: Final[Path] = ROOT / "docs" / "reference" / "swe-bench-history.md"
 # What must never reach the page: a path, an address, an account or a host name.
 FORBIDDEN: Final[re.Pattern] = re.compile(
     r"/home/|/Users/|@|\b\d{1,3}(\.\d{1,3}){3}\b|\.local\b|gx10", re.IGNORECASE

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0, 0, 760, 366" role="img" aria-labelledby="title desc">
+  <title id="title">Local service connections</title>
+  <desc id="desc">The terminal, web service and desktop app use one model server on port 8000. The browser connects to the web service on port 3100. The terminal uses helpers for search, fetch, apps and images. The web service and desktop app use helpers for voice and images.</desc>
+  <style>
+    svg { color: #242424; background: #f7f7f7; font: 16px system-ui, sans-serif }
+    rect { fill: white; stroke: #b7b7b7 }
+    text { fill: currentColor }
+    .label { font-weight:600 }
+    .edge { stroke: #a7411b; stroke-width: 2; fill: none; marker-end: url(#arrow) }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #ededed; background: #141414 }
+      rect { fill: #202020; stroke: #626262 }
+      .edge { stroke: #ff8a5c }
+    }
+  </style>
+  <defs><marker id="arrow" viewBox="0, 0, 8, 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 8 4 0 8z" fill="#d55a29"/></marker></defs>
+  <g>
+    <rect x="16" y="16" width="166" height="74" rx="8"/>
+    <text class="label" x="30" y="47">ragon</text><text x="30" y="71">Terminal agent</text>
+    <rect x="16" y="146" width="166" height="74" rx="8"/>
+    <text class="label" x="30" y="177">Browser</text><text x="30" y="201">Local web client</text>
+    <rect x="224" y="146" width="154" height="74" rx="8"/>
+    <text class="label" x="238" y="177">ragon web</text><text x="238" y="201">Port 3100</text>
+    <rect x="16" y="276" width="166" height="74" rx="8"/>
+    <text class="label" x="30" y="307">ragon-app</text><text x="30" y="331">Desktop window</text>
+    <rect x="552" y="28" width="192" height="104" rx="8"/>
+    <text class="label" x="566" y="56">Model server</text><text x="566" y="83">ragon-serve</text><text x="566" y="110">Main model · 8000</text>
+    <rect x="552" y="224" width="192" height="118" rx="8"/>
+    <text class="label" x="566" y="252">Helpers</text><text x="566" y="279">SearXNG · Whisper</text><text x="566" y="307">Google · Image search</text>
+  </g>
+  <g class="edge">
+    <path d="M182 43H546"/><path d="M182 64H415L546 246"/>
+    <path d="M182 183H218"/>
+    <path d="M378 168H428L546 88"/><path d="M378 199H427L546 277"/>
+    <path d="M182 299H388L546 117"/><path d="M182 324H434L546 312"/>
+  </g>
+  <g font-size="13">
+    <text x="210" y="87">search, fetch, apps, images</text>
+    <text x="397" y="145">ragon app-server</text><text x="397" y="221">voice, images</text>
+    <text x="214" y="291">ragon app-server</text><text x="214" y="345">voice, images</text>
+  </g>
+</svg>

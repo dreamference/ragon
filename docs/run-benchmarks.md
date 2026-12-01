@@ -29,8 +29,8 @@ python3 scripts/decode_speed.py --host http://localhost:<port> --runs 3 --out re
 
 ## Coding tasks: `ragon-admin swe-bench`
 
-The SWE-bench Verified numbers on [Benchmarks](benchmarks.md) come from these commands (all options:
-[ragon-admin](admin.md)):
+The SWE-bench Verified numbers on [Benchmarks](reference/benchmarks.md) come from these commands (all options:
+[ragon-admin](reference/admin.md)):
 
 ```
 ragon-admin swe-bench setup                      # the harness, the dataset, the runtime for the task images

@@ -21,9 +21,9 @@ DEFINITION: Final[str] = (
 )
 
 # aeo-12: page, front matter title and h1, from the table of §5.1.
-ROADMAP_PAGE: Final[str] = "roadmap.md"
+ROADMAP_PAGE: Final[str] = "community/roadmap.md"
 ROADMAP_TITLE: Final[str] = "What is planned for Ragon?"
-SWE_BENCH_HISTORY_PAGE: Final[str] = "benchmarks/swe-bench-history.md"
+SWE_BENCH_HISTORY_PAGE: Final[str] = "reference/swe-bench-history.md"
 SWE_BENCH_HISTORY_TITLE: Final[str] = "How have Ragon's SWE-bench results changed by release?"
 
 # aeo-17: the record of §6.1 rule 4, one entry per submitted text; the five fields named there.

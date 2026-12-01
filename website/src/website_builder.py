@@ -63,6 +63,8 @@ NEXT_DIR: Final[str] = "next"
 SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
 NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
+RELEASE_FILE: Final[Path] = WEBSITE_DIR / "src" / "release.txt"
+RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v\d+\.\d+\.\d+")
 NEXT_I18N_DIR: Final[Path] = WEBSITE_DIR / "i18n" / "next"
 # The privacy page: its template is ``next/privacy.html``; it is built at ``next/<code>/privacy/index.html``.
 PRIVACY_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "privacy.html"
@@ -629,10 +631,29 @@ class WebsiteBuilder:
                 language, languages, strings.get("top.lang_label", "Language"), f"{PRIVACY_SLUG}/"
             ),
         }
+        values["[[release]]"] = cls.latest_release()
         values.update(cls.rbrb_values())
         for token, value in values.items():
             text = text.replace(token, value)
         return text
+
+    @classmethod
+    def latest_release(cls) -> str:
+        """Return the latest release tag the front page names, such as ``v0.9.9``.
+
+        The tag is the one line of ``website/src/release.txt``; the docs workflow rewrites that file from the
+        latest published release before it builds, so the page follows each release.
+
+        Returns:
+            The tag.
+
+        Raises:
+            ValueError: When the file does not hold a plain ``vX.Y.Z`` tag.
+        """
+        tag = RELEASE_FILE.read_text(encoding="utf-8").strip()
+        if not RELEASE_TAG.fullmatch(tag):
+            raise ValueError(f"{RELEASE_FILE} must hold a tag like v0.9.9, not {tag!r}")
+        return tag
 
     @classmethod
     def og_image_path(cls) -> str:

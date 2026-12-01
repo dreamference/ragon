@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">安装命令</a>会把 Ragon 与 <code>ragon</code> 一起装进“应用程序”,像其他应用一样直接打开。支持 Apple 芯片和 Intel,macOS 12 或更高版本。<code>ragon update</code> 会更新它。",
  "new.h305": "Linux",
  "new.p06": "在 GB10 上，<code>ragon_&lt;version&gt;_arm64.deb</code> 会安装该应用、它的启动器条目和 <code>ragon-app</code> 命令，以及所需的沙箱配置文件：",
- "new.p07": "然后从应用程序菜单打开，或使用 <code>ragon app</code>。<a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">详情</a>。",
+ "new.p07": "然后从应用程序菜单打开，或使用 <code>ragon app</code>。<a href=\"/docs/apps/desktop/install/#install-and-run\">详情</a>。",
  "new.h308": "Windows 11 <span class=\"tag\">预览</span>",
  "new.p09": "<a href=\"#install\">PowerShell 那一行命令</a>同样会安装该应用，仅为当前用户安装，无需管理员权限，并带开始菜单项；在“设置 → 应用”中即可卸载；<code>ragon update</code> 会更新它。必须关闭智能应用控制（Smart App Control）。",
  "new.summary10": "其他安装方式",

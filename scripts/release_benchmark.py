@@ -2,14 +2,14 @@ r"""A release's published benchmark entry (``docs/releases/<version>.json``) and
 
 Only numbers tied to a release are published; nightly results stay internal. The release step
 records a release's entry from the night report that qualified it, and the night is named
-explicitly by id (``--night``), never guessed. The page ``docs/benchmarks.md`` is generated from the
+explicitly by id (``--night``), never guessed. The page ``docs/reference/benchmarks.md`` is generated from the
 entries, so it never holds a number the entries do not.
 
 Usage::
 
     python3 scripts/release_benchmark.py record --version 0.9.1 --night ID --tasks N \\
         --solved N --previous-version 0.9.0 --previous-solved N --wall-hours H [--p-value P]
-    python3 scripts/release_benchmark.py render          # rewrite docs/benchmarks.md
+    python3 scripts/release_benchmark.py render          # rewrite docs/reference/benchmarks.md
     python3 scripts/release_benchmark.py check [--version 0.9.1]   # entries valid, page in sync
 
 Standard library only. Exit 0 on success; 1 with one line on standard error otherwise.
@@ -26,7 +26,7 @@ from typing import Final
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 RELEASES_DIR: Final[str] = "docs/releases"
-PAGE: Final[str] = "docs/benchmarks.md"
+PAGE: Final[str] = "docs/reference/benchmarks.md"
 CMD_RECORD: Final[str] = "record"
 CMD_RENDER: Final[str] = "render"
 VERSION_RE: Final[re.Pattern] = re.compile(r"^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$")
@@ -51,7 +51,7 @@ FORBIDDEN: Final[re.Pattern] = re.compile(
 HISTORY_LINK: Final[str] = (
     "\n## Every number, with its history\n\n"
     "The history of every published SWE-bench number, slice by slice: "
-    "[benchmarks/swe-bench-history.md](benchmarks/swe-bench-history.md)\n"
+    "[SWE-bench history](swe-bench-history.md)\n"
 )
 HEADER: Final[str] = """# Benchmarks
 

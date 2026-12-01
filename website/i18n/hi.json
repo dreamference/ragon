@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">इंस्टॉल कमांड</a> Ragon को <code>ragon</code> के साथ Applications में रख देती है, और यह किसी भी दूसरे ऐप की तरह खुलता है। Apple silicon और Intel, macOS 12 या उसके बाद। <code>ragon update</code> इसे अपडेट करता है।",
  "new.h305": "Linux",
  "new.p06": "GB10 पर <code>ragon_&lt;version&gt;_arm64.deb</code> ऐप, उसकी लॉन्चर एंट्री और <code>ragon-app</code> कमांड इंस्टॉल करता है, साथ में उसके लिए ज़रूरी सैंडबॉक्स प्रोफ़ाइल:",
- "new.p07": "फिर इसे एप्लिकेशन मेन्यू से खोलें, या <code>ragon app</code> से। <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">और जानें</a>।",
+ "new.p07": "फिर इसे एप्लिकेशन मेन्यू से खोलें, या <code>ragon app</code> से। <a href=\"/docs/apps/desktop/install/#install-and-run\">और जानें</a>।",
  "new.h308": "Windows 11 <span class=\"tag\">प्रीव्यू</span>",
  "new.p09": "<a href=\"#install\">PowerShell की लाइन</a> ऐप को भी इंस्टॉल कर देती है, सिर्फ़ आपके लिए और एडमिनिस्ट्रेटर अधिकार के बिना, Start मेन्यू एंट्री के साथ; Settings → Apps से इसे हटाया जा सकता है; <code>ragon update</code> इसे अपडेट करता है। Smart App Control बंद होना चाहिए।",
  "new.summary10": "इंस्टॉल करने के दूसरे तरीके",

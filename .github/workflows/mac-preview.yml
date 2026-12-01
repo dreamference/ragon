@@ -5,7 +5,7 @@
 #
 # Not signed with a Developer ID and not notarized: the bundle is signed ad hoc only (Apple silicon
 # runs nothing without at least that), so Gatekeeper refuses it until the user allows it once
-# (docs/desktop.md says how). Unless a release asks for signing (`sign`) and the Apple secrets are
+# (docs/apps/desktop/install.md says how). Unless a release asks for signing (`sign`) and the Apple secrets are
 # in the `release` environment: then the app is signed with the Developer ID and the hardened
 # runtime, notarised and stapled, and so is the dmg (docs/dev/macos-signing.md). Without the
 # secrets the run is the unsigned preview, step for step.

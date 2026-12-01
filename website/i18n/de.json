@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">Der Installationsbefehl</a> legt Ragon neben <code>ragon</code> in Programme, und es öffnet sich wie jede andere App. Apple Silicon und Intel, ab macOS 12. <code>ragon update</code> aktualisiert es.",
  "new.h305": "Linux",
  "new.p06": "Auf dem GB10 installiert <code>ragon_&lt;version&gt;_arm64.deb</code> die App, ihren Starter-Eintrag und den Befehl <code>ragon-app</code>, samt dem Sandbox-Profil, das sie braucht:",
- "new.p07": "Öffne sie dann über das Anwendungsmenü oder mit <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">Mehr</a>.",
+ "new.p07": "Öffne sie dann über das Anwendungsmenü oder mit <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">Mehr</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">Vorschau</span>",
  "new.p09": "<a href=\"#install\">Die PowerShell-Zeile</a> installiert auch die App, nur für dich und ohne Administratorrechte, mit Eintrag im Startmenü; unter Einstellungen → Apps wird sie wieder entfernt; <code>ragon update</code> aktualisiert sie. Die intelligente App-Steuerung muss ausgeschaltet sein.",
  "new.summary10": "Weitere Installationswege",

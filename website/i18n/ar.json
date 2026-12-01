@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">أمر التثبيت</a> يضع Ragon في Applications بجانب <code>ragon</code>، ويُفتح كأي تطبيق آخر. Apple silicon وIntel، وmacOS 12 أو أحدث. يحدّثه <code>ragon update</code>.",
  "new.h305": "Linux",
  "new.p06": "على GB10، تثبّت الحزمة <code>ragon_&lt;version&gt;_arm64.deb</code> التطبيق ومدخل المشغّل والأمر <code>ragon-app</code>، مع ملف العزل الذي يحتاجه:",
- "new.p07": "ثم افتحه من قائمة التطبيقات أو بالأمر <code>ragon app</code>. <a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">المزيد</a>.",
+ "new.p07": "ثم افتحه من قائمة التطبيقات أو بالأمر <code>ragon app</code>. <a href=\"/docs/apps/desktop/install/#install-and-run\">المزيد</a>.",
  "new.h308": "Windows 11 <span class=\"tag\">معاينة</span>",
  "new.p09": "<a href=\"#install\">سطر PowerShell</a> يثبّت التطبيق أيضًا، لك وحدك ودون صلاحيات المسؤول، مع مدخل في قائمة ابدأ؛ تزيله من الإعدادات → التطبيقات؛ ويحدّثه <code>ragon update</code>. يجب إيقاف Smart App Control.",
  "new.summary10": "طرق تثبيت أخرى",

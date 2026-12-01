@@ -33,7 +33,7 @@
  "new.p04": "<a href=\"#install\">インストールコマンド</a>が <code>ragon</code> と並べて Ragon を「アプリケーション」に入れ、ほかのアプリと同じように開けます。Apple シリコンと Intel の両方、macOS 12 以降に対応。更新は <code>ragon update</code> で行います。",
  "new.h305": "Linux",
  "new.p06": "GB10 では、<code>ragon_&lt;version&gt;_arm64.deb</code> がアプリ本体、ランチャーのエントリ、<code>ragon-app</code> コマンド、そして必要なサンドボックスのプロファイルをインストールします：",
- "new.p07": "そのあとはアプリケーションメニューから、または <code>ragon app</code> で開きます。<a href=\"https://github.com/dreamference/ragon/blob/main/docs/desktop.md#install-and-run\">詳細</a>。",
+ "new.p07": "そのあとはアプリケーションメニューから、または <code>ragon app</code> で開きます。<a href=\"/docs/apps/desktop/install/#install-and-run\">詳細</a>。",
  "new.h308": "Windows 11 <span class=\"tag\">プレビュー</span>",
  "new.p09": "<a href=\"#install\">PowerShell の 1 行</a>でアプリも一緒にインストールされます。自分のユーザー専用で管理者権限は不要、スタートメニューにも登録されます。削除は「設定 → アプリ」から、更新は <code>ragon update</code> です。スマート アプリ コントロール（Smart App Control）はオフにしておく必要があります。",
  "new.summary10": "そのほかのインストール方法",

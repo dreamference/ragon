@@ -11,11 +11,16 @@ on:
   push:
     branches: [main]
     paths:
+      - "desktop/ui/src/fonts/inter-latin-wght-normal.woff2"
+      - "desktop/ui/src/fonts/OFL-Inter.txt"
       - "docs/**"
       - "website/**"
       - "mkdocs.yml"
       - "scripts/site_quality.py"
+      - "scripts/docs_quality.py"
       - ".github/workflows/docs.yml"
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -40,10 +45,22 @@ jobs:
 
       # Pinned: MkDocs 2.0 drops the plugin and theme system Material depends on.
       - name: Install MkDocs
-        run: pip install "mkdocs==1.6.1" "mkdocs-material==9.7.7"
+        run: pip install "mkdocs==1.6.1" "mkdocs-material==9.7.7" "mkdocs-redirects==1.2.3"
 
       - name: Build (strict)
         run: mkdocs build --strict
+
+      # The front page names the latest release (website/src/release.txt). A release publish re-runs this
+      # workflow; the tag is read before the pages are rebuilt, so the page follows each release.
+      - name: Latest release on the front page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName || true)"
+          if printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            printf '%s\n' "$tag" > website/src/release.txt
+            python website/src/website_builder.py > /dev/null
+          fi
 
       # One Pages site per repository: the one-page website (website/, static) at the root and the
       # MkDocs documentation under /docs/. website/CNAME carries the custom domain.
@@ -66,7 +83,9 @@ jobs:
       # The rendered check: headless Chrome loads the front page (three languages, one right to left) and one
       # inner page at 1440x900 and 390x844 and checks styles, overflow, pictures, top bar, heading, console.
       - name: Rendered check
-        run: python scripts/site_quality.py _site --out site-quality-before --no-sandbox
+        run: |
+          python scripts/site_quality.py _site --out site-quality-before --no-sandbox
+          python scripts/docs_quality.py _site --out site-quality-before/docs --no-sandbox
 
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -126,6 +145,9 @@ jobs:
         run: >-
           python scripts/site_quality.py https://ragon.dreamference.ai/
           --expect-build "${GITHUB_SHA}" --wait-minutes 20 --out site-quality-live --no-sandbox
+
+      - name: Check the live docs
+        run: python scripts/docs_quality.py https://ragon.dreamference.ai/ --out site-quality-live/docs --no-sandbox
 
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

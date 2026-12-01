@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% macro entries(items) %}
+  <ul>
+    {% for item in items %}
+      <li>
+        {% if item.children %}
+          <span class="rail-section">{{ item.title }}</span>
+          {{ entries(item.children) }}
+        {% else %}
+          <a href="{{ item.url | url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.title }}</a>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
+{% block site_nav %}
+  <aside class="guide-rail">
+    {% for tab in nav.items if tab.active %}
+      <nav aria-label="{{ tab.title }}">{{ entries(tab.children) }}</nav>
+    {% endfor %}
+  </aside>
+  {{ super() }}
+{% endblock %}

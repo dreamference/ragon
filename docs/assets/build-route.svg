@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0, 0, 760, 212" role="img" aria-labelledby="title desc">
+  <title id="title">How the terminal agent is built</title>
+  <desc id="desc">The pinned upstream source, Ragon patches and Rust launcher feed an exported copy. Cargo builds ragon and codex-code-mode-host from that copy.</desc>
+  <style>
+    svg { color: #242424; background: #f7f7f7; font: 16px system-ui, sans-serif }
+    rect { fill: white; stroke: #b7b7b7 }
+    text { fill: currentColor }
+    .edge { fill: none; stroke: #a7411b; stroke-width: 2; marker-end: url(#arrow) }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #ededed; background: #141414 }
+      rect { fill: #202020; stroke: #626262 }
+      .edge { stroke: #ff8a5c }
+    }
+  </style>
+  <defs><marker id="arrow" viewBox="0, 0, 8, 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 8 4 0 8z" fill="#d55a29"/></marker></defs>
+  <g>
+    <rect x="12" y="14" width="166" height="54" rx="8"/>
+    <rect x="12" y="79" width="166" height="54" rx="8"/>
+    <rect x="12" y="144" width="166" height="54" rx="8"/>
+    <rect x="226" y="79" width="142" height="54" rx="8"/>
+    <rect x="406" y="79" width="112" height="54" rx="8"/>
+    <rect x="554" y="70" width="194" height="72" rx="8"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="95" y="36">Upstream source</text><text x="95" y="57">Pinned release</text>
+    <text x="95" y="112">Ragon patches</text>
+    <text x="95" y="166">Ragon launcher</text><text x="95" y="187">Rust crate</text>
+    <text x="297" y="112">Exported copy</text><text x="462" y="112">cargo build</text>
+    <text x="651" y="100">ragon</text><text x="651" y="123">codex-code-mode-host</text>
+  </g>
+  <g class="edge">
+    <path d="M178 41H192L221 90"/><path d="M178 106H221"/><path d="M178 171H192L221 122"/>
+    <path d="M368 106H401"/><path d="M518 106H549"/>
+  </g>
+</svg>
