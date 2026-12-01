@@ -1,26 +1,103 @@
 diff --git a/codex-rs/app-server-daemon/src/update_loop.rs b/codex-rs/app-server-daemon/src/update_loop.rs
+index 8f55126..f9e6f3a 100644
 --- a/codex-rs/app-server-daemon/src/update_loop.rs
 +++ b/codex-rs/app-server-daemon/src/update_loop.rs
-@@ -64,6 +64,13 @@
+@@ -62,10 +62,39 @@ pub(crate) async fn request_manual_update(
+ 
+ const INITIAL_UPDATE_DELAY: Duration = Duration::from_secs(5 * 60);
  const RESTART_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 -#[cfg(unix)]
 -const INSTALL_URL: &str = "https://chatgpt.com/codex/install.sh";
 -#[cfg(windows)]
 -const INSTALL_URL: &str = "https://chatgpt.com/codex/install.ps1";
 +// Ragon: the primary's install script, which runs `ragon update` (owner Q3), at the gate the
-+// launcher names in CODEX_APP_SERVER_LOGIN_ISSUER; never the vendor's. No gate: "", which no
-+// request can reach, so the update fails closed.
++// launcher names in CODEX_APP_SERVER_LOGIN_ISSUER; never the vendor's. The daemon pipes the script
++// to /bin/sh, so only a gate reached over https (or http on this machine's loopback) is used: with
++// any other issuer, or none, the URL is "", which no request can reach, so the update fails closed.
 +static INSTALL_URL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-+    let ext = if cfg!(windows) { "ps1" } else { "sh" };
-+    std::env::var("CODEX_APP_SERVER_LOGIN_ISSUER")
-+        .ok()
-+        .map(|gate| gate.trim().trim_end_matches('/').to_string())
-+        .filter(|gate| gate.starts_with("https://") || gate.starts_with("http://"))
-+        .map_or_else(String::new, |gate| format!("{gate}/ragon/v1/install.{ext}"))
++    install_url(std::env::var("CODEX_APP_SERVER_LOGIN_ISSUER").ok().as_deref())
 +});
++
++fn install_url(issuer: Option<&str>) -> String {
++    let ext = if cfg!(windows) { "ps1" } else { "sh" };
++    match issuer.map(|gate| gate.trim().trim_end_matches('/')) {
++        Some(gate) if gate.starts_with("https://") || is_loopback_http(gate) => {
++            format!("{gate}/ragon/v1/install.{ext}")
++        }
++        _ => String::new(),
++    }
++}
++
++fn is_loopback_http(gate: &str) -> bool {
++    let Some(rest) = gate.strip_prefix("http://") else {
++        return false;
++    };
++    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
++    if authority.contains('@') {
++        return false;
++    }
++    let host = if authority.starts_with('[') {
++        authority.split_inclusive(']').next().unwrap_or_default()
++    } else {
++        authority.split(':').next().unwrap_or_default()
++    };
++    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
++}
  
-@@ -650,3 +657,3 @@
+ pub(crate) async fn run(
+     http_client_factory: HttpClientFactory,
+@@ -648,7 +677,7 @@ async fn cancel_installer(child: &mut tokio::process::Child, package_root: &Path
+ }
+ 
  async fn fetch_installer_script(http: &impl InstallerHttp) -> Result<Vec<u8>> {
 -    match http.get(INSTALL_URL).await? {
 +    match http.get(&INSTALL_URL).await? {
          InstallerResponse::Success(body) => Ok(body),
+         InstallerResponse::Unsuccessful { status } => {
+             anyhow::bail!("standalone Codex updater request failed with status {status}")
+diff --git a/codex-rs/app-server-daemon/src/update_loop_tests.rs b/codex-rs/app-server-daemon/src/update_loop_tests.rs
+index d932742..62bd21f 100644
+--- a/codex-rs/app-server-daemon/src/update_loop_tests.rs
++++ b/codex-rs/app-server-daemon/src/update_loop_tests.rs
+@@ -9,6 +9,7 @@ use tempfile::TempDir;
+ use super::INSTALL_URL;
+ use super::InstallerHttp;
+ use super::InstallerResponse;
++use super::install_url;
+ use super::fetch_installer_script;
+ #[cfg(unix)]
+ use super::manual_update::run as manual_update_once;
+@@ -1034,3 +1035,33 @@ printf '%s' '{release}' > '{marker}'
+         );
+     }
+ }
++
++#[test]
++fn install_url_needs_https_or_a_loopback_gate() {
++    let ext = if cfg!(windows) { "ps1" } else { "sh" };
++    let want = |gate: &str| format!("{gate}/ragon/v1/install.{ext}");
++    assert_eq!(install_url(Some("https://gate.lan:8443")), want("https://gate.lan:8443"));
++    assert_eq!(install_url(Some(" https://gate.lan/ ")), want("https://gate.lan"));
++    assert_eq!(install_url(Some("http://127.0.0.1:8000")), want("http://127.0.0.1:8000"));
++    assert_eq!(install_url(Some("http://localhost")), want("http://localhost"));
++    assert_eq!(install_url(Some("http://[::1]:8000/")), want("http://[::1]:8000"));
++    // A script fetched over plain http from another host can be swapped on the way, and the
++    // daemon pipes it to /bin/sh: no URL, so nothing is fetched.
++    for refused in [
++        "http://gate.lan:8000",
++        "http://192.168.1.20",
++        "http://10.0.0.5:8000/",
++        "http://127.0.0.1.evil.example",
++        "http://localhost.evil.example",
++        "http://127.0.0.1@evil.example",
++        "http://evil.example#127.0.0.1",
++        "http://evil.example/127.0.0.1",
++        "HTTP://gate.lan",
++        "ftp://gate.lan",
++        "gate.lan",
++        "",
++    ] {
++        assert_eq!(install_url(Some(refused)), "", "{refused}");
++    }
++    assert_eq!(install_url(None), "");
++}
