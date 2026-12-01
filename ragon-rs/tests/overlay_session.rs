@@ -293,7 +293,7 @@ async fn a_redirect_from_the_peer_is_not_followed() {
     let (addr, _) = node(&gate, &[OVERLAY], NODE, Info::Redirect(elsewhere)).await;
     let home = home("redirect", Some((NODE, &gate)));
     let refused = auth::prove_overlay(&resolves_to(addr), OVERLAY, addr.port(), &home, NODE).await.unwrap_err();
-    assert!(matches!(refused, OverlayProof::Failed(_)), "{refused:?}");
+    assert!(matches!(&refused, OverlayProof::Failed(why) if why.contains("redirect")), "{refused:?}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(count.load(Ordering::SeqCst), 0, "the redirect target was contacted");
 }
@@ -398,4 +398,81 @@ async fn codexs_own_client_reaches_the_overlay_name_under_the_pin_alone() {
     let (local, _) = node(&other, &["localhost"], NODE, Info::Answer).await;
     let direct = format!("https://localhost:{}/v1/models", local.port());
     assert!(codex_client(&pin, Some(&roots)).get(&direct).send().await.unwrap().status().is_success(), "the OS roots are honoured when nothing is bound");
+}
+
+/// A remembered node: id `NODE`, known at `OVERLAY`, with the model port of `addr`.
+fn remembered(addr: SocketAddr) -> ragon_node_locator::Node {
+    ragon_node_locator::Node { node: NODE.into(), remote: OVERLAY.into(), model_port: addr.port(), ..ragon_node_locator::Node::default() }
+}
+
+#[tokio::test]
+async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
+    // §16.5: "no answer" and "busy" are not the proof's failure.
+    let gate = ca("gate");
+    let home = home("silent", Some((NODE, &gate)));
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let refused = auth::prove_overlay(&resolves_to(closed), OVERLAY, closed.port(), &home, NODE).await.unwrap_err();
+    assert!(matches!(refused, OverlayProof::NoAnswer(_)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn the_session_url_is_https_at_the_overlay_name_and_a_failed_proof_leaves_nothing_bound() {
+    // T1 (launcher half), T3, T19 through `overlay_session`, the function every start calls.
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let gate = ca("gate");
+    let (real, _) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
+    let home = home("session", Some((NODE, &gate)));
+    let url = ragon_launcher::node::overlay_session(&resolves_to(real), Some(&home), &remembered(real)).await.expect("session");
+    assert_eq!(url, format!("https://{OVERLAY}:{}", real.port()));
+    assert!(proxy::overlay_binding().is_some_and(|bound| bound.covers(&url)));
+
+    // The next start meets a squatter: refused, and the earlier binding is gone.
+    let other = ca("squatter");
+    let (squatter, _) = node(&other, &[OVERLAY], NODE, Info::Answer).await;
+    let refused = ragon_launcher::node::overlay_session(&resolves_to(squatter), Some(&home), &remembered(squatter)).await.unwrap_err();
+    assert!(refused.to_string().contains("did not prove it is") && !refused.to_string().contains("reset-pin"), "{refused}");
+    assert!(proxy::overlay_binding().is_none());
+}
+
+#[tokio::test]
+async fn a_configured_overlay_host_is_proven_or_refused_never_used_as_it_is() {
+    // T25: DREAMFERENCE_VLLM_HOST, `vllm_host` and a child process's inherited host all arrive here.
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (listening, count, _) = plain().await;
+    let home = home("configured", None);
+    let host = format!("http://{OVERLAY}:{}", listening.port());
+    // No remembered node: no id to find a pin under, nothing is connected to, the text says why.
+    let refused = ragon_launcher::node::overlay_host_session(&resolves_to(listening), Some(&home), &host, None).await.unwrap_err();
+    assert!(refused.to_string().contains("joining once at home"), "{refused}");
+    // A remembered node of another name does not make the host its own.
+    let mut elsewhere = remembered(listening);
+    elsewhere.remote = "ragon-99999999-zzzz.netbird.selfhosted".into();
+    assert!(ragon_launcher::node::overlay_host_session(&resolves_to(listening), Some(&home), &host, Some(&elsewhere)).await.is_err());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(count.load(Ordering::SeqCst), 0, "no connection was made");
+
+    // The remembered node's own name, with its pin and a node that proves itself: https under the pin.
+    let gate = ca("gate");
+    let (real, _) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
+    let pinned = self::home("configured-pinned", Some((NODE, &gate)));
+    let host = format!("http://{OVERLAY}:{}", real.port());
+    let url = ragon_launcher::node::overlay_host_session(&resolves_to(real), Some(&pinned), &host, Some(&remembered(real))).await.expect("proven");
+    assert_eq!(url, format!("https://{OVERLAY}:{}", real.port()));
+    proxy::bind_overlay(None);
+}
+
+#[tokio::test]
+async fn sign_in_start_refuses_an_overlay_gate_nobody_proved() {
+    // auth::start fetched /ragon/v1/ca.pem and took a first-use pin from any HTTPS gate; at an overlay
+    // name with no binding it now sends nothing.
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    proxy::bind_overlay(None);
+    let (addr, count, _) = plain().await;
+    let home = home("start", None);
+    let gate = format!("https://{OVERLAY}:{}", addr.port());
+    let refused = auth::start(&gate, &home, false).await.unwrap_err();
+    assert!(refused.to_string().contains("cannot check your node's identity"), "{refused}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert!(!auth::pin::path(&home, NODE).exists());
 }
