@@ -694,11 +694,18 @@ impl Events {
     }
 
     async fn tell_stranger(&mut self, user: &str, channel: &str) {
-        let now = Instant::now();
-        if self.strangers.get(user).is_some_and(|at| now.duration_since(*at) < UNPAIRED_REPLY_EVERY) {
-            return;
+        if self.accounts {
+            // Once a day per chat, kept on disk like Telegram's and Matrix's: a restart does not ask again.
+            if !crate::bindings::hint_due(&self.dir, &chat_key(channel), crate::store::now_secs()) {
+                return;
+            }
+        } else {
+            let now = Instant::now();
+            if self.strangers.get(user).is_some_and(|at| now.duration_since(*at) < UNPAIRED_REPLY_EVERY) {
+                return;
+            }
+            self.strangers.insert(user.to_string(), now);
         }
-        self.strangers.insert(user.to_string(), now);
         let _ = self.api.send(channel, message(&self.unpaired_reply())).await;
     }
 
