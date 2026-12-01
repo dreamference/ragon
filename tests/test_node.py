@@ -939,6 +939,9 @@ def test_the_web_crates_locator_is_a_byte_identical_copy():
     repo = Path(__file__).resolve().parent.parent
     leaf = repo / "ragon-rs" / "node-locator" / "src" / "lib.rs"
     assert (repo / "ragon-web-rs" / "src" / "node_locator.rs").read_bytes() == leaf.read_bytes()
+    # ...and of NetBird's fixed path list, which the desktop app reads from the crate's copy.
+    paths = repo / "ragon-rs" / "node-locator" / "netbird-paths.json"
+    assert (repo / "ragon-web-rs" / "netbird-paths.json").read_bytes() == paths.read_bytes()
     # ragon-app finds no node itself: the `ragon` it bundles does, through the crate.
     # ...and it agrees with the node about the service type and the contract's version.
     from dreamference.node import PROTO, SERVICE_TYPE
