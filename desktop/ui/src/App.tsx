@@ -3518,7 +3518,7 @@ export function App() {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
-        {!selected && !POPOUT && !PANE ? (
+        {!selected && !POPOUT ? (
           <GettingStarted state={prefs.gettingStarted}
             steps={gettingStartedSteps({ nodeReady: state.server === "ready", hasFolder: listedProjects.some((project) => primaryFolder(project) !== null), hasTask: Object.values(state.threads).some((entry) => !entry.thread.ephemeral) })}
             onState={(next) => updatePrefs({ gettingStarted: next })}
