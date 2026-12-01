@@ -2,6 +2,7 @@
 
 import json
 import time
+import urllib.parse
 
 import pytest
 
@@ -146,3 +147,24 @@ def test_nodes_reject_a_bad_node_id(oauth):
 def test_bindings_codes_use_an_unambiguous_alphabet():
     assert not set("01OIL") & set(AccountsBindings.normalize("ab-c d").upper() + "")
     assert AccountsBindings.normalize("ab-c d") == "ABCD"
+
+
+def test_bindings_users_me_names_a_signal_binding_key_and_nothing_for_a_token(oauth, store, world):
+    """`ragon web` tells a bridge's binding key from a person's credential by its name (§14.1)."""
+    alice, _, service = world
+    status, _, bound = pair(oauth, alice, service, kind="signal", identity="+15550001")
+    assert status == 200
+    profile = call(oauth, "GET", "/ragon/v1/users/me", bound["key"])[2]
+    assert profile["username"] == "alice"
+    assert profile["key_name"] == AccountsBindings.key_name("signal", "+15550001")
+    assert profile["key_name"].startswith("bridge-")
+    assert call(oauth, "GET", "/ragon/v1/users/me", alice)[2]["key_name"] == "k"
+    form = {
+        "grant_type": "password",
+        "username": "alice",
+        "password": "pw-alice-1",
+        "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+    }
+    headers = {"content-type": "application/x-www-form-urlencoded"}
+    _, _, token = oauth.handle("POST", "/oauth/token", headers, urllib.parse.urlencode(form).encode())
+    assert "key_name" not in call(oauth, "GET", "/ragon/v1/users/me", token["access_token"])[2]
