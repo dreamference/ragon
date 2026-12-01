@@ -987,7 +987,10 @@ class ModelGateService:
         return info
 
     async def answer_node_route(self, writer: asyncio.StreamWriter, method: str, path: str) -> bool:
-        """Answers `/ragon/v1/info`, `/ragon/v1/ca.pem` and `/ragon/v1/install.sh`; True when the path was one of them."""
+        """Answers `/ragon/v1/info`, `/ragon/v1/ca.pem` and `/ragon/v1/install.sh`.
+
+        True when the path was one of them.
+        """
         route = path.split("?", 1)[0]
         if route not in (INFO_PATH, CA_PATH, INSTALL_PATH) or method not in (
             METHOD_GET,
