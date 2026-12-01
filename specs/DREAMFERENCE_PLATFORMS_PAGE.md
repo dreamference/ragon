@@ -131,20 +131,44 @@ Record the exact original filename, source URL, distribution grant and variants 
 
 ### 6.1 The eight questions of the platform design: status
 
-1. **Headline. OPEN**, merged into the one headline question in section 11 (question 1) with the candidates of section 8.
+1. **Headline. ANSWERED by 6.2 ruling 9** (was OPEN), merged into the one headline question in section 11 (question 1) with the candidates of section 8.
 2. **Pending marks. ANSWERED** by rulings 3 and 6: real logos, no text placeholders; the owner holds permission for the eight maker logos. What remains is work, not a decision: put the grants and the supplied artwork into the manifest before a logo slot renders (section 4 tests stay).
 3. **Eight maker marks. ANSWERED** by the owner's statement of 2026-12-01 that they hold permission for the eight maker logos (NVIDIA, Acer, ASUS, Dell, GIGABYTE, HP, Lenovo, MSI). Recorded as the owner's statement; no grant text was seen by this spec.
-4. **AMD, Mac and Windows. OPEN.** Default: request AMD and Mac grants; use the Windows standalone compatibility-symbol exception only in the qualifying multi-platform placement; seek permission for a standalone promotion or a Windows wordmark lockup; use Tux under its published credit terms. (The statement covers the eight makers only.)
-5. **Integration marks. OPEN.** Default: the referential docs placements under published terms, with confirmation for Signal, JetBrains and promotional uses outside the VS Code, Telegram or Discord guidance. Hold Discord promotion until a manual phone check passes.
+4. **AMD, Mac and Windows. ANSWERED by 6.2 ruling 19 (the owner's statement).** Superseded default follows:  Default: request AMD and Mac grants; use the Windows standalone compatibility-symbol exception only in the qualifying multi-platform placement; seek permission for a standalone promotion or a Windows wordmark lockup; use Tux under its published credit terms. (The statement covers the eight makers only.)
+5. **Integration marks. Signal and JetBrains ANSWERED by 6.2 ruling 19; the rest stays OPEN.** Superseded default for those two follows:  Default: the referential docs placements under published terms, with confirmation for Signal, JetBrains and promotional uses outside the VS Code, Telegram or Discord guidance. Hold Discord promotion until a manual phone check passes.
 6. **Future tiers and Linux desktop. PARTLY ANSWERED** by ruling 5: Windows and Mac nodes appear in the strip with logos, "Coming in 0.9.10". Still OPEN, with the default: require explicit proof and approval before advertising the 64 GB Mac limits or the Linux amd64 desktop; keep the compact tier internal pending its deferred study, then use "Coming in 0.9.11" only if confirmed.
 7. **Picker and launch. PARTLY ANSWERED** by ruling 8 (timing: now, in steps, each through the deploy checks). Still OPEN, with the default: explicit role tabs, a copy-first install box, the release feed for coming and no-hardware states, no telemetry; use public release download counts as a directional check; align the installer's final next-step line with the verified path; describe removal only when the matching instructions exist.
-8. **Short install link. OPEN.** Default: keep the existing GitHub release URL; prototype a short address only after verifying that it still resolves to the same signed release assets and that its measurement can be compared with the current path. (The install-box section's question 1 is this same question; its own default, a stub on our own domain, is the alternative.)
+8. **Short install link. ANSWERED by 6.2 ruling 15 (keep the GitHub release link).** Superseded text follows:  Default: keep the existing GitHub release URL; prototype a short address only after verifying that it still resolves to the same signed release assets and that its measurement can be compared with the current path. (The install-box section's question 1 is this same question; its own default, a stub on our own domain, is the alternative.)
 
 Questions 9 to 12 of section 11 come from the install-box section (7). The star-count floor, asked by the research, is answered (ruling 7).
+
+### 6.2 Owner rulings, round 2 (2026-12-01, answers 9 to 25)
+
+The owner answered the open questions on the live site. These rulings override the defaults of this document and the research sections where they differ; where a research section is replaced, it is marked "Superseded" in place and kept for the record.
+
+9. **Headline.** The official tagline "Frontier AI on hardware you own" leads. Not the "0 outbound connections" line. (Answers 6.1 question 1 and section 11 question 1.)
+10. **Audience.** Developers who own or will buy the hardware.
+11. **Live demo.** Stays lower on the page, behind the link; no "your turn" in the first screen. (Narrows front-page change 2 of section 8.)
+12. **Length.** Keep the long single page.
+13. **Install.** The front page has one Install button; clicking it opens the docs install page. The button replaces the command on the front page: no command, no Copy there, no second button beside it. (Supersedes the tabbed install box of section 7 on the front page.)
+14. **Docs install page.** One page with one section per system (not a picker, not separate pages): the node on DGX Spark and compatible machines; the client and desktop app on Linux, macOS and Windows; the Windows and Mac nodes as "Coming in 0.9.10". Each section has its command with Copy, the trust line, what happens next and the first command.
+15. **Install address.** Keep the GitHub release link; no short address. (Answers 6.1 question 8 and the install-box question 1.)
+16. **Numbers.** A full benchmark section on the front page, leading with speed and task results per machine, method linked.
+17. **Comparison.** A sourced table on the front page, Claude Code and Codex named.
+18. **Menu bar.** Benchmarks and Community are added beside Features, Platforms, Resources and Docs. Benchmarks links to the front page's benchmark section (the docs benchmark page until that section exists); Community links to the repository (issues; Discussions when enabled; no Discord until 1.0).
+19. **Logos of AMD, Apple, Windows, Signal and JetBrains.** The owner states that they hold these permissions too, in addition to the eight makers (ruling 3): use them now, each from its official brand page, source recorded. A logo slot renders only when its official file and hash are in `website/assets/brands/`; a brand page that blocks automated download or sits behind a sign-in is not used by a build job. (Answers 6.1 questions 4 and 5 as the owner's statement.)
+20. **Language.** The visitor's browser language when the site has it, English otherwise, without any request to another party; the switcher stays in the menu.
+21. **Theme.** Dark by default, with the switch (site and docs).
+22. **Quotes.** A quotes section appears once three real quotes approved by the owner exist; never before, never invented.
+23. **Trust line.** Every page of the site and the docs shows one line, "No telemetry, no cookies", linked to the page that says how to check it (docs: Privacy and security, "This website"). The other trust lines are not required on every page.
+24. **Cost.** Only in the FAQ; no cost line near the top.
+25. **Order.** The tabbed command box (step 3) finished as briefed; a follow-up replaces the front-page box with the Install button and moves the per-system commands to the docs install page (step 12 of section 10).
 
 ## 7. The install box
 
 Status: proposal (2026-12-01). Research behind it: `scratch/reports/research-install-box.md` (23 front pages, 6 mock-ups) and `scratch/reports/research-install-box-viral.md` (the install moment of 16 tools, evidence, measurement). Nothing on the live page changes with this section. The owner rulings of 2026-12-01 (6.0) are applied to every wording below.
+
+> **Superseded in part (6.2 rulings 13, 14, 25).** The tabbed command box on the front page is replaced by one Install button that opens the docs install page; the per-system commands, the trust line, what happens next and the first command now live on that page. The research below (faults, what others do, evidence, trust-line claim checks, measuring without telemetry) stays valid; the "Design" part describes the box that step 3 built and step 12 replaced. The lede line "No cloud account, no bill per use" is superseded by ruling 24 (cost only in the FAQ).
 
 ### Why this box decides the page
 
@@ -416,13 +440,15 @@ Fork and issue counts that look unnatural next to stars (one project above) show
 
 ## 10. Build order
 
+Next steps after step 12 (6.2): the benchmark section (step 13, ruling 16) and the sourced comparison table naming Claude Code and Codex (step 14, ruling 17); the quotes section (step 15) waits for three approved quotes (ruling 22). Steps 6 to 8 follow rulings 9 and 11 (the tagline leads; the live demo stays lower, behind the link).
+
 Each step goes live on its own, through the registered site gate (dry-run, rendered review, the site static check and site quality check, then the live check with the expected build). Routine parts run on the cheapest model (ruling 8). Sizes: S is under a day, M a few days, L a week or more. Nothing here is deployed by this document.
 
 | Step | What goes live | Size | Its check |
 |---|---|---|---|
 | 1 | Wording fixes: "DGX Spark" instead of the chip name on the live page, README, docs and metadata (current strings are listed in Appendix A); the phrase "DGX Spark and compatible machines" | S | Text search of the built site and docs finds no chip-name-only claim; the 20 locale key sets still match; the site gate passes |
 | 2 | Star count in the GitHub button and the menu bar's Star button, written at build time, from the first star | S | Built page shows the number; the page makes no request to another party (network log in headless Chrome); a daily rebuild refreshes it; 1.2k format above 999 |
-| 3 | Install box (section 7, variant 1): wrapping command, system tabs, what-happens row, trust line, copy text; the trust claims verified first | S to M | The command is never cut at 1440 and 390 px; copy works with and without clipboard permission; each trust link resolves; no-script state shows all three systems |
+| 3 | (Built; its front-page placement superseded by step 12.) Install box (section 7, variant 1): wrapping command, system tabs, what-happens row, trust line, copy text; the trust claims verified first | S to M | The command is never cut at 1440 and 390 px; copy works with and without clipboard permission; each trust link resolves; no-script state shows all three systems |
 | 4 | Platform strip with logos already cleared (the eight makers under the owner's statement, Linux, macOS, Windows), with Windows and Mac nodes marked "Coming in 0.9.10" | M | Every logo slot renders a hash-matched manifest file (section 4 tests); no text placeholder; both themes; the "Coming in" state is not shown as available |
 | 5 | Compatibility data file and the picker, the README hero and badges, repository description, social card (sections 1 to 3) | M to L | Build assertions of section 5 step 5; the same table in README, front page and docs; command byte equality |
 | 6 | Front-page change 1 (the claim and its check on the first screen), after the owner picks the headline | S | Rendered review; the audit output shown matches the real command's format; the page says "sample" where simulated |
@@ -431,6 +457,10 @@ Each step goes live on its own, through the registered site gate (dry-run, rende
 | 9 | Machine-readable site and docs (section 9, ideas 7 and 2 to 6), language line in the README | M | The file is served and lists the page count; the docs strict build passes |
 | 10 | Translation of every changed string, then the long tail of Appendix A | L | All 20 locale key sets, RTL and CJK checks (section 5 step 4) |
 | 11 | Promote a "Coming in 0.9.10" row to available when 0.9.10 ships | S | Release facts re-verified immediately before, all status-bearing surfaces in one change |
+| 12 | Owner rulings round 2 (6.2): one Install button on the front page that opens the docs install page; the install page with one section per system; Benchmarks and Community in the menu; "No telemetry, no cookies" on every page; dark by default in the docs; browser-language start | M | Site and docs tests; the site static and quality checks; before/after rendered checks at 1440 and 390 px; no cookie and no request to another host on any page; every old install link lands on the install page |
+| 13 | Benchmark section on the front page (ruling 16): speed and task results per machine, method linked; the menu's Benchmarks link then points to it | M | Every figure comes from a repository file with its release and date; the method link resolves; no figure without a source |
+| 14 | Sourced comparison table naming Claude Code and Codex (ruling 17) | M | Each cell cites a source and a date; no claim without a source; both products named as the owner asked |
+| 15 | Quotes section (ruling 22) | S | Waits for three real quotes approved by the owner; never invented; not built before |
 
 ## 11. Open owner questions (all, with defaults)
 
