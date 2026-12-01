@@ -111,7 +111,14 @@ class RemoteWebCertificateAuthority:
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(PRIVATE_DIR_MODE)
         ca, key = folder / CA_CERT, folder / CA_KEY
-        fresh = ca.is_file() and key.is_file() and sorted(cls.permitted(ca) or []) == sorted(names)
+        permitted = cls.permitted(ca) if ca.is_file() and key.is_file() else None
+        # An unreadable CA is kept, never regenerated: a changed web CA is refused by every client
+        # that holds the old one as a second node claiming the id.
+        fresh = (
+            ca.is_file()
+            and key.is_file()
+            and (permitted is None or sorted(permitted) == sorted(names))
+        )
         if not fresh and not cls._make_ca(names, ca, key):
             return False
         return cls._issue(names, ca, key)

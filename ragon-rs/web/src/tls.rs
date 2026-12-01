@@ -98,7 +98,13 @@ pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let gate = certified(&cert, &key, &provider)?;
     let (web_cert, web_key) = (dir.join(WEB_CERT), dir.join(WEB_KEY));
-    let web = if web_cert.is_file() && web_key.is_file() { Some(certified(&web_cert, &web_key, &provider)?) } else { None };
+    let web = if web_cert.is_file() && web_key.is_file() {
+        // A bad web certificate must not drop the node to plain HTTP: the overlay names then get
+        // the gate's certificate (which a browser rejects), and the LAN keeps working.
+        certified(&web_cert, &web_key, &provider).map_err(|err| eprintln!("ragon web: the overlay certificate is unusable: {err}")).ok()
+    } else {
+        None
+    };
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|err| invalid(&err))?
@@ -263,9 +269,11 @@ pub async fn overlay_hardening(request: Request, next: axum::middleware::Next) -
         let cookies: Vec<HeaderValue> = response.headers().get_all(header::SET_COOKIE).iter().cloned().collect();
         response.headers_mut().remove(header::SET_COOKIE);
         for cookie in cookies {
-            let text = cookie.to_str().unwrap_or_default();
-            let secured = if text.to_ascii_lowercase().contains("; secure") { text.to_string() } else { format!("{text}; Secure") };
-            if let Ok(value) = HeaderValue::from_str(&secured) {
+            let mut bytes = cookie.as_bytes().to_vec();
+            if !String::from_utf8_lossy(&bytes).to_ascii_lowercase().contains("; secure") {
+                bytes.extend_from_slice(b"; Secure");
+            }
+            if let Ok(value) = HeaderValue::from_bytes(&bytes) {
                 response.headers_mut().append(header::SET_COOKIE, value);
             }
         }

@@ -999,21 +999,32 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
     let folder = home.join("remote");
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-    std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
     let os = os_name();
-    // A node id is a random UUID bound to no key: a second node that claims an id this client holds
-    // a web CA for is refused before anything is installed (finding 13b).
-    single_node_refusal(os, &folder, &bundle.node)?;
-    let web_claim = folder.join(format!("web-ca-{}.pem", bundle.node));
-    if !bundle.web_ca.is_empty() {
-        claim_web_ca(&web_claim, &bundle.web_ca, &advert.node.name)?;
+    if !is_node_id(&bundle.node) {
+        return Err(format!("`{}` is not a node id", bundle.node));
     }
+    // A node id is a random UUID bound to no key: a second node that claims an id this client holds
+    // a web CA for (with another web CA, or none) is refused before anything is written or installed
+    // (finding 13b).
+    let web_claim = folder.join(format!("web-ca-{}.pem", bundle.node));
+    claim_web_ca(&web_claim, &bundle.web_ca, &advert.node.name)?;
+    // Where the verifier ignores name constraints only one node's web CA goes in the store (F2); the
+    // join itself goes on and `ragon web` over the overlay is simply not offered for this node.
+    let install_web = !bundle.web_ca.is_empty()
+        && match single_node_refusal(os, &folder, &bundle.node) {
+            Ok(()) => true,
+            Err(why) => {
+                println!("⚠️  The web CA is not installed: {why}");
+                false
+            }
+        };
+    let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node));
+    std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
     run_steps(
         "🔐 The node's CA goes into this system's trust store (name-constrained to the box's name alone)",
         &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
     )?;
-    if !bundle.web_ca.is_empty() {
+    if install_web {
         let web_path = folder.join(format!("node-web-ca-{}.crt", bundle.node));
         std::fs::write(&web_path, format!("{}\n", bundle.web_ca.trim_end())).map_err(|error| error.to_string())?;
         run_steps(
@@ -1076,7 +1087,7 @@ pub fn platform_enforces_name_constraints(os: &str) -> bool {
     matches!(os, "linux")
 }
 
-/// The ids (first eight characters) of the nodes whose CAs, web or remote-access, this client's
+/// The full ids of the nodes whose CAs, web or remote-access, this client's
 /// folder holds, counted together (re-check 4 F2).
 fn held_node_ids(folder: &Path) -> std::collections::BTreeSet<String> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Default::default() };
@@ -1085,7 +1096,7 @@ fn held_node_ids(folder: &Path) -> std::collections::BTreeSet<String> {
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
             let id = name.strip_prefix("web-ca-").and_then(|rest| rest.strip_suffix(".pem")).or_else(|| name.strip_prefix("node-ca-").and_then(|rest| rest.strip_suffix(".crt")))?;
-            Some(id.chars().take(8).collect::<String>())
+            is_node_id(id).then(|| id.to_string())
         })
         .collect()
 }
@@ -1097,8 +1108,7 @@ pub fn single_node_refusal(os: &str, folder: &Path, node_id: &str) -> Result<(),
     if platform_enforces_name_constraints(os) {
         return Ok(());
     }
-    let own: String = node_id.chars().take(8).collect();
-    let others: Vec<String> = held_node_ids(folder).into_iter().filter(|id| *id != own).collect();
+    let others: Vec<String> = held_node_ids(folder).into_iter().filter(|id| id != node_id).collect();
     if others.is_empty() {
         Ok(())
     } else {
@@ -1115,7 +1125,7 @@ pub fn single_node_refusal(os: &str, folder: &Path, node_id: &str) -> Result<(),
 pub fn claim_web_ca(held: &Path, web_ca: &str, name: &str) -> Result<(), String> {
     match std::fs::read_to_string(held) {
         Ok(text) if text.trim() != web_ca.trim() => Err(format!(
-            "this client already holds a different web CA for that node id ({}); {name} claims the same id, so nothing was installed",
+            "this client already holds a different web CA (or this bundle has none) for that node id ({}); {name} claims the same id, so nothing was written or installed",
             held.display()
         )),
         _ => Ok(()),
@@ -1450,6 +1460,7 @@ mod tests {
         std::fs::write(&held, "CA-A\n").unwrap();
         assert_eq!(claim_web_ca(&held, "CA-A", "first"), Ok(()), "the same CA");
         assert!(claim_web_ca(&held, "CA-B", "impostor").unwrap_err().contains("impostor"));
+        assert!(claim_web_ca(&held, "", "impostor").is_err(), "a bundle with no web CA does not skip the check");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1463,12 +1474,14 @@ mod tests {
         std::fs::write(folder.join(format!("web-ca-{NODE_ID}.pem")), "x").unwrap();
         assert_eq!(single_node_refusal("windows", &folder, NODE_ID), Ok(()), "a rejoin of the same node");
         let other = "99999999-0000-0000-0000-000000000000";
-        assert!(single_node_refusal("darwin", &folder, other).unwrap_err().contains("7c1e0c7a"));
+        assert!(single_node_refusal("darwin", &folder, other).unwrap_err().contains(NODE_ID));
+        let sibling = "7c1e0c7a-ffff-4b0c-9a7e-0d7a54f6b001";
+        assert!(single_node_refusal("darwin", &folder, sibling).is_err(), "an id that shares its first eight characters");
         assert_eq!(single_node_refusal("linux", &folder, other), Ok(()), "enforced here");
         // The remote-access CA of a node counts as that node (web and remote-access together).
         let lone = std::env::temp_dir().join(format!("ragon-single-node-ra-{}", std::process::id()));
         std::fs::create_dir_all(&lone).unwrap();
-        std::fs::write(lone.join("node-ca-99999999.crt"), "x").unwrap();
+        std::fs::write(lone.join("node-ca-99999999-0000-0000-0000-000000000000.crt"), "x").unwrap();
         assert!(single_node_refusal("windows", &lone, NODE_ID).is_err());
         let _ = std::fs::remove_dir_all(&folder);
         let _ = std::fs::remove_dir_all(&lone);

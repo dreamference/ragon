@@ -114,12 +114,15 @@ class RemoteCertificateAuthority:
         Returns:
             bool: True when a CA exists afterwards.
         """
+        kept: list[tuple[Path, Path]] = []
         if cls.ca_certificate().is_file() and cls.ca_key().is_file():
-            if cls.permitted_names() == [scope.lower()]:
-                return True
+            permitted = cls.permitted_names()
+            if permitted is None or permitted == [scope.lower()]:
+                return True  # unreadable names never cost a working CA
             LOG.warning(f"⚠️  The node's CA permits more than {scope}; making a narrower one.")
             for old in (cls.ca_certificate(), cls.ca_key()):
-                old.unlink(missing_ok=True)
+                kept.append((old, old.with_name(old.name + ".old")))
+                old.replace(kept[-1][1])
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
@@ -151,6 +154,8 @@ class RemoteCertificateAuthority:
         )
         if result.returncode != 0:
             LOG.error(f"❌ openssl could not make the node's CA: {result.stderr.strip()[:300]}")
+            for original, aside in kept:
+                aside.replace(original)  # the working CA comes back
             return False
         cls.ca_key().chmod(0o600)
         return True
