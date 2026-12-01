@@ -282,7 +282,7 @@ export interface RevertedTurn {
 export function revertQuestion(turns: RevertedTurn[], index: number): string {
   const later = turns.length - 1 - index;
   const removed = turns.slice(index);
-  const what = `${later > 0 ? `this turn and the ${later} after it` : "this turn"} from the thread`;
+  const what = `${later > 0 ? `this turn and the ${later} after it` : "this turn"} from the chat`;
   const files = turns[index]?.diff?.trim() ? " and undo the file changes it made" : "; it made no file changes this window knows of, so files stay as they are";
   const shell = removed.some((turn) => turn.items.some((item) => item.type === "commandExecution"))
     ? ` Changes made by shell commands in ${later > 0 ? "these turns" : "this turn"} are not undone.`

@@ -32,6 +32,8 @@ export function StartRow(props: {
   onChoose: (id: string) => void;
   onNewProject: () => void;
   onAddFolder: () => void;
+  /** The draft reads as a task that needs files (projects.ts looksLikeFilesTask): only then is a folder asked for. */
+  needsFiles?: boolean;
 }) {
   const [menu, setMenu] = useState<"project" | "location" | null>(null);
   const [query, setQuery] = useState("");
@@ -68,9 +70,9 @@ export function StartRow(props: {
           </div>
         ) : null}
       </span>
-      {props.project && !props.project.hasFolder ? (
+      {(props.project ? !props.project.hasFolder : !props.folder) && props.needsFiles ? (
         <span className="start-note" role="status">
-          This project has no folder.
+          This needs files: choose a folder to work in.
           <button className="link-button" onClick={props.onAddFolder}>Add folder</button>
         </span>
       ) : null}

@@ -19,10 +19,9 @@ test("R17: Ctrl+, shows the Settings navigation in the sidebar, grouped, and its
     await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
     await expect(page.locator("aside.sidebar").getByRole("navigation", { name: "Settings pages" })).toBeVisible();
     const headings = await nav.getByRole("heading").allTextContents();
-    expect(headings).toEqual(expect.arrayContaining(["Personal", "Coding", "Archived", "Ragon"]));
+    expect(headings).toEqual(expect.arrayContaining(["Personal", "Coding", "Archived"]));
     expect(headings.indexOf("Personal")).toBeLessThan(headings.indexOf("Coding"));
     expect(headings.indexOf("Coding")).toBeLessThan(headings.indexOf("Archived"));
-    expect(headings.indexOf("Archived")).toBeLessThan(headings.indexOf("Ragon"));
     await page.getByRole("searchbox", { name: "Search settings" }).fill("worktree");
     await expect(nav.getByRole("button")).toHaveText(["Worktrees"]);
     await page.keyboard.press("Escape");
@@ -40,11 +39,15 @@ test("R29: General holds the file and terminal destinations and a Notifications 
     await expect(settings.getByRole("combobox", { name: "Default file open destination" })).toBeVisible();
     await settings.getByRole("combobox", { name: "Default terminal location" }).selectOption("tabs");
     await expect.poll(() => readPrefs(home).terminalPlace).toBe("tabs");
-    const group = settings.getByRole("group", { name: "Notifications" });
-    await expect(group.getByRole("combobox", { name: "Turn completion notifications" })).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     await expect(nav.getByRole("button", { name: "Project and terminal" })).toHaveCount(0);
-    await expect(nav.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+    // Owner answer 12: the notices have a page of their own, with the messenger bridges.
+    await nav.getByRole("button", { name: "Notifications", exact: true }).click();
+    const group = settings.getByRole("group", { name: "Notifications" });
+    await expect(group.getByRole("combobox", { name: "Turn completion notifications" })).toBeVisible();
+    await expect(settings.getByRole("group", { name: "Messenger bridges" })).toBeVisible();
+    await nav.getByRole("button", { name: "Connections", exact: true }).click();
+    await expect(settings.getByRole("group", { name: "Pairing and remote access" })).toBeVisible();
   } finally {
     await close();
   }
@@ -116,8 +119,8 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await expect(row).toContainText("Toggle sidebar");
     await search.fill("sidebar");
     const sidebar = settings.locator("tr", { hasText: "Toggle sidebar" });
-    await expect(sidebar.getByRole("button", { name: "Edit" })).toBeVisible();
-    await expect(sidebar.getByRole("button", { name: "Delete" })).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "Edit" }).first()).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "Delete" }).first()).toBeVisible();
     await sidebar.getByRole("button", { name: "Add a key" }).click();
     await page.keyboard.press("Control+Alt+B");
     await expect(sidebar.locator("kbd")).toHaveCount(2);

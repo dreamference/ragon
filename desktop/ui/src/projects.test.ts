@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  INSTRUCTIONS_KEY, REMOVED_KEY, contextItem, contextStamp, isContextText, isRemoved, movedBefore, nameFromFolder, canComposeHere, needsFolder, startsWithoutFolder, ordered, primaryFolder, projectContext,
+  INSTRUCTIONS_KEY, REMOVED_KEY, contextItem, contextStamp, isContextText, isRemoved, movedBefore, nameFromFolder, canComposeHere, looksLikeFilesTask, needsFolder, startsWithoutFolder, ordered, primaryFolder, projectContext,
   secondaryFolders, shownProjects, withMetadata, withPrimary, withoutContext,
 } from "./projects";
 import { userTexts } from "./composer";
@@ -70,6 +70,16 @@ describe("projects", () => {
   });
 });
 
+
+describe("a task that needs files", () => {
+  it("is told from a plain question", () => {
+    expect(looksLikeFilesTask("fix the failing test in src/app.ts")).toBe(true);
+    expect(looksLikeFilesTask("refactor this function in the codebase")).toBe(true);
+    expect(looksLikeFilesTask("run the tests")).toBe(true);
+    expect(looksLikeFilesTask("what is a monad?")).toBe(false);
+    expect(looksLikeFilesTask("")).toBe(false);
+  });
+});
 
 describe("a project without a folder", () => {
   const bare = { roots: [] };

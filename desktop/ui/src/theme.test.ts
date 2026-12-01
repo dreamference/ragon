@@ -31,10 +31,10 @@ function page(options: { host?: "electron" | "web"; preset?: string; dark?: bool
 }
 
 describe("the theme", () => {
-  it("is a window preference, System by default", () => {
-    expect(DEFAULT_PREFS.theme).toBe("system");
+  it("is a window preference, Light by default", () => {
+    expect(DEFAULT_PREFS.theme).toBe("light");
     expect(sanitize({ theme: "dark" }).theme).toBe("dark");
-    expect(sanitize({ theme: "sepia" }).theme).toBe("system");
+    expect(sanitize({ theme: "sepia" }).theme).toBe("light");
     expect(isThemeChoice("light")).toBe(true);
     expect(isThemeChoice("auto")).toBe(false);
   });
@@ -49,6 +49,9 @@ describe("the theme", () => {
   it("in a browser, follows the system live under System and the stored choice before any render", () => {
     const window = page({ dark: true });
     const follower = new ThemeFollower(window.host);
+    // Light by default, whatever the system says (owner answer 16); System is a choice.
+    expect(window.root.dataset.theme).toBe("light");
+    follower.setChoice("system");
     expect(window.root.dataset.theme).toBe("dark");
     const seen: string[] = [];
     follower.subscribe((theme) => seen.push(theme));
@@ -97,12 +100,12 @@ describe("the theme", () => {
     expect(window.root.dataset.theme).toBe("light");
   });
 
-  it("an unknown choice is System", () => {
+  it("an unknown choice is Light", () => {
     const window = page({ dark: true });
     const follower = new ThemeFollower(window.host);
-    follower.setChoice("light");
+    follower.setChoice("dark");
     follower.setChoice(42);
-    expect(window.root.dataset.theme).toBe("dark");
+    expect(window.root.dataset.theme).toBe("light");
   });
 });
 

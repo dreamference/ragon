@@ -11,6 +11,9 @@ import keymap from "./keymap.json";
 /** Every component's source, read as text (vite's raw import: no node types needed). */
 const sources = (import.meta as unknown as { glob: (pattern: string, options: object) => Record<string, string> })
   .glob("./*.tsx", { query: "?raw", import: "default", eager: true });
+/** The logic files' sources (messages, command descriptions, confirmations). */
+const logic = (import.meta as unknown as { glob: (pattern: string, options: object) => Record<string, string> })
+  .glob(["./*.ts", "!./*.test.ts"], { query: "?raw", import: "default", eager: true });
 
 describe("R10: chat, not thread, in every label", () => {
   it("has no 'thread' in a keymap label or description", () => {
@@ -32,7 +35,7 @@ describe("R10: chat, not thread, in every label", () => {
     const span = /"[^"\n]*"|`[^`\n]*`|'[^'\n]*'|>[^<>\n]*</g;
     const word = /(?<![\w./:$-])[Tt]hreads?(?![\w/:-])(?!\.\w)/;
     const found: string[] = [];
-    for (const [file, source] of Object.entries(sources).filter(([name]) => !name.endsWith("SettingsDialog.tsx"))) {
+    for (const [file, source] of Object.entries(sources)) {
       source.split("\n").forEach((line, index) => {
         if (/^\s*(\/\/|\*|\/\*|import)/.test(line)) return;
         for (const match of line.matchAll(span)) {
@@ -40,6 +43,27 @@ describe("R10: chat, not thread, in every label", () => {
           const bare = text.slice(1, -1);
           if (/^["'`]/.test(text) && !/\s/.test(bare) && !/^[A-Z]/.test(bare)) continue;
           if (word.test(text) && !ALLOWED.some((allowed) => text.includes(allowed))) found.push(`${file}:${index + 1}: ${text.slice(0, 80)}`);
+        }
+      });
+    }
+    expect(found).toEqual([]);
+  });
+});
+
+describe("answer 2: chat, not thread, in the logic files' messages", () => {
+  it("has no 'thread' in a human sentence of a .ts file", () => {
+    // The text sent to the model (ask.ts, windowtools.ts) and the protocol's own names stay.
+    const model = ["./ask.ts", "./windowtools.ts"];
+    const span = /"[^"\n]*"|`[^`\n]*`/g;
+    const word = /(?<![\w./:$-])[Tt]hreads?(?![\w/:-])(?!\.\w)/;
+    const found: string[] = [];
+    for (const [file, source] of Object.entries(logic).filter(([name]) => !model.includes(name))) {
+      source.split("\n").forEach((line, index) => {
+        if (/^\s*(\/\/|\*|\/\*|import)/.test(line)) return;
+        for (const match of line.matchAll(span)) {
+          const text = match[0].replace(/\$\{[^}]*\}/g, "");
+          if (!/\s/.test(text.slice(1, -1))) continue;
+          if (word.test(text)) found.push(`${file}:${index + 1}: ${text.slice(0, 80)}`);
         }
       });
     }

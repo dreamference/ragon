@@ -70,11 +70,11 @@ export const NAMES_LISTED = 12;
  */
 export function deleteQuestion(labels: string[], askFolders: boolean): string {
   const count = labels.length;
-  const what = count === 1 ? "this thread" : `these ${count} threads`;
+  const what = count === 1 ? "this chat" : `these ${count} chats`;
   const names = labels.slice(0, NAMES_LISTED).map((label) => `• ${label.length > 80 ? `${label.slice(0, 79)}…` : label}`);
   if (count > NAMES_LISTED) names.push(`…and ${count - NAMES_LISTED} more`);
   const kept = askFolders ? " Files the agent wrote in a question's folder stay on disk." : "";
-  return `Delete ${what} for good? ${count === 1 ? "It" : "They"} cannot be restored, and Ctrl+Z will not bring ${count === 1 ? "it" : "them"} back. Subagents' threads started from ${count === 1 ? "it" : "them"} go too.${kept}\n\n${names.join("\n")}`;
+  return `Delete ${what} for good? ${count === 1 ? "It" : "They"} cannot be restored, and Ctrl+Z will not bring ${count === 1 ? "it" : "them"} back. Subagents' chats started from ${count === 1 ? "it" : "them"} go too.${kept}\n\n${names.join("\n")}`;
 }
 
 /** The preferences that name a thread, as `forgetThreads` reads and rewrites them. */

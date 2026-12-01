@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { Nodes, parseList } from "./nodes";
+import { Nodes, isStatusKind, parseList, statusText } from "./nodes";
 import { nodeScript } from "./test-ragon";
 
 const LIST = {
@@ -54,5 +54,18 @@ else console.log("Using node " + process.argv[4] + " at http://192.168.50.106:80
     const nodes = new Nodes();
     expect((await nodes.list(ragon)).thisMachine).toBe("node");
     await expect(nodes.use(ragon, "spark-1")).rejects.toThrow("from the list");
+  });
+});
+
+describe("Settings › Notifications and Connections: status text", () => {
+  it("runs only the fixed read-only commands and keeps a failure as text", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "status-"));
+    const ragon = nodeScript(dir, "ragon", 'const a = process.argv.slice(2).join(" "); if (a === "signal status") { process.stderr.write("no bridge\\n"); process.exit(1); } console.log("said " + a);');
+    const text = await statusText(ragon, "messengers");
+    expect(text).toContain("ragon chat status\nsaid chat status");
+    expect(text).toContain("ragon signal status\nnot available: no bridge");
+    expect(await statusText(ragon, "devices")).toContain("said web devices");
+    await expect(statusText(ragon, "rm -rf")).rejects.toThrow("unknown status");
+    expect(isStatusKind("constructor")).toBe(false);
   });
 });

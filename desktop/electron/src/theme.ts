@@ -20,9 +20,9 @@ export const OVERLAY_HEIGHT = 36;
 
 const ARGUMENT = "--ragon-theme=";
 
-/** The preference as `nativeTheme.themeSource` takes it; anything else is System. */
+/** The preference as `nativeTheme.themeSource` takes it; anything else is Light, the app's default. */
 export function themeChoice(value: unknown): ThemeChoice {
-  return value === "light" || value === "dark" ? value : "system";
+  return value === "system" || value === "dark" ? value : "light";
 }
 
 /** The window's argument naming its theme (`webPreferences.additionalArguments`). */

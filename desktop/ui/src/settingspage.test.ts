@@ -7,7 +7,8 @@ import { KEYMAP, matches, setOverrides, keyAction, conflicts } from "./keymap";
 
 describe("the Settings navigation", () => {
   it("lists the groups in Codex's order, ours last", () => {
-    expect(settingsNavigation("", true).map((entry) => entry.group)).toEqual(["Personal", "Integrations", "Coding", "Archived", "Ragon"]);
+    expect(settingsNavigation("", true).map((entry) => entry.group)).toEqual(["Personal", "Integrations", "Coding", "Archived"]);
+    expect(settingsNavigation("", true).flatMap((entry) => entry.pages.map((page) => page.label))).toEqual(expect.arrayContaining(["Notifications", "Connections", "Hooks", "Import"]));
   });
 
   it("keeps Codex's order inside Personal", () => {
@@ -17,7 +18,7 @@ describe("the Settings navigation", () => {
 
   it("has no page for what folded into others", () => {
     const labels = settingsNavigation("", true).flatMap((entry) => entry.pages.map((page) => page.label));
-    for (const gone of ["Notifications", "Project and terminal", "Memories"]) expect(labels).not.toContain(gone);
+    for (const gone of ["Project and terminal", "Memories", "Node"]) expect(labels).not.toContain(gone);
   });
 
   it("a search leaves only the matching page and drops empty groups", () => {
@@ -31,7 +32,8 @@ describe("the Settings navigation", () => {
   });
 
   it("an old link to a folded page lands on the page that holds it", () => {
-    expect(settingsPageOf("notifications")).toBe("general");
+    expect(settingsPageOf("notifications")).toBe("notifications");
+    expect(settingsPageOf("node")).toBe("connections");
     expect(settingsPageOf("project")).toBe("general");
     expect(settingsPageOf("memories")).toBe("personalization");
     expect(settingsPageOf("nothing")).toBeNull();

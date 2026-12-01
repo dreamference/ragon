@@ -3,7 +3,7 @@
 // area. Window settings are in the window's preferences and agent settings in config.toml through the server.
 // General (with the notification, file and terminal settings), Appearance, Voice, Configuration,
 // Personalization (memory, then custom instructions), Mini & Pets, Keyboard shortcuts (§2.19), Your documents,
-// Profile, Suggested prompts, Browser, Git, Worktrees, Agents, Archived chats, Node.
+// Profile, Suggested prompts, Browser, Git, Worktrees, Agents, Archived chats, Notifications, Connections (the nodes), Hooks and Import.
 
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -15,18 +15,31 @@ import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours
 import { useShownTheme, type ThemeChoice } from "./theme";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
+import { ExtensionsView } from "./ExtensionsView";
+import type { RpcClient } from "./rpc";
+import type { Listen } from "./turns";
 import { ACROSS_REPOS_KEY, type WorktreeSettings } from "./worktrees";
 
-export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice";
+export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
 
 /** Pages that moved into another (R29, R33): an old link or saved choice still lands somewhere. */
 export function settingsPageOf(id: string | null | undefined): SettingsPage | null {
-  if (id === "notifications" || id === "project") return "general";
+  if (id === "project") return "general";
+  if (id === "node") return "connections";
   if (id === "memories") return "personalization";
   return id && PAGES.some((page) => page.id === id) ? (id as SettingsPage) : null;
 }
 
+/** What Hooks and Import need of the agent's server (they are the Customize panes, now in Settings). */
+export interface CustomizeHost {
+  client: RpcClient;
+  listen: Listen;
+  cwd: string | null;
+  airgapped: boolean;
+}
+
 export interface SettingsProps {
+  customize?: CustomizeHost | null;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
   prefs: Prefs;
@@ -61,15 +74,18 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
   { id: "personalization", label: "Personalization", group: "Personal", words: "memory custom instructions" },
   { id: "pets", label: "Mini & Pets", group: "Personal", desktopOnly: true, words: "pet" },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "Personal", words: "keys keymap" },
+  { id: "notifications", label: "Notifications", group: "Personal", words: "notices turn finished permission questions messenger telegram signal discord phone bridge" },
   { id: "documents", label: "Your documents", group: "Personal" },
   { id: "profile", label: "Profile", group: "Personal", desktopOnly: true, words: "statistics" },
   { id: "suggestions", label: "Suggested prompts", group: "Personal" },
+  { id: "connections", label: "Connections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
+  { id: "import", label: "Import", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
   { id: "browser", label: "Browser", group: "Integrations", desktopOnly: true },
   { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request" },
   { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true },
+  { id: "hooks", label: "Hooks", group: "Coding", words: "trust review run before after turn" },
   { id: "agents", label: "Agents", group: "Coding" },
   { id: "archived", label: "Archived chats", group: "Archived" },
-  { id: "node", label: "Node", group: "Ragon", desktopOnly: true, words: "air-gapped" },
 ];
 
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
@@ -121,7 +137,9 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "voice" && bridge.git.available() ? <Voice {...props} /> : null}
         {props.page === "suggestions" ? <Suggestions {...props} /> : null}
         {props.page === "agents" ? <Agents {...props} /> : null}
-        {props.page === "node" && bridge.git.available() ? <NodePage notice={props.notice} /> : null}
+        {props.page === "notifications" ? <NotificationsPage {...props} /> : null}
+        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} /> : null}
+        {props.page === "hooks" || props.page === "import" ? <CustomizePane {...props} /> : null}
       </main>
     </section>
   );
@@ -132,7 +150,6 @@ function General({ prefs, onChange }: SettingsProps) {
     <>
       <h3>General</h3>
       <ProjectBlock prefs={prefs} onChange={onChange} />
-      <NotificationsBlock prefs={prefs} onChange={onChange} />
       <CommandOutput prefs={prefs} onChange={onChange} />
       <fieldset>
         <legend>Enter in the composer</legend>
@@ -148,7 +165,7 @@ function General({ prefs, onChange }: SettingsProps) {
       <fieldset>
         <legend>While the agent works</legend>
         <label><input type="checkbox" checked={prefs.preventSleep} onChange={(event) => onChange({ preventSleep: event.target.checked })} /> Keep the machine from sleeping while a turn runs</label>
-        <label><input type="checkbox" checked={prefs.openArtifacts} onChange={(event) => onChange({ openArtifacts: event.target.checked })} /> Open a document, PDF or image the agent creates in a tab beside the thread</label>
+        <label><input type="checkbox" checked={prefs.openArtifacts} onChange={(event) => onChange({ openArtifacts: event.target.checked })} /> Open a document, PDF or image the agent creates in a tab beside the chat</label>
         <label><input type="checkbox" checked={prefs.pasteAsFile} onChange={(event) => onChange({ pasteAsFile: event.target.checked })} /> Make a long paste (2,000 characters or 40 lines) an attachment: a file in Ask, a block after your words in Work</label>
       </fieldset>
       {bridge.git.available() ? <QuickEntry prefs={prefs} onChange={onChange} /> : null}
@@ -256,7 +273,7 @@ function Documents({ notice }: { notice: (error: unknown) => void }) {
   return (
     <>
       <h3>Your documents</h3>
-      <p className="dialog-note">Folders the agent can search, in every thread, with citations that open the file. They are indexed on this machine and nothing leaves it; hidden files, ~/.ssh, ~/.config and files named like secrets are never read.</p>
+      <p className="dialog-note">Folders the agent can search, in every chat, with citations that open the file. They are indexed on this machine and nothing leaves it; hidden files, ~/.ssh, ~/.config and files named like secrets are never read.</p>
       {failed ? <p className="dialog-note">{failed}</p> : null}
       {status?.runtime_missing ? <p className="dialog-note">Indexing waits: {status.runtime_missing}.</p> : null}
       {status === null && !failed ? <p className="empty small">…</p> : null}
@@ -452,7 +469,7 @@ function NotificationsBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "
       </label>
       <label><input type="checkbox" checked={prefs.notifyApprovals} onChange={(event) => onChange({ notifyApprovals: event.target.checked })} /> Permission notifications: when it waits for an approval and the window is not in front</label>
       <label><input type="checkbox" checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(event) => onChange({ notifyQuestions: event.target.checked })} /> Question notifications: when it asks a question and the window is not in front</label>
-      <p className="dialog-note">A notification is titled with its thread's name and says how the turn ended, or what waits. Notifications are silent: Ragon has no sounds of its own. A click on one shows its thread.</p>
+      <p className="dialog-note">A notification is titled with its chat's name and says how the turn ended, or what waits. Notifications are silent: Ragon has no sounds of its own. A click on one shows its chat.</p>
       <div className="buttons dialog-buttons"><button onClick={() => void bridge.testNotification()}>Send a test notification</button></div>
     </fieldset>
   );
@@ -579,7 +596,7 @@ function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
   return (
     <>
       <h3>Configuration</h3>
-      <p className="dialog-note">Kept in config.toml, shared with ragon. A new thread starts from these.</p>
+      <p className="dialog-note">Kept in config.toml, shared with ragon. A new chat starts from these.</p>
       <div className="buttons dialog-buttons">
         <button onClick={() => bridge.openConfig().catch(notice)}>Open config.toml</button>
       </div>
@@ -612,12 +629,12 @@ function Personalization(props: SettingsProps) {
       <h3>Personalization</h3>
       <MemoryBlock {...props} />
       <h4>Custom instructions</h4>
-      <p className="dialog-note">Instructions every thread on this machine reads, before a project's own AGENTS.md{file ? ` (${file.path})` : ""}.</p>
+      <p className="dialog-note">Instructions every chat on this machine reads, before a project's own AGENTS.md{file ? ` (${file.path})` : ""}.</p>
       <textarea className="personal" rows={14} value={text} aria-label="Personal instructions" onChange={(event) => { setText(event.target.value); setSaved(false); }}
         placeholder="For example: answer in British English; prefer small commits." />
       <div className="buttons dialog-buttons">
         <button className="primary" disabled={!loaded} onClick={() => bridge.writePersonal(text).then(() => setSaved(true)).catch(notice)}>Save</button>
-        {saved ? <span className="dialog-note">Saved. New threads read it.</span> : null}
+        {saved ? <span className="dialog-note">Saved. New chats read it.</span> : null}
       </div>
     </>
   );
@@ -633,6 +650,65 @@ function nodeLabel(node: { name: string; id: string }): string {
  * and Use for another (`ragon node use <name>`). Names only: nothing here takes or shows an address.
  * The list is browsed when the page opens and on Refresh, never at start-up.
  */
+/** A read-only status of the messenger bridges or the paired devices, from the launcher's own commands. */
+function StatusBlock({ kind, title, note, commands, notice }: { kind: "messengers" | "devices"; title: string; note: string; commands: string[]; notice: (error: unknown) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => {
+    setBusy(true);
+    bridge.statusText(kind).then(setText).catch((error) => { setText(null); notice(error); }).finally(() => setBusy(false));
+  }, [kind, notice]);
+  useEffect(load, [load]);
+  return (
+    <fieldset className="settings-block" aria-label={title}>
+      <legend>{title}</legend>
+      <p className="dialog-note">{note}</p>
+      {bridge.git.available() ? <pre className="status-text" aria-label={`${title} status`}>{text ?? (busy ? "…" : "No status.")}</pre> : null}
+      <p className="dialog-note">To change it, run in a terminal on this machine: {commands.map((command, index) => <span key={command}>{index ? ", " : ""}<code>{command}</code></span>)}.</p>
+      {bridge.git.available() ? <div className="buttons dialog-buttons"><button disabled={busy} onClick={load}>{busy ? "Looking…" : "Refresh"}</button></div> : null}
+    </fieldset>
+  );
+}
+
+/** Settings › Notifications (owner answer 12): this window's notices, and the messenger bridges that reach a phone. */
+function NotificationsPage(props: SettingsProps) {
+  return (
+    <>
+      <h3>Notifications</h3>
+      <NotificationsBlock prefs={props.prefs} onChange={props.onChange} />
+      <StatusBlock kind="messengers" title="Messenger bridges" notice={props.notice}
+        note="Signal, Telegram and Discord reach the agent from a phone; each sends the turn's answer, and what waits for a yes or no, back to the chat it came from. They pair with one account each, and strangers are ignored."
+        commands={["ragon signal setup", "ragon chat pair telegram", "ragon chat discord setup", "ragon chat status"]} />
+    </>
+  );
+}
+
+/** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
+function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
+  return (
+    <>
+      <h3>Connections</h3>
+      <NodePage notice={notice} />
+      <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
+        note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
+        commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />
+    </>
+  );
+}
+
+/** Hooks and Import, which moved here from Customize (owner answer 8): the same panes. */
+function CustomizePane(props: SettingsProps) {
+  const { page, notice } = props;
+  const host = props.customize;
+  if (!host) return <p className="empty small">Hooks and Import need the agent's server.</p>;
+  return (
+    <>
+      <h3>{page === "hooks" ? "Hooks" : "Import"}</h3>
+      <ExtensionsView embedded client={host.client} listen={host.listen} cwd={host.cwd} tab={page === "hooks" ? "hooks" : "import"} setTab={() => {}} onClose={() => {}} notice={notice} airgapped={host.airgapped} />
+    </>
+  );
+}
+
 function NodePage({ notice }: { notice: (error: unknown) => void }) {
   const [list, setList] = useState<bridge.NodeList | null>(null);
   const [busy, setBusy] = useState(false);
@@ -658,7 +734,7 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
   const client = list?.thisMachine === "client";
   return (
     <>
-      <h3>Node</h3>
+      <h4>Nodes</h4>
       <p className="dialog-note">The Ragon nodes on this network: the machine whose model server this one&apos;s agent uses. A node is chosen by its name; the one chosen is remembered, and found again by name when it moves.</p>
       {list?.thisMachine === "node" ? <p className="dialog-note node-note">This machine is a node: its agent uses its own model server, so none is chosen here.</p> : null}
       {list?.thisMachine === "configured" ? <p className="dialog-note node-note">This machine is set to use one model server (DREAMFERENCE_VLLM_HOST or vllm_host), so no node is chosen here.</p> : null}
@@ -728,12 +804,12 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
         </>
       ) : null}
       <h3>Archived chats</h3>
-      {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <p className="empty small">No archived threads.</p> : (
+      {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <p className="empty small">No archived chats.</p> : (
         <table className="shortcut-table archived">
           <tbody>
             {threads.map((thread) => (
               <tr key={thread.id}>
-                <td>{thread.name || thread.preview || "(new thread)"}</td>
+                <td>{thread.name || thread.preview || "(new chat)"}</td>
                 <td className="planned-note">{thread.cwd.split(/[\\/]/).filter(Boolean).pop()} · {new Date(thread.updatedAt * 1000).toLocaleDateString()}</td>
                 <td className="shortcut-actions"><button className="link-button" onClick={() => unarchive(thread.id).then(() => setThreads((list) => list?.filter((entry) => entry.id !== thread.id) ?? null)).catch(notice)}>Unarchive</button></td>
               </tr>
@@ -758,8 +834,8 @@ function Git({ prefs, onChange }: SettingsProps) {
       </fieldset>
       <fieldset>
         <legend>Review delivery: /review delivers its findings</legend>
-        <label><input type="radio" name="review" checked={prefs.reviewDelivery === "inline"} onChange={() => onChange({ reviewDelivery: "inline" })} /> Inline, in the thread</label>
-        <label><input type="radio" name="review" checked={prefs.reviewDelivery === "detached"} onChange={() => onChange({ reviewDelivery: "detached" })} /> Detached, in a review thread of their own</label>
+        <label><input type="radio" name="review" checked={prefs.reviewDelivery === "inline"} onChange={() => onChange({ reviewDelivery: "inline" })} /> Inline, in the chat</label>
+        <label><input type="radio" name="review" checked={prefs.reviewDelivery === "detached"} onChange={() => onChange({ reviewDelivery: "detached" })} /> Detached, in a review chat of their own</label>
       </fieldset>
       <fieldset>
         <legend>Pull requests</legend>
@@ -808,8 +884,8 @@ function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChan
         <label className="field">Shell (empty for your login shell, $SHELL)
           <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
         </label>
-        <p className="dialog-note">A terminal opens with {shortcutLabel("terminal")} or New tab › Terminal, in the thread's folder, under the permissions the composer shows, so airgapped holds for what you type there too.</p>
-        <label><input type="checkbox" checked={prefs.agentReadsWindow} onChange={(event) => onChange({ agentReadsWindow: event.target.checked })} /> Let the agent read the thread's terminal tabs and the preview's console when it needs to (new threads)</label>
+        <p className="dialog-note">A terminal opens with {shortcutLabel("terminal")} or New tab › Terminal, in the chat's folder, under the permissions the composer shows, so airgapped holds for what you type there too.</p>
+        <label><input type="checkbox" checked={prefs.agentReadsWindow} onChange={(event) => onChange({ agentReadsWindow: event.target.checked })} /> Let the agent read the chat's terminal tabs and the preview's console when it needs to (new chats)</label>
         <p className="dialog-note">It reads them on this machine, the latest lines only, with anything that looks like a password or token masked; nothing is sent anywhere else.</p>
       </fieldset>
     </>
@@ -820,7 +896,7 @@ function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChan
 function CommandOutput({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
   return (
     <fieldset>
-      <legend>Commands the agent runs, in the thread</legend>
+      <legend>Commands the agent runs, in the chat</legend>
       <label><input type="radio" name="commands" checked={prefs.commandOutput === "running"} onChange={() => onChange({ commandOutput: "running" })} /> Show the output while a command runs</label>
       <label><input type="radio" name="commands" checked={prefs.commandOutput === "collapsed"} onChange={() => onChange({ commandOutput: "collapsed" })} /> Fold every command (click to open)</label>
       <label><input type="radio" name="commands" checked={prefs.commandOutput === "hidden"} onChange={() => onChange({ commandOutput: "hidden" })} /> Hide commands</label>
@@ -856,12 +932,12 @@ function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemor
   return (
     <>
       <h4>Memory</h4>
-      <p className="dialog-note">Memories are notes the agent keeps between threads, under ~/.ragon/memories/. Making them runs on the model this machine serves; nothing leaves it. Kept in config.toml, shared with ragon.</p>
+      <p className="dialog-note">Memories are notes the agent keeps between chats, under ~/.ragon/memories/. Making them runs on the model this machine serves; nothing leaves it. Kept in config.toml, shared with ragon.</p>
       <fieldset>
         <label><input type="checkbox" checked={switches.enabled} aria-label="Memories" onChange={(event) => void write("features.memories", event.target.checked)} /> Memories on</label>
-        <label><input type="checkbox" checked={switches.use} disabled={!switches.enabled} onChange={(event) => void write("memories.use_memories", event.target.checked)} /> New threads use what is remembered</label>
-        <label><input type="checkbox" checked={switches.generate} disabled={!switches.enabled} onChange={(event) => void write("memories.generate_memories", event.target.checked)} /> Threads add to the memories</label>
-        <label><input type="checkbox" checked={switches.external} disabled={!switches.enabled} onChange={(event) => void write("memories.disable_on_external_context", !event.target.checked)} /> Including threads that used the web or an MCP server</label>
+        <label><input type="checkbox" checked={switches.use} disabled={!switches.enabled} onChange={(event) => void write("memories.use_memories", event.target.checked)} /> New chats use what is remembered</label>
+        <label><input type="checkbox" checked={switches.generate} disabled={!switches.enabled} onChange={(event) => void write("memories.generate_memories", event.target.checked)} /> TChats add to the memories</label>
+        <label><input type="checkbox" checked={switches.external} disabled={!switches.enabled} onChange={(event) => void write("memories.disable_on_external_context", !event.target.checked)} /> Including chats that used the web or an MCP server</label>
       </fieldset>
       {bridge.recall.available() ? (
         <fieldset className="recall">
@@ -871,7 +947,7 @@ function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemor
         </fieldset>
       ) : null}
       {bridge.memoryFiles.available() ? <MemoryFiles notice={notice} /> : null}
-      <p className="dialog-note">{status ? `${status.v2ConsolidatedThreads} thread${status.v2ConsolidatedThreads === 1 ? "" : "s"} remembered${status.v2Ready ? "" : "; the memories are still being made"}.` : ""} /memories in a thread turns them off or on for that thread.</p>
+      <p className="dialog-note">{status ? `${status.v2ConsolidatedThreads} chat${status.v2ConsolidatedThreads === 1 ? "" : "s"} remembered${status.v2Ready ? "" : "; the memories are still being made"}.` : ""} /memories in a chat turns them off or on for that chat.</p>
       <div className="buttons dialog-buttons">
         <button className="danger-button" onClick={() => window.confirm("Delete everything the agent remembers? This cannot be undone.") && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}>Delete the memories</button>
       </div>
@@ -889,7 +965,7 @@ function MemoryFiles({ notice }: { notice: (error: unknown) => void }) {
   return (
     <fieldset className="memory-files">
       <legend>What the agent remembers</legend>
-      {files.length === 0 ? <p className="dialog-note">Nothing yet: the memories are made from finished threads, a while after they end.</p> : files.map((file) => {
+      {files.length === 0 ? <p className="dialog-note">Nothing yet: the memories are made from finished chats, a while after they end.</p> : files.map((file) => {
         const text = drafts[file.name] ?? file.text;
         const changed = drafts[file.name] !== undefined && drafts[file.name] !== file.text;
         return (
@@ -1025,7 +1101,7 @@ function Suggestions({ prefs, onChange }: SettingsProps) {
   return (
     <>
       <h3>Suggested prompts</h3>
-      <p className="dialog-note">When a turn ends, the served model predicts the message you are most likely to send next. It shows in grey in the empty composer; Tab or → puts it there to edit or send, and typing anything else ignores it. It is never sent by itself. Each prediction is one short extra turn on this machine's model, in a read-only thread that is not kept, and only when nothing else is running.</p>
+      <p className="dialog-note">When a turn ends, the served model predicts the message you are most likely to send next. It shows in grey in the empty composer; Tab or → puts it there to edit or send, and typing anything else ignores it. It is never sent by itself. Each prediction is one short extra turn on this machine's model, in a read-only chat that is not kept, and only when nothing else is running.</p>
       <fieldset>
         <legend>Next message</legend>
         <label><input type="checkbox" checked={prefs.suggestPrompts} onChange={(event) => onChange({ suggestPrompts: event.target.checked })} /> Predict my next message when a turn ends</label>
@@ -1033,7 +1109,7 @@ function Suggestions({ prefs, onChange }: SettingsProps) {
       <fieldset>
         <legend>Summaries of finished chats</legend>
         <label><input type="checkbox" checked={prefs.summarizeThreads} onChange={(event) => onChange({ summarizeThreads: event.target.checked })} /> Summarize a chat left alone for a day</label>
-        <p className="dialog-note">Two lines from this machine's model, shown under the chat's title when you point at it and in Search threads, and found by a search. Made one at a time, only when nothing else is running, in a read-only thread that is not kept; a chat that changes is summarized again a day later.</p>
+        <p className="dialog-note">Two lines from this machine's model, shown under the chat's title when you point at it and in Search chats, and found by a search. Made one at a time, only when nothing else is running, in a read-only chat that is not kept; a chat that changes is summarized again a day later.</p>
       </fieldset>
     </>
   );
@@ -1059,7 +1135,7 @@ function Agents({ readConfig, writeConfig, notice }: SettingsProps) {
   return (
     <>
       <h3>Agents</h3>
-      <p className="dialog-note">Subagents can keep discussions with each other on a message board: channels and threads of posts, stored on this machine (agent_message_board_1.sqlite beside the sessions). It uses the second version of the multi-agent tools, and the board is still marked as under development in Codex. Kept in config.toml, shared with ragon; new threads use it.</p>
+      <p className="dialog-note">Subagents can keep discussions with each other on a message board: channels and conversations of posts, stored on this machine (agent_message_board_1.sqlite beside the sessions). It uses the second version of the multi-agent tools, and the board is still marked as under development in Codex. Kept in config.toml, shared with ragon; new chats use it.</p>
       <fieldset>
         <label><input type="checkbox" checked={on === true} disabled={on === null} onChange={(event) => void set(event.target.checked)} /> A message board for subagents (multi_agent_v2 and agent_message_board)</label>
       </fieldset>

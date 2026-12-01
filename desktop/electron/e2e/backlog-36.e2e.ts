@@ -76,7 +76,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
       void question.dismiss();
     });
     await bar.getByRole("button", { name: "Delete…" }).click();
-    await expect.poll(() => asked).toContain("Delete these 2 threads for good?");
+    await expect.poll(() => asked).toContain("Delete these 2 chats for good?");
     expect(asked).toContain("cannot be restored");
     expect(asked).toContain("• Log every retry at debug level");
     expect(asked).toContain("• Compress the hero image");
@@ -102,7 +102,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
     });
     await page.getByRole("menuitem", { name: "Delete for good…" }).click();
     await expect.poll(() => sent(home, "thread/delete").sort()).toEqual(["w1", "w2", "w3"]);
-    expect(asked).toContain("Delete this thread for good?");
+    expect(asked).toContain("Delete this chat for good?");
     expect(asked).toContain("• Fix the flaky retry test");
     await expect(row("flaky retry")).toHaveCount(0);
     await expect.poll(() => readPrefs(home).pinnedThreads).toEqual([]);

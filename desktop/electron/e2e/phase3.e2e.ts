@@ -493,9 +493,9 @@ test("8 import: another agent's configuration found, plugins offered unticked, t
   const { page, home, shoot, close } = await open();
   try {
     await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
-    const dialog = page.getByRole("dialog", { name: "Skills and tools" });
-    await dialog.getByRole("button", { name: "Import" }).click();
+    await page.keyboard.press("Control+,");
+    const dialog = page.getByRole("region", { name: "Settings" });
+    await dialog.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Import", exact: true }).click();
     const found = dialog.getByRole("list", { name: "Found" });
     await expect(found.getByRole("listitem")).toHaveCount(4);
     await expect(found.getByRole("checkbox", { name: /Instructions \(AGENTS.md\)/ })).toBeChecked();

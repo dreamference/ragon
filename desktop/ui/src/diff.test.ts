@@ -108,12 +108,12 @@ describe("Revert's question", () => {
 
   it("says the files are undone and nothing of shell commands when none ran", () => {
     const question = revertQuestion([{ diff: edit, items: [said("done")] }], 0);
-    expect(question).toBe("Remove this turn from the thread and undo the file changes it made? The conversation cannot be brought back from here.");
+    expect(question).toBe("Remove this turn from the chat and undo the file changes it made? The conversation cannot be brought back from here.");
   });
 
   it("says what shell commands changed is not undone when the turn ran one", () => {
     const question = revertQuestion([{ diff: edit, items: [ran, said("done")] }], 0);
-    expect(question).toBe("Remove this turn from the thread and undo the file changes it made? Changes made by shell commands in this turn are not undone. The conversation cannot be brought back from here.");
+    expect(question).toBe("Remove this turn from the chat and undo the file changes it made? Changes made by shell commands in this turn are not undone. The conversation cannot be brought back from here.");
     // With no diff too: the files the commands wrote stay as they are.
     expect(revertQuestion([{ diff: null, items: [ran] }], 0)).toContain("Changes made by shell commands in this turn are not undone.");
   });
@@ -121,7 +121,7 @@ describe("Revert's question", () => {
   it("counts the later turns it removes, and their shell commands", () => {
     const turns = [{ diff: edit, items: [said("a")] }, { diff: null, items: [said("b")] }, { diff: null, items: [ran] }];
     const question = revertQuestion(turns, 0);
-    expect(question).toMatch(/^Remove this turn and the 2 after it from the thread and undo the file changes it made\?/);
+    expect(question).toMatch(/^Remove this turn and the 2 after it from the chat and undo the file changes it made\?/);
     expect(question).toContain("Changes made by shell commands in these turns are not undone.");
     // The last turn alone: the earlier turns' commands are not its concern.
     expect(revertQuestion([{ diff: null, items: [ran] }, { diff: edit, items: [said("c")] }], 1)).not.toContain("shell");

@@ -487,11 +487,12 @@ const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warni
   { id: ":workspace", label: "Ask for approval", detail: "Edits inside the project folder run; anything else asks you first." },
   { id: null, label: "Approve for me", detail: "A second reviewer on this machine answers the requests that can be." },
   { id: ":danger-full-access", label: "Full access", detail: "Commands run with no sandbox and no questions.", warning: true },
+  { id: ":read-only", label: "Read only", detail: "The agent reads files and answers; it changes nothing." },
 ];
 
 /**
- * The permission picker's rows (§8.2). Read only is not listed (the picker follows Codex's three
- * names; the profile stays in the engine). At `/airgapped on` Full access is shown disabled with the
+ * The permission picker's rows (§8.2): Codex's three names in its order, then our own Read only as a
+ * fourth choice (owner answer 6: it is kept, never dropped). At `/airgapped on` Full access is shown disabled with the
  * reason. That is a courtesy: the refusal that binds is the server's. "Approve for me" waits for the
  * automatic reviewer and is shown disabled until the server offers a profile for it.
  */

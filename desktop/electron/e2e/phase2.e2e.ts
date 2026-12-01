@@ -620,7 +620,7 @@ test("10 settings: Profile, General, Appearance, Personalization, Archived chats
     await go("Profile");
     await expect(settings.locator(".info-rows")).toContainText("48,210");
     await shoot("10-settings-profile.png");
-    await go("General");
+    await go("Notifications");
     await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("never");
     await go("Appearance");
     await settings.getByLabel("Accent colour").fill("#7c3aed");
@@ -661,7 +661,8 @@ test("11 skills and tools: skills with their source, MCP servers (one added), ap
     await expect(view).toContainText("$release-notes");
     await expect(view).toContainText("from otheragent");
     await shoot("11-skills.png");
-    await view.getByRole("button", { name: "MCP servers" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
+    await view.getByRole("button", { name: "MCP servers", exact: true }).click();
     await expect(view).toContainText("ragon-code");
     await view.getByRole("button", { name: "Add an MCP server" }).click();
     await view.getByRole("textbox", { name: "Server name" }).fill("docs-search");
@@ -670,7 +671,8 @@ test("11 skills and tools: skills with their source, MCP servers (one added), ap
     await shoot("11-mcp-add.png");
     await view.getByRole("button", { name: "Add", exact: true }).click();
     await expect.poll(() => received(home).find((m) => m.method === "config/value/write")?.params).toEqual({ keyPath: "mcp_servers.docs-search", value: { command: "ragon-docs", args: ["mcp", "--stdio"] }, mergeStrategy: "upsert" });
-    await view.getByRole("button", { name: "Apps" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
+    await view.getByRole("button", { name: "Apps", exact: true }).click();
     await expect(view).toContainText("Gmail");
     await view.getByRole("button", { name: "Turn off" }).click();
     await expect.poll(() => received(home).filter((m) => m.method === "config/value/write").pop()?.params).toMatchObject({ keyPath: "apps.gmail.enabled", value: false });
@@ -725,7 +727,7 @@ test("Settings › Node: the nodes on the network by name, the one in use marked
     // Nothing browses before the page opens.
     expect(runs(home).some((args) => args[0] === "node")).toBe(false);
     await page.keyboard.press("Control+,");
-    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Node" }).click();
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
     const table = page.getByRole("table", { name: "Nodes" });
     await expect(table.locator("tr.in-use")).toContainText("spark-1");
     await expect(table).toContainText("RadixArk/Qwen3.8-27B-NVFP4");
@@ -789,7 +791,7 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
     const shown = () => app.evaluate(() => (globalThis as unknown as { shown: string[] }).shown);
     await page.keyboard.press("Control+,");
     const settings = page.getByRole("region", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "General" }).click();
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Notifications", exact: true }).click();
     await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("always");
     // Questions have their own switch, on while approvals are, until it is set.
     const questions = settings.getByLabel("Question notifications");
@@ -830,22 +832,26 @@ test("11 plugins and hooks: a skill turned off, a plugin installed from a local 
     const view = page.getByRole("dialog", { name: "Skills and tools" });
     await view.locator("tr", { hasText: "$pdf-search" }).getByRole("button", { name: "Turn off" }).click();
     await expect.poll(() => received(home).find((m) => m.method === "skills/config/write")?.params).toEqual({ path: "/skills/pdf-search/SKILL.md", enabled: false });
-    await view.getByRole("button", { name: "Plugins" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "Install" }).click();
     await view.getByRole("region", { name: "Plugin details" }).getByRole("button", { name: "Install" }).click();
     await expect.poll(() => received(home).find((m) => m.method === "plugin/install")?.params).toEqual({ marketplacePath: "/srv/team/marketplace.json", pluginName: "lint" });
     await shoot("11-plugins.png");
-    await view.getByRole("button", { name: "MCP servers" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
+    await view.getByRole("button", { name: "MCP servers", exact: true }).click();
     await view.getByRole("button", { name: "Read the servers again" }).click();
     await expect.poll(() => received(home).some((m) => m.method === "config/mcpServer/reload")).toBe(true);
-    await view.getByRole("button", { name: "Hooks" }).click();
-    await expect(view).toContainText("ragon ledger");
+    // Hooks moved into Settings (owner answer 8).
+    await view.getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Control+,");
+    const hooksPage = page.getByRole("region", { name: "Settings" });
+    await hooksPage.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Hooks", exact: true }).click();
+    await expect(hooksPage).toContainText("ragon ledger");
     await shoot("11-hooks.png");
     // Item 15: a project's hook nobody trusted yet is skipped, and says so; Trust shows the command first.
-    await expect(view.getByRole("button", { name: "Hooks (1 to review)" })).toBeVisible();
-    const audit = view.locator("tr", { hasText: "./scripts/audit.sh" });
+    const audit = hooksPage.locator("tr", { hasText: "./scripts/audit.sh" });
     await expect(audit).toContainText("not trusted yet: skipped");
-    await expect(view.locator("tr", { hasText: "ragon ledger" })).toContainText("managed");
+    await expect(hooksPage.locator("tr", { hasText: "ragon ledger" })).toContainText("managed");
     let asked = "";
     page.once("dialog", (dialog) => {
       asked = dialog.message();
@@ -859,7 +865,6 @@ test("11 plugins and hooks: a skill turned off, a plugin installed from a local 
     expect(asked).toContain("PostToolUse: ./scripts/audit.sh");
     await expect(audit).not.toContainText("skipped");
     await expect(audit).toContainText("on · trusted");
-    await expect(view.getByRole("button", { name: "Hooks", exact: true })).toBeVisible();
     await audit.getByRole("button", { name: "Turn off" }).click();
     await expect(audit).toContainText("off · trusted");
   } finally {
@@ -880,7 +885,7 @@ test("13 memories held half: /memories per thread, the status, Delete", async ()
     await page.keyboard.press("Control+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
-    await expect(settings).toContainText("7 threads remembered");
+    await expect(settings).toContainText("7 chats remembered");
     await shoot("13-memories-status.png");
     page.once("dialog", (dialog) => void dialog.accept());
     await settings.getByRole("button", { name: "Delete the memories" }).click();

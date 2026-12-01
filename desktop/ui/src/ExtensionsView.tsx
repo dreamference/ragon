@@ -86,7 +86,7 @@ export function hookEnabledEdit(key: string, enabled: boolean): ConfigBatchWrite
   return { edits: [{ keyPath: "hooks.state", value: { [key]: { enabled } }, mergeStrategy: "upsert" }], filePath: null, expectedVersion: null, reloadUserConfig: true };
 }
 
-export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean }) {
+export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: string | null; tab: ExtensionsTab; setTab: (tab: ExtensionsTab) => void; onClose: () => void; notice: (error: unknown) => void; focusPlugin?: string | null; airgapped?: boolean; embedded?: boolean }) {
   const { client, cwd, notice } = props;
   const [skills, setSkills] = useState<SkillMetadata[] | null>(null);
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -173,17 +173,9 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
     setAdding(null);
   };
 
-  return (
-    <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog extensions" role="dialog" aria-label="Skills and tools" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Skills and tools</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <nav className="review-scopes" aria-label="Kinds">
-          {(["skills", "plugins", "mcp", "apps", "hooks", "import"] as const).map((tab) => (
-            <button key={tab} className={props.tab === tab ? "selected" : ""} aria-pressed={props.tab === tab} onClick={() => props.setTab(tab)}>
-              {{ skills: "Skills", plugins: "Plugins", mcp: "MCP servers", apps: "Apps", hooks: waiting.length ? `Hooks (${waiting.length} to review)` : "Hooks", import: "Import" }[tab]}
-            </button>
-          ))}
-        </nav>
+  const inPlugins = props.tab === "plugins" || props.tab === "mcp" || props.tab === "apps";
+  const content = (
+    <>
         {changed ? <div className="notice">Saved to config.toml: new chats use it; a running chat keeps what it started with.</div> : null}
         {props.tab === "import" ? <ImportPanel client={client} listen={props.listen} cwd={cwd} notice={notice} onImported={() => { setChanged(true); load(); }} /> : null}
         {props.tab === "skills" ? (
@@ -333,6 +325,31 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
             )}
           </>
         ) : null}
+    </>
+  );
+  // Hooks and Import live in Settings now (owner answer 8): the same panes, without the dialog around them.
+  if (props.embedded) return <div className="extensions-embedded">{content}</div>;
+  return (
+    <div className="dialog-backdrop" onClick={props.onClose}>
+      <section className="dialog extensions" role="dialog" aria-label="Skills and tools" onClick={(event) => event.stopPropagation()}>
+        <header><h2>Skills and tools</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+        <nav className="review-scopes" aria-label="Kinds">
+          {(["skills", "plugins"] as const).map((tab) => (
+            <button key={tab} className={(tab === "plugins" ? inPlugins : props.tab === tab) ? "selected" : ""} aria-pressed={tab === "plugins" ? inPlugins : props.tab === tab} onClick={() => props.setTab(tab)}>
+              {{ skills: "Skills", plugins: "Plugins" }[tab]}
+            </button>
+          ))}
+        </nav>
+        {inPlugins ? (
+          <nav className="review-scopes plugin-kinds" aria-label="Plugin kinds">
+            {(["plugins", "mcp", "apps"] as const).map((tab) => (
+              <button key={tab} className={props.tab === tab ? "selected" : ""} aria-pressed={props.tab === tab} onClick={() => props.setTab(tab)}>
+                {{ plugins: "Plugins", mcp: "MCP servers", apps: "Apps" }[tab]}
+              </button>
+            ))}
+          </nav>
+        ) : null}
+        {content}
       </section>
     </div>
   );

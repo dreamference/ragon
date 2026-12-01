@@ -26,9 +26,11 @@ test("B4: the Codex app's other commands run their actions, and enabled skills a
     // /hooks and /plugins open Skills and tools on their tab.
     await composer.fill("/hooks");
     await composer.press("Enter");
-    const tools = page.getByRole("dialog", { name: "Skills and tools" });
+    // Hooks are a Settings page now (owner answer 8).
+    const tools = page.getByRole("region", { name: "Settings" });
     await expect(tools).toBeVisible();
-    await tools.getByRole("button", { name: "Close" }).click();
+    await expect(tools.getByRole("heading", { name: "Hooks" })).toBeVisible();
+    await page.getByRole("button", { name: "Back to the app" }).click();
     await expect(tools).toHaveCount(0);
     // An enabled skill follows the commands in the / menu; choosing it inserts $name.
     await composer.fill("/pdf");

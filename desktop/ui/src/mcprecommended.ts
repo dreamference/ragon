@@ -19,7 +19,7 @@ export interface RecommendedServer {
 export const RECOMMENDED_SERVERS: readonly RecommendedServer[] = [
   { name: "filesystem", title: "Filesystem", description: "Reads and writes files in the folders named after it, and no others.", command: "npx", args: "-y @modelcontextprotocol/server-filesystem ~/Documents", network: "npx fetches it from the npm registry" },
   { name: "git", title: "Git", description: "Reads a repository's log, diffs and branches, and commits.", command: "uvx", args: "mcp-server-git --repository .", network: "uvx fetches it from PyPI" },
-  { name: "memory", title: "Memory", description: "A knowledge graph the agent keeps across threads, in a local file.", command: "npx", args: "-y @modelcontextprotocol/server-memory", network: "npx fetches it from the npm registry" },
+  { name: "memory", title: "Memory", description: "A knowledge graph the agent keeps across chats, in a local file.", command: "npx", args: "-y @modelcontextprotocol/server-memory", network: "npx fetches it from the npm registry" },
   { name: "time", title: "Time", description: "The current time and conversions between time zones.", command: "uvx", args: "mcp-server-time", network: "uvx fetches it from PyPI" },
   { name: "sequential-thinking", title: "Sequential thinking", description: "A scratch pad for working a problem through in numbered steps.", command: "npx", args: "-y @modelcontextprotocol/server-sequential-thinking", network: "npx fetches it from the npm registry" },
   { name: "fetch", title: "Fetch", description: "Fetches a web page as Markdown.", command: "uvx", args: "mcp-server-fetch", network: "uvx fetches it from PyPI, and it reaches the web itself" },

@@ -112,7 +112,7 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
-import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
+import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, isGate, type AccountState } from "./account";
 import { AccountGate, AccountMenu } from "./AccountGate";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -124,7 +124,7 @@ import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
 import { ProjectDialog } from "./ProjectDialog";
 import { ProjectPage } from "./ProjectPage";
-import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
+import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
@@ -1641,6 +1641,8 @@ export function App() {
   // Settings › Appearance: the theme (theme.ts), then the colour and font tokens over the theme shown.
   useEffect(() => theme()?.setChoice(prefs.theme), [prefs.theme]);
   const shownTheme = useShownTheme();
+  /** Dark is one click away from the Light default (owner answer 16): the avatar menu, or the header button without an account. */
+  const toggleTheme = () => updatePrefsRef.current({ theme: shownTheme === "dark" ? "light" : "dark" });
   useEffect(() => {
     const root = document.documentElement;
     const chosen = appearanceFor(prefs.appearance, shownTheme);
@@ -1730,7 +1732,7 @@ export function App() {
     updatePrefs({ welcomed: true });
     if (choice === "folder") void openFolderDialog();
     else if (choice === "chat") void standaloneThread();
-    else if (choice === "import") setExtensions("import");
+    else if (choice === "import") { setSettingsPage("import"); setSettingsOpen(true); }
     else if (choice === "ask") {
       showView("ask");
       requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
@@ -2619,7 +2621,8 @@ export function App() {
         case "plugins":
           return setExtensions("plugins");
         case "hooks":
-          return setExtensions("hooks");
+          setSettingsPage("hooks");
+          return setSettingsOpen(true);
         case "airgapped": {
           const words = args.split(/\s+/).filter(Boolean);
           if (words[0] === "default" && (words[1] === "on" || words[1] === "off")) {
@@ -3326,12 +3329,14 @@ export function App() {
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
           {account && accountFace.kind === "signedIn" ? (
-            <AccountMenu state={account} view={accountFace} busy={signingOut} settingsKey={shortcutLabel("settings")} onSettings={() => setSettingsOpen(true)} onSignOut={() => {
+            <AccountMenu state={account} view={accountFace} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme} settingsKey={shortcutLabel("settings")} onSettings={() => setSettingsOpen(true)} onSignOut={() => {
               setSigningOut(true);
               void bridge.account.signOut().then((done) => { if (!done.ok && done.message) notice(new Error(done.message)); })
                 .catch(notice).finally(() => { setSigningOut(false); void readAccountRef.current(); });
             }} />
-          ) : null}
+          ) : (
+            <button className="icon bar-action theme-toggle" aria-label={shownTheme === "dark" ? "Light theme" : "Dark theme"} title={shownTheme === "dark" ? "Light theme" : "Dark theme"} onClick={toggleTheme}><Icon name={shownTheme === "dark" ? "sun" : "moon"} size={16} /></button>
+          )}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
@@ -3490,6 +3495,16 @@ export function App() {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
+        {!selected && !POPOUT && !PANE ? (
+          <GettingStarted state={prefs.gettingStarted}
+            steps={gettingStartedSteps({ nodeReady: state.server === "ready", hasFolder: listedProjects.some((project) => primaryFolder(project) !== null), hasTask: Object.values(state.threads).some((entry) => !entry.thread.ephemeral) })}
+            onState={(next) => updatePrefs({ gettingStarted: next })}
+            onStep={(id) => {
+              if (id === "node") { setSettingsPage("connections"); setSettingsOpen(true); }
+              else if (id === "folder") setProjectDialog({ project: null, folder: null });
+              else document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+            }} />
+        ) : null}
         {canCompose && !selected ? (
           <StartRow projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
@@ -3502,7 +3517,8 @@ export function App() {
               if (view === "work" && primary) setNewCwd(primary);
             }}
             onNewProject={() => setProjectDialog({ project: null, folder: null })}
-            onAddFolder={() => startingProject && setProjectDialog({ project: startingProject, folder: null })} />
+            needsFiles={looksLikeFilesTask(draft)}
+            onAddFolder={() => setProjectDialog({ project: startingProject, folder: null })} />
         ) : null}
         {canCompose && !composerHere && selected ? (
           // Another window holds this thread's composer (several windows, §13): this one follows the thread read-only.
@@ -3657,7 +3673,7 @@ export function App() {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {

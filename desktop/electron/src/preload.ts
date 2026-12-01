@@ -48,7 +48,7 @@ contextBridge.exposeInMainWorld("ragonWindowType", "electron");
 // theme.ts takes over from here. The document element may not exist yet when the preload runs
 // (seen on macOS: "Cannot read properties of null (reading 'dataset')"), so then it is set as soon
 // as the document is parsed.
-const theme = themeFromArgv(process.argv) ?? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+const theme = themeFromArgv(process.argv) ?? "light";
 const applyTheme = () => {
   if (document.documentElement) document.documentElement.dataset.theme = theme;
 };

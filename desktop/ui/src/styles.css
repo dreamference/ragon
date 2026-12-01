@@ -1157,6 +1157,31 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .night-timer { margin: 0 0 8px; font-size: 13px; }
 .night-timer.off { color: var(--danger); }
 /* First run (DESKTOP §16 B6). */
+/* First run (owner answer 10): a page of its own, one step at a time, dots for the place. */
+.welcome-page { position: fixed; inset: 0; z-index: 40; background: var(--canvas); display: flex; justify-content: center; overflow-y: auto; }
+.welcome-page .welcome { width: 100%; max-width: 640px; padding: 56px 24px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
+.welcome-page h2 { font-size: 24px; font-weight: 600; margin: 24px 0 0; }
+.welcome-page p { margin: 0; line-height: 1.55; }
+.welcome-page .welcome-head { justify-content: space-between; }
+.welcome-question { color: var(--muted); margin-top: 6px !important; }
+.welcome-choice.selected { border-color: var(--accent); background: var(--accent-soft); }
+.welcome-buttons { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
+.welcome-buttons button { min-width: 140px; border-radius: 999px; padding: 9px 18px; }
+.welcome-dots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
+.welcome-dots span { width: 28px; height: 3px; border-radius: 2px; background: var(--line); }
+.welcome-dots span.on { background: var(--text); }
+/* The Getting started card on the home screen: collapsible, ours (find the node, pick a folder, first task). */
+.getting-started { width: calc(100% - 28px); max-width: 792px; margin: 0 auto 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); box-sizing: border-box; }
+.getting-started header { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 10px; }
+.getting-started-toggle { display: inline-flex; align-items: center; gap: 8px; background: none; border: none; padding: 6px 0; }
+.getting-started-count { color: var(--muted); font-size: 12.5px; }
+.getting-started ul { list-style: none; margin: 0; padding: 0 12px 10px; display: flex; flex-direction: column; gap: 8px; }
+.getting-started li { display: flex; gap: 10px; align-items: flex-start; }
+.getting-started-mark { flex: none; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+.getting-started li.done .getting-started-mark { background: var(--accent); border-color: var(--accent); color: #fff; }
+.getting-started-text { flex: 1; display: flex; flex-direction: column; font-size: 13.5px; }
+.getting-started-text span { color: var(--muted); font-size: 12.5px; }
+.getting-started-done { color: var(--muted); font-size: 12.5px; }
 .dialog.welcome { max-width: 560px; }
 .welcome-head { display: flex; align-items: center; gap: 12px; }
 .welcome-choices { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
@@ -1359,3 +1384,13 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .avatar-button .avatar { display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 600; }
 .avatar-menu .account-line { padding: 6px 10px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .avatar-menu .menu-key { margin-left: 24px; color: var(--faint); font-size: 12px; }
+/* The look of the first screen (owner answer 15): neutral controls as the Codex app has them, ours drawn.
+   The send button is the text colour with the canvas inside; the checklist's ticks are neutral; the accent
+   stays for links, focus and selection. */
+.composer .send.round.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
+.composer .send.round.primary:hover:not(:disabled) { background: var(--text); filter: none; opacity: 0.82; }
+.composer .send.round.primary:disabled { opacity: 0.35; }
+.getting-started li.done .getting-started-mark { background: var(--text); border-color: var(--text); color: var(--canvas); }
+.welcome-choice.selected { border-color: var(--text); background: var(--hover); }
+.welcome-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
+.welcome-buttons button.primary:disabled { opacity: 0.35; }

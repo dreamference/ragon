@@ -38,7 +38,8 @@ test("B45: a bundle's manifest is shown first, Install unpacks it and adds its s
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.getByRole("button", { name: "Skills and tools" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
-    await view.getByRole("button", { name: "MCP servers" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
+    await view.getByRole("button", { name: "MCP servers", exact: true }).click();
     await choose("notes.mcpb");
     await view.getByRole("button", { name: "Install from a file…" }).click();
 

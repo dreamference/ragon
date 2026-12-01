@@ -36,7 +36,7 @@ export async function continueInProject(client: RpcClient, question: Pick<Thread
   const forked = (await client.request("thread/fork", { threadId: question.id, model, cwd: target.folder })) as { thread: Thread };
   if (isAskThread(forked.thread, askRoot)) {
     await client.request("thread/delete", { threadId: forked.thread.id }).catch(() => {});
-    throw new Error(`The question could not be continued in ${target.name}: its folder ${target.folder} is missing, or not one a Work thread may use.`);
+    throw new Error(`The question could not be continued in ${target.name}: its folder ${target.folder} is missing, or not one a Work chat may use.`);
   }
   const moved = (await client.request("thread/metadata/update", { threadId: forked.thread.id, projectId: target.id })) as { thread?: Thread };
   return { ...forked.thread, projectId: moved.thread?.projectId ?? target.id };

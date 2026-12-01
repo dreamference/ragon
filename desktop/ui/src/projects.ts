@@ -44,6 +44,19 @@ export function startsWithoutFolder(input: { view: "ask" | "work"; hasThread: bo
   return input.project ? primaryFolder(input.project) === null : input.newCwd.trim() === "";
 }
 
+/**
+ * Whether a message reads as a task that needs files: it names a file path or a file name with an
+ * extension, or asks to edit, run, build or test something of the project. Only then does the row
+ * above the box ask for a folder (owner answer 1); a plain question never does.
+ */
+export function looksLikeFilesTask(message: string): boolean {
+  const text = message.trim().toLowerCase();
+  if (!text) return false;
+  if (/(^|\s)(\.{0,2}\/|~\/)[\w.-]+/.test(text) || /\b[\w-]+\.(ts|tsx|js|jsx|py|rs|go|java|c|cc|cpp|h|md|json|toml|ya?ml|css|html|sh)\b/.test(text)) return true;
+  return /\b(edit|modify|change|fix|refactor|rename|implement|add|write|create|delete|remove)\b.*\b(file|files|folder|repo|repository|code|codebase|function|class|test|tests|project)\b/.test(text)
+    || /\b(run|build|compile|commit|lint)\b.*\b(tests?|build|project|repo|code|app)\b/.test(text);
+}
+
 export function secondaryFolders(project: Pick<Project, "roots">): string[] {
   return project.roots.slice(1).map((root) => root.path);
 }

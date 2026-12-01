@@ -168,6 +168,10 @@
       "default": false,
       "type": "boolean"
     },
+    "gettingStarted": {
+      "default": "open",
+      "enum": ["open", "collapsed", "done"]
+    },
     "welcomed": {
       "default": false,
       "type": "boolean"
@@ -270,7 +274,7 @@
       ]
     },
     "theme": {
-      "default": "system",
+      "default": "light",
       "enum": ["system", "light", "dark"]
     }
   }

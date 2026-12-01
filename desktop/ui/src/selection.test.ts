@@ -57,15 +57,15 @@ describe("choosing threads in the sidebar (DESKTOP §16 B36)", () => {
 describe("the delete confirmation", () => {
   it("names the thread, says it cannot be undone and what goes with it", () => {
     const text = deleteQuestion(["Fix the flaky retry test"], false);
-    expect(text).toMatch(/^Delete this thread for good\? It cannot be restored/);
-    expect(text).toContain("Subagents' threads started from it go too.");
+    expect(text).toMatch(/^Delete this chat for good\? It cannot be restored/);
+    expect(text).toContain("Subagents' chats started from it go too.");
     expect(text).toContain("• Fix the flaky retry test");
     expect(text).not.toContain("question's folder");
   });
 
   it("counts several, names each, and says a question's files stay", () => {
     const text = deleteQuestion(["One", "Two", "Three"], true);
-    expect(text).toMatch(/^Delete these 3 threads for good\? They cannot be restored/);
+    expect(text).toMatch(/^Delete these 3 chats for good\? They cannot be restored/);
     expect(text).toContain("• One\n• Two\n• Three");
     expect(text).toContain("Files the agent wrote in a question's folder stay on disk.");
   });
@@ -73,7 +73,7 @@ describe("the delete confirmation", () => {
   it("lists a dozen names and counts the rest, each name cut to a line", () => {
     const labels = Array.from({ length: 15 }, (_, index) => `Thread ${index + 1}`);
     const text = deleteQuestion(labels, false);
-    expect(text).toContain("these 15 threads");
+    expect(text).toContain("these 15 chats");
     expect(text.match(/^• /gm)).toHaveLength(NAMES_LISTED);
     expect(text).toContain("…and 3 more");
     expect(deleteQuestion(["x".repeat(200)], false)).toContain(`• ${"x".repeat(79)}…`);

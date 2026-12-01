@@ -20,7 +20,8 @@ test("B34: Add server with environment, folder, headers and a token's variable; 
     const view = page.getByRole("dialog", { name: "Skills and tools" });
 
     // A command with arguments, environment and a working folder: only the fields filled are written.
-    await view.getByRole("button", { name: "MCP servers" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
+    await view.getByRole("button", { name: "MCP servers", exact: true }).click();
     await view.getByRole("button", { name: "Add an MCP server" }).click();
     await view.getByRole("textbox", { name: "Server name" }).fill("notes");
     await view.getByRole("textbox", { name: "Server command or URL" }).fill("node");
@@ -73,7 +74,7 @@ test("B34: Add server with environment, folder, headers and a token's variable; 
     await expect(view.locator("tr", { hasText: "ragon-code" }).first()).toContainText("failed to start: exited with status 1");
 
     // Plugins: search, the Installed row and its on/off.
-    await view.getByRole("button", { name: "Plugins" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     const installed = view.getByRole("region", { name: "Installed plugins" });
     await expect(installed).toContainText("format");
     await installed.getByRole("button", { name: "Turn off format" }).click();

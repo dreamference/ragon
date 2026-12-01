@@ -17,7 +17,8 @@ test("B16: each MCP tool can be always allowed, asked each time, or turned off, 
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.getByRole("button", { name: "Skills and tools" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
-    await view.getByRole("button", { name: "MCP servers" }).click();
+    await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
+    await view.getByRole("button", { name: "MCP servers", exact: true }).click();
     await view.getByRole("button", { name: "3 tools" }).click();
     const tools = view.getByRole("table", { name: "ragon-code's tools" });
     await expect(tools.locator("code")).toHaveText(["callers", "def", "refs"]);

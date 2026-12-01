@@ -15,6 +15,9 @@ import { useSyncExternalStore } from "react";
 export type ThemeChoice = "system" | "light" | "dark";
 export type Theme = "light" | "dark";
 
+/** The app opens Light; System and Dark are one click away (owner answer 16, 2026-12-01). */
+export const DEFAULT_THEME_CHOICE: ThemeChoice = "light";
+
 export const THEME_CHOICES: readonly ThemeChoice[] = ["system", "light", "dark"];
 
 /** What the page needs from its window; a stand-in in the tests. */
@@ -42,7 +45,7 @@ export function resolveTheme(choice: ThemeChoice, systemDark: boolean): Theme {
 
 /** Keeps html[data-theme] on the theme the choice and the system say, and tells listeners. */
 export class ThemeFollower {
-  private choice: ThemeChoice = "system";
+  private choice: ThemeChoice = DEFAULT_THEME_CHOICE;
   /** The desktop app's word for the theme (the preload's, then each `theme` message). */
   private fromApp: Theme | null = null;
   private readonly listeners = new Set<(theme: Theme) => void>();
@@ -75,7 +78,7 @@ export class ThemeFollower {
 
   /** The user's choice, from the window's preferences; the page shows it at once. */
   setChoice(choice: unknown): void {
-    const next = isThemeChoice(choice) ? choice : "system";
+    const next = isThemeChoice(choice) ? choice : DEFAULT_THEME_CHOICE;
     if (next === this.choice) return;
     this.choice = next;
     // In the desktop app the page shows its own choice until the main process answers for it; for

@@ -199,7 +199,7 @@ export function AccountChip(props: { state: AccountState; view: Extract<AccountV
  * The avatar at the top right and its menu (APP_UI_MATCH R9, R26): the account line, Settings, and
  * Log out. It takes over from the header's "Signed in as" chip and Sign out button.
  */
-export function AccountMenu(props: { state: AccountState; view: Extract<AccountView, { kind: "signedIn" }>; onSignOut: () => void; onSettings: () => void; settingsKey: string; busy?: boolean }) {
+export function AccountMenu(props: { state: AccountState; view: Extract<AccountView, { kind: "signedIn" }>; onSignOut: () => void; onSettings: () => void; settingsKey: string; busy?: boolean; shownTheme?: "light" | "dark"; onToggleTheme?: () => void }) {
   const [open, setOpen] = useState(false);
   const text = props.state.text;
   const initial = props.view.user.slice(0, 1).toUpperCase() || "?";
@@ -212,6 +212,7 @@ export function AccountMenu(props: { state: AccountState; view: Extract<AccountV
         <span className="menu avatar-menu" role="menu" aria-label={say(text, "AccountLabel")} onKeyDown={(event) => event.key === "Escape" && setOpen(false)} onClick={() => setOpen(false)}>
           <span className="menu-line account-line" role="presentation">{chipText(props.state, props.view)}</span>
           <button role="menuitem" onClick={props.onSettings}>Settings<span className="menu-key">{props.settingsKey}</span></button>
+          {props.onToggleTheme ? <button role="menuitem" onClick={props.onToggleTheme}>{props.shownTheme === "dark" ? "Light theme" : "Dark theme"}</button> : null}
           <button role="menuitem" disabled={props.busy} onClick={props.onSignOut}>Log out</button>
         </span>
       ) : null}

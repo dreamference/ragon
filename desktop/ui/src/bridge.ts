@@ -547,6 +547,9 @@ export const nodes = {
   use: (choice: string) => send<string>({ type: "node/use", choice }),
 };
 
+/** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */
+export const statusText = (kind: "messengers" | "devices") => send<string>({ type: "status/text", kind });
+
 /** The Scheduled view over Night Shift (desktop/electron/src/night.ts). */
 /** A repeating Night Shift task (desktop/electron/src/night.ts). */
 export interface RepeatingTask {

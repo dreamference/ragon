@@ -75,6 +75,8 @@ export interface Prefs {
   quickEntryShortcut: string;
   /** Closing the window hides it, the app staying in the tray (so Quick Entry and running turns go on); off by default. */
   keepInTray: boolean;
+  /** The Getting started card on the home screen (WelcomeDialog.tsx): open, collapsed to its title, or dismissed. */
+  gettingStarted: "open" | "collapsed" | "done";
   /** The first-run page was seen (DESKTOP §16 B6). */
   welcomed: boolean;
   /** Names, paths and symbols dictation should spell as written (Settings › Voice), sent to the speech-to-text service as its prompt. */

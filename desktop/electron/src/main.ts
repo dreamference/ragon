@@ -44,7 +44,7 @@ import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
-import { Nodes } from "./nodes";
+import { Nodes, statusText } from "./nodes";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { PANE_KINDS, WindowHub, paneAction, type PaneKind, type WindowKind } from "./windows";
@@ -687,6 +687,11 @@ export async function main(options: MainOptions): Promise<void> {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
         return nodes.list(ragon);
+      }
+      case "status/text": {
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) throw new Error("ragon is not installed");
+        return statusText(ragon, message.kind);
       }
       case "node/use": {
         const ragon = findRagon(resourcesPath());

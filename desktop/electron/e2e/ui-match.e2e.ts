@@ -74,7 +74,13 @@ test("R2, R3, R4: a project with no folder keeps the composer and offers Add fol
     await expect(page.getByRole("textbox", { name: "Project folder" })).toHaveCount(0);
     await page.locator(".server-project h2", { hasText: "fetcher" }).click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+    // Q1: a chat needs no folder; the row asks for one only when the draft is a task on files.
+    await expect(page.getByRole("button", { name: "Add folder" })).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Message" }).fill("hello there");
+    await expect(page.getByRole("button", { name: "Add folder" })).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Message" }).fill("fix the failing test in src/app.ts");
     await expect(page.getByRole("button", { name: "Add folder" })).toBeVisible();
+    await page.getByRole("textbox", { name: "Message" }).fill("");
     await shoot("work-project-no-folder.png");
 
     await page.getByRole("button", { name: "fetcher" , exact: true }).click();
@@ -119,7 +125,7 @@ test("R5, R6, R7: the permission picker's names, the model chip's effort, the + 
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.getByRole("button", { name: /^Change permissions/ }).click();
     const options = page.getByRole("menu", { name: "Change permissions" }).getByRole("menuitemradio");
-    await expect(options).toHaveText([/^Ask for approval/, /^Approve for me/, /^Full access/]);
+    await expect(options).toHaveText([/^Ask for approval/, /^Approve for me/, /^Full access/, /^Read only/]);
     await expect(page.getByRole("menuitem", { name: "Learn more" })).toBeVisible();
     await shoot("work-permissions.png");
     await page.keyboard.press("Escape");
@@ -157,6 +163,55 @@ test("R9: the top holds no chips; the header is one row with or without a chat o
     await expect(header.getByText(/^Signed in as/)).toHaveCount(0);
     await expect(page.locator(".bar .chip")).toHaveCount(0);
     await shoot("work-chat-top.png");
+  } finally {
+    await close();
+  }
+});
+
+test("A16: the app opens Light, and dark is one click away", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await shoot("light-home.png");
+    await page.getByRole("button", { name: "Dark theme" }).or(page.getByRole("menuitem", { name: "Dark theme" })).first().click().catch(async () => {
+      await page.getByRole("button", { name: /^Account/ }).click();
+      await page.getByRole("menuitem", { name: "Dark theme" }).click();
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  } finally {
+    await close();
+  }
+});
+
+test("A8, A12: Customize holds Skills and Plugins (MCP servers and Apps under Plugins); Hooks, Import, Notifications and Connections are Settings pages", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await page.getByRole("button", { name: "Skills and tools" }).click();
+    const view = page.getByRole("dialog", { name: "Skills and tools" });
+    const kinds = view.getByRole("navigation", { name: "Kinds" });
+    await expect(kinds.getByRole("button")).toHaveText(["Skills", "Plugins"]);
+    await view.getByRole("button", { name: "Plugins", exact: true }).click();
+    const sub = view.getByRole("navigation", { name: "Plugin kinds" });
+    await expect(sub.getByRole("button")).toHaveText(["Plugins", "MCP servers", "Apps"]);
+    await shoot("customize-plugins.png");
+    await view.getByRole("button", { name: "Close" }).click();
+
+    await page.keyboard.press("Control+,");
+    const settings = page.getByRole("region", { name: "Settings" });
+    const nav = page.getByRole("navigation", { name: "Settings pages" });
+    for (const name of ["Notifications", "Connections", "Hooks", "Import"]) await expect(nav.getByRole("button", { name, exact: true })).toBeVisible();
+    await nav.getByRole("button", { name: "Hooks", exact: true }).click();
+    await expect(settings.getByRole("heading", { name: "Hooks" })).toBeVisible();
+    await nav.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(settings.getByRole("heading", { name: "Import" })).toBeVisible();
+    await nav.getByRole("button", { name: "Notifications", exact: true }).click();
+    await expect(settings.getByRole("group", { name: "Messenger bridges" })).toBeVisible();
+    await shoot("settings-notifications.png");
+    await nav.getByRole("button", { name: "Connections", exact: true }).click();
+    await expect(settings.getByRole("table", { name: "Nodes" }).or(settings.getByText(/No Ragon node|Looking for nodes|This machine/)).first()).toBeVisible();
+    await expect(settings.getByRole("group", { name: "Pairing and remote access" })).toBeVisible();
+    await shoot("settings-connections.png");
   } finally {
     await close();
   }

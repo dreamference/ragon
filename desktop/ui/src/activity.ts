@@ -65,7 +65,7 @@ export function describeItem(item: ThreadItem): { kind: ActivityKind; summary: s
 /** The timeline of one thread's turns. */
 export function activityOf(thread: Thread, turns: Turn[]): ActivityEntry[] {
   const entries: ActivityEntry[] = [];
-  const name = thread.name || thread.preview || "(new thread)";
+  const name = thread.name || thread.preview || "(new chat)";
   for (const turn of turns) {
     const at = turn.startedAt ?? turn.completedAt ?? thread.updatedAt;
     for (const item of turn.items) {

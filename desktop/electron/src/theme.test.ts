@@ -25,8 +25,8 @@ describe("the app's theme", () => {
     expect(themeChoice("dark")).toBe("dark");
     expect(themeChoice("light")).toBe("light");
     expect(themeChoice("system")).toBe("system");
-    expect(themeChoice(undefined)).toBe("system");
-    expect(themeChoice("purple")).toBe("system");
+    expect(themeChoice(undefined)).toBe("light");
+    expect(themeChoice("purple")).toBe("light");
   });
 
   it("names a window's theme in an argument the preload reads", () => {
@@ -36,8 +36,8 @@ describe("the app's theme", () => {
     expect(themeFromArgv(["--type=renderer"])).toBeNull();
   });
 
-  it("is a preference the schema knows, System by default", () => {
+  it("is a preference the schema knows, Light by default", () => {
     const schema = JSON.parse(fs.readFileSync(path.join(UI, "prefs.json"), "utf-8")) as { keys: Record<string, { default: unknown; enum?: string[] }> };
-    expect(schema.keys.theme).toEqual({ default: "system", enum: ["system", "light", "dark"] });
+    expect(schema.keys.theme).toEqual({ default: "light", enum: ["system", "light", "dark"] });
   });
 });

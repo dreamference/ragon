@@ -78,6 +78,34 @@ export function parseList(stdout: string): NodeList {
   };
 }
 
+/**
+ * Settings › Notifications and Connections: what the messenger bridges and the paired devices say
+ * of themselves, from read-only status commands of the launcher. A fixed list, nothing the window
+ * sends is passed on but the name of one of its entries; a command that fails says so in its place.
+ */
+export const STATUS_COMMANDS = {
+  messengers: [["chat", "status"], ["signal", "status"]],
+  devices: [["web", "devices"]],
+} as const satisfies Record<string, readonly (readonly string[])[]>;
+export type StatusKind = keyof typeof STATUS_COMMANDS;
+
+const STATUS_LIMIT = 8000;
+
+export function isStatusKind(value: unknown): value is StatusKind {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(STATUS_COMMANDS, value);
+}
+
+/** The commands' outputs under their own names, each cut to a screenful; a failure is its message. */
+export async function statusText(ragon: string, kind: unknown): Promise<string> {
+  if (!isStatusKind(kind)) throw new Error("unknown status");
+  const parts: string[] = [];
+  for (const args of STATUS_COMMANDS[kind]) {
+    const text = await run(ragon, [...args]).then((output) => output.trim() || "(nothing to report)", (error: Error) => `not available: ${error.message.split("\n")[0]}`);
+    parts.push(`ragon ${args.join(" ")}\n${text.slice(0, STATUS_LIMIT)}`);
+  }
+  return parts.join("\n\n");
+}
+
 /** Lists the nodes and remembers which choices the window may send back. */
 export class Nodes {
   private choices = new Set<string>();
