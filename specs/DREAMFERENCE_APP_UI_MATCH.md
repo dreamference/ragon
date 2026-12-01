@@ -16,7 +16,7 @@ The owner, 2026-12-01: "the ui of our app does not match codex app ui". This spe
 **Theirs.** Two kinds of source, and nothing else:
 
 - **C##: the owner's own captures** of the Codex app installed on our primary box (desktop app on
-  Linux, Codex mode, captured 2026-12-01, about 80 windows). They are **private**: they show an
+  Linux, Codex mode, captured 2026-12-01, about 140 windows). They are **private**: they show an
   account greeting, initials and chat titles. This spec cites them by number and describes only
   structure, placement, names of functions and shortcuts. No capture, path to one, or text from one
   beyond function names goes into the repository. The numbers used here:
@@ -24,8 +24,8 @@ The owner, 2026-12-01: "the ui of our app does not match codex app ui". This spe
   C13 "Choose project" popover · C14 and C106 "+" menu · C15, C107, C108 approval popover · C16, C17,
   C109, C110, C113, C114 model chip and its popover · C18/C130 File, C19/C131 Edit, C20/C132 View,
   C21/C133 Help menu · C22/C37/C39 and C134/C136 avatar menu, C137 its Help submenu · C30–C32 a
-  vendor-only rail space · C33/C97 the More rail entry · C34/C96 and C98–C99k Customize · C95
-  Scheduled · C36/C99l the code-review rail view · C38, C40, C100, C101 side panel · C102 the activity view's
+  vendor-only rail space · C33/C95 Scheduled · C34/C96 and C98–C99k Customize (C34 also shows the
+  More "…" menu open; C97 a click on More that opened none) · C36/C99l the code-review rail view · C38, C40, C100, C101 side panel · C102 the activity view's
   "…" menu · C120–C123 an open chat · C124 the chat header's "…" menu · C125 the changes-list
   popover · C140 Getting started · Settings pages: C50/C51 General (with the top of the Settings
   navigation), C52 Notifications, C55/C56 Appearance, C59 Voice, C60 Configuration, C66/C67 Keyboard
@@ -94,7 +94,7 @@ Opening our app at 1440x900 beside Codex (C02 vs `O:work-empty`), the first diff
 4. **No icon rail** at the far left (Codex: Home, Scheduled, Customize, More, code review; avatar at
    the bottom).
 5. Composer differences: no project / location row above the box, a paperclip instead of "+",
-   "Workspace" instead of "Ask for approval".
+   "Workspace" instead of "Ask for approval", a model chip that hides the effort.
 6. "thread" everywhere (Codex: "chat").
 7. Settings is a modal (Codex: a full page with its own navigation and search).
 
@@ -117,7 +117,7 @@ trip over** · **size** (S < 1 day, M 1–3 days, L > 3 days).
 | D7 | Composer | model and effort | One chip shows the model **and the chosen effort** ("model · Medium ▾"); it opens a "Select model" popover with the models and a check (C16, C109, C113, C114). With one model installed the popover showed no effort choice, so where effort is chosen is not settled (C110, §9) | One chip shows the model only; its popover holds the models and the reasoning effort (low / medium / high) (`O:work-thread-model-picker`) | different (shape) | established for the chip; inferred for where effort is chosen | Cannot see the effort without opening the popover | S |
 | D8 | Composer | placeholder, buttons | A short placeholder; at the right the mic, then a round send / voice button last (C02) | Our placeholder naming @, $ and /; the mic sits left of the model chip | different (order) | established | Minor | S |
 | D9 | Sidebar | top of the sidebar | Product switch "Codex ▾" (menu of the vendor's products with a check), then bell and search icons (C02, C10) | Ask / Work segmented tabs (`O:work-empty`, `O:ask-empty`), Alt+1 / Alt+2 (`shell.ts`) | different (shape, place) | established | Sees tabs that Codex does not have; no bell, no search icon in the header | M |
-| D10 | Sidebar | icon rail | A narrow rail left of the sidebar: Home, (vendor-only space), Scheduled, Customize, More "…", separator, code review; avatar at the bottom (C02, C30–C34, C36) | No rail; Scheduled / Activity / Skills and tools / Settings are rows at the bottom of the sidebar | missing (shape, place) | established | Looks at the far left for Scheduled and Customize | L |
+| D10 | Sidebar | icon rail | A narrow rail left of the sidebar: Home, (vendor-only space), Scheduled, Customize, More "…", separator, code review; avatar at the bottom (C02, C30–C34, C36). More opens a menu of the spaces that are not on the rail, each with a pin that puts it on the rail; Code review is pinned (C34) | No rail; Scheduled / Activity / Skills and tools / Settings are rows at the bottom of the sidebar | missing (shape, place) | established | Looks at the far left for Scheduled and Customize | L |
 | D11 | Sidebar | body | **New chat**; **Projects** section; **Recents** (chat titles); a "Getting started N of 5" checklist card at the bottom (C02) | New thread; New project; path field; Search threads + Chronological filter; Recent; one group per folder | different (order, name, shape) | established | Projects and Recents are not where expected; "New thread" | M |
 | D12 | Sidebar | Activity | A bell icon in the sidebar header toggles the sidebar itself into an activity view (the main area stays); its tooltip names Ctrl+Alt+U; the first section is a priority list with an empty-state line and a "…" menu holding **Show** (Priority section, Pinned, Scheduled, each with a check), **Mark all as read** and **Archive chats** (C11, C102, S5). No timeline was seen | An "Activity" row at the bottom of the sidebar opens a page in the main area with the attention list first and the timeline second (`ActivityView.tsx`; DESKTOP_PARITY §9.5 item 3) | different (place, shape) | established | Clicks the bell that is not there; Activity takes over the main area instead of the sidebar | M |
 | D13 | Sidebar / Activity | filter names | Options Work, **Chat**, Pinned, Scheduled; Mark all as read (S5) | Work, **Ask**, Pinned, Scheduled (`ActivityView.tsx:46`) | different (name) | established | Minor (Ask is ours, see §6) | S |
@@ -136,8 +136,8 @@ trip over** · **size** (S < 1 day, M 1–3 days, L > 3 days).
 | D26 | Scheduled | page | The rail's **Scheduled** turns the sidebar into Scheduled (search, **+ New task**, **Upcoming** with a filter, an empty-state line); the main area shows a heading that invites a new task, with suggestion cards (C33, S6) | Our Scheduled page (Night Shift tasks and runs) in the main area (`O:scheduled`) | different (shape) | established | Different layout for the same idea; Night Shift wording | M (the scheduler itself: DESKTOP_PARITY §9.5 item 7) |
 | D27 | First run | welcome | No modal; a "Getting started N of 5" checklist card in the sidebar and the home heading (C02) | A welcome modal over Ask (`O:work-first-run`) | different (shape) | established | A modal blocks the first look | S–M |
 | D28 | Errors | non-fatal errors | Resume and chat errors as toasts (S8, 2026-03-16, before the merge) | Server exit replaces the app with a full error page (`O:error-server-exit`) | different (shape) | inferred (confirm against a capture of an error) | The whole window goes away for a recoverable error | M |
-| D29 | Account | avatar menu | Avatar at the bottom of the rail; menu: account line, Usage, Show Mini, Invite a friend, Settings Ctrl+,, Help ›, Log out (C22, C37, C39, C134, C136). Help › holds What's new, Set up mobile, Set up Chrome extension, Keyboard shortcuts, User guide, Privacy center (C137) | "Signed in as … Sign out" chip in the top bar; Settings at the bottom of the sidebar | different (place) | established | Looks bottom-left for the account and Settings | S |
-| D30 | Chat | message rendering | The chat opens with a centred date line; the user's message is a bubble on the right; the commands of a step fold into **one collapsed row** that expands to the commands; the answer is plain text with code blocks that carry copy and insert icons; under each reply sit copy and fork (branch) icons and its time; a round arrow scrolls to the bottom (C120–C123). File changes and "Worked for" lines were not in the captured chat (§9) | User bubble on the right; **every command is its own row** with "Open output"; edited files as their own rows; under the reply a copy icon and a "Changes in this turn" row with Revert, Edit, Fork from here, Edit in a new thread (`O:work-thread`) | different (shape) | established (commands, reply actions); inferred (file changes) | A long run fills the screen with command rows where Codex shows one line | M |
+| D29 | Account | avatar menu | Avatar at the bottom of the rail; menu: account line, Usage, Show Mini, Invite a friend, Settings Ctrl+,, Help ›, Log out (C22, C37, C39, C134, C136). Help › holds What's new, set-up entries for the vendor's phone app and browser extension, Keyboard shortcuts, User guide, Privacy center (C137) | "Signed in as … Sign out" chip in the top bar; Settings at the bottom of the sidebar | different (place) | established | Looks bottom-left for the account and Settings | S |
+| D30 | Chat | message rendering | A centred date line opens the chat; the user's message is a bubble on the right; a step's commands show as **one collapsed row** with a terminal icon (its expanded state was not captured); the answer is plain text; code blocks carry a language label and two icons, one of them copy; under each reply sit a copy icon, a branch-shaped icon (tooltip not captured; read as fork) and the reply's time; a round arrow scrolls to the bottom (C120–C123). File changes and "Worked for" lines were not in the captured chat (§9) | User bubble on the right; **every command is its own row** with "Open output" (`App.tsx:3950`); edited files as their own rows; under the reply a copy icon and a "Changes in this turn" row with Revert, Edit, Fork from here, Edit in a new thread (`O:work-thread`) | different (shape) | established (command row, reply actions); inferred (expanded commands, file changes) | A long run fills the screen with command rows where Codex shows one line | M |
 | D31 | Review | labels and placement | Commit or push from the review area; Review opens diffs (S9, S1) | GitBar Commit / Push / Update / Merge / PR / Work on main; Review pane labels Commit, Push, Pull request (`O:work-review`) | different (name, shape) | inferred (no capture of their review pane yet) | Unknown until captured | — |
 | D32 | Sign-in | node sign-in | Sign-in in the browser (S4) | Username and password in the app (node accounts dialog) | different (behaviour) | established | Deliberate: owner decision 2026-11-19, auth exactly as Codex except that the credentials are typed in the app and the sign-in screen also offers creating an account (§6) | — |
 | D33 | Home | Ask | No equivalent in Codex mode; the product switch moves to the vendor's general chat app (C10) | Ask: a second space with its own threads (`O:ask-*`) | extra (ours) | established | Tabs at the top of the sidebar look foreign | M (see Q3) |
@@ -220,8 +220,8 @@ its page changes to this Scheduled layout, its tasks listed under Upcoming (§6)
 mirrors C102: the attention list is its first section, and its "…" menu holds Show (Priority
 section, Pinned, Scheduled), Mark all as read and Archive chats. Codex shows no timeline there. The
 timeline keeps its content and stays the second tab of our Activity page in the main area (§9.5
-item 3); that page opens from one Ragon-only entry at the end of the "…" menu and from the search
-palette's Quick actions (§6, Q5).
+item 3); that page is one of the spaces in the rail's More menu, where Codex lists the spaces not
+on the rail (C34), and a Quick action in the search palette (§6, Q5).
 
 ### 4.4 Side panel (D22)
 
@@ -296,6 +296,29 @@ have those functions.
 
 Ask and Work leave the File menu if Q3 is answered with the product switch.
 
+### 4.7 Chat (D30, D34)
+
+```
+┌ (title) ──────────────────────────────────────────────  … ☰ ▯▯ ┐
+│                          (date line)                           │
+│                                     ( user message )           │
+│ ▸ (commands row, collapsed)                                    │
+│ (answer text)                                                  │
+│ ┌ (language) ────────────────────────────── ⧉ ┐                │
+│ │ code                                        │                │
+│ └─────────────────────────────────────────────┘                │
+│ ⧉ ⑂ (time)   then ours: Revert · Edit · Edit in a new thread   │
+│                               ↓                                │
+│ (composer)                                                     │
+└────────────────────────────────────────────────────────────────┘
+… → Rename Ctrl+Alt+R · Pin Ctrl+Alt+P · New side chat Ctrl+Alt+S · Fork › ·
+    Add scheduled task… · Copy › · Open in new window · Archive Ctrl+Shift+A ·
+    ── ours: Mark unread · Recap in a saved copy · Export… · Move to a new section… · Delete for good…
+```
+
+- The header keeps only the title at the left and "…", the changes list and the side-panel toggle at
+  the right; our chips move to the status button (R9).
+
 ---
 
 ## 5. Requirements
@@ -358,23 +381,25 @@ accessible names, so the checks survive restyling.
 **Stage 2: navigation**
 
 - **R11** (D10) An icon rail left of the sidebar: Home, Scheduled, Customize, More, separator, code
-  review; the avatar at the bottom. Each icon has a tooltip with its name. *Check (e2e):*
+  review; the avatar at the bottom. Each icon has a tooltip with its name. More opens a menu of the spaces not on the rail, each with a pin (C34); ours lists Activity. *Check (e2e):*
   `getByRole("navigation", { name: "Spaces" })` contains buttons named "Home", "Scheduled",
-  "Customize", "More", "Code review" in that order, then the avatar button.
+  "Customize", "More", "Code review" in that order, then the avatar button; "More" opens a `menu`
+  holding "Activity".
 - **R12** (D11) Sidebar body order: New chat, Projects (with + and the project list), Recents.
   *Check (e2e):* the sidebar's headings, top to bottom, are "Projects", "Recents".
 - **R13** (D12, D13) A bell button in the sidebar header, and Ctrl+Alt+U, toggle the activity view
   inside the sidebar; the main area does not change. Its first section is the attention list that
   DESKTOP_PARITY §9.5 item 3 made Activity's main tab. The section's "…" menu holds Show (Priority
-  section, Pinned, Scheduled, each a check), Mark all as read and Archive chats, as in C102, then one
-  Ragon-only entry that opens our Activity page (attention list and timeline tabs) in the main area.
+  section, Pinned, Scheduled, each a check), Mark all as read and Archive chats, as in C102. Our
+  Activity page (attention list and timeline tabs) opens in the main area from the rail's More menu
+  (R11) and the palette (R14).
   The filter that reads "Ask" keeps its name only if Q3 keeps Ask. *Check (e2e):* note the main
   area's content; click the bell; the sidebar holds a list region whose first heading is the
   attention list's, and the main area's content is unchanged; its "More" button opens a `menu` whose
   first items are "Priority section", "Pinned", "Scheduled", "Mark all as read", "Archive chats";
   Ctrl+Alt+U restores the normal sidebar.
 - **R14** (D14) A search button in the sidebar header opens a centred palette with a **Search
-  chats** field, the chats, a **Quick actions** group (New chat, Open folder) and **Settings**; the
+  chats** field, the chats, a **Quick actions** group (New chat, Open folder, then ours: Activity) and **Settings**; the
   in-sidebar search field goes. The first nine chats show the key that opens them (Ctrl+1…9 in
   our mode, Alt+1…9 if Q3 adds the C66 mode). *Check (e2e):* `getByRole("button", { name: "Search" })` in the sidebar header
   opens a `dialog` holding `getByRole("searchbox", { name: "Search chats" })` and options "New chat"
@@ -426,16 +451,16 @@ accessible names, so the checks survive restyling.
   side-panel icons. Its menu: Rename Ctrl+Alt+R, Pin Ctrl+Alt+P, New side chat Ctrl+Alt+S, Fork ›,
   Add scheduled task…, Copy ›, Open in new window, Archive Ctrl+Shift+A, in that order; our extra
   entries (Mark unread, Recap in a saved copy, Export…, Move to a new section…, Delete for good…)
-  follow after a separator. Share and Open in › are left out until we have them. The sidebar row's
-  menu shows the same list. *Check (e2e):* open a thread; the header's
+  follow after a separator. Share and Open in › are left out until we have them. Ours, not captured
+  in Codex: the sidebar row's "…" shows the same list. *Check (e2e):* open a thread; the header's
   `getByRole("button", { name: "More" })` opens a `menu` whose first eight items are those names in
   order; Ctrl+Alt+R starts renaming the open chat.
-- **R24** (D30) Consecutive commands of a step fold into one collapsed row that expands to the
-  per-command rows (each keeps "Open output"). Under each finished reply: copy, fork and the reply's
-  time, in that order; our Revert, Edit and Edit in a new thread follow them. *Check (e2e):* a
-  stand-in turn that runs two commands shows one button with `aria-expanded="false"`; clicking it
-  shows two command rows; under the reply, buttons "Copy" and "Fork from here" precede a `time`
-  element.
+- **R24** (D30) A step's commands show as one collapsed row; opening it shows our per-command rows
+  (each keeps "Open output"; the expanded look is ours until captured, §9). Under each finished
+  reply: copy, fork and the reply's time, in that order; our Revert, Edit and Edit in a new thread
+  follow them. *Check (e2e):* a stand-in turn that runs two commands shows one button with
+  `aria-expanded="false"` and no command row; under the reply, buttons "Copy" and "Fork from here"
+  precede a `time` element.
 
 **Pending** (on inferred rows; written now so the check is ready, binding once the row is
 established):
@@ -458,7 +483,7 @@ Rows D24 and D31, and the inferred parts of D7 and D30, get requirements once th
 | The product switch says "Ragon ▾" and lists Ask and Work in that order, so Alt+1 / Alt+2 follow the order shown as in S2 (Q3) | We have no second vendor product; Ask is ours | Sidebar header, where Codex has its switch |
 | Air-gapped switch | Ragon-only; owner feature | One entry in the status button's popover and Settings › Ragon; disabled Full access keeps its reason in the approval picker |
 | Node health, working count | Ragon-only (local nodes) | One status button at the top right (R9) |
-| Activity timeline | Ragon-only (DESKTOP_PARITY §9.5 item 3); Codex's activity view has none (C11, C102) | A main-area page opened from one entry at the end of the activity view's "…" menu and from the palette (R13, Q5) |
+| Activity timeline | Ragon-only (DESKTOP_PARITY §9.5 item 3); Codex's activity view has none (C11, C102) | A main-area page, listed in the rail's More menu and the palette's Quick actions (R11, R13, R14, Q5) |
 | Location chip lists paired nodes | Ragon-only (nodes) | The "This computer" chip's menu, under "This computer" |
 | Night Shift | Ragon-only | Inside Scheduled (R19), not its own page |
 | Messengers | Ragon-only | Settings › Ragon |
@@ -510,7 +535,8 @@ Ordered by what a Codex user notices first; each stage is shippable on its own.
 | Recoverable errors (D28) | Not capturable without causing one; leave inferred |
 | Where effort is chosen (D7; C110 shows only the model list with one model installed) | Open the model chip on a box with two models, then the effort word on the chip |
 | Their Appearance page row by row against ours (D24) | C55, C56 are taken; compare them with `O:settings-appearance` |
-| What the More "…" rail entry does (C97: a click showed only a focus ring, no menu) | Hover it for its tooltip; click once more with a project open |
+| What a step's commands row shows when opened (D30) | Click the commands row in a chat that ran commands |
+| The Fork › and Copy › submenus and Open in › of the chat's "…" menu (D34) | Hover each entry in that menu |
 | A project row's "…" menu in the sidebar | Hover a project, click "…" (needs a project) |
 
 ---
