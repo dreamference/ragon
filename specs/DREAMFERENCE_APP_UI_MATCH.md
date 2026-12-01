@@ -21,14 +21,16 @@ The owner, 2026-12-01: "the ui of our app does not match codex app ui". This spe
   structure, placement, names of functions and shortcuts. No capture, path to one, or text from one
   beyond function names goes into the repository. The numbers used here:
   C02 home window · C10 product switch menu · C11 bell / activity view · C12 search palette ·
-  C13 "Choose project" popover · C14 "+" menu · C15 approval popover · C16, C17 model picker (no
-  separate effort picker was captured) · C18 File menu · C19 Edit menu · C20 View menu · C21 Help
-  menu · C22/C37/C39 avatar menu · C30–C32 a vendor-only rail space · C33 Scheduled · C34 Customize ·
-  C36 the code-review rail view · C38/C40 side panel · Settings pages: C50 General (and the top of
-  the Settings navigation), C51b Keyboard shortcuts (the second capture filed under 51), C52
-  Notifications, C55/C56 Appearance, C60 Configuration, C70 the bottom of the Settings navigation,
-  C74 and C82–C84 Plugins, C85 Hooks, C86 Connections, C89 Code Review, C90 Git, C91 Worktrees,
-  C92 Archived chats.
+  C13 "Choose project" popover · C14 and C106 "+" menu · C15, C107, C108 approval popover · C16, C17,
+  C109, C110, C113, C114 model chip and its popover · C18/C130 File, C19/C131 Edit, C20/C132 View,
+  C21/C133 Help menu · C22/C37/C39 and C134/C136 avatar menu, C137 its Help submenu · C30–C32 a
+  vendor-only rail space · C33/C97 the More rail entry · C34/C96 and C98–C99k Customize · C95
+  Scheduled · C36/C99l the code-review rail view · C38, C40, C100, C101 side panel · C102 the activity view's
+  "…" menu · C120–C123 an open chat · C124 the chat header's "…" menu · C125 the changes-list
+  popover · C140 Getting started · Settings pages: C50/C51 General (with the top of the Settings
+  navigation), C52 Notifications, C55/C56 Appearance, C59 Voice, C60 Configuration, C66/C67 Keyboard
+  shortcuts, C70 the bottom of the Settings navigation, C74 and C82–C84 Plugins, C85 Hooks, C86
+  Connections, C89 Code Review, C90 Git, C91 Worktrees, C92 Archived chats.
 - **Quoted words** in this spec are names of functions, menu entries, settings pages and
   shortcuts. Their headings, placeholders, descriptions and empty-state lines are described, never
   quoted, and ours stay our own wording (§6).
@@ -106,18 +108,18 @@ trip over** · **size** (S < 1 day, M 1–3 days, L > 3 days).
 
 | # | screen | element | theirs | ours | kind | how sure | what users trip over | size |
 |---|---|---|---|---|---|---|---|---|
-| D1 | Home / new chat | composer when nothing is selected | A centred heading with the composer under it, always present (C02, C13–C15). A chat can start outside any project: Settings › General has a switch to start new chats outside any project and a folder where such chats keep their data (C50) | No composer; a one-line hint to pick a project instead (`App.tsx:3058` `canCompose`, text at `:3434`; `O:work-empty`) | missing (behaviour) | established | Opens the app and cannot type; must find "New thread" or a project first | M |
+| D1 | Home / new chat | composer when nothing is selected | A centred heading with the composer under it, always present (C02, C13–C15). A chat can start outside any project: Settings › General has a switch to start new chats outside any project and a folder where such chats keep their data (C51) | No composer; a one-line hint to pick a project instead (`App.tsx:3058` `canCompose`, text at `:3434`; `O:work-empty`) | missing (behaviour) | established | Opens the app and cannot type; must find "New thread" or a project first | M |
 | D2 | Home / new chat | project without a folder | A project does not need a folder (S1, "use local projects"); the composer stays; a folder is added through **Edit project › Add folder** (S1, "organize") | No composer and a line that reads as if the app were broken (owner's finding; `O:work-project-no-folder`). The **0.9.9.1** branch (`fix/app-folderless-project`, under review again, not on `main`) adds a notice that the project has no folder, an **Add folder** button and a "no folder" mark in the sidebar, but still no composer | missing (behaviour); partly addressed on the 0.9.9.1 branch | established | Creates a project, clicks it, sees no way to start | M |
 | D3 | Home / new chat | how a project is created | Four ways: composer chip **Choose project › + New project** (C13); **+ › Work in a project** (C14); **File › Open Folder… Ctrl+O** (C18, S2); **Add new project** beside the chats header, Ctrl+O (S3). Picker Ctrl+Alt+Shift+O (S2). **Edit project** has Add folder / Make primary (S1). What "+ New project" opens next is not established | **New project** button opening a modal, plus a "/path/to/project" text field in the sidebar (`App.tsx:3177`, aria-label "Project folder"; `O:work-new-project-dialog`); File › Open Folder… Ctrl+O (`shell.ts:31–69`) | different (place, shape) | established (entry points); not established (the New project dialog) | Looks for the project chip in the composer; finds a raw path field instead | M |
 | D4 | Home / new chat | row above the composer | Two tabs: "Choose project" and "This computer" (location) (C02, C13) | None; the location is a "local · main" chip in the top bar (`O:work-thread`) | different (place) | established | Cannot see which project / where a new chat will run | M |
 | D5 | Composer | "+" / attach | "+" opens a menu: **Add**: Files and folders, Work in a project, Goal, Plan mode, Sketch; **Plugins**: Browser, Code Review, Visualize, Pages (C14) | Paperclip (files only); Plan is a separate chip | different (shape) | established | Looks for Plan mode and attachments under "+" | M |
 | D6 | Composer | approval picker | "Ask for approval" (default), "Approve for me", "Full access" (warning colour), each with a one-line description, under a question heading with "Learn more" (C15) | Select "Read only / Workspace / Full Access" (`store.ts:479–481`) | different (name, shape) | established | Does not recognise the choices; "Workspace" means nothing to a Codex user | S (names) / M (Approve for me, see DESKTOP_PARITY §9.5) |
-| D7 | Composer | model and effort | The model chip opens a model picker (C16, C17). No separate effort picker was captured, so whether effort is its own chip or inside the model picker is not settled | One model chip with effort inside (`O:work-new-thread-folder`) | possibly none | inferred (confirm: open the model chip and the area right of it, §9) | Unknown; may already match | — |
+| D7 | Composer | model and effort | One chip shows the model **and the chosen effort** ("model · Medium ▾"); it opens a "Select model" popover with the models and a check (C16, C109, C113, C114). With one model installed the popover showed no effort choice, so where effort is chosen is not settled (C110, §9) | One chip shows the model only; its popover holds the models and the reasoning effort (low / medium / high) (`O:work-thread-model-picker`) | different (shape) | established for the chip; inferred for where effort is chosen | Cannot see the effort without opening the popover | S |
 | D8 | Composer | placeholder, buttons | A short placeholder; at the right the mic, then a round send / voice button last (C02) | Our placeholder naming @, $ and /; the mic sits left of the model chip | different (order) | established | Minor | S |
 | D9 | Sidebar | top of the sidebar | Product switch "Codex ▾" (menu of the vendor's products with a check), then bell and search icons (C02, C10) | Ask / Work segmented tabs (`O:work-empty`, `O:ask-empty`), Alt+1 / Alt+2 (`shell.ts`) | different (shape, place) | established | Sees tabs that Codex does not have; no bell, no search icon in the header | M |
 | D10 | Sidebar | icon rail | A narrow rail left of the sidebar: Home, (vendor-only space), Scheduled, Customize, More "…", separator, code review; avatar at the bottom (C02, C30–C34, C36) | No rail; Scheduled / Activity / Skills and tools / Settings are rows at the bottom of the sidebar | missing (shape, place) | established | Looks at the far left for Scheduled and Customize | L |
 | D11 | Sidebar | body | **New chat**; **Projects** section; **Recents** (chat titles); a "Getting started N of 5" checklist card at the bottom (C02) | New thread; New project; path field; Search threads + Chronological filter; Recent; one group per folder | different (order, name, shape) | established | Projects and Recents are not where expected; "New thread" | M |
-| D12 | Sidebar | Activity | A bell icon in the sidebar header toggles the sidebar itself into an activity view (the main area stays); its tooltip names Ctrl+Alt+U; the first section is a priority list with a "…" menu and an empty-state line (C11, S5) | An "Activity" row at the bottom of the sidebar opens a page in the main area with the attention list first and the timeline second (`ActivityView.tsx`; DESKTOP_PARITY §9.5 item 3) | different (place, shape) | established | Clicks the bell that is not there; Activity takes over the main area instead of the sidebar | M |
+| D12 | Sidebar | Activity | A bell icon in the sidebar header toggles the sidebar itself into an activity view (the main area stays); its tooltip names Ctrl+Alt+U; the first section is a priority list with an empty-state line and a "…" menu holding **Show** (Priority section, Pinned, Scheduled, each with a check), **Mark all as read** and **Archive chats** (C11, C102, S5). No timeline was seen | An "Activity" row at the bottom of the sidebar opens a page in the main area with the attention list first and the timeline second (`ActivityView.tsx`; DESKTOP_PARITY §9.5 item 3) | different (place, shape) | established | Clicks the bell that is not there; Activity takes over the main area instead of the sidebar | M |
 | D13 | Sidebar / Activity | filter names | Options Work, **Chat**, Pinned, Scheduled; Mark all as read (S5) | Work, **Ask**, Pinned, Scheduled (`ActivityView.tsx:46`) | different (name) | established | Minor (Ask is ours, see §6) | S |
 | D14 | Sidebar | search | A search icon in the sidebar header opens a centred palette: a **Search chats** field, the chats with Alt+1…Alt+9 shown beside the first nine, **Quick actions** (New chat Ctrl+N, Open folder Ctrl+O) and **Settings** (C12). Search chats has no default key (S2) | A "Search threads" field in the sidebar body | different (place, shape, name) | established | Looks for the search icon and the palette; finds a field in the list | M |
 | D15 | Everywhere | the word for a conversation | "chat": New chat, Search chats, Archived chats, Previous/Next chat (C02, C18, C20, C92, S2) | "thread": New thread, Search threads, Archived threads, Previous/Next thread or tab (`keymap.json`, `SettingsDialog.tsx:54`) | different (name) | established | Every label reads as a different product | M (many strings, tests) |
@@ -126,7 +128,7 @@ trip over** · **size** (S < 1 day, M 1–3 days, L > 3 days).
 | D18 | Window | File menu | New Window (no key); New Chat Ctrl+N; New Temporary Chat Ctrl+Shift+N; Open Folder… Ctrl+O; Close Ctrl+W; Settings… Ctrl+,; Log Out; Quit Ctrl+Q (C18). S2 marks the temporary chat as belonging to the vendor's general product | New Window **Ctrl+Shift+N**; New Thread Ctrl+N; Open Folder… Ctrl+O; Ask Alt+1; Work Alt+2; Settings…; Quit (`shell.ts:31–69`) | different (name, order, key) | established | Ctrl+Shift+N opens a window instead of what they expect | S |
 | D19 | Window | View menu | Toggle Sidebar Ctrl+Shift+S; Toggle Bottom Panel Ctrl+J; Toggle Pinned Summary; Open Terminal Ctrl+\`; Toggle navigation panel Ctrl+Shift+E; Switch between Chat and tabs Alt+Ctrl+B; Browser ›; Find Ctrl+F; Previous/Next Chat Ctrl+Shift+[ / ]; Back Ctrl+[; Forward; Zoom In / Out / Actual Size; Toggle Full Screen F11 (C20) | Full screen only (and developer tools in development) (`shell.ts`) — although `keymap.json` already has almost all of these keys | missing (menu entries) | established | Menu discoverability; the keys work but nobody finds them | S |
 | D20 | Window | Edit and Help menus | Edit: Undo, Redo Ctrl+Shift+Z, Cut, Copy, Paste, Delete, Select All (C19). Help: Documentation, Keyboard Shortcuts Ctrl+/, What's New, Troubleshooting, System Status, Send Feedback, Task Manager, Start Performance Trace, About (C21) | Edit: Electron's standard roles (same set). Help: only Show Logs, and only when that action exists (`shell.ts:67`) | different (contents of Help) | established | Looks in Help for the shortcuts list and the docs | S |
-| D21 | Shortcuts | keymap | Settings › Keyboard shortcuts has a search field and a "number shortcuts" setting: **Ctrl+1…9 switch tabs, Alt+1…9 open chats** (C51b). Also New chat Ctrl+N and Ctrl+Shift+O, Quick chat Ctrl+Alt+N, New standalone chat Ctrl+Alt+O, Archive chat Ctrl+Shift+A, Open side chat Ctrl+Alt+S, Copy last code block Ctrl+Shift+; (C51b); New Temporary Chat Ctrl+Shift+N (C18); the full list in S2 | `keymap.json` matches S2 closely and has all of the named ones but the last two. Differences: **Ctrl+1…9 go to threads, Alt+1 / Alt+2 switch Ask / Work** (`keymap.json` `goToChat1…9`, `viewAsk`, `viewWork`), so both number rows mean something else; no Copy last code block; `newWindow` Ctrl+Shift+N; labels say "thread" | different (key, name) | established | Alt+2 jumps to Work instead of the second chat; Ctrl+2 to a thread instead of a tab | S |
+| D21 | Shortcuts | keymap | Settings › Keyboard shortcuts: a search field, then a **Number shortcuts** setting (a drop-down) whose value on the captured box was "Ctrl+1–9 for Tabs": Ctrl+1…9 focus the tabs of the task tab strip, Alt+1…9 switch chats (C66, C67). S2 documents the other mode: Ctrl+1…9 go to chat 1–9 and Alt+1/2/3 switch between the vendor's products in the order shown. Which mode is the default is not established. Every row can be edited and can hold several keys (C66, C67). Named rows: New chat Ctrl+N and Ctrl+Shift+O, New Temporary Chat Ctrl+Shift+N, Quick chat Ctrl+Alt+N, Archive chat Ctrl+Shift+A, New standalone chat Ctrl+Alt+O, Open side chat Ctrl+Alt+S, Copy last code block Ctrl+Shift+; (C66); Back Ctrl+[, Forward Ctrl+], Next tab Ctrl+Tab (C67); Rename Ctrl+Alt+R, Pin Ctrl+Alt+P (C124); the full list in S2 | `keymap.json` follows S2's mode: **Ctrl+1…9 go to threads, Alt+1 / Alt+2 switch Ask / Work** (`goToChat1…9`, `viewAsk`, `viewWork`), and has Rename and Pin with the same keys. Differences: no Number shortcuts setting (we have no tab strip yet); no Copy last code block; `newWindow` takes Ctrl+Shift+N; labels say "thread" | different (key, name) | established | A user of the mode in C66 presses Alt+2 for the second chat and lands in Work; Ctrl+Shift+N opens a window | S |
 | D22 | Side panel | right panel | The top-right icon splits the window: a narrow chat column and a right panel with tabs (a browser-like new tab with back, forward, reload, address field; **Tools**: Terminal Ctrl+\`, New page); top right: New tab, expand, close (C38, C40). The default terminal location is the bottom panel or the right panel, set in General (S7, S8) | Terminal only in the bottom panel (`BottomPanel.tsx`); Review opens a right pane; no tabbed side panel | missing (shape) | established | Opens the right panel for the terminal and finds none | L (see DESKTOP_PARITY §9.3 for the browser itself) |
 | D23 | Settings | container | A full page that replaces the sidebar with its own navigation; **Search** at the top; four groups (C50, C70, C86–C92): **Personal** (General, Notifications, Import, Profile ↗, Appearance, Parental controls, Trusted contact, Voice, Configuration, Personalization, Mini & Pets, Keyboard shortcuts, Usage & billing, Account ↗), **Integrations** (Plugins, Passwords, Computer use, Browser, Cloud computer), **Coding** (Hooks, Connections, two cloud pages of the vendor, Code Review, Git, Worktrees), **Archived** (Archived chats). Opened from the avatar menu and Ctrl+, (C22, C18). Configuration holds the approval policy and the sandbox setting, including Read only, and opens the config file (C60) | A modal dialog over the app with 18 flat entries in our own order: General, Your documents, Profile, Keyboard shortcuts, Notifications, Appearance, Personalization, Memories, Archived threads, Git, Project and terminal, Worktrees, Browser, Pets, Voice, Suggested prompts, Agents, Node (`SettingsDialog.tsx:45–64`) | different (shape, order, name) | established | Looks for a group or a search; finds a modal | M |
 | D24 | Settings | Appearance page | Mode as thumbnails, Theme, Accent, Background, Foreground, Font, Advanced › (C55, C56) | Our appearance page (`O:settings-appearance`) | different (shape) | established for their page; the row-by-row comparison with ours is not done | Minor | S–M |
@@ -134,11 +136,12 @@ trip over** · **size** (S < 1 day, M 1–3 days, L > 3 days).
 | D26 | Scheduled | page | The rail's **Scheduled** turns the sidebar into Scheduled (search, **+ New task**, **Upcoming** with a filter, an empty-state line); the main area shows a heading that invites a new task, with suggestion cards (C33, S6) | Our Scheduled page (Night Shift tasks and runs) in the main area (`O:scheduled`) | different (shape) | established | Different layout for the same idea; Night Shift wording | M (the scheduler itself: DESKTOP_PARITY §9.5 item 7) |
 | D27 | First run | welcome | No modal; a "Getting started N of 5" checklist card in the sidebar and the home heading (C02) | A welcome modal over Ask (`O:work-first-run`) | different (shape) | established | A modal blocks the first look | S–M |
 | D28 | Errors | non-fatal errors | Resume and chat errors as toasts (S8, 2026-03-16, before the merge) | Server exit replaces the app with a full error page (`O:error-server-exit`) | different (shape) | inferred (confirm against a capture of an error) | The whole window goes away for a recoverable error | M |
-| D29 | Account | avatar menu | Avatar at the bottom of the rail; menu: account line, Usage, Show Mini, Invite a friend, Settings Ctrl+,, Help ›, Log out (C22, C37, C39) | "Signed in as … Sign out" chip in the top bar; Settings at the bottom of the sidebar | different (place) | established | Looks bottom-left for the account and Settings | S |
-| D30 | Chat | message rendering (commands run, "Worked for …", file changes) | Vendor mockups and pre-merge screenshots only (S8, S11) | Our thread view (`O:work-thread`, `O:work-thread-running`) | different (shape) | inferred (confirm against a capture of a chat with tool calls) | Unknown until captured | — |
+| D29 | Account | avatar menu | Avatar at the bottom of the rail; menu: account line, Usage, Show Mini, Invite a friend, Settings Ctrl+,, Help ›, Log out (C22, C37, C39, C134, C136). Help › holds What's new, Set up mobile, Set up Chrome extension, Keyboard shortcuts, User guide, Privacy center (C137) | "Signed in as … Sign out" chip in the top bar; Settings at the bottom of the sidebar | different (place) | established | Looks bottom-left for the account and Settings | S |
+| D30 | Chat | message rendering | The chat opens with a centred date line; the user's message is a bubble on the right; the commands of a step fold into **one collapsed row** that expands to the commands; the answer is plain text with code blocks that carry copy and insert icons; under each reply sit copy and fork (branch) icons and its time; a round arrow scrolls to the bottom (C120–C123). File changes and "Worked for" lines were not in the captured chat (§9) | User bubble on the right; **every command is its own row** with "Open output"; edited files as their own rows; under the reply a copy icon and a "Changes in this turn" row with Revert, Edit, Fork from here, Edit in a new thread (`O:work-thread`) | different (shape) | established (commands, reply actions); inferred (file changes) | A long run fills the screen with command rows where Codex shows one line | M |
 | D31 | Review | labels and placement | Commit or push from the review area; Review opens diffs (S9, S1) | GitBar Commit / Push / Update / Merge / PR / Work on main; Review pane labels Commit, Push, Pull request (`O:work-review`) | different (name, shape) | inferred (no capture of their review pane yet) | Unknown until captured | — |
 | D32 | Sign-in | node sign-in | Sign-in in the browser (S4) | Username and password in the app (node accounts dialog) | different (behaviour) | established | Deliberate: owner decision 2026-11-19, auth exactly as Codex except that the credentials are typed in the app and the sign-in screen also offers creating an account (§6) | — |
 | D33 | Home | Ask | No equivalent in Codex mode; the product switch moves to the vendor's general chat app (C10) | Ask: a second space with its own threads (`O:ask-*`) | extra (ours) | established | Tabs at the top of the sidebar look foreign | M (see Q3) |
+| D34 | Chat | chat header | Title on the left; on the right a "…" menu, a changes-list icon (a popover with the project and its change counts, C125) and the side-panel toggle. The "…" menu: Rename Ctrl+Alt+R, Pin Ctrl+Alt+P, New side chat Ctrl+Alt+S, Fork ›, Add scheduled task…, Share, Copy ›, Open in new window, Open in ›, Archive Ctrl+Shift+A (C120, C124) | Title and path, then a row of icons and chips (fork, own window, branch, Hand off, folder, notes, working count, node); no "…" in the header; the thread's menu sits on its sidebar row: Rename, Mark unread, Open in a window of its own, Copy link, Recap in a saved copy, Export…, Move to a new section…, Delete for good… (`O:work-thread`, `O:thread-more-menu`) | different (place, shape, name) | established | Looks for "…" at the top right to rename, pin or archive the open chat | M |
 
 ---
 
@@ -162,7 +165,7 @@ Sketches are plain text; widths are not to scale. `[…]` is a button, `(…)` a
 │  │                      │     ├──────────────────────────────────────┤   │
 │  │ ┌ Getting started ┐  │     │ (our placeholder)                    │   │
 │  │ │ 0 of 5   ▢ ▢ ▢   │  │     │ [+] (✋ Ask for approval ▾)            │   │
-│  │ └─────────────────┘  │     │          (model ▾)            🎤 (●) │   │
+│  │ └─────────────────┘  │     │          (model · effort ▾)   🎤 (●) │   │
 │◯ │                      │     └──────────────────────────────────────┘   │
 └──┴──────────────────────┴────────────────────────────────────────────────┘
 ```
@@ -182,7 +185,7 @@ Sketches are plain text; widths are not to scale. `[…]` is a button, `(…)` a
 (Choose project ▾)  (This computer ▾)                ← row above the box
 ┌────────────────────────────────────────────────────────────┐
 │ (our placeholder)                                          │
-│ [+]  (✋ Ask for approval ▾)       (model ▾)            🎤 (●) │
+│ [+]  (✋ Ask for approval ▾)       (model · effort ▾)   🎤 (●) │
 └────────────────────────────────────────────────────────────┘
 [+] ▾  Add: Files and folders · Work in a project · Goal · Plan mode · Sketch
        Plugins: (ours, from the plugin list)
@@ -214,8 +217,11 @@ main: unchanged           main: (our heading)        main: Plugins page
 
 Night Shift stays our scheduler, with the scheduling model DESKTOP_PARITY §9.5 item 7 decided; only
 its page changes to this Scheduled layout, its tasks listed under Upcoming (§6). The activity view
-keeps §9.5 item 3 (the attention list first, the timeline second); only its place changes: the list
-opens in the sidebar, and the timeline opens in the main area from the list's "…" menu.
+mirrors C102: the attention list is its first section, and its "…" menu holds Show (Priority
+section, Pinned, Scheduled), Mark all as read and Archive chats. Codex shows no timeline there. The
+timeline keeps its content and stays the second tab of our Activity page in the main area (§9.5
+item 3); that page opens from one Ragon-only entry at the end of the "…" menu and from the search
+palette's Quick actions (§6, Q5).
 
 ### 4.4 Side panel (D22)
 
@@ -327,7 +333,10 @@ accessible names, so the checks survive restyling.
   our docs. Full access uses the warning colour. Air-gapped keeps Full access disabled with its
   reason (today's rule, `store.ts:485`). *Check (unit):* `permissionChoices(...)` labels equal that
   list in order; *(e2e):* the picker's options have those names.
-- **R6** withdrawn: D7 is inferred (§9).
+- **R6** (D7) The model chip shows the model and the chosen effort ("qwen3.8-27b · Medium"); its
+  popover keeps our effort choices until where Codex chooses effort is settled (§9). *Check (unit):*
+  the chip's label for a session with effort "high" ends with the effort's name; *(e2e):* choosing
+  another effort in the popover changes the chip's accessible name.
 - **R7** (D5) "+" replaces the paperclip and opens a menu with an "Add" group (Files and folders,
   Work in a project, Plan mode, plus Goal and Sketch once those exist) and a "Plugins" group listing
   installed plugins. The separate Plan chip goes. *Check (e2e):* `getByRole("button", { name: "Add" })`
@@ -356,23 +365,27 @@ accessible names, so the checks survive restyling.
   *Check (e2e):* the sidebar's headings, top to bottom, are "Projects", "Recents".
 - **R13** (D12, D13) A bell button in the sidebar header, and Ctrl+Alt+U, toggle the activity view
   inside the sidebar; the main area does not change. Its first section is the attention list that
-  DESKTOP_PARITY §9.5 item 3 made Activity's main tab; the timeline stays its second view, opened in
-  the main area from the list's "…" menu. The filter that reads "Ask" keeps its name only if Q3
-  keeps Ask. *Check (e2e):* note the main area's content; click the bell; the sidebar holds a list
-  region whose first heading is the attention list's, and the main area's content is unchanged;
+  DESKTOP_PARITY §9.5 item 3 made Activity's main tab. The section's "…" menu holds Show (Priority
+  section, Pinned, Scheduled, each a check), Mark all as read and Archive chats, as in C102, then one
+  Ragon-only entry that opens our Activity page (attention list and timeline tabs) in the main area.
+  The filter that reads "Ask" keeps its name only if Q3 keeps Ask. *Check (e2e):* note the main
+  area's content; click the bell; the sidebar holds a list region whose first heading is the
+  attention list's, and the main area's content is unchanged; its "More" button opens a `menu` whose
+  first items are "Priority section", "Pinned", "Scheduled", "Mark all as read", "Archive chats";
   Ctrl+Alt+U restores the normal sidebar.
 - **R14** (D14) A search button in the sidebar header opens a centred palette with a **Search
   chats** field, the chats, a **Quick actions** group (New chat, Open folder) and **Settings**; the
-  in-sidebar search field goes. If Q3 frees Alt+1…9, the first nine chats show Alt+1…Alt+9 and the
-  keys open them. *Check (e2e):* `getByRole("button", { name: "Search" })` in the sidebar header
+  in-sidebar search field goes. The first nine chats show the key that opens them (Ctrl+1…9 in
+  our mode, Alt+1…9 if Q3 adds the C66 mode). *Check (e2e):* `getByRole("button", { name: "Search" })` in the sidebar header
   opens a `dialog` holding `getByRole("searchbox", { name: "Search chats" })` and options "New chat"
   and "Open folder"; typing a chat title leaves that chat in the list.
 - **R15** (D17) The menu bar is visible by default on Linux and Windows. *Check (e2e):* the main
   window's `isMenuBarVisible()` is true (Electron `BrowserWindow`).
 - **R16** (D18–D21) File, View and Help menus have the entries and accelerators of §4.6, taken from
   `keymap.json` so the two cannot drift. New Window has no accelerator; Ctrl+Shift+N is unbound
-  (Q9). `keymap.json` gains Copy last code block (Ctrl+Shift+;), and its number rows follow Codex
-  (Ctrl+1…9 tabs, Alt+1…9 chats) as Q3 decides. *Check (e2e):* `Menu.getApplicationMenu()` read
+  (Q9). `keymap.json` gains Copy last code block (Ctrl+Shift+;) and keeps S2's number mode
+  (Ctrl+1…9 chats, Alt+1 / Alt+2 for the product switch's entries in the order shown); the C66 mode
+  comes as a Number shortcuts setting together with a tab strip (Q3). *Check (e2e):* `Menu.getApplicationMenu()` read
   through the test hook lists the View and Help items of §4.6 in order with those accelerators;
   *(unit):* every menu item's accelerator equals its `keymap.json` entry.
 
@@ -409,6 +422,21 @@ accessible names, so the checks survive restyling.
   is visible; New tab › Terminal adds a tab whose panel holds the terminal; with the setting at
   "Bottom panel", Ctrl+\` opens the bottom one.
 
+- **R23** (D34) The chat header has a "…" button at the top right, beside the changes and
+  side-panel icons. Its menu: Rename Ctrl+Alt+R, Pin Ctrl+Alt+P, New side chat Ctrl+Alt+S, Fork ›,
+  Add scheduled task…, Copy ›, Open in new window, Archive Ctrl+Shift+A, in that order; our extra
+  entries (Mark unread, Recap in a saved copy, Export…, Move to a new section…, Delete for good…)
+  follow after a separator. Share and Open in › are left out until we have them. The sidebar row's
+  menu shows the same list. *Check (e2e):* open a thread; the header's
+  `getByRole("button", { name: "More" })` opens a `menu` whose first eight items are those names in
+  order; Ctrl+Alt+R starts renaming the open chat.
+- **R24** (D30) Consecutive commands of a step fold into one collapsed row that expands to the
+  per-command rows (each keeps "Open output"). Under each finished reply: copy, fork and the reply's
+  time, in that order; our Revert, Edit and Edit in a new thread follow them. *Check (e2e):* a
+  stand-in turn that runs two commands shows one button with `aria-expanded="false"`; clicking it
+  shows two command rows; under the reply, buttons "Copy" and "Fork from here" precede a `time`
+  element.
+
 **Pending** (on inferred rows; written now so the check is ready, binding once the row is
 established):
 
@@ -416,7 +444,7 @@ established):
   the full error page stays only for "the server cannot start". *Check (e2e):* stand-in makes
   `turn/start` fail once; a `role="status"` toast appears and the chat stays on screen.
 
-Rows D7, D24, D30, D31 get requirements once their captures are taken or read (§9).
+Rows D24 and D31, and the inferred parts of D7 and D30, get requirements once their captures are taken or read (§9).
 
 ---
 
@@ -426,10 +454,11 @@ Rows D7, D24, D30, D31 get requirements once their captures are taken or read (�
 |---|---|---|
 | Our name, logo, colours, icons, fonts, illustrations | Brand; we never copy artwork | Everywhere; the layout matches, the art does not |
 | Headings, placeholders, descriptions, empty-state lines, tooltips | Copy text is ours; only names of functions and shortcuts match (§0) | Everywhere; the checks of §5 test that the element exists, not its words |
-| Alt+1 / Alt+2 for Ask / Work | Ours; collides with Codex's Alt+1…9 for chats (D21) | Q3 |
-| The product switch says "Ragon ▾" and lists Work (code) and Ask (Q3) | We have no second vendor product; Ask is ours | Sidebar header, where Codex has its switch |
+| Number keys follow S2's mode (Ctrl+1…9 chats, Alt+1 / Alt+2 Ask / Work) | Codex offers two modes; S2 documents this one, C66 shows the other. We have no tab strip for the other mode yet (D21) | Q3 |
+| The product switch says "Ragon ▾" and lists Ask and Work in that order, so Alt+1 / Alt+2 follow the order shown as in S2 (Q3) | We have no second vendor product; Ask is ours | Sidebar header, where Codex has its switch |
 | Air-gapped switch | Ragon-only; owner feature | One entry in the status button's popover and Settings › Ragon; disabled Full access keeps its reason in the approval picker |
 | Node health, working count | Ragon-only (local nodes) | One status button at the top right (R9) |
+| Activity timeline | Ragon-only (DESKTOP_PARITY §9.5 item 3); Codex's activity view has none (C11, C102) | A main-area page opened from one entry at the end of the activity view's "…" menu and from the palette (R13, Q5) |
 | Location chip lists paired nodes | Ragon-only (nodes) | The "This computer" chip's menu, under "This computer" |
 | Night Shift | Ragon-only | Inside Scheduled (R19), not its own page |
 | Messengers | Ragon-only | Settings › Ragon |
@@ -444,13 +473,13 @@ Rows D7, D24, D30, D31 get requirements once their captures are taken or read (�
 
 Ordered by what a Codex user notices first; each stage is shippable on its own.
 
-1. **First look** (R1–R10, R6 withdrawn): composer always, project and location row, composer
+1. **First look** (R1–R10): composer always, project and location row, composer
    chips and names, empty top bar, "chat". About 2 weeks. Closes the owner's finding (D1, D2) first.
 2. **Navigation** (R11–R16): rail, sidebar order, bell, search palette, visible menus with the full
    View and Help menus, number shortcuts. About 1–2 weeks.
 3. **Pages** (R17–R20): Settings page, Customize, Scheduled, Getting started. About 2 weeks.
-4. **Inside a chat** (R21, then R22 and the rows still inferred once captured): side panel, then
-   toasts, chat rendering and review. About 2 weeks plus the browser work in DESKTOP_PARITY.
+4. **Inside a chat** (R21, R23, R24, then R22 and the rows still inferred once captured): side
+   panel, chat header menu, chat rendering, then toasts and review. About 2 weeks plus the browser work in DESKTOP_PARITY.
 
 ---
 
@@ -476,12 +505,12 @@ Ordered by what a Codex user notices first; each stage is shippable on its own.
 | Item | Capture to take (owner's box, navigation only, no typing) |
 |---|---|
 | What "+ New project" opens (D3) | Choose project › New project |
-| A chat with tool calls, file changes, "Worked for" lines (D30) | Any existing Codex chat that ran commands |
+| File changes and "Worked for" lines in a chat (D30; C120–C123 show commands only) | A Codex chat that edited files |
 | The review / diff pane and its buttons (D31) | Open a chat with changes, click Review |
 | Recoverable errors (D28) | Not capturable without causing one; leave inferred |
-| Whether effort is its own chip (D7) | Open the model chip, then the area right of it, in a new chat |
+| Where effort is chosen (D7; C110 shows only the model list with one model installed) | Open the model chip on a box with two models, then the effort word on the chip |
 | Their Appearance page row by row against ours (D24) | C55, C56 are taken; compare them with `O:settings-appearance` |
-| The More "…" rail entry contents | A capture exists (filed under 97) but has not been read |
+| What the More "…" rail entry does (C97: a click showed only a focus ring, no menu) | Hover it for its tooltip; click once more with a project open |
 | A project row's "…" menu in the sidebar | Hover a project, click "…" (needs a project) |
 
 ---
