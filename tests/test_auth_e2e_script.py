@@ -754,7 +754,13 @@ def test_e15_reads_the_account_over_the_plain_http_loopback_gate() -> None:
     assert helper.account_read_answer("not json\n") is None
 
 
-def _local_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn_code: int, turn_text: str, stderr: str = "") -> list[list[str]]:
+def _local_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    turn_code: int,
+    turn_text: str,
+    stderr: str = "",
+) -> list[list[str]]:
     """Runs E15's helper with `ragon` faked: the account read answers, the turn as given."""
     helper = _helper()
     (tmp_path / "home").mkdir()
@@ -776,7 +782,9 @@ def _local_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn_code: int,
     return calls
 
 
-def test_e15_sends_one_turn_after_the_account_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_e15_sends_one_turn_after_the_account_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls = _local_read(tmp_path, monkeypatch, 0, "pong")
     assert [call[:2] for call in calls] == [["ragon", "app-server"], ["ragon", "exec"]]
     config = (tmp_path / "local-read-home" / "config.toml").read_text()
@@ -785,7 +793,11 @@ def test_e15_sends_one_turn_after_the_account_read(tmp_path: Path, monkeypatch: 
 
 @pytest.mark.parametrize(
     ("code", "text", "stderr"),
-    [(1, "", "workspace backend must use an HTTPS origin"), (0, "", ""), (0, "pong", "must use an HTTPS origin")],
+    [
+        (1, "", "workspace backend must use an HTTPS origin"),
+        (0, "", ""),
+        (0, "pong", "must use an HTTPS origin"),
+    ],
 )
 def test_e15_fails_when_the_turn_is_refused_or_silent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, text: str, stderr: str
