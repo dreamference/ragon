@@ -80,6 +80,12 @@ RESET_CREDITS_TAILS: Final[tuple[str, ...]] = (
     "wham/rate-limit-reset-credits",
     "api/codex/rate-limit-reset-credits",
 )
+# The stubs whose answer is the same empty payload for every user, in the order they are tried.
+EMPTY_STUBS: Final[tuple[tuple[tuple[str, ...], Any], ...]] = (
+    (EMPTY_SETTINGS_TAILS, dict),
+    (RESET_CREDITS_TAILS, lambda: {"credits": [], "available_count": 0}),
+    (EMPTY_LIST_TAILS, lambda: {"items": [], "data": [], "plugins": [], "connectors": []}),
+)
 ACCOUNT_TAILS: Final[tuple[str, ...]] = ("accounts/check", "wham/accounts/check")
 PROFILE_TAILS: Final[tuple[str, ...]] = ("profiles/me",)
 # Answered with the 404 shape on purpose: cloud tasks, the config bundle, thread usage, analytics.
@@ -407,12 +413,9 @@ class ModelGateCompat:
                 "username": user["username"],
                 "email": f"{user['username']}@ragon.invalid",
             }
-        if tail.endswith(EMPTY_SETTINGS_TAILS):
-            return {}
-        if tail.endswith(RESET_CREDITS_TAILS):
-            return {"credits": [], "available_count": 0}
-        if tail.endswith(EMPTY_LIST_TAILS):
-            return {"items": [], "data": [], "plugins": [], "connectors": []}
+        for tails, empty in EMPTY_STUBS:
+            if tail.endswith(tails):
+                return empty()
         return None
 
     # -- CORS ----------------------------------------------------------------------------------
