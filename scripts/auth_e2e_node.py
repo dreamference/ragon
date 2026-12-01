@@ -923,7 +923,7 @@ def cmd_local_read(run: Run) -> None:
     check(turn.returncode == 0, f"one turn over the plain-http loopback gate ends cleanly ({turn.returncode})")
     answer = last.read_text().strip() if last.exists() else ""
     check(bool(answer), "the turn answers with text")
-    check("HTTPS origin" not in turn.stderr, "no HTTPS-origin refusal on the turn")
+    check("HTTPS origin" not in turn.stdout + turn.stderr, "no HTTPS-origin refusal on the turn")
 
 
 COMMANDS = {
