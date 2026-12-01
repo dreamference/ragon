@@ -138,6 +138,53 @@ pub fn shown(lines: &[String]) -> Vec<usize> {
     (0..head_end).chain(middle).chain(tail_start..total).collect()
 }
 
+/// The most windows one prompt's shown lines are split into: more than that keeps only the first,
+/// the last, and the ones with an error line.
+pub const MAX_WINDOWS: usize = 4;
+
+/// The windows (consecutive index chunks) of [`shown`]: one holding everything when all lines fit,
+/// otherwise the longest PROMPT_LINES / PROMPT_CHARS consecutive chunks, of which at most
+/// [`MAX_WINDOWS`] are kept: always the first and the last, then those holding an error line.
+pub fn windows(lines: &[String]) -> Vec<Vec<usize>> {
+    let total = lines.len();
+    if shown(lines).len() == total {
+        return vec![(0..total).collect()];
+    }
+    let mut chunks: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut chars = 0usize;
+    for index in 0..total {
+        let line_cost = cost(lines, index);
+        let full = current.len() == PROMPT_LINES || chars + line_cost > PROMPT_CHARS;
+        if !current.is_empty() && full {
+            chunks.push(std::mem::take(&mut current));
+            chars = 0;
+        }
+        current.push(index);
+        chars += line_cost;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    if chunks.len() <= MAX_WINDOWS {
+        return chunks;
+    }
+    let mut keep: Vec<usize> = vec![0, chunks.len() - 1];
+    for (position, chunk) in chunks.iter().enumerate() {
+        if keep.len() == MAX_WINDOWS {
+            break;
+        }
+        if position == 0 || position == chunks.len() - 1 {
+            continue;
+        }
+        if chunk.iter().any(|index| select::classify(&lines[*index]) == Class::Error) {
+            keep.push(position);
+        }
+    }
+    keep.sort_unstable();
+    keep.into_iter().map(|position| chunks[position].clone()).collect()
+}
+
 fn status(exit_code: Option<i32>) -> String {
     match exit_code {
         Some(code) => format!("it exited with code {code}"),
@@ -323,26 +370,136 @@ pub async fn step(
     exit_code: Option<i32>,
     path: &Path,
 ) -> (Option<String>, Outcome) {
-    let shown = shown(lines);
-    let prompt = prompt(command, lines, &shown, exit_code);
-    let mut last = String::new();
-    for _ in 0..2 {
-        let reply = match selector.ask(&prompt).await {
-            Ok(reply) => reply,
-            Err(why) => return (None, Outcome::Discarded(format!("no reply: {why}"))),
+    let windows = windows(lines);
+    if windows.len() == 1 {
+        let shown = shown(lines);
+        let prompt = prompt(command, lines, &shown, exit_code);
+        let mut last = String::new();
+        for _ in 0..2 {
+            let reply = match selector.ask(&prompt).await {
+                Ok(reply) => reply,
+                Err(why) => return (None, Outcome::Discarded(format!("no reply: {why}"))),
+            };
+            match parse(&reply, lines.len(), &shown) {
+                Ok(answer) => {
+                    let text = compose(plan, lines, exit_code, path, &answer);
+                    return (
+                        Some(text),
+                        Outcome::Used {
+                            picked: answer.lines.len(),
+                            dropped: answer.dropped,
+                        },
+                    );
+                }
+                Err(Refusal::OutOfRange(line)) => {
+                    return (
+                        None,
+                        Outcome::Discarded(format!("line {line} is out of range")),
+                    );
+                }
+                Err(Refusal::Format(why)) => last = why,
+            }
+        }
+        return (
+            None,
+            Outcome::Discarded(format!("wrong format twice: {last}")),
+        );
+    }
+    let total = lines.len();
+    let mut futures: Vec<Pin<Box<dyn Future<Output = Result<Answer, Refusal>> + Send + '_>>> =
+        windows
+            .iter()
+            .map(|window| {
+                let prompt = prompt(command, lines, window, exit_code);
+                let future: Pin<Box<dyn Future<Output = Result<Answer, Refusal>> + Send + '_>> =
+                    Box::pin(async move {
+                        let mut last = String::new();
+                        for _ in 0..2 {
+                            let reply = match selector.ask(&prompt).await {
+                                Ok(reply) => reply,
+                                Err(why) => {
+                                    return Err(Refusal::Format(format!("no reply: {why}")));
+                                }
+                            };
+                            match parse(&reply, total, window) {
+                                Ok(answer) => return Ok(answer),
+                                Err(Refusal::OutOfRange(line)) => {
+                                    return Err(Refusal::OutOfRange(line));
+                                }
+                                Err(Refusal::Format(why)) => last = why,
+                            }
+                        }
+                        Err(Refusal::Format(format!("wrong format twice: {last}")))
+                    });
+                future
+            })
+            .collect();
+    let mut results: Vec<Option<Result<Answer, Refusal>>> =
+        (0..futures.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        for (result, future) in results.iter_mut().zip(futures.iter_mut()) {
+            if result.is_none() {
+                *result = match Pin::as_mut(future).poll(cx) {
+                    std::task::Poll::Ready(answer) => Some(answer),
+                    std::task::Poll::Pending => None,
+                };
+            }
+        }
+        if results.iter().all(Option::is_some) {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    let oks: Vec<&Answer> = results
+        .iter()
+        .filter_map(|result| match result {
+            Some(Ok(answer)) => Some(answer),
+            _ => None,
+        })
+        .collect();
+    if oks.is_empty() {
+        let why = match &results[0] {
+            Some(Err(Refusal::OutOfRange(line))) => format!("line {line} is out of range"),
+            Some(Err(Refusal::Format(why))) => why.clone(),
+            _ => String::from("no answer"),
         };
-        match parse(&reply, lines.len(), &shown) {
-            Ok(answer) => {
-                let text = compose(plan, lines, exit_code, path, &answer);
-                return (Some(text), Outcome::Used { picked: answer.lines.len(), dropped: answer.dropped });
+        return (None, Outcome::Discarded(why));
+    }
+    let mut picked: Vec<usize> = Vec::new();
+    let mut dropped = 0;
+    for answer in &oks {
+        dropped += answer.dropped;
+        for line in &answer.lines {
+            if !picked.contains(line) {
+                picked.push(*line);
             }
-            Err(Refusal::OutOfRange(line)) => {
-                return (None, Outcome::Discarded(format!("line {line} is out of range")));
-            }
-            Err(Refusal::Format(why)) => last = why,
         }
     }
-    (None, Outcome::Discarded(format!("wrong format twice: {last}")))
+    picked.sort_unstable();
+    // Windows give line numbers only: one window's retelling would speak for the whole output
+    // (a clean tail above real errors), so a windowed digest carries none (12-01 answer 13).
+    let retelling = String::new();
+    let count = picked.len();
+    let text = compose(
+        plan,
+        lines,
+        exit_code,
+        path,
+        &Answer {
+            lines: picked,
+            retelling,
+            dropped,
+        },
+    );
+    (
+        Some(text),
+        Outcome::Used {
+            picked: count,
+            dropped,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -354,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_and_ranges_are_read_and_the_retelling_is_cut_to_three_sentences() {
+    fn numbers_and_ranges_are_read_and_the_retelling_is_cut_to_two_sentences() {
         let shown: Vec<usize> = (0..100).collect();
         let reply = "<think>maybe 7</think>\n**LINES:** 12, 40-42; 12 none\n**SUMMARY:** One. Two!\nThree? Four.";
         assert_eq!(
@@ -372,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_outside_the_output_or_the_shown_lines_discards_the_answer() {
+    fn a_number_outside_the_output_or_the_shown_lines_is_dropped_unless_none_is_valid() {
         let shown: Vec<usize> = (0..100).collect();
         // One good number among a bad one: the good line stands, the bad number is dropped.
         let partial = parse("LINES: 3, 101\nSUMMARY: x.", 100, &shown).unwrap();

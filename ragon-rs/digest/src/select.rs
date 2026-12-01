@@ -71,8 +71,8 @@ impl Rules {
 }
 
 impl Default for Rules {
-    /// The steps that beat plain truncation on the check set: 87% of the marked lines kept against
-    /// 75% for the first and last 30 lines, 77% for [`Rules::TODAY`].
+    /// The steps that beat plain truncation on the check set (digest-checkset-1), with the 12-01
+    /// design values: a 20,000-character trigger, a 300-character line limit, 3 lines of context.
     fn default() -> Self {
         Rules {
             shorter_only: true,

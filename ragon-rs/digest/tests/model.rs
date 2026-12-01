@@ -1,6 +1,6 @@
 //! The model step (owner's answer 1 of 2026-11-20): off by default; on, the model's line numbers
 //! are copied from the raw output, the error lines and the last lines stay, a wrong format is asked
-//! once more and a number out of range leaves stage A's digest.
+//! once more, a number out of range is dropped, and a reply with no valid number leaves stage A's digest.
 
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -101,7 +101,7 @@ fn the_picked_lines_are_copied_from_the_raw_output_beside_the_mandatory_ones() {
 }
 
 #[test]
-fn a_wrong_format_is_asked_once_more_and_a_number_out_of_range_leaves_stage_a() {
+fn a_wrong_format_is_asked_once_more_and_only_a_reply_with_no_valid_number_leaves_stage_a() {
     let stage_a = String::from_utf8(Digester::new(&home("a"), ragon_digest::MIN_LINES).process("cargo build", output(), Some(101))).unwrap();
     let same = |digest: &str| digest.lines().skip(1).eq(stage_a.lines().skip(1));
 
@@ -146,4 +146,79 @@ fn the_call_codex_awaits_can_move_between_threads() {
     let dir = home("send");
     let digester = digester(&dir, true, &StandIn::new(&[]));
     send(&digester.process_async("cargo build", output(), Some(101)));
+}
+
+/// A model that answers each window's prompt by what it shows, and finishes no answer until every
+/// window has been asked: only reading the windows in parallel gets past that.
+struct ByWindow {
+    windows: usize,
+    started: Arc<Mutex<usize>>,
+}
+
+impl Selector for ByWindow {
+    fn ask<'a>(&'a self, prompt: &'a str) -> Reply<'a> {
+        *self.started.lock().unwrap() += 1;
+        let reply = if prompt.contains("1003: ") {
+            "LINES: 1003, 99999\nSUMMARY: The first window failed."
+        } else if prompt.contains("3002: ") {
+            "LINES: 3002\nSUMMARY: The second window failed."
+        } else {
+            "LINES: none\nSUMMARY: Both errors are type errors. Nothing else failed."
+        };
+        let (started, windows) = (self.started.clone(), self.windows);
+        Box::pin(std::future::poll_fn(move |context| {
+            if *started.lock().unwrap() < windows {
+                context.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(reply.to_string()))
+            }
+        }))
+    }
+}
+
+fn long_output() -> Vec<u8> {
+    let mut lines: Vec<String> = (1..=5_000).map(|n| format!("   Compiling crate-{n} v0.1.0")).collect();
+    lines[999] = "error[E0308]: mismatched types in src/a.rs".to_string();
+    lines[1002] = "note: the first window's explanation".to_string();
+    lines[2999] = "error[E0308]: mismatched types in src/b.rs".to_string();
+    lines[3001] = "note: the second window's explanation".to_string();
+    (lines.join("\n") + "\n").into_bytes()
+}
+
+#[test]
+fn a_very_long_output_is_read_in_windows_in_parallel_and_the_answers_are_merged() {
+    // 12-01 answer 13: windows of the output that fit one request each, read in parallel (one
+    // simple task each), the picked lines merged; no retelling, as no window can speak for the whole output.
+    let big = long_output();
+    let lines = ragon_digest::text::lines(&big);
+    let windows = ragon_digest::model::windows(&lines);
+    assert!((2..=4).contains(&windows.len()), "{} windows", windows.len());
+    for window in &windows {
+        assert!(window.len() <= ragon_digest::model::PROMPT_LINES);
+        assert!(window.windows(2).all(|pair| pair[0] < pair[1]), "sorted");
+    }
+    let covered = |line: usize| windows.iter().any(|window| window.contains(&line));
+    assert!(covered(999) && covered(1002) && covered(2999) && covered(3001) && covered(0) && covered(4_999));
+    let one = ragon_digest::model::windows(&ragon_digest::text::lines(&output())).len();
+    assert_eq!(one, 1, "an output that fits one request is one window");
+
+    let dir = home("windows");
+    let selector = ByWindow { windows: windows.len(), started: Arc::default() };
+    let digester = Digester::with_options(&dir, Options { model: true, ..Options::default() }).with_selector(Box::new(selector));
+    let mut future = pin!(digester.process_async("cargo build", long_output(), Some(101)));
+    let mut context = Context::from_waker(Waker::noop());
+    let mut result = None;
+    for _ in 0..50 {
+        if let Poll::Ready(bytes) = future.as_mut().poll(&mut context) {
+            result = Some(bytes);
+            break;
+        }
+    }
+    let digest = String::from_utf8(result.expect("every window was asked before any answer was waited for")).unwrap();
+    assert!(digest.contains("1003: note: the first window's explanation"), "{digest}");
+    assert!(digest.contains("3002: note: the second window's explanation"), "{digest}");
+    assert!(!digest.contains("Both errors are type errors."), "no window speaks for the whole output: {digest}");
+    assert!(digest.contains("1 line number out of range, dropped"), "{digest}");
+    assert!(digest.lines().count() <= ragon_digest::select::MAX_LINES);
 }
