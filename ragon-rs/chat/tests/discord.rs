@@ -520,6 +520,27 @@ async fn the_identify_limit_is_its_own_status() {
     assert_eq!(GatewayStatus::describe(Some(&GatewayStatus::Connected), true), "connected");
 }
 
+/// The once-a-day hint is kept on disk: a stranger is told once, and a bridge started again on the
+/// same folder (a restart) does not tell them again. This is also the "pair again" line of a chat
+/// whose pairing the upgrade dropped.
+#[tokio::test]
+async fn a_strangers_hint_survives_a_restart() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("hint-restart");
+    std::fs::write(dir.join("discord.json"), json!({ "token": "d", "owner": "9", "users": { "555": "666" } }).to_string()).unwrap();
+    assert!(ragon_chat::bindings::drop_old_pairings(&dir));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api.clone(), dir.clone(), tx.clone(), None);
+    events.handle("MESSAGE_CREATE", &dm("555", "666", "hi")).await;
+    events.handle("MESSAGE_CREATE", &dm("555", "666", "hello?")).await;
+    assert_eq!(stand.bodies("POST /channels/666/messages").len(), 1);
+    assert_eq!(stand.bodies("POST /channels/666/messages")[0]["content"], ragon_chat::bindings::instruction("discord"));
+    let mut restarted = Events::new(api, dir, tx, None);
+    restarted.handle("MESSAGE_CREATE", &dm("555", "666", "still me")).await;
+    assert_eq!(stand.bodies("POST /channels/666/messages").len(), 1, "silence after a restart");
+    assert!(drained(&mut rx).is_empty());
+}
+
 /// A node without accounts keeps 0.9.7's pairing: `users` admits by DM channel, a binding alone
 /// does not, and a code from `ragon chat discord pair` pairs once.
 #[tokio::test]

@@ -195,6 +195,25 @@ async fn messages_from_allowed_users_reach_the_hub_after_the_first_sync() {
     let _ = stand;
 }
 
+/// A sender whose pairing the upgrade dropped is told how to pair again once, and not again after
+/// the bridge restarts: the hint is kept on disk.
+#[tokio::test]
+async fn an_unbound_sender_is_told_to_pair_once_even_across_a_restart() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("unbound-hint", &root);
+    std::fs::remove_file(dir.join("bindings.json")).unwrap();
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub.clone());
+    syncer.handle(&config, &message("!dm:x", OWNER, "hello"), false).await;
+    syncer.handle(&config, &message("!dm:x", OWNER, "hello again"), false).await;
+    let (again, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    again.handle(&config, &message("!dm:x", OWNER, "back"), false).await;
+    assert!(inbound.try_recv().is_err());
+    let notices = stand.calls("PUT", "/send/");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1["body"], ragon_chat::bindings::instruction("matrix"));
+}
+
 /// The bot never answers itself, even when its own account is on the allowed list by mistake: its
 /// answers would come back as questions and it would talk to itself without end.
 #[tokio::test]

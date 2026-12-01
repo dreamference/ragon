@@ -127,6 +127,26 @@ async fn a_paired_users_message_reaches_the_hub_and_strangers_get_one_reply_a_da
     assert_eq!(replies[0]["text"], ragon_chat::bindings::instruction("telegram"));
 }
 
+/// A user whose pairing the upgrade dropped is told how to pair again once a day, and the hint is
+/// kept on disk: a bridge started again on the same folder says nothing more that day.
+#[tokio::test]
+async fn a_dropped_pairing_is_told_to_pair_again_once_and_not_again_after_a_restart() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = scratch("dropped");
+    std::fs::write(dir.join("telegram.json"), json!({ "token": TOKEN, "users": [333] }).to_string()).unwrap();
+    assert!(ragon_chat::bindings::drop_old_pairings(&dir));
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api.clone(), dir.clone(), hub.clone());
+    poller.handle(&private_message(333, "hello")).await;
+    poller.handle(&private_message(333, "hello again")).await;
+    let mut restarted = Poller::new(api, dir, hub);
+    restarted.handle(&private_message(333, "back")).await;
+    assert!(inbound.try_recv().is_err());
+    let replies = stand.bodies("sendMessage");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["text"], ragon_chat::bindings::instruction("telegram"));
+}
+
 /// A photo (its largest size) and its caption reach the hub as media; what the bridge does not
 /// take is named, never silently lost, and never sent on as an empty message.
 #[tokio::test]
