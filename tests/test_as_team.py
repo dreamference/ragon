@@ -212,16 +212,22 @@ def test_the_last_matching_code_owners_line_wins(path: str, teams: set[str]):
     assert as_team.TeamRegistry().owning_teams(path) == teams
 
 
-def test_every_tracked_path_is_named_by_a_line_other_than_the_fallback():
-    rules = as_team.TeamRegistry().code_owners.rules
-    unnamed = [
-        path
-        for path in git(ROOT, "ls-files").splitlines()
-        if not any(
-            pattern != "*" and as_team.CodeOwners.matches(pattern, path) for pattern, _ in rules
-        )
-    ]
-    assert unnamed == [], "give each a line in .github/apps/CODEOWNERS (its owning team)"
+def test_every_tracked_path_has_an_owner_of_its_own_or_from_its_folder():
+    """R20: a new file inherits its folder's owner; only a folder with no owner fails."""
+    owners = as_team.TeamRegistry().code_owners
+    unnamed = [path for path in git(ROOT, "ls-files").splitlines() if not owners.has_owner(path)]
+    assert unnamed == [], "no owner for the folder: add a line in .github/apps/CODEOWNERS"
+
+
+def test_a_new_file_inherits_the_owner_of_its_folder():
+    owners = as_team.CodeOwners.parse(
+        "*  @o/quality\n/docs/  @o/docs\n/scripts/a.py  @o/benchmarks\n"
+    )
+    assert owners.folder_owners("docs/new/file.md") == ("@o/docs",)
+    assert owners.folder_owners("scripts/new.py") == ("@o/benchmarks",)
+    assert owners.has_owner("scripts/new.py")
+    assert not owners.has_owner("elsewhere/new.py")
+    assert not owners.has_owner("top_level_new.py")
 
 
 def test_reviewers_are_the_other_owning_teams_or_the_authors_peer():

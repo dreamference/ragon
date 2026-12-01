@@ -4,6 +4,8 @@ import importlib.util
 import json
 import pathlib
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("decode_speed", ROOT / "scripts" / "decode_speed.py")
 decode_speed = importlib.util.module_from_spec(SPEC)
@@ -75,3 +77,22 @@ def test_a_failed_check_is_in_the_state_and_the_verdict():
     result = decode_speed.result_json("m", "h", 3, kinds(), None, 2)
     assert "2 correctness" in result["state"] and result["verdict"].startswith("no verdict (2")
     assert "prefill" not in result["figures"]
+
+
+def test_a_published_row_needs_three_repetitions_and_four_hundred_words():
+    with pytest.raises(ValueError, match="needs 3"):
+        decode_speed.result_json("m", "h", 2, kinds(), None, 0)
+    short = kinds()
+    short["prose"]["words"] = 399
+    with pytest.raises(ValueError, match="needs 400"):
+        decode_speed.result_json("m", "h", 3, short, None, 0)
+    enough = kinds()
+    enough["prose"]["words"] = 400
+    assert decode_speed.result_json("m", "h", 3, enough, None, 0)["state"] == "clean"
+    assert decode_speed.PROSE_MIN_WORDS == 400
+
+
+def test_out_with_fewer_than_three_runs_is_refused(capsys):
+    with pytest.raises(SystemExit):
+        decode_speed.main(["--runs", "2", "--out", "x.json"])
+    assert "at least 3" in capsys.readouterr().err

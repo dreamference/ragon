@@ -193,6 +193,39 @@ class CodeOwners:
                 found = owners
         return found
 
+    def folder_owners(self, path: str) -> tuple[str, ...]:
+        """Return the owners a new file inherits from the nearest folder that has an owner.
+
+        A folder has an owner when a rule other than the fallback names the folder itself
+        (`/dir/`) or a file directly inside it (`/dir/name`). The nearest such folder wins and,
+        inside it, the last such rule.
+
+        Args:
+            path: A path relative to the repository root, `/`-separated.
+
+        Returns:
+            The owners, or an empty tuple when no folder above the path has an owner.
+        """
+        parts = path.split("/")[:-1]
+        while parts:
+            folder = "/".join(parts)
+            found: tuple[str, ...] = ()
+            for pattern, owners in self.rules:
+                if pattern == "*":
+                    continue
+                body = pattern.lstrip("/").rstrip("/")
+                if body == folder or ("*" not in body and body.rpartition("/")[0] == folder):
+                    found = owners
+            if found:
+                return found
+            parts.pop()
+        return ()
+
+    def has_owner(self, path: str) -> bool:
+        """Return whether a path has an owner of its own or from its folder (R20)."""
+        own = any(p != "*" and self.matches(p, path) for p, _ in self.rules)
+        return own or bool(self.folder_owners(path))
+
 
 class TeamRegistry:
     """The fifteen teams: `.github/apps/teams.json`, the manifests and the code owners."""
@@ -1333,7 +1366,9 @@ def parser() -> argparse.ArgumentParser:
     )
     top.add_argument("--repo", default=DEFAULT_REPO, help="owner/name (default: %(default)s)")
     top.add_argument(
-        "--now", action="store_true", help="accepted and ignored: writes are never held back by the hour"
+        "--now",
+        action="store_true",
+        help="accepted and ignored: writes are never held back by the hour",
     )
     commands = top.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="which teams have credentials on this machine")
