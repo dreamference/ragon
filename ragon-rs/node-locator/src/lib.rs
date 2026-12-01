@@ -337,7 +337,8 @@ pub fn node_file() -> Option<PathBuf> {
 /// the jobs and the weights live there, readable by the job and sandbox accounts (a per-user home
 /// is not visible to them). `None` when `ProgramData` is unset or empty.
 pub fn windows_state_dir(program_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    program_data.filter(|dir| !dir.is_empty()).map(|dir| PathBuf::from(dir).join("Ragon"))
+    let dir = program_data.filter(|dir| !dir.is_empty())?;
+    Some(PathBuf::from(dir).join("Ragon"))
 }
 
 /// The file that marks a machine as a node, and holds its id.
