@@ -156,10 +156,17 @@ fn http_error(error: reqwest::Error) -> anyhow::Error {
 /// The client cannot be built or the node's certificate changed since it was pinned.
 pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let gate = gate.trim_end_matches('/').to_string();
-    let base = || reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
+    let base = || reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
     let mut info = None;
     let mut ca_pem: Option<Vec<u8>> = None;
-    if super::wants_pin(&gate) {
+    let bound = crate::proxy::overlay_binding().filter(|bound| bound.covers(&gate));
+    if crate::proxy::is_overlay_host(&gate) && bound.is_none() {
+        // No first-use pin is ever taken over the overlay (REMOTE_ACCESS §16.4.2): nothing is asked.
+        bail!("{}", super::NO_PIN_OVERLAY);
+    }
+    if let Some(bound) = &bound {
+        ca_pem = Some(bound.ca_pem.clone());
+    } else if super::wants_pin(&gate) {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
@@ -180,7 +187,9 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         }
     }
     let mut builder = base();
-    if let Some(pem) = &ca_pem
+    if let Some(bound) = &bound {
+        builder = bound.apply(builder);
+    } else if let Some(pem) = &ca_pem
         && let Ok(cert) = reqwest::Certificate::from_pem(pem)
     {
         builder = builder.add_root_certificate(cert);
