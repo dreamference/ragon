@@ -212,3 +212,19 @@ async fn with_accounts_after_098_the_bindings_made_since_stay() {
     assert_eq!(std::fs::read_to_string(dir.join("bindings.v2")).unwrap(), "0.9.9");
     assert_eq!(Bindings::load(&dir).len(), 1);
 }
+
+/// An answer of "no accounts" cannot turn accounts off for a folder that has bindings or the
+/// accounts marker: the bridge fails closed (AUTH §14.1).
+#[tokio::test]
+async fn a_no_accounts_answer_never_wins_over_bindings_or_the_marker() {
+    let (home, dir, _seen) = setup("failclosed").await;
+    assert!(!accounts_mode(&dir, Some(false)), "nothing bound, no marker: a definite no is believed");
+    assert!(!accounts_mode(&dir, None));
+    assert!(accounts_mode(&dir, Some(true)));
+    std::fs::write(dir.join("bindings.v2"), "accounts\n").unwrap();
+    assert!(accounts_mode(&dir, Some(false)), "the accounts marker keeps accounts on");
+    assert!(accounts_mode(&dir, None));
+    std::fs::remove_file(dir.join("bindings.v2")).unwrap();
+    pair(&dir, &home, "telegram", "ABC234", "42", "telegram:42").await.unwrap();
+    assert!(accounts_mode(&dir, Some(false)), "a bound chat keeps accounts on");
+}
