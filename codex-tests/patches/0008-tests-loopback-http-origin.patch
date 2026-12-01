@@ -1,12 +1,16 @@
 diff --git a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
 --- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
 +++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
-@@ -84 +84,35 @@ fn unrestricted_discovery_uses_effective_custom_backend() {
+@@ -82,3 +82,43 @@
+         }
+     );
  }
 +
 +#[test_case("http://localhost:8000/backend-api/", "http://localhost:8000"; "localhost")]
 +#[test_case("http://127.0.0.1:8000/backend-api/", "http://127.0.0.1:8000"; "ipv4_loopback")]
 +#[test_case("http://[::1]:8000/backend-api/", "http://[::1]:8000"; "ipv6_loopback")]
++#[test_case("http://LOCALHOST:8000/backend-api/", "http://localhost:8000"; "upper_case_localhost")]
++#[test_case("http://127.1:8000/backend-api/", "http://127.0.0.1:8000"; "short_ipv4_loopback")]
 +fn a_loopback_http_effective_base_url_is_an_origin(effective: &str, expected: &str) {
 +    let entry = serde_json::from_value(serde_json::json!({
 +        "id": "workspace", "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT",
@@ -19,6 +23,10 @@ diff --git a/codex-rs/app-server/src/request_processors/account_processor/worksp
 +#[test_case("http://0.0.0.0:8000/backend-api/"; "any_address")]
 +#[test_case("http://user:pass@localhost:8000/backend-api/"; "loopback_with_credentials")]
 +#[test_case("http://localhost.example.com/backend-api/"; "loopback_lookalike")]
++#[test_case("http://localhost.:8000/backend-api/"; "localhost_with_trailing_dot")]
++#[test_case("http://[::ffff:127.0.0.1]:8000/backend-api/"; "ipv4_mapped_loopback")]
++#[test_case(" http://localhost:8000/backend-api/"; "leading_space")]
++#[test_case("http://localhost:8000/backend-api/ "; "trailing_space")]
 +fn a_non_loopback_http_effective_base_url_is_still_refused(effective: &str) {
 +    let entry = serde_json::from_value(serde_json::json!({
 +        "id": "workspace", "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT",
