@@ -140,5 +140,5 @@
  "workflows.t3": "Antrekan Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code, dan ponsel Anda",
  "surfaces.r3_p": "Hubungkan JetBrains atau VS Code melalui stdio MCP (<code>ragon-admin mcp</code>), atau kirim pesan ke DGX Spark Anda dari Signal (Catatan untuk Diri Sendiri), Telegram (dengan meja kerja repositori Mini App), dan Matrix lewat Tailscale. Setiap jembatan ponsel tetap mati sampai Anda menyalakannya.",
-"footer.trust_old": "Tanpa telemetri, tanpa cookie"
+"footer.trust_old": "Ragon tidak mengirim apa pun"
 }

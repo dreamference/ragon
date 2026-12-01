@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sua privacidade | Ragon</title>
-<meta name="description" content="Os cookies que o site do Ragon define, e o que as regras pedem na UE e no Reino Unido.">
+<meta name="description" content="O que o Ragon envia (nada) e o que o site do Ragon define.">
 <link rel="canonical" href="https://ragon.dreamference.ai/pt/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
@@ -36,19 +36,27 @@
 <main id="privacy">
 <p><a href="/">Página inicial</a></p>
 <h1>Sua privacidade</h1>
-<p>Esta página diz quais cookies o site define, e quando.</p>
-<h2>Cookies do site</h2>
+<p>Duas coisas diferentes: o programa que roda na sua máquina e este site.</p>
+<h2 id="ragon">O que o Ragon envia: nada</h2>
+<p>O Ragon, o programa na sua máquina, não envia nada para nós nem para ninguém: sem telemetria, sem análises, sem relatórios de falhas. Você mesmo pode conferir com o comando ragon-admin audit egress.</p>
+<h2 id="website">O que este site define</h2>
+<p>O site não é o programa. Está previsto definir cookies de publicidade de duas redes em todas as páginas do site (página inicial, documentação e blog), para que os visitantes possam receber anúncios do Ragon mais tarde. Os públicos são reunidos antes de qualquer anúncio rodar.</p>
 <ul>
-<li>Cookies são definidos em cada página do site para coleta de públicos por plataformas de publicidade. Os públicos são coletados antes de qualquer anúncio rodar.</li>
+<li>Publicidade do Reddit: os cookies _rdt_uuid e _rdt_cid, do pixel de publicidade do Reddit (conforme a rede, cerca de 90 dias). O Reddit recebe o endereço da página e um identificador do visitante.</li>
+<li>Publicidade do Google: os cookies _gcl_au, _gcl_aw e _gcl_dc, da tag de remarketing do Google (conforme a rede, cerca de 90 dias). O Google recebe o endereço da página e um identificador do visitante.</li>
+</ul>
+<p>Situação hoje: nenhum desses cookies é definido ainda e este site não carrega nada de outros hosts. Esta página é atualizada no dia em que forem ativados.</p>
+<h3>Como recusar</h3>
+<ul>
 <li>Nenhum banner de consentimento é exibido, em nenhuma página.</li>
 <li>Quando o navegador envia o Global Privacy Control ou o Do Not Track, nenhum cookie é definido.</li>
-<li>A recusa do visitante fica registrada até que ele a limpe. A recusa fica guardada no armazenamento do próprio site, que é lido antes de qualquer cookie ser definido.</li>
+<li>Um controle de recusa nesta página fica guardado no armazenamento próprio do site no seu dispositivo até você apagá-lo. Ele é lido antes de qualquer cookie ser definido.</li>
 </ul>
-<h2>UE e Reino Unido</h2>
+<h3>UE e Reino Unido</h3>
 <p>Na UE e no Reino Unido, as regras pedem consentimento antes de definir estes cookies. O site não mostra pedido de consentimento nesta versão; o componente de consentimento existe como linha opcional e está desligado.</p>
-<h2>Entidade jurídica</h2>
+<h3>Entidade jurídica</h3>
 <p>Entidade jurídica: <span>not yet named</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/docs/reference/privacy/#this-website">Sem telemetria, sem cookies</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">O Ragon não envia nada</a></p></footer>
 </body>
 </html>

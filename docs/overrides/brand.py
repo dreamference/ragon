@@ -25,3 +25,21 @@ def on_files(files: Files, config: Any) -> None:
         ("assets/OFL-Inter.txt", FONTS / "OFL-Inter.txt"),
     ):
         files.append(File.generated(config, target, abs_src_path=str(source)))
+
+
+_MARKDOWN_COPIES: Final[dict[str, str]] = {}
+
+
+def on_page_markdown(markdown: str, page: Any, config: Any, files: Files) -> str:
+    """Remember each page's Markdown source so the build can publish it beside the page."""
+    _MARKDOWN_COPIES[page.file.dest_uri.removesuffix("index.html")] = markdown
+    return markdown
+
+
+def on_post_build(config: Any) -> None:
+    """Write ``<page>/index.md`` beside every page: the text the page's Copy as Markdown button copies."""
+    site = Path(config["site_dir"])
+    for folder, markdown in _MARKDOWN_COPIES.items():
+        target = site / folder / "index.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(markdown, encoding="utf-8")

@@ -140,5 +140,5 @@
  "workflows.t3": "Night Shift einreihen",
  "surfaces.r3_h3": "JetBrains, VS Code und dein Telefon",
  "surfaces.r3_p": "Verbinde JetBrains oder VS Code über stdio-MCP (<code>ragon-admin mcp</code>) oder schreibe deinem DGX Spark über Signal (Notiz an mich), Telegram (mit Mini-App-Werkbank) und Matrix über Tailscale. Jede Telefonbrücke bleibt aus, bis du sie einschaltest.",
-"footer.trust_old": "Keine Telemetrie, keine Cookies"
+"footer.trust_old": "Ragon sendet nichts"
 }

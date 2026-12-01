@@ -401,16 +401,16 @@ In progress elsewhere, not rows: A1, A2, A3 (§2.1).
 | --- | --- | --- | --- | --- | --- |
 | aeo-33 | `docs/faq.md` (new), `mkdocs.yml` | C | A | The questions of §3 as headings, each answered in at most three sentences with a link to its page; its navigation line | `T faq_page` |
 | aeo-34 | `docs/compare/ollama.md` (new), `mkdocs.yml` | C | A | "Ragon and Ollama: what is the difference?"; facts from each project's own pages, each with source and date read; a review date; its navigation line | `T compare -k ollama` (every table row has a source address) |
-| aeo-35 | `docs/compare/lm-studio.md` (new), `mkdocs.yml` | C | A | same | `T compare -k lm_studio` |
-| aeo-36 | `docs/compare/llama-cpp.md` (new), `mkdocs.yml` | C | A | same | `T compare -k llama_cpp` |
-| aeo-37 | `docs/compare/codex.md` (new), `mkdocs.yml` | C | A | same; states plainly that Ragon's agent is built from Codex's open code | `T compare -k codex` |
+| aeo-35 | `docs/compare/lm-studio.md` (new), `mkdocs.yml` | C | A | same, with the two sections of §11 | `T compare -k lm_studio` |
+| aeo-36 | `docs/compare/llama-cpp.md` (new), `mkdocs.yml` | C | A | same, with the two sections of §11 | `T compare -k llama_cpp` |
+| aeo-37 | `docs/compare/codex.md` (new), `mkdocs.yml` | C | A | same, with the two sections of §11; states plainly that Ragon's agent is built from Codex's open code | `T compare -k codex` |
 | aeo-38 | `website/src/definition.json` (new) | C | A | D3 in the 20 languages of `website/src/languages.json`, one key per language | `T definition_languages` (20 keys, none empty, "Ragon" and "GB10" in each) |
 | aeo-39 | `website/src/website_builder.py`, `website/src/index.template.html` | L | A | Each language page's meta description and one visible line are its sentence from aeo-38 | `T definition_on_pages` and `tests/test_website.py` |
 | aeo-40 | `website/src/website_builder.py` | L | A | The JSON-LD block of §5.5 in the head of every language page, version from aeo-30 | `T jsonld_site` (valid JSON; no rating, review or person; each value in the visible text) |
 | aeo-41 | `docs-overrides/main.html` (new, outside `docs/` so that it is not published as a page), `mkdocs.yml` (`custom_dir`) | L | A | `SoftwareSourceCode` block on the docs home | `T jsonld_docs` (the block in the override parses; no rating, review or person) |
 | aeo-42 | `scripts/aeo/llms_txt.py` (new), `.github/workflows/docs.yml` | L | B | `/llms.txt` generated at build time: D3, then the pages of §3 with one line each; no instruction to models | `T llms_txt` (generated from a fixture folder: every address is a file of that folder; no sentence addressed to a model) |
 | aeo-43 | `scripts/aeo/llms_txt.py` | L | A | `/llms-full.txt`: the docs pages of §3 joined as Markdown | `T llms_full` |
-| aeo-44 | `scripts/aeo/llms_txt.py`, `.github/workflows/docs.yml` | L | A | A Markdown copy beside each docs page | `T md_copies` |
+| aeo-44 | `scripts/aeo/llms_txt.py`, `.github/workflows/docs.yml` | L | A | A Markdown copy beside each docs page (built since 2026-12-01 by `docs/overrides/brand.py`, published as `<page>/index.md`; the page's "Copy as Markdown" button reads it) | `T md_copies` |
 | aeo-45 | `scripts/aeo/check_site.py` | L | A | The forbidden-method checks of §8.1 on the built site and on `website/`: no hidden text block, no rating markup, no sentence addressed to a model | `T forbidden` (fixtures, one per forbidden method, each refused) |
 
 ### 9.6 Measurement (§7)
@@ -440,3 +440,15 @@ One local-model row per language and page (facts, FAQ, Q1 page), numbers taken f
 | 4 | Which communities for the first posts (O6)? | The hardware maker's forum thread on local coding agents, and one launch post at 1.0; each waits for the owner's yes |
 | 5 | Reserve the package names now (O5)? | Yes, as owner steps this week |
 | 6 | "Last updated" dates on every docs page need a build plugin | Not now; the facts page and the changelog page carry the dates |
+
+## 11. Owner answers of 2026-12-01 that bind this spec
+
+Source: `scratch/research-site-philosophy-answers.md`; rules in `scratch/briefs/RULES-site.md` (the voice, trust-line, comparison, docs, blog, cookie and audience rules).
+
+1. **Comparison pages (Q3).** Every page under `docs/compare/` carries a heading "What X does well" and a heading "Which should you pick", plus a disclosure line that the Ragon project builds Ragon. "Which should you pick" names the cases where the other tool is the better pick. Every claim in both sections links to a public source, as the table rows do. Done for `docs/compare/ollama.md` (aeo-34); aeo-35 to aeo-37 follow the same shape. A test checks both headings and a source link on every bullet.
+2. **Docs actions (Q4).** Each docs page has a "Copy as Markdown" button and nothing else of the kind: no "Open in" buttons for chat products. `/llms.txt` (aeo-42) stays, with `/llms-full.txt` (aeo-43). The evidence for llms.txt is weak (A4, P2, V2), so it is kept as a cheap convention, not relied on.
+3. **Voice (Q5).** Every page and post is written by the Ragon team as a group (rule 12 of RULES-site.md names the exact voice). No author person, no company page; JSON-LD of §5.5 names the project only.
+4. **Blog (Q7).** A full blog of guides and explainers, with a keyword plan written and approved before the first post. The plan is outlined in `scratch/reports/site-philosophy-apply.md`; the blog pages count in §7 measurement like docs pages.
+5. **Audience pages (Q6).** After launch, three pages that re-order the same facts and add none: developers; teams whose code may not leave the building; owners of a DGX Spark or another supported box. Each is a target for the §3 questions of its audience.
+6. **Trust line (Q2).** The every-page line is "Ragon sends nothing", linking to the privacy page; the website's advertising cookies are stated there (`specs/DREAMFERENCE_SITE_RETARGETING.md` section D). No AEO text may say "no cookies" about the website.
+7. **Praise block (Q1).** Real public posts with photos served from the project's own host, each linked to its original, removed on request; hidden until real posts exist. Posts are proof only; they add no claim to any page's structured data.

@@ -140,5 +140,5 @@
  "workflows.t3": "Night Shift কিউ করুন",
  "surfaces.r3_h3": "JetBrains, VS Code এবং আপনার ফোন",
  "surfaces.r3_p": "stdio MCP (<code>ragon-admin mcp</code>) দিয়ে JetBrains বা VS Code যুক্ত করুন, অথবা Signal (Note to Self), Telegram (Mini App রিপোজিটরি ওয়ার্কবেঞ্চসহ) ও Tailscale-এ Matrix থেকে আপনার DGX Spark-এ বার্তা পাঠান। আপনি চালু না করা পর্যন্ত প্রতিটি ফোন ব্রিজ বন্ধ থাকে।",
-"footer.trust_old": "কোনো টেলিমেট্রি নেই, কোনো কুকি নেই"
+"footer.trust_old": "Ragon কিছুই পাঠায় না"
 }

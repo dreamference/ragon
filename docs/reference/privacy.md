@@ -118,11 +118,16 @@ with a link that works once (`ragon web open`) and other devices by pairing (see
 
 ## This website {#this-website}
 
-The product site and these docs set no cookie and send no telemetry. A page loads nothing from another
-host: no analytics, no fonts, no scripts, no embedded content. Your choice of theme and language is
-kept in your browser's own storage on your device and is never sent anywhere. The language is picked
-from your browser's language setting in the page itself, with no request to any other party.
+Ragon sends nothing: the program on your machine has no telemetry, no analytics and no crash reports.
+The website and these docs are a separate thing. They load nothing from another host today: no analytics,
+no fonts, no scripts, no embedded content. Your choice of theme and language is kept in your browser's own
+storage on your device and is never sent anywhere. The language is picked from your browser's language
+setting in the page itself, with no request to any other party.
 
-You can check it yourself: open the page with the browser's developer tools on the Network and
+The website is planned to set advertising cookies (Reddit and Google) on every website page, with no
+consent banner, a remembered opt-out, and no cookie when your browser sends Do Not Track or Global Privacy
+Control. They are not set yet. The [privacy page](/en/privacy/) lists them, the networks and how to opt out.
+
+You can check what a page does yourself: open it with the browser's developer tools on the Network and
 Storage tabs. The same check for Ragon itself is `ragon-admin audit egress`
 (see [the administration reference](admin.md)).

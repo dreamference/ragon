@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy | Ragon</title>
-<meta name="description" content="Which cookies the Ragon website sets, and what the rules ask in the EU and the UK.">
+<meta name="description" content="What Ragon sends (nothing) and what the Ragon website sets.">
 <link rel="canonical" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
@@ -36,19 +36,27 @@
 <main id="privacy">
 <p><a href="/">Home</a></p>
 <h1>Privacy</h1>
-<p>This page says which cookies the website sets, and when.</p>
-<h2>Cookies</h2>
+<p>Two different things: the program that runs on your machine, and this website.</p>
+<h2 id="ragon">What Ragon sends: nothing</h2>
+<p>Ragon, the program on your machine, sends nothing to us or to anyone else: no telemetry, no analytics, no crash reports. You can check it yourself with the command ragon-admin audit egress.</p>
+<h2 id="website">What this website sets</h2>
+<p>The website is not the program. It is planned to set advertising cookies from two networks, on every website page (front page, documentation and blog), so that visitors can be shown Ragon ads later. Audiences are collected before any ad runs.</p>
 <ul>
-<li>Cookies are set on every website page for audience collection by advertising platforms. Audiences are collected before any ad runs.</li>
-<li>No consent banner is shown, on any page.</li>
-<li>When the browser sends Global Privacy Control or Do Not Track, no cookies are set.</li>
-<li>A visitor's opt-out is remembered until the visitor clears it. The opt-out is held in the site's own storage, which is read before any cookie is set.</li>
+<li>Reddit advertising: the cookies _rdt_uuid and _rdt_cid, from Reddit's advertising pixel (as listed by the network, about 90 days). Reddit receives the page address and a visitor identifier.</li>
+<li>Google advertising: the cookies _gcl_au, _gcl_aw and _gcl_dc, from Google's remarketing tag (as listed by the network, about 90 days). Google receives the page address and a visitor identifier.</li>
 </ul>
-<h2>EU and UK</h2>
+<p>Status today: none of these cookies is set yet and this website loads nothing from other hosts. This page is updated on the day they go on.</p>
+<h3>How to opt out</h3>
+<ul>
+<li>No consent banner is shown, on any page.</li>
+<li>When your browser sends Global Privacy Control or Do Not Track, no cookies are set.</li>
+<li>An opt-out control on this page is remembered in the site's own storage on your device until you clear it. It is read before any cookie is set.</li>
+</ul>
+<h3>EU and UK visitors</h3>
 <p>In the EU and the UK, the rules ask for consent before these cookies are set. The site does not show a consent prompt in this build; the consent component exists as an optional row and is off.</p>
-<h2>Legal entity</h2>
+<h3>Legal entity</h3>
 <p>Legal entity: <span>not yet named</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/docs/reference/privacy/#this-website">No telemetry, no cookies</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon sends nothing</a></p></footer>
 </body>
 </html>

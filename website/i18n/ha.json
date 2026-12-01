@@ -140,5 +140,5 @@
  "workflows.t3": "Jera aikin Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code, da wayarka",
  "surfaces.r3_p": "Haɗa JetBrains ko VS Code ta stdio MCP (<code>ragon-admin mcp</code>), ko aika saƙo zuwa DGX Spark ɗinka daga Signal (Note to Self), Telegram (tare da Mini App) da Matrix ta Tailscale. Kowace hanyar waya tana kashe har sai ka kunna ta.",
-"footer.trust_old": "Babu telemetry, babu kuki"
+"footer.trust_old": "Ragon ba ya aika komai"
 }

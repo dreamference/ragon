@@ -18,5 +18,5 @@
   "footer.legal_privacy": "গোপনীয়তা",
   "footer.legal_cookies": "কুকি সেটিংস",
   "footer.trademark": "GNU AGPL v3-এর আওতায় ওপেন সোর্স। NVIDIA, DGX ও DGX Spark, NVIDIA Corporation-এর ট্রেডমার্ক; অন্য নামগুলো তাদের মালিকদের ট্রেডমার্ক। Ragon ও Dreamference তাদের সঙ্গে যুক্ত নয়।",
-  "footer.trust": "কোনো টেলিমেট্রি নেই, কোনো কুকি নেই"
+  "footer.trust": "Ragon কিছুই পাঠায় না"
 }

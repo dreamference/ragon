@@ -140,5 +140,5 @@
  "workflows.t3": "Night Shift లో ఉంచండి",
  "surfaces.r3_h3": "JetBrains, VS Code మరియు మీ ఫోన్",
  "surfaces.r3_p": "stdio MCP (<code>ragon-admin mcp</code>) ద్వారా JetBrains లేదా VS Code ని కనెక్ట్ చేయండి, లేదా Signal (Note to Self), Telegram (Mini App రిపోజిటరీ వర్క్‌బెంచ్‌తో) మరియు Tailscale పై Matrix నుండి మీ DGX Spark కి సందేశం పంపండి. మీరు ఆన్ చేసే వరకు ప్రతి ఫోన్ బ్రిడ్జ్ ఆఫ్‌లోనే ఉంటుంది.",
-"footer.trust_old": "టెలిమెట్రీ లేదు, కుకీలు లేవు"
+"footer.trust_old": "Ragon ఏమీ పంపదు"
 }

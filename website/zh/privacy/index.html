@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>隐私 | Ragon</title>
-<meta name="description" content="Ragon 网站设置哪些 Cookie，以及欧盟和英国的规定有何要求。">
+<meta name="description" content="Ragon 发送什么（没有）以及 Ragon 网站设置什么。">
 <link rel="canonical" href="https://ragon.dreamference.ai/zh/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
@@ -36,19 +36,27 @@
 <main id="privacy">
 <p><a href="/">首页</a></p>
 <h1>隐私</h1>
-<p>本页说明网站设置哪些 Cookie，以及何时设置。</p>
-<h2>Cookie 说明</h2>
+<p>两件不同的事：在您的机器上运行的程序，以及这个网站。</p>
+<h2 id="ragon">Ragon 发送什么：没有</h2>
+<p>Ragon 是运行在您机器上的程序，不会向我们或任何人发送任何数据：没有遥测，没有分析，没有崩溃报告。您可以用 ragon-admin audit egress 命令自行检查。</p>
+<h2 id="website">这个网站设置什么</h2>
+<p>网站不是程序。我们计划在网站的每个页面（首页、文档和博客）设置来自两个广告网络的广告 Cookie，以便之后向访问者展示 Ragon 的广告。受众在任何广告投放之前收集。</p>
 <ul>
-<li>每个网站页面都会设置 Cookie，供广告平台收集受众。受众在任何广告投放之前就已被收集。</li>
+<li>Reddit 广告：来自 Reddit 广告像素的 Cookie _rdt_uuid 和 _rdt_cid（按该网络的说明约 90 天）。Reddit 会收到页面地址和访客标识符。</li>
+<li>Google 广告：来自 Google 再营销标签的 Cookie _gcl_au、_gcl_aw 和 _gcl_dc（按该网络的说明约 90 天）。Google 会收到页面地址和访客标识符。</li>
+</ul>
+<p>目前状态：这些 Cookie 尚未设置，本网站也不会从其他主机加载任何内容。它们启用的当天，本页会同步更新。</p>
+<h3>如何退出</h3>
+<ul>
 <li>任何页面都不显示同意横幅。</li>
 <li>当浏览器发送 Global Privacy Control 或 Do Not Track 信号时，不设置任何 Cookie。</li>
-<li>访客的退出选择会一直保留，直到访客将其清除。退出选择保存在本站自己的存储中，并会在设置任何 Cookie 之前读取。</li>
+<li>本页的退出选项会记在网站自己的存储中（在您的设备上），直到您清除为止。它会在设置任何 Cookie 之前被读取。</li>
 </ul>
-<h2>欧盟和英国</h2>
+<h3>欧盟和英国</h3>
 <p>在欧盟和英国，规定要求在设置这些 Cookie 之前征得同意。本版本网站不显示同意提示；同意组件作为可选项存在，且处于关闭状态。</p>
-<h2>法律实体</h2>
+<h3>法律实体</h3>
 <p>法律实体： <span>not yet named</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/docs/reference/privacy/#this-website">无遥测，无 Cookie</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon 不发送任何数据</a></p></footer>
 </body>
 </html>

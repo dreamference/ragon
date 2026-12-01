@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacidad | Ragon</title>
-<meta name="description" content="Qué cookies establece el sitio web de Ragon y qué exigen las normas en la UE y en el Reino Unido.">
+<meta name="description" content="Lo que Ragon envía (nada) y lo que establece el sitio web de Ragon.">
 <link rel="canonical" href="https://ragon.dreamference.ai/es/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
@@ -36,19 +36,27 @@
 <main id="privacy">
 <p><a href="/">Inicio</a></p>
 <h1>Privacidad</h1>
-<p>Esta página indica qué cookies establece el sitio web y cuándo.</p>
-<h2>Uso de cookies</h2>
+<p>Dos cosas distintas: el programa que se ejecuta en tu equipo y este sitio web.</p>
+<h2 id="ragon">Lo que Ragon envía: nada</h2>
+<p>Ragon, el programa de tu equipo, no envía nada ni a nosotros ni a nadie más: sin telemetría, sin analítica, sin informes de fallos. Puedes comprobarlo tú mismo con el comando ragon-admin audit egress.</p>
+<h2 id="website">Lo que establece este sitio web</h2>
+<p>El sitio web no es el programa. Está previsto que establezca cookies publicitarias de dos redes en cada página del sitio (página principal, documentación y blog), para poder mostrar anuncios de Ragon a los visitantes más adelante. Las audiencias se recopilan antes de que se publique ningún anuncio.</p>
 <ul>
-<li>En cada página del sitio se establecen cookies para la recogida de audiencias por parte de plataformas publicitarias. Las audiencias se recogen antes de que se muestre cualquier anuncio.</li>
+<li>Publicidad de Reddit: las cookies _rdt_uuid y _rdt_cid, del píxel publicitario de Reddit (según la red, unos 90 días). Reddit recibe la dirección de la página y un identificador de visitante.</li>
+<li>Publicidad de Google: las cookies _gcl_au, _gcl_aw y _gcl_dc, de la etiqueta de remarketing de Google (según la red, unos 90 días). Google recibe la dirección de la página y un identificador de visitante.</li>
+</ul>
+<p>Estado actual: ninguna de estas cookies se establece todavía y este sitio web no carga nada de otros servidores. Esta página se actualiza el día en que se activen.</p>
+<h3>Cómo darte de baja</h3>
+<ul>
 <li>No se muestra ningún aviso de consentimiento en ninguna página.</li>
 <li>Cuando el navegador envía Global Privacy Control o Do Not Track, no se establece ninguna cookie.</li>
-<li>La renuncia de un visitante se recuerda hasta que el visitante la borra. Se guarda en el almacenamiento propio del sitio, que se lee antes de establecer cualquier cookie.</li>
+<li>Un control de exclusión en esta página se recuerda en el almacenamiento propio del sitio en tu dispositivo hasta que lo borres. Se lee antes de establecer cualquier cookie.</li>
 </ul>
-<h2>UE y Reino Unido</h2>
+<h3>UE y Reino Unido</h3>
 <p>En la UE y en el Reino Unido, las normas piden el consentimiento antes de establecer estas cookies. El sitio no muestra un aviso de consentimiento en esta versión; el componente de consentimiento existe como fila opcional y está desactivado.</p>
-<h2>Entidad jurídica</h2>
+<h3>Entidad jurídica</h3>
 <p>Entidad jurídica: <span>not yet named</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/docs/reference/privacy/#this-website">Sin telemetría, sin cookies</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon no envía nada</a></p></footer>
 </body>
 </html>

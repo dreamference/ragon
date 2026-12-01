@@ -227,3 +227,25 @@
 
 /* The install commands wrap instead of scrolling, so each is fully readable beside its Copy button. */
 .md-typeset .install-cmd pre > code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; padding-inline-end: 3rem; }
+
+/* Copy as Markdown button under each docs page title. */
+.copy-markdown {
+  font: inherit;
+  font-size: 0.8rem;
+  color: var(--md-default-fg-color--light);
+  background: transparent;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 6px;
+  padding: 0.25rem 0.7rem;
+  cursor: pointer;
+}
+.copy-markdown:hover,
+.copy-markdown:focus-visible {
+  color: var(--md-accent-fg-color);
+  border-color: var(--md-accent-fg-color);
+}
+.copy-markdown-status {
+  margin-inline-start: 0.6rem;
+  font-size: 0.8rem;
+  color: var(--md-default-fg-color--light);
+}

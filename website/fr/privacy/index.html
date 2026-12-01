@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Confidentialité | Ragon</title>
-<meta name="description" content="Les cookies que pose le site de Ragon, et ce qu'exigent les règles dans l'UE et au Royaume-Uni.">
+<meta name="description" content="Ce que Ragon envoie (rien) et ce que le site web de Ragon dépose.">
 <link rel="canonical" href="https://ragon.dreamference.ai/fr/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
@@ -36,19 +36,27 @@
 <main id="privacy">
 <p><a href="/">Accueil</a></p>
 <h1>Confidentialité</h1>
-<p>Cette page indique quels cookies le site pose, et quand.</p>
-<h2>Gestion des cookies</h2>
+<p>Deux choses différentes : le programme qui s'exécute sur votre machine et ce site web.</p>
+<h2 id="ragon">Ce que Ragon envoie : rien</h2>
+<p>Ragon, le programme sur votre machine, n'envoie rien ni à nous ni à personne d'autre : pas de télémétrie, pas d'analyse, pas de rapports de plantage. Vous pouvez le vérifier vous-même avec la commande ragon-admin audit egress.</p>
+<h2 id="website">Ce que ce site web dépose</h2>
+<p>Le site web n'est pas le programme. Il est prévu qu'il dépose des cookies publicitaires de deux réseaux sur chaque page du site (page d'accueil, documentation et blog), afin de pouvoir montrer plus tard des annonces Ragon aux visiteurs. Les audiences sont constituées avant la diffusion de toute annonce.</p>
 <ul>
-<li>Des cookies sont posés sur chaque page du site pour la collecte d'audiences par les plateformes publicitaires. Les audiences sont collectées avant qu'une publicité ne soit diffusée.</li>
+<li>Publicité Reddit : les cookies _rdt_uuid et _rdt_cid, issus du pixel publicitaire de Reddit (selon le réseau, environ 90 jours). Reddit reçoit l'adresse de la page et un identifiant de visiteur.</li>
+<li>Publicité Google : les cookies _gcl_au, _gcl_aw et _gcl_dc, issus de la balise de remarketing de Google (selon le réseau, environ 90 jours). Google reçoit l'adresse de la page et un identifiant de visiteur.</li>
+</ul>
+<p>État actuel : aucun de ces cookies n'est encore déposé et ce site web ne charge rien depuis d'autres hôtes. Cette page est mise à jour le jour où ils seront activés.</p>
+<h3>Comment refuser</h3>
+<ul>
 <li>Aucune bannière de consentement n'est affichée, sur aucune page.</li>
 <li>Lorsque le navigateur envoie Global Privacy Control ou Do Not Track, aucun cookie n'est posé.</li>
-<li>Le refus d'un visiteur est mémorisé jusqu'à ce que le visiteur l'efface. Il est conservé dans le stockage propre au site, lu avant la pose de tout cookie.</li>
+<li>Un contrôle de refus sur cette page est mémorisé dans le stockage propre du site sur votre appareil jusqu'à ce que vous l'effaciez. Il est lu avant qu'un cookie soit déposé.</li>
 </ul>
-<h2>UE et Royaume-Uni</h2>
+<h3>UE et Royaume-Uni</h3>
 <p>Dans l'UE et au Royaume-Uni, les règles exigent un consentement avant la pose de ces cookies. Le site n'affiche aucune demande de consentement dans cette version ; le composant de consentement existe comme ligne facultative et il est désactivé.</p>
-<h2>Entité juridique</h2>
+<h3>Entité juridique</h3>
 <p>Entité juridique : <span>not yet named</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/docs/reference/privacy/#this-website">Aucune télémétrie, aucun cookie</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon n'envoie rien</a></p></footer>
 </body>
 </html>

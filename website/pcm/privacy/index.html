@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Your privacy | Ragon</title>
-<meta name="description" content="Di cookies wey Ragon website dey set, and wetin di rules dey ask for EU and UK.">
+<meta name="description" content="Wetin Ragon dey send (notin) and wetin Ragon website dey set.">
 <link rel="canonical" href="https://ragon.dreamference.ai/pcm/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
@@ -36,19 +36,27 @@
 <main id="privacy">
 <p><a href="/">Front page</a></p>
 <h1>Your privacy</h1>
-<p>Dis page dey talk di cookies wey di website dey set, and when.</p>
-<h2>Di cookies</h2>
+<p>Two different things: di program wey dey run for your machine, and dis website.</p>
+<h2 id="ragon">Wetin Ragon dey send: notin</h2>
+<p>Ragon, di program for your machine, no dey send anything to us or to anybody: no telemetry, no analytics, no crash report. You fit check am yourself with di command ragon-admin audit egress.</p>
+<h2 id="website">Wetin dis website dey set</h2>
+<p>Di website no be di program. Dem plan to set advert cookies from two networks for every page of di website (front page, docs and blog), so dem fit show visitors Ragon adverts later. Dem dey collect audiences before any advert start to run.</p>
 <ul>
-<li>Cookies dey set for every website page for audience collection by advertising platforms. Dem dey collect audiences before any ad run.</li>
+<li>Reddit advert: di cookies _rdt_uuid and _rdt_cid, from Reddit advert pixel (as di network list am, about 90 days). Reddit dey receive di page address and one visitor identifier.</li>
+<li>Google advert: di cookies _gcl_au, _gcl_aw and _gcl_dc, from Google remarketing tag (as di network list am, about 90 days). Google dey receive di page address and one visitor identifier.</li>
+</ul>
+<p>How things be today: none of dis cookies dey set yet and dis website no dey load anything from other hosts. Dem go update dis page di day dem start.</p>
+<h3>How you fit opt out</h3>
+<ul>
 <li>No consent banner dey show, for any page.</li>
 <li>When di browser send Global Privacy Control or Do Not Track, no cookie dey set.</li>
-<li>Visitor opt-out dey remember until di visitor clear am. Di opt-out dey inside di site own storage, wey dem read before any cookie dey set.</li>
+<li>Di opt-out control for dis page go stay for di site own storage for your device until you clear am. Dem dey read am before dem set any cookie.</li>
 </ul>
-<h2>Di EU and UK</h2>
+<h3>Di EU and UK</h3>
 <p>For EU and UK, di rules dey ask for consent before dem set dis cookies. Di site no dey show consent prompt for dis build; di consent component dey as optional row and e off.</p>
-<h2>Di legal entity</h2>
+<h3>Di legal entity</h3>
 <p>Di legal entity: <span>not yet named</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/docs/reference/privacy/#this-website">Telemetry no dey, cookies no dey</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon no dey send anything</a></p></footer>
 </body>
 </html>
