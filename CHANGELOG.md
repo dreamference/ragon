@@ -2,6 +2,12 @@
 
 The full notes of each release are in `specs/DREAMFERENCE_RELEASE_<version>.md`.
 
+## 0.9.9.1 "Bakunawa" (2026-12-01)
+
+- After creating the first account on the node's own machine, `ragon` now starts the agent; 0.9.9 stopped there.
+- In the app, a project without a folder says so and offers Add folder, instead of showing a thread with no message box.
+- Locked out on 0.9.9? Run `DREAMFERENCE_VLLM_HOST=https://<node name>:8000 ragon` once, then `ragon update`.
+
 ## 0.9.9 "Bakunawa" (2026-11-29)
 
 - User accounts on the node, on by default: the first account is made on the node, launchers sign in once with `ragon login`, and each user has their own API keys.
