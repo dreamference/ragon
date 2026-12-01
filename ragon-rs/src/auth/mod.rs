@@ -423,6 +423,50 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
     Ok(Secured::Https(gate))
 }
 
+/// The CA the readiness wait and Codex trust for an HTTPS `gate` before the first request to it
+/// (AUTH §6): the pin of the node id the gate names, else, on a node's own machine, the pin of its
+/// own id, else that machine's own CA (`~/.local/share/dreamference/tls/ca.pem`, made by its gate).
+/// [`secure_gate`] trusts the pin only for a node it moves from plain HTTP to HTTPS, so a host
+/// configured as HTTPS was asked with no node CA and the wait never ended (0.9.9).
+///
+/// Never a CA beyond those: a gate whose id has no pin, on a machine that is not a node, gets
+/// none, and [`start`] pins it at first contact as before. The gate's answer is not verified yet;
+/// it only chooses among CAs already trusted for a node, and the connection must still verify
+/// against the one chosen. Returns the CA's path, also handed to Codex (`CODEX_CA_CERTIFICATE`);
+/// [`start`] replaces it with the pin once it has one.
+pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> Option<PathBuf> {
+    let gate = gate.trim().trim_end_matches('/');
+    if !wants_pin(gate) {
+        return None;
+    }
+    let pin_of = |id: &str| Some(pin::path(codex_home, id)).filter(|path| !id.trim().is_empty() && path.is_file());
+    let named = match reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
+        Ok(lenient) => fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).map(|info| info.node_id),
+        Err(_) => None,
+    };
+    let own_id = ragon_node_locator::node_id_file().and_then(|file| std::fs::read_to_string(file).ok()).map(|id| id.trim().to_string());
+    let own_ca = || {
+        own_id.as_ref()?;
+        Some(ragon_node_locator::home_dir()?.join(".local/share/dreamference/tls/ca.pem")).filter(|path| path.is_file())
+    };
+    // This machine's own CA and pin only for a gate that is this machine, or that does not answer
+    // yet (the gate starts with the server); a gate naming another node gets that node's pin only.
+    let own = named.is_none() || named == own_id;
+    let path = named
+        .as_deref()
+        .and_then(pin_of)
+        .or_else(|| own_id.as_deref().filter(|_| own).and_then(pin_of))
+        .or_else(|| own_ca().filter(|_| own))?;
+    let pem = std::fs::read(&path).ok().filter(|pem| reqwest::Certificate::from_pem(pem).is_ok())?;
+    crate::proxy::trust_node_ca(&pem);
+    // SAFETY: called from the launcher's start-up path before the Codex session spawns threads of
+    // its own, as [`start`] does for the same variable.
+    unsafe {
+        std::env::set_var(CA_ENV, &path);
+    }
+    Some(path)
+}
+
 /// Whether the machine that answered at an advertised address may stand for the advertised node:
 /// once the advertised id is pinned, only an answer with that same id may (the answer comes over
 /// TLS not verified yet, so the machine chooses the id it reports; another id would be pinned and

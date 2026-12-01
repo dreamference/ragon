@@ -42,34 +42,60 @@ fn plain_server() -> String {
     format!("http://localhost:{port}")
 }
 
-/// A secure model list with a certificate made for the test; returns the child, the address and the certificate's text.
-fn secure_server(dir: &Path) -> Option<(Child, String, String)> {
-    let key = dir.join("key.pem");
-    let cert = dir.join("cert.pem");
-    let made = Command::new("openssl")
-        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"])
-        .arg("-keyout")
-        .arg(&key)
-        .arg("-out")
-        .arg(&cert)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+/// Runs `name` again in a child process with `HOME` at a fresh folder for `tag` and an empty
+/// system trust store. In the child it returns that folder; in the parent it waits for the child
+/// and returns `None`. The node CA a process trusts (`proxy::trust_node_ca`) is set once per
+/// process, so each test that sets it runs alone.
+fn in_child(name: &str, tag: &str) -> Option<PathBuf> {
+    if std::env::var_os("RAGON_SIGNIN_AREA_CHILD").is_some() {
+        return Some(PathBuf::from(std::env::var_os("HOME").unwrap()));
+    }
+    let home = scratch(tag);
+    let store = home.join("empty-store");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("none.pem"), "").unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("signin_area_tests::{name}"), "--nocapture", "--test-threads=1"])
+        .env("RAGON_SIGNIN_AREA_CHILD", "1")
+        .env("HOME", &home)
+        .env("SSL_CERT_FILE", store.join("none.pem"))
+        .env("SSL_CERT_DIR", &store)
+        .env_remove("CODEX_CA_CERTIFICATE")
         .status()
-        .ok()?;
-    if !made.success() {
+        .unwrap();
+    assert!(status.success(), "{name} failed in its child process");
+    None
+}
+
+fn openssl(dir: &Path, args: &[&str]) -> bool {
+    Command::new("openssl").args(args).current_dir(dir).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
+}
+
+/// A node's gate on `https://localhost:<port>` as the node makes it: its own CA and a server
+/// certificate for `localhost` signed by it. It serves the model list, the node's info (id
+/// `node_id`) and its CA. Returns the child, the address and the CA's path; `None` without openssl.
+fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> {
+    let made = openssl(dir, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Test node CA", "-keyout", "ca.key", "-out", "ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"])
+        && openssl(dir, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "gate.csr"])
+        && std::fs::write(dir.join("extensions"), "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\n").is_ok()
+        && openssl(dir, &["x509", "-req", "-in", "gate.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "extensions", "-out", "cert.pem"]);
+    if !made {
         return None;
     }
     let root = dir.join("www");
     std::fs::create_dir_all(root.join("v1")).ok()?;
+    std::fs::create_dir_all(root.join("ragon").join("v1")).ok()?;
     std::fs::write(root.join("v1").join("models"), MODELS).ok()?;
+    std::fs::write(root.join("ragon").join("v1").join("info"), format!(r#"{{"node_id":"{node_id}","accounts":true}}"#)).ok()?;
+    std::fs::copy(dir.join("ca.pem"), root.join("ragon").join("v1").join("ca.pem")).ok()?;
     let port = free_port();
     let child = Command::new("openssl")
         .args(["s_server", "-WWW", "-quiet", "-accept"])
         .arg(port.to_string())
         .arg("-cert")
-        .arg(&cert)
+        .arg(dir.join("cert.pem"))
         .arg("-key")
-        .arg(&key)
+        .arg(dir.join("key.pem"))
         .current_dir(&root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -78,7 +104,7 @@ fn secure_server(dir: &Path) -> Option<(Child, String, String)> {
         .ok()?;
     for _ in 0..50 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Some((child, format!("https://localhost:{port}"), std::fs::read_to_string(&cert).ok()?));
+            return Some((child, format!("https://localhost:{port}"), dir.join("ca.pem")));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -96,8 +122,10 @@ async fn the_wait_ends_at_once_on_the_plain_local_address() {
 
 #[tokio::test]
 async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_without_it() {
-    let dir = scratch("secure");
-    let Some((mut server, host, cert)) = secure_server(&dir) else {
+    let Some(dir) = in_child("the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_without_it", "secure") else {
+        return;
+    };
+    let Some((mut server, host, ca)) = secure_server(&dir, "t-node") else {
         eprintln!("no openssl on this machine: the secure half is not run");
         return;
     };
@@ -108,11 +136,81 @@ async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_wit
     assert!(refused.is_err());
     assert!(started.elapsed() < Duration::from_secs(10), "the wait outlived its limit");
     // The pinned CA, trusted by the process's direct clients, makes the same address answer.
-    crate::proxy::trust_node_ca(cert.as_bytes());
+    crate::proxy::trust_node_ca(&std::fs::read(&ca).unwrap());
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
     assert_eq!(model.id, "t-model");
     let _ = server.kill();
     let _ = server.wait();
+}
+
+/// The launcher's start on an HTTPS host (prepare_args): `auth::trust_pinned_ca`, then the wait.
+/// A gate whose id has no pin, on a machine that is not a node, gets no CA and the wait fails as
+/// before; once the id is pinned the same start trusts the pin from the first request and hands it
+/// to Codex. In 0.9.9 the pin was read only after the wait (`auth::start`).
+#[tokio::test]
+async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
+    let Some(dir) = in_child("the_start_trusts_the_pinned_ca_before_the_readiness_wait", "pinned") else {
+        return;
+    };
+    let Some((mut server, host, ca)) = secure_server(&dir, "t-node") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await, None, "no pin, not a node: no CA");
+    assert!(std::env::var_os(super::auth::CA_ENV).is_none());
+    assert!(wait_for_model_within(&host, Duration::from_secs(1), Duration::from_millis(200)).await.is_err());
+    // Another node's pin is not this gate's.
+    let other = pin::path(&codex_home, "t-other");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::copy(&ca, &other).unwrap();
+    assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await, None);
+    let pinned = pin::path(&codex_home, "t-node");
+    std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+    std::fs::copy(&ca, &pinned).unwrap();
+    assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await, Some(pinned.clone()));
+    assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    assert_eq!(model.id, "t-model");
+    let _ = server.kill();
+    let _ = server.wait();
+}
+
+/// A node's own machine before its first pin (the first account was just made through the form):
+/// the start trusts the CA the node's gate made (`~/.local/share/dreamference/tls/ca.pem`) and the
+/// wait by the secure address answers.
+#[tokio::test]
+async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() {
+    let Some(dir) = in_child("on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait", "own") else {
+        return;
+    };
+    let Some((mut server, host, ca)) = secure_server(&dir, "t-own") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let codex_home = dir.join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let marker = ragon_node_locator::node_id_file().unwrap();
+    assert!(marker.starts_with(&dir), "HOME is the test's folder");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "t-own\n").unwrap();
+    let own = dir.join(".local/share/dreamference/tls/ca.pem");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::copy(&ca, &own).unwrap();
+    assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await, Some(own.clone()));
+    assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(own.into_os_string()));
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
+    assert_eq!(model.id, "t-model");
+    let _ = server.kill();
+    let _ = server.wait();
+}
+
+/// A plain HTTP host trusts no CA at all.
+#[tokio::test]
+async fn a_plain_host_trusts_no_ca() {
+    let home = scratch("plain-ca");
+    assert_eq!(super::auth::trust_pinned_ca("http://localhost:1", &home).await, None);
 }
 
 #[test]

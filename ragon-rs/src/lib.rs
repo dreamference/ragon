@@ -663,6 +663,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // Where the model server is: configuration, this machine if it is a node, or a node found on
     // the network (node.rs; specs/DREAMFERENCE_RAGON_NODE.md §6.1).
     let host = node::resolve_host(interactive).await?;
+    let codex_home = codex_utils_home_dir::find_codex_home()
+        .context("could not resolve CODEX_HOME")?
+        .as_path()
+        .to_path_buf();
+    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
+    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
+    let _ = auth::trust_pinned_ca(&host, &codex_home).await;
     let (model, adapters) = wait_for_model(&host).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
@@ -683,10 +690,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Ok(client) = proxy::direct_client(Duration::from_secs(2)) {
         vision::set_image_input(vision::served_image_input(&client, &host).await);
     }
-    let codex_home = codex_utils_home_dir::find_codex_home()
-        .context("could not resolve CODEX_HOME")?
-        .as_path()
-        .to_path_buf();
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
     let accounts = auth::start(&host, &codex_home, interactive).await?;
