@@ -43,7 +43,7 @@ const last = (page: Page) => page.locator(".turn").last();
 test("R24: a step's commands are one folded row; under the reply Copy and Fork from here come before the time", async () => {
   const { page, shoot, close } = await open();
   try {
-    const step = page.locator(".item.steps").getByRole("button");
+    const step = page.locator(".item.steps .steps-toggle");
     await expect(step).toHaveCount(1);
     await expect(step).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator(".item.command")).toHaveCount(0);
@@ -93,7 +93,7 @@ test("R23: the header's More menu lists Codex's eight entries in order, ours aft
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await page.keyboard.press("Control+Alt+r");
-    await expect(page.locator(".thread-row input, input[aria-label^='Rename']").first()).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Chat name" })).toBeVisible();
   } finally {
     await close();
   }

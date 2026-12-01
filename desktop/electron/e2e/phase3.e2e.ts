@@ -650,6 +650,8 @@ test("a finished turn keeps its question and its commands when ragon's turn/comp
     await expect(page.locator(".item.agent").last()).toContainText("Done: the retry counter");
     await page.waitForTimeout(500);
     await expect(page.locator(".item.user")).toContainText("Run the tests with a command");
+    // A step's commands are one folded row (R24): open it to see them.
+    await page.locator(".steps-toggle").click();
     await expect(page.locator(".item.command")).toContainText("pytest -q");
     expect(appServers(home)).toBe(1);
   } finally {

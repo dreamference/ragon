@@ -528,7 +528,8 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
     await page.getByRole("textbox", { name: "Find in this chat" }).fill("retry");
     await expect(page.locator(".find-count")).toContainText(/1 of \d+/);
     await page.keyboard.press("Enter");
-    await expect(page.locator(".find-count")).toContainText(/2 of \d+/);
+    // The commands are folded into one row (R24), so only the message itself matches: Enter wraps to the first.
+    await expect(page.locator(".find-count")).toContainText(/1 of \d+/);
     await shoot("3-find-in-thread.png");
     await page.keyboard.press("Escape");
 
@@ -540,7 +541,8 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
 
     // A pop-out: the thread in a window of its own, kept on top, on the same app-server.
     const opened = app.waitForEvent("window");
-    await page.getByRole("button", { name: "Pop out" }).click();
+    await page.locator("main .bar").getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "Open in new window" }).click();
     const popout = await opened;
     await popout.waitForLoadState("domcontentloaded");
     await expect(popout.locator(".bar .title")).toHaveText("Compress the hero image");

@@ -52,7 +52,8 @@ test("B33: Continue in a project forks an Ask question into the project's folder
     // From the question's own bar: into the folder that is gone, the copy stays in the question's folder; deleted, and said.
     await mode(page, "Ask");
     await page.locator(".sidebar .thread-row", { hasText: "GB10" }).locator(".thread").click();
-    await page.getByRole("button", { name: "Continue in a project" }).click();
+    await page.locator("main .bar").getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "Continue in a project…" }).click();
     const picker = page.getByRole("dialog", { name: "Continue in a project" });
     await expect(picker.getByRole("button", { name: "Continue in Launch" })).toContainText(fetcher);
     await picker.getByRole("button", { name: "Continue in Gone" }).click();

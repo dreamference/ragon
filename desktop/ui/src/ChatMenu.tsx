@@ -14,11 +14,18 @@ export function ChatMenu(props: { entries: ChatMenuEntry[]; keyOf: (action: stri
     const away = (event: MouseEvent) => {
       if (!box.current?.contains(event.target as Node)) setOpen(false);
     };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
     window.addEventListener("mousedown", away, true);
-    return () => window.removeEventListener("mousedown", away, true);
+    window.addEventListener("keydown", escape, true);
+    return () => {
+      window.removeEventListener("mousedown", away, true);
+      window.removeEventListener("keydown", escape, true);
+    };
   }, [open]);
   useEffect(() => {
-    if (open) box.current?.querySelector<HTMLButtonElement>('[role="menu"] > [role="menuitem"]')?.focus();
+    if (open) box.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
     else setSub(null);
   }, [open]);
   const close = () => setOpen(false);
