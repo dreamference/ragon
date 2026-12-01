@@ -619,7 +619,7 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
 /// first and returns `https://<overlay name>:<port>`, with the name bound to the addresses the proof
-/// used and the pin as the only root for every launcher client and, through patch 0044, Codex's. A
+/// used and the pin as the only root for every launcher client and, through patch 0047, Codex's. A
 /// node that does not prove itself is a refusal: there is no plain HTTP, no `<node>.local` and no pin
 /// taken over the overlay. Run at every start; nothing proven is kept for the next one.
 pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, node: &Node) -> anyhow::Result<String> {
