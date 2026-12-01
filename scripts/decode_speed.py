@@ -53,7 +53,11 @@ SSE_DONE: Final[str] = "data: [DONE]"
 # The answer the prefill probe asks for, so its correctness check does not carry a magic string.
 PREFILL_EXPECTED: Final[str] = "item42"
 # What each kind of answer must contain.
-PROSE_MIN_WORDS: Final[int] = 200
+# R51 (owner 2026-12-01): a published speed row has at least 3 repetitions and 400 words written.
+PROSE_MIN_WORDS: Final[int] = 400
+PUBLISH_MIN_RUNS: Final[int] = 3
+# The prose answer needs room for 400 words (about 600 tokens); code and JSON keep MAX_TOKENS.
+PROSE_MAX_TOKENS: Final[int] = 800
 PROSE_TOPIC: Final[str] = "print"
 CODE_CLASS: Final[str] = "class"
 CODE_DEF: Final[str] = "def"
@@ -212,6 +216,23 @@ def served_model(host: str) -> tuple[str, int | None]:
     return entry["id"], entry.get("max_model_len")
 
 
+def refuse_unpublishable(runs: int, kinds: dict[str, dict[str, Any]]) -> None:
+    """Refuse a speed row with fewer than 3 repetitions or fewer than 400 words written.
+
+    Args:
+        runs: The repetitions behind each figure.
+        kinds: The per-kind entries; the prose entry carries `words`.
+
+    Raises:
+        ValueError: Naming what is too little.
+    """
+    if runs < PUBLISH_MIN_RUNS:
+        raise ValueError(f"{runs} repetition(s): a published speed row needs {PUBLISH_MIN_RUNS}")
+    words = kinds.get(KIND_PROSE, {}).get("words")
+    if words is not None and words < PROSE_MIN_WORDS:
+        raise ValueError(f"{words} words written: a published speed row needs {PROSE_MIN_WORDS}")
+
+
 def result_json(
     model: str,
     host: str,
@@ -220,7 +241,12 @@ def result_json(
     prefill: dict[str, Any] | None,
     failures: int,
 ) -> dict[str, Any]:
-    """The `result.json` of ragon-profile (schema 1), single-stream, from this script's figures."""
+    """The `result.json` of ragon-profile (schema 1), single-stream, from this script's figures.
+
+    Raises:
+        ValueError: When the row has fewer than 3 repetitions or 400 words written (R51).
+    """
+    refuse_unpublishable(runs, kinds)
     figures: dict[str, Any] = {}
     for kind, entry in kinds.items():
         figures[kind] = {
@@ -283,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
         "--no-prefill", action="store_true", help="skip the 13K-token prefill probe"
     )
     args = parser.parse_args(argv)
+    if args.out and args.runs < PUBLISH_MIN_RUNS:
+        parser.error(f"--out writes a publishable row: --runs must be at least {PUBLISH_MIN_RUNS}")
     model, context = served_model(args.host)
     result: dict[str, Any] = {
         "model": model,
@@ -297,9 +325,10 @@ def main(argv: list[str] | None = None) -> int:
         f"Model {model}: single stream, temperature 0, thinking off, median of {args.runs} after a warm-up"
     )
     for kind, prompt in PROMPTS.items():
-        post_stream(args.host, model, prompt, MAX_TOKENS)
+        limit = PROSE_MAX_TOKENS if kind == KIND_PROSE else MAX_TOKENS
+        post_stream(args.host, model, prompt, limit)
         before = server_info(args.host)
-        runs = [post_stream(args.host, model, prompt, MAX_TOKENS) for _ in range(args.runs)]
+        runs = [post_stream(args.host, model, prompt, limit) for _ in range(args.runs)]
         ok, why = correct(kind, runs[-1]["text"])
         failures += 0 if ok else 1
         identical = len({r["text"] for r in runs}) == 1
@@ -312,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
             "identical_runs": identical,
             "accept": server_info(args.host) or before,
             "sample": runs[-1]["text"][:400],
+            "words": len(re.findall(r"[A-Za-z]{2,}", runs[-1]["text"])),
         }
         result["kinds"][kind] = entry
         print(  # noqa: T201 - the report on stdout
