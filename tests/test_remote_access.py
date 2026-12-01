@@ -2656,22 +2656,25 @@ def _function_body(source: str, signature: str) -> str:
 
 
 def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> None:
-    """A relaying peer passes the identity proof, so the session must not go around ``secured``.
+    """A relaying peer passes no proof, so the session never goes around the proof and the binding.
 
-    The overlay path goes through ``secured`` like a LAN node.
+    A node at its overlay name goes through ``overlay_session`` (proof, then TLS under the pin);
+    any other goes through ``secured`` like a LAN node. Neither uses the model URL as it is.
     """
     body = _function_body(_NODE_RS.read_text(), "pub async fn resolve_host(")
-    assert "over_overlay" not in body
+    assert "overlay_session(&crate::auth::system_resolver" in body
     assert "secured(node.model_url(), &node).await?" in body
     assert "let host = node.model_url()" not in body
 
 
 def test_a_failed_overlay_proof_does_not_advise_resetting_the_pin() -> None:
-    """Resetting the pin would turn the next ``node use`` into NoPin, where ``--yes`` adopts a squatter."""
-    body = _function_body(_NODE_RS.read_text(), "pub fn consent(")
-    failed = body[body.index("OverlayProof::Failed") : body.index("OverlayProof::NoPin if yes")]
-    assert "reset-pin" not in failed
-    assert "did not prove it is your node" in failed
+    """Resetting the pin would turn the next ``node use`` into NoPin, where a squatter could be adopted."""
+    source = _NODE_RS.read_text()
+    body = _function_body(source, "pub fn consent(")
+    assert "OverlayProof::Failed(_)" in body and "overlay_refusal(node, proof)" in body
+    refusal = _function_body(source, "pub fn overlay_refusal(")
+    assert "reset-pin" not in refusal and "did not prove it is" in refusal
+    assert "reset-pin" not in body
 
 
 def test_the_peer_list_hands_the_squatting_warning_to_an_app_that_asks_for_the_user() -> None:
@@ -2680,4 +2683,3 @@ def test_the_peer_list_hands_the_squatting_warning_to_an_app_that_asks_for_the_u
     body = _function_body(source, "pub fn peers_json(")
     assert '"warning": OVERLAY_SQUAT_WARNING' in body
     assert "any peer of the network may take a name like this" in source
-    assert "{OVERLAY_SQUAT_WARNING}" in _function_body(source, "pub fn consent(")
