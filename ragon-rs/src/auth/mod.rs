@@ -171,6 +171,8 @@ pub fn user_agent_suffix() -> String {
 
 /// The environment every Codex process gets for this node, as name and value.
 pub fn codex_env(gate: &str, ca: Option<&Path>, ragon_key: Option<&str>, openai_key: Option<&str>) -> Vec<(&'static str, String)> {
+    // An any-address gate (`0.0.0.0`, `::`) is written as loopback, as in the config file.
+    let gate = crate::reachable_gate(gate);
     let gate = gate.trim_end_matches('/');
     let mut env = vec![
         (ISSUER_ENV, gate.to_string()),
@@ -674,5 +676,14 @@ mod codex_env_tests {
             assert_eq!(cloud, vec![format!("{}/backend-api", gate.trim_end_matches('/')).as_str()]);
             assert!(env.iter().all(|(_, v)| !v.contains("chatgpt.com") && !v.contains("openai.com")), "{env:?}");
         }
+    }
+
+    #[test]
+    fn codex_env_writes_an_any_address_gate_as_loopback() {
+        let env = codex_env("http://0.0.0.0:8000/", None, None, None);
+        let cloud: Vec<&str> = env.iter().filter(|(n, _)| *n == CLOUD_TASKS_ENV).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(cloud, vec!["http://127.0.0.1:8000/backend-api"]);
+        let issuer: Vec<&str> = env.iter().filter(|(n, _)| *n == ISSUER_ENV).map(|(_, v)| v.as_str()).collect();
+        assert_eq!(issuer, vec!["http://127.0.0.1:8000"]);
     }
 }

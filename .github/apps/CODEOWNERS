@@ -247,6 +247,7 @@
 /codex-patches/0038-*                           @dreamference/security @dreamference/agent
 /codex-patches/0042-*                           @dreamference/security @dreamference/agent
 /codex-patches/0045-*                           @dreamference/security @dreamference/agent
+/codex-patches/0046-*                           @dreamference/security @dreamference/agent
 /dreamference/vllm_server/sandbox_prerequisite.py   @dreamference/security @dreamference/models
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security

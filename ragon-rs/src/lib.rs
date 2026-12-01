@@ -1630,7 +1630,7 @@ pub(crate) fn write_through(path: &Path, contents: &[u8]) -> anyhow::Result<()> 
 /// `gate` with an any-address host (`0.0.0.0`, `[::]`) written as the loopback address of the same
 /// family (`127.0.0.1`, `[::1]`), port and path kept; any other URL as it is. A server bound to the
 /// any-address answers on loopback, and loopback is the only plain-`http` origin Codex accepts for
-/// its backend requests (patch 0045).
+/// its backend requests (patch 0046).
 pub fn reachable_gate(gate: &str) -> String {
     let Some((scheme, rest)) = gate.split_once("://") else {
         return gate.to_string();
@@ -1681,7 +1681,7 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // `ragon_issuer` key of 0.9.9-rc.2 is dropped: Codex's schema does not know it and warned on
     // every start.
     // A gate bound to the any-address (`0.0.0.0`, `::`) is this machine, but Codex takes only a
-    // loopback `http` origin for the workspace backend (patch 0045): 0.9.9 wrote the any-address
+    // loopback `http` origin for the workspace backend (patch 0046): 0.9.9 wrote the any-address
     // and the next start refused it ("workspace backend must use an HTTPS origin").
     let gate = reachable_gate(host.trim_end_matches('/'));
     let gate = gate.as_str();
@@ -2316,7 +2316,7 @@ mod tests {
     #[test]
     fn a_first_account_on_the_nodes_own_machine_keeps_the_plain_http_loopback_base_address() {
         // 0.9.9 wrote this on a node's own machine and Codex's account read refused it once an
-        // account existed (patch 0045 now accepts a loopback http base address, and only that). The
+        // account existed (patch 0046 now accepts a loopback http base address, and only that). The
         // file a 0.9.9 user already has must come out of the fixed launcher unchanged in this key,
         // so installing the fix repairs the start with no manual step.
         let broken = "chatgpt_base_url = \"http://localhost:8000/backend-api/\"\nmodel_provider = \"ragon\"\n";
@@ -2645,7 +2645,7 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn an_any_address_gate_is_written_as_loopback_and_a_099_home_is_repaired_once() {
         // 0.9.9 wrote the any-address a server is bound to; Codex takes only a loopback http origin
-        // for the workspace backend (patch 0045), so that home failed at the first account.
+        // for the workspace backend (patch 0046), so that home failed at the first account.
         for (host, written) in [
             ("http://0.0.0.0:8000", "http://127.0.0.1:8000"),
             ("http://0.0.0.0:8000/", "http://127.0.0.1:8000"),

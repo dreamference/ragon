@@ -2143,11 +2143,11 @@ def test_a_loopback_http_base_address_is_a_valid_backend_origin_and_nothing_else
     # A node's own machine uses `http://localhost:8000` (the launcher writes it as
     # `chatgpt_base_url`); once the first account exists Codex's account read takes the workspace
     # routing path and refused every http origin (0.9.9: "workspace backend must use an HTTPS
-    # origin"). Patch 0045 lets loopback through in the two places that check the scheme, and the
+    # origin"). Patch 0046 lets loopback through in the two places that check the scheme, and the
     # account read accepts it only for the configured base address, never for an origin a server
     # names.
     patch = next(
-        Path(p) for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0045-")
+        Path(p) for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0046-")
     ).read_text()
     added = [
         line[1:]

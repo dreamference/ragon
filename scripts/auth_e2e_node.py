@@ -906,7 +906,7 @@ def cmd_local_read(run: Run) -> None:
     result = account_read_answer(proc.stdout)
     check(result is not None, "account/read answers with a result, not an error")
     check(bool((result or {}).get("account")), "account/read names the signed-in account")
-    # One turn in the same home: the request routing (the model provider's half of patch 0045) runs
+    # One turn in the same home: the request routing (the model provider's half of patch 0046) runs
     # only when a request goes to the model, never on the account read alone.
     last = home / "last.txt"
     last.unlink(missing_ok=True)
