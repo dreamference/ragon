@@ -291,7 +291,9 @@ def test_no_pricing_section_or_price_card(tmp_path: Path) -> None:
     assert not PRICE_MARKUP.search(LINK_TARGET.sub('href=""', html))
     for path in NEXT_SRC.rglob("*"):
         if path.is_file():
-            assert not PRICE_MARKUP.search(LINK_TARGET.sub('href=""', path.read_text(encoding="utf-8"))), path.name
+            assert not PRICE_MARKUP.search(
+                LINK_TARGET.sub('href=""', path.read_text(encoding="utf-8"))
+            ), path.name
 
 
 def test_no_pricing_files_under_next() -> None:
