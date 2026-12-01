@@ -12,7 +12,7 @@ import keymap from "./keymap.json";
 const sources = (import.meta as unknown as { glob: (pattern: string, options: object) => Record<string, string> })
   .glob("./*.tsx", { query: "?raw", import: "default", eager: true });
 /** The logic files' sources (messages, command descriptions, confirmations). */
-const logic = (import.meta as unknown as { glob: (pattern: string, options: object) => Record<string, string> })
+const logic = (import.meta as unknown as { glob: (pattern: string | string[], options: object) => Record<string, string> })
   .glob(["./*.ts", "!./*.test.ts"], { query: "?raw", import: "default", eager: true });
 
 describe("R10: chat, not thread, in every label", () => {
