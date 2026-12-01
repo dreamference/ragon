@@ -2850,3 +2850,6 @@ args = ["apps", "serve", "gmail"]
         assert!(!notice.unwrap().contains('\u{1b}'));
     }
 }
+
+#[cfg(test)]
+mod signin_area_tests;
