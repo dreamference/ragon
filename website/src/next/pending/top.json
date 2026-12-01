@@ -17,5 +17,8 @@
   "top.d_bench": "Measured speed and SWE-bench results.",
   "top.d_arch": "How the node, the agent and the clients fit together.",
   "top.d_faq": "Short answers to common questions.",
-  "top.d_proof": "The numbers, with where each comes from."
+  "top.d_proof": "The numbers, with where each comes from.",
+  "top.discussions": "Discussions",
+  "top.d_issues": "Report a bug or request a feature.",
+  "top.d_discussions": "Ask a question or share how you use Ragon."
 }

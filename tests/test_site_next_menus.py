@@ -18,7 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
 TOP = ROOT / "website" / "src" / "next" / "sections" / "top.html"
-EXPECTED_ITEMS = {"features": 11, "platforms": 6, "resources": 10}
+EXPECTED_ITEMS = {"features": 11, "platforms": 6, "resources": 10, "community": 2}
 
 
 def _quality() -> ModuleType:

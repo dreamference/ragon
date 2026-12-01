@@ -20,14 +20,14 @@
       <details><summary>Platforms</summary><div class="product-menu"><a href="/#platforms">Platforms</a></div></details>
       <details><summary>Resources</summary><div class="product-menu">{{ resource_links() }}</div></details>
       <a class="plain-link" href="/#benchmarks">Benchmarks</a>
-      <a class="plain-link" href="https://github.com/dreamference/ragon/issues">Community</a>
+      <details><summary>Community</summary><div class="product-menu"><a href="https://github.com/dreamference/ragon/issues">Issues</a><a href="https://github.com/dreamference/ragon/discussions">Discussions</a></div></details>
       <a class="docs-link" href="{{ nav.homepage.url | url }}">Docs</a>
     </nav>
     <details class="compact-product">
       <summary aria-label="Product menu" title="Product menu">{% include ".icons/material/dots-horizontal.svg" %}</summary>
       <nav class="product-menu" aria-label="Product">
         <a href="/#features">Features</a><a href="/#surfaces">Surfaces</a><a href="/#platforms">Platforms</a>
-        {{ resource_links() }}<a href="/#benchmarks">Benchmarks</a><a href="https://github.com/dreamference/ragon/issues">Community</a><a href="{{ nav.homepage.url | url }}">Docs</a>
+        {{ resource_links() }}<a href="/#benchmarks">Benchmarks</a><a href="https://github.com/dreamference/ragon/issues">Issues</a><a href="https://github.com/dreamference/ragon/discussions">Discussions</a><a href="{{ nav.homepage.url | url }}">Docs</a>
         <a href="https://github.com/dreamference/ragon">Star on GitHub</a>
       </nav>
     </details>

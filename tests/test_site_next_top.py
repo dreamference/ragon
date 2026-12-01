@@ -109,11 +109,11 @@ def test_header_dropdown_buttons_are_32_px_high_with_8_px_radius() -> None:
 def test_header_top_links_are_features_platforms_resources_then_plain_docs() -> None:
     html = SECTION.read_text(encoding="utf-8")
     summaries = re.findall(r'<summary class="top-btn">\{\{(top\.[a-z_]+)\}\}</summary>', html)
-    assert summaries == ["top.features", "top.platforms", "top.resources"]
+    assert summaries == ["top.features", "top.platforms", "top.resources", "top.community"]
     # Docs is a plain link, not a dropdown: it sits outside every <details>.
     plain = re.search(r'<a class="top-btn top-plain" href="[^"]+">\{\{top\.docs\}\}</a>', html)
     assert plain, "Docs is not a plain top-btn link"
-    assert html.count("<details") == 3
+    assert html.count("<details") == 4
     assert html.index("</details>") < plain.start()
 
 

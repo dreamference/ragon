@@ -103,11 +103,66 @@
       "id": "msi",
       "name": "MSI",
       "product": "EdgeXpert",
-      "file": null,
+      "file": "assets/brands/msi/msi-logo-blk-520.png",
+      "original": "MSI-logo-horiz-cmyk-blk-for-screen.png",
+      "original_sha256": "94418976220cb179319be4331f8573d062e6309360c06abef60c7f5c48fd0925",
+      "sha256": "d2370ad595afc3a7da2747938ad904a106bb081607b1b8c56c4292b12cb41e5d",
       "source_page": "https://us.msi.com/page/msi-logos",
-      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "source_file": "https://download.msi.com/archive/mnu_exe/corp/msi-logos.zip?v=1.0",
+      "variant": "horizontal, black version for light backgrounds, on a white plate",
+      "derivation": "transparent margin trimmed and scaled to 520 px wide (2x of the 260 px shown), proportions kept, saved with a 64-colour palette (anti-aliasing steps only) to keep the file small; no shape changed and no brand colour changed",
+      "width": 520,
+      "height": 169,
+      "render_height_px": 28,
+      "clear_space": "padding of the plate, more than the width of the shield",
       "surfaces": [
         "front-page"
+      ]
+    },
+    {
+      "id": "jetbrains",
+      "name": "JetBrains",
+      "kind": "integration",
+      "file": "assets/brands/jetbrains/jetbrains.svg",
+      "file_dark": "assets/brands/jetbrains/jetbrains-mono-white.svg",
+      "sha256": "35a8069078a8d2d3c02205eda4fe994f114e04461884852fac96a54a83894693",
+      "sha256_dark": "6392926c87453f5332d17e74e4d89ac7a31417b261b581e24cee83412522f774",
+      "original_sha256": "35a8069078a8d2d3c02205eda4fe994f114e04461884852fac96a54a83894693",
+      "original_sha256_dark": "6392926c87453f5332d17e74e4d89ac7a31417b261b581e24cee83412522f774",
+      "source_page": "https://www.jetbrains.com/company/brand/",
+      "source_file": "https://resources.jetbrains.com/storage/products/company/brand/logos/jetbrains.zip",
+      "variant": "primary logo on light backgrounds; white mono logo on dark backgrounds",
+      "derivation": "none: the files as downloaded, scaled only by width and height attributes",
+      "width": 298,
+      "height": 64,
+      "min_height_px": 24,
+      "render_height_px": 32,
+      "clear_space": "at least half the width of the black square on every side",
+      "surfaces": [
+        "front-page-editor"
+      ]
+    },
+    {
+      "id": "signal",
+      "name": "Signal",
+      "kind": "integration",
+      "file": "assets/brands/signal/Signal-Lockup-Ultramarine.svg",
+      "file_dark": "assets/brands/signal/Signal-Lockup-White.svg",
+      "sha256": "4be0b1cf764394098faed44af4445f7bc7830f1df1a0c4b7f7233fbd763232cb",
+      "sha256_dark": "6f007ab94a36175cbe7d8788c2abbcc814c706e9c885c7bd000ce9b17b6a1eac",
+      "original_sha256": "4be0b1cf764394098faed44af4445f7bc7830f1df1a0c4b7f7233fbd763232cb",
+      "original_sha256_dark": "6f007ab94a36175cbe7d8788c2abbcc814c706e9c885c7bd000ce9b17b6a1eac",
+      "source_page": "https://signal.org/brand/",
+      "source_file": "https://signal.org/brand/bundles/Signal%20Logo.zip",
+      "variant": "horizontal lockup, ultramarine on light backgrounds, white on dark backgrounds",
+      "derivation": "none: the files as downloaded, scaled only by width and height attributes",
+      "width": 560,
+      "height": 160,
+      "min_height_px": 26,
+      "render_height_px": 40,
+      "clear_space": "at least half the logo's size on every side",
+      "surfaces": [
+        "docs-signal"
       ]
     }
   ]

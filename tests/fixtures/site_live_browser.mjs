@@ -11,6 +11,9 @@ function pictureViolations(doc) {
     // A maker's own official logo from the manifest (website/src/brand-assets.json), in the platform strip.
     if (el.localName === "img" && el.classList.contains("maker-logo") && el.closest("#hero-machines .maker") &&
         (el.getAttribute("src") || "").startsWith("/assets/brands/") && el.getAttribute("alt")) continue;
+    // An integration's official logo (JetBrains), in the editor section: the colour file and the white one.
+    if (el.localName === "img" && el.closest("#editor .integration-mark a") &&
+        (el.getAttribute("src") || "").startsWith("/assets/brands/") && el.getAttribute("alt")) continue;
     if (el.localName === "svg" && el.getAttribute("viewBox") === "0 0 24 24" &&
         ["width","height"].every(dim => {
           const value = Number(el.getAttribute(dim));

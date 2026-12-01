@@ -384,6 +384,16 @@ main > section {
   #editor > * { max-width: 28rem; }
 }
 @media (max-width: 599px) { #editor { padding-block: 64px; } }
+
+/* JetBrains logo (official files, size only): the colour file on the light theme, the white one on the dark theme.
+   Clear space is at least half the black square's width; the logo is smaller than the site's own name. */
+#editor .integration-mark { margin: 0 0 24px; padding: 12px; }
+#editor .integration-mark a { display: inline-block; padding: 12px; }
+#editor .integration-mark img { display: block; height: 32px; width: auto; }
+#editor .integration-mark .mark-light { display: none; }
+[data-theme=light] #editor .integration-mark .mark-light { display: block; }
+[data-theme=light] #editor .integration-mark .mark-dark { display: none; }
+#editor .integration-mark small { display: block; margin-top: 8px; font-size: 12px; line-height: 1.5; color: var(--color-ink-soft); }
 #faq { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); padding: 0; }
 #faq h2 { margin: 0; padding: 96px var(--gutter); }
 .faq-list { padding: 48px var(--gutter); border-inline-start: 1px solid var(--color-line); }

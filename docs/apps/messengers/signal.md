@@ -1,5 +1,9 @@
 # Signal, in Note to Self
 
+[![Signal](/assets/brands/signal/Signal-Lockup-Ultramarine.svg#only-light){ width="140" loading="lazy" }![Signal](/assets/brands/signal/Signal-Lockup-White.svg#only-dark){ width="140" loading="lazy" }](https://signal.org/){ rel="noopener" }
+
+For Signal. Signal, the Signal logo, and all related names, designs, and slogans are registered trademarks of Signal Technology Foundation. Ragon works with Signal and is not endorsed by it.
+
 The bridge is linked to **your own Signal account** as one more device, the way Signal Desktop is.
 You write to Ragon in **Note to Self**, and its replies appear there too, each starting with 🐦.
 By default the bridge sends **each update as a new message and never edits one**: the whole

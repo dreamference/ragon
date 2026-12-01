@@ -93,11 +93,14 @@ def test_the_docs_menu_and_the_front_menu_have_benchmarks_and_community(tmp_path
     _builder().build_next(tmp_path)
     page = (tmp_path / "next" / "en" / "index.html").read_text(encoding="utf-8")
     assert re.search(r'href="#benchmarks">Benchmarks</a>', page)
-    assert re.search(r'href="https://github.com/dreamference/ragon/issues">Community</a>', page)
+    assert re.search(r"<summary[^>]*>Community</summary>", page)
+    assert 'href="https://github.com/dreamference/ragon/issues"' in page
+    assert 'href="https://github.com/dreamference/ragon/discussions"' in page
     header = (WEBSITE.parent / "docs" / "overrides" / "partials" / "header.html").read_text(
         encoding="utf-8"
     )
-    assert ">Benchmarks</a>" in header and ">Community</a>" in header
+    assert ">Benchmarks</a>" in header and "<summary>Community</summary>" in header
+    assert header.count("ragon/discussions") == 2
 
 
 def test_platform_strip_renders_only_manifest_logos_with_matching_hashes(tmp_path: Path) -> None:
@@ -106,13 +109,20 @@ def test_platform_strip_renders_only_manifest_logos_with_matching_hashes(tmp_pat
     shown = re.findall(
         r'<li class="maker"><img class="maker-logo" src="/([^"]+)" alt="([^"]+)"', section
     )
-    expected = [(m["file"], m["name"]) for m in _manifest() if m.get("file")]
+    expected = [
+        (m["file"], m["name"])
+        for m in _manifest()
+        if m.get("file") and "front-page" in m["surfaces"]
+    ]
     assert shown == expected and shown
     for mark in _manifest():
         if mark.get("file"):
             assert (
                 hashlib.sha256((WEBSITE / mark["file"]).read_bytes()).hexdigest() == mark["sha256"]
             )
+        if mark.get("file_dark"):
+            digest = hashlib.sha256((WEBSITE / mark["file_dark"]).read_bytes()).hexdigest()
+            assert digest == mark["sha256_dark"]
     assert section.count("<li") == len(shown)
 
 
@@ -142,4 +152,18 @@ def test_a_mark_with_a_wrong_hash_stops_the_build(tmp_path: Path, monkeypatch) -
 
 def test_left_out_makers_have_no_file_and_no_slot() -> None:
     left = [m for m in _manifest() if not m.get("file")]
-    assert {m["id"] for m in left} == {"acer", "dell", "gigabyte", "hp", "lenovo", "msi"}
+    assert {m["id"] for m in left} == {"acer", "dell", "gigabyte", "hp", "lenovo"}
+
+
+def test_integration_logos_sit_where_the_integrations_are_named(tmp_path: Path) -> None:
+    marks = {m["id"]: m for m in _manifest()}
+    assert {"jetbrains", "signal", "msi"} <= set(marks)
+    editor = _page(tmp_path).split('id="editor"')[1].split("</section>")[0]
+    assert marks["jetbrains"]["file"] in editor and marks["jetbrains"]["file_dark"] in editor
+    assert 'href="https://www.jetbrains.com/"' in editor
+    assert "JetBrains and the JetBrains logo are trademarks of JetBrains s.r.o." in editor
+    signal_page = (WEBSITE.parent / "docs" / "apps" / "messengers" / "signal.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"/{marks['signal']['file']}#only-light" in signal_page
+    assert f"/{marks['signal']['file_dark']}#only-dark" in signal_page

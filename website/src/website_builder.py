@@ -643,6 +643,7 @@ class WebsiteBuilder:
             ),
         }
         values["[[machines_logos]]"] = cls.brand_strip() if "[[machines_logos]]" in text else ""
+        values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
         values.update(cls.rbrb_values())
@@ -725,13 +726,15 @@ class WebsiteBuilder:
         marks = json.loads(BRAND_MANIFEST.read_text(encoding="utf-8"))["marks"]
         items = []
         for mark in marks:
-            if not mark.get("file"):
+            if not mark.get("file") or "front-page" not in mark.get("surfaces", []):
                 continue
             path = WEBSITE_DIR / mark["file"]
             if not path.is_file():
                 raise ValueError(f"brand mark {mark['id']}: file {mark['file']} is missing")
             if hashlib.sha256(path.read_bytes()).hexdigest() != mark["sha256"]:
-                raise ValueError(f"brand mark {mark['id']}: {mark['file']} does not match its sha256")
+                raise ValueError(
+                    f"brand mark {mark['id']}: {mark['file']} does not match its sha256"
+                )
             height = int(mark["render_height_px"])
             width = round(height * mark["width"] / mark["height"])
             items.append(
@@ -739,6 +742,44 @@ class WebsiteBuilder:
                 f'width="{width}" height="{height}"></li>'
             )
         return "\n".join(items)
+
+    @classmethod
+    def editor_marks(cls) -> str:
+        """Return the JetBrains logo of the editor section: a link to the brand's site, one file per colour scheme.
+
+        The light file shows on the light theme and the white one on the dark theme (CSS picks by ``data-theme``).
+        Both files are checked against the manifest hash; a mismatch stops the build.
+
+        Returns:
+            The ``<ul>`` with the logo and the brand's attribution line.
+
+        Raises:
+            ValueError: When a file is missing or its sha256 differs from the manifest.
+        """
+        marks = {
+            m["id"]: m for m in json.loads(BRAND_MANIFEST.read_text(encoding="utf-8"))["marks"]
+        }
+        mark = marks["jetbrains"]
+        imgs = []
+        for key, cls_name in (("file", "mark-light"), ("file_dark", "mark-dark")):
+            path = WEBSITE_DIR / mark[key]
+            digest = mark["sha256" if key == "file" else "sha256_dark"]
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError(
+                    f"brand mark jetbrains: {mark[key]} is missing or does not match its sha256"
+                )
+            height = int(mark["render_height_px"])
+            width = round(height * mark["width"] / mark["height"])
+            imgs.append(
+                f'<img class="{cls_name}" src="/{mark[key]}" alt="JetBrains" '
+                f'width="{width}" height="{height}">'
+            )
+        return (
+            '<div class="integration-mark"><a href="https://www.jetbrains.com/" rel="noopener">'
+            + "".join(imgs)
+            + "</a><small>Copyright &copy; 2026 JetBrains s.r.o. JetBrains and the JetBrains logo are trademarks "
+            "of JetBrains s.r.o.</small></div>"
+        )
 
     @classmethod
     def og_image_path(cls) -> str:
