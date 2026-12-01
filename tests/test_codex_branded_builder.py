@@ -420,7 +420,9 @@ def test_the_patches_stay_small():
     # Raised to 122,900 for 0045's https-or-loopback rule and its unit test (3,149 bytes more);
     # 122,785 after. Raised to 125,300 for 0046 (a loopback http address is a valid backend origin
     # for the account read and the request routing, 2,416 bytes); 125,201 after.
-    assert sum(Path(p).stat().st_size for p in CodexBrandedBuilder.patches()) < 125_300
+    # Raised to 129,300 for 0047 (the launcher's pin-only, name-bound overlay host in Codex's HTTP client
+    # builder, 4,036 bytes; the owner approved the patch 2026-12-01 20:05Z); 129,237 after.
+    assert sum(Path(p).stat().st_size for p in CodexBrandedBuilder.patches()) < 129_300
 
 
 def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
