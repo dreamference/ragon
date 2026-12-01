@@ -513,11 +513,14 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // beside the cookies; it is checked with the accounts service.
     // A phone bridge's binding key is a Bearer too (§14.1): the socket, uploads and the files an
     // Ask thread made.
-    if matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file")
+    // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
+    // the sync notices) open to a binding key only, never to a person's JWT.
+    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_only_path(path))
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
-        && server.login.verify(token).await.is_some()
+        && let Some(identity) = server.login.verify(token).await
+        && (!bridge_only_path(path) || identity.is_binding())
     {
         return secured(next.run(request).await);
     }
@@ -535,6 +538,12 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         return secured(response);
     }
     secured(next.run(request).await)
+}
+
+/// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
+/// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
+pub fn bridge_only_path(path: &str) -> bool {
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices") || path.starts_with("/api/night/")
 }
 
 fn secured(mut response: Response) -> Response {
@@ -981,7 +990,13 @@ async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrad
     let device_token = server
         .paired_device_name(&headers)
         .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
-    let bridge = server.is_bridge_caller(&headers);
+    // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
+    // the phone-bridge limits as the bridge's device cookie was.
+    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
+        Some(token) if !server.authenticated("/ws", &headers) => server.login.verify(token).await.is_some_and(|identity| identity.is_binding()),
+        _ => false,
+    };
+    let bridge = server.is_bridge_caller(&headers) || binding;
     let watch = server.watch_device(&headers);
     upgrade
         .max_message_size(64 << 20)
