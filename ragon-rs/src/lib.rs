@@ -541,7 +541,8 @@ pub fn remote_not_signed_in_line(primary_name: &str) -> String {
 /// `Ok(None)`: neither form, the arguments are Codex's.
 ///
 /// # Errors
-/// [`no_primary_line`] when a bare `--remote` is given and no primary is known.
+/// [`no_primary_line`] when a bare `--remote` is given and no primary is known; a line saying to give
+/// one address when a bare `--remote` and another `--remote ADDR` are both given.
 pub fn remote_default(command: &Command, args: &[OsString], home: &Path, codex_home: &Path, token_env_set: bool) -> Result<Option<RemoteDefault>, String> {
     let scan = remote_scan(command, args);
     let Some(index) = scan.bare else {
@@ -556,6 +557,11 @@ pub fn remote_default(command: &Command, args: &[OsString], home: &Path, codex_h
         }
         return Ok(Some(RemoteDefault { args: args.to_vec(), token }));
     };
+    // Codex merges the root's `--remote` options with a subcommand's field by field: the filled
+    // variable would go with the address the subcommand names, so no token goes to a second one.
+    if scan.address.is_some() {
+        return Err(TWO_REMOTE_LINE.to_string());
+    }
     let (primary, token) = signed_in_primary(home, codex_home).ok_or_else(no_primary_line)?;
     let own_variable = scan.token_env.is_some();
     let token = if own_variable { None } else { token };
@@ -571,6 +577,9 @@ pub fn remote_default(command: &Command, args: &[OsString], home: &Path, codex_h
     filled.extend_from_slice(&args[index + 1..]);
     Ok(Some(RemoteDefault { args: filled, token }))
 }
+
+/// What a bare `--remote` refuses with when another `--remote` names an address.
+const TWO_REMOTE_LINE: &str = "--remote is given twice, one bare and one with an address: give one address.";
 
 /// Whether the scan found Codex's reconnect line for a filled session: an address, and
 /// [`REMOTE_TOKEN_ENV`] named but not set.

@@ -411,3 +411,17 @@ fn no_home_says_so_and_not_that_no_primary_is_known() {
     assert!(line.contains("HOME is not set"), "{line}");
     assert_ne!(line, no_primary_line());
 }
+
+#[test]
+fn a_bare_root_remote_never_sends_the_token_to_an_address_a_subcommand_names() {
+    let (_tmp, home, codex_home) = fixture(Some("dgx-a"), Some(BEARER));
+    for line in [
+        &["--remote", "resume", "--remote", "wss://other.example:8000/"][..],
+        &["--remote", "fork", "--remote=wss://other.example:8000/"][..],
+        &["--remote", "resume", "--remote", "wss://other.example:8000/", "abc"][..],
+    ] {
+        let got = remote_default(&codex_like(), &args(line), &home, &codex_home, false);
+        let err = got.expect_err("two --remote must be refused");
+        assert!(!err.contains(BEARER));
+    }
+}
