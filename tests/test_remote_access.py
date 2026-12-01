@@ -2496,3 +2496,55 @@ def test_remote_box_run_decodes_output_and_reports_a_missing_binary(monkeypatch)
 
     assert failed.returncode == 127
     assert "no such binary" in failed.stderr
+
+
+def _squat_setup(monkeypatch, peers):
+    _set_up()
+    monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
+    monkeypatch.setattr(
+        RemoteBox,
+        "unit_states",
+        classmethod(lambda cls, d, ssh_to=None: {"haproxy": "active", "relay": "active"}),
+    )
+    monkeypatch.setattr(RemoteTunnel, "state", classmethod(lambda cls: "active"))
+    monkeypatch.setattr(RemoteControlPlane, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: peers))
+    port = {"own": "verified", "other": "closed"}
+    monkeypatch.setattr(RemoteBox, "check_public_port", classmethod(lambda cls, d, ca: dict(port)))
+
+
+@pytest.mark.parametrize("prefix", ["ragon-", "mightling-"])
+def test_status_and_peers_flag_another_peer_holding_either_label(monkeypatch, capsys, prefix):
+    squatter = {"id": "s", "name": "evil", "dns_label": f"{prefix}{NODE_ID}.netbird.selfhosted."}
+    _squat_setup(monkeypatch, [*PEERS, squatter])
+    warning = "evil claims this node's name; revoke it: ragon-admin remote revoke evil"
+    assert RemoteAccess.status() == 1
+    assert warning in capsys.readouterr().out
+    assert RemoteAccess.peers() == 0
+    assert warning in capsys.readouterr().out
+
+
+def test_no_flag_when_no_other_peer_holds_a_label(monkeypatch, capsys):
+    other = {"id": "o", "name": "x", "dns_label": f"ragon-{NODE_ID}-1.netbird.selfhosted"}
+    _squat_setup(monkeypatch, [*PEERS, other])
+    assert RemoteAccess.status() == 0
+    assert RemoteAccess.peers() == 0
+    assert "claims this node's name" not in capsys.readouterr().out
+
+
+def test_the_nodes_own_peer_is_not_flagged_under_either_label(monkeypatch):
+    own = [
+        {"id": "a", "name": f"ragon-{NODE_ID}", "dns_label": f"ragon-{NODE_ID}.netbird.selfhosted"},
+        {
+            "id": "b",
+            "name": f"mightling-{NODE_ID}",
+            "dns_label": f"mightling-{NODE_ID}.netbird.selfhosted",
+        },
+    ]
+    _squat_setup(monkeypatch, own)
+    assert RemoteAccess.squatters(own) == []
+
+
+def test_squatters_without_a_node_id_flags_nothing(monkeypatch):
+    monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: None))
+    assert RemoteAccess.squatters(PEERS) == []
