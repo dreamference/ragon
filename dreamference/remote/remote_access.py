@@ -697,6 +697,9 @@ class RemoteAccess:
             print(
                 f"Peers:      {len(peers)} enrolled, {connected} connected (ragon-admin remote peers)"
             )
+            for line in cls.squatter_lines(peers):
+                healthy = False
+                print(line)
         return 0 if healthy else 1
 
     @classmethod
@@ -984,6 +987,48 @@ class RemoteAccess:
         return lines
 
     @classmethod
+    def squatters(cls, peers: list[dict[str, Any]]) -> list[str]:
+        """The other peers holding either of this node's overlay names (spec §16.2).
+
+        The node's own peer is the one whose peer name is `ragon-<id>` (or the legacy
+        `mightling-<id>`); another peer holding `ragon-<id>.<domain>` or `mightling-<id>.<domain>`
+        claims the node's name.
+
+        Args:
+            peers: Management's peers.
+
+        Returns:
+            List[str]: The names of the claimants, sorted; empty when none or the node id is unknown.
+        """
+        node_id = cls._node_id()
+        if not node_id:
+            return []
+        node_id = node_id.strip().lower()
+        names = {f"{prefix}{node_id}" for prefix in ("ragon-", "mightling-")}
+        labels = {f"{name}.{OVERLAY_DOMAIN}" for name in names}
+        claimants = []
+        for peer in peers:
+            label = str(peer.get("dns_label", "")).strip().lower().rstrip(DOT)
+            if label in labels and str(peer.get("name", "")).strip().lower() not in names:
+                claimants.append(str(peer.get("name") or peer.get("id") or label))
+        return sorted(claimants)
+
+    @classmethod
+    def squatter_lines(cls, peers: list[dict[str, Any]]) -> list[str]:
+        """One warning line per peer that claims this node's name.
+
+        Args:
+            peers: Management's peers.
+
+        Returns:
+            List[str]: The warnings.
+        """
+        return [
+            f"{name} claims this node's name; revoke it: ragon-admin remote revoke {name}"
+            for name in cls.squatters(peers)
+        ]
+
+    @classmethod
     def peers(cls) -> int:
         """Lists the enrolled peers.
 
@@ -1000,6 +1045,8 @@ class RemoteAccess:
             print("❌ Management did not answer (ragon-admin remote status).")
             return 1
         for line in cls.peer_lines(peers):
+            print(line)
+        for line in cls.squatter_lines(peers):
             print(line)
         return 0
 
