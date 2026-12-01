@@ -249,3 +249,30 @@ def test_admin_move_threads_prints_one_json_line_and_writes_the_manifest(tmp_pat
         == 0
     )
     assert json.loads(capsys.readouterr().out)["already"] == [THEIR_SIGNAL, THEIR_OLDER]
+
+
+def test_restore_puts_the_owners_home_back_exactly_and_empties_their_root(tmp_path, capsys):
+    home = _home(tmp_path)
+    store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=[].append)
+    store.create_user("root", "pw")
+    store.create_user("erin", "pw")
+    take = _conversation(tmp_path / "theirs.json", THEIR_SIGNAL, THEIR_OLDER)
+    before = AccountsThreadMove.manifest(home)
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    move = [
+        "user", "move-threads", "erin", "--home", str(home), "--take", str(take),
+        "--root", str(tmp_path / "root"), "--manifest", str(tmp_path / "m.json"),
+        "--backup", str(tmp_path / "bk"),
+    ]  # fmt: skip
+    assert AccountsAdmin.run(parser.parse_args(move), store) == 0
+    capsys.readouterr()
+    assert AccountsThreadMove.manifest(home) != before
+    restore = ["user", "move-threads", "erin", "--restore", str(tmp_path / "m.json")]
+    assert AccountsAdmin.run(parser.parse_args(restore), store) == 0
+    assert json.loads(capsys.readouterr().out)["owner_threads"] == len(ALL)
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(tmp_path / "root")["threads"] == []
+    assert not (tmp_path / "root" / "ask" / THEIR_SIGNAL).is_symlink()
+    assert AccountsAdmin.run(parser.parse_args(["user", "move-threads", "erin"]), store) == 1
+    assert "needs --home and --take" in capsys.readouterr().out

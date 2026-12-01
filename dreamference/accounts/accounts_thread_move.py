@@ -166,7 +166,13 @@ class AccountsThreadMove:
             cls._refuse_open(home, root)
         before = {"home": cls.manifest(home), "root": cls.manifest(root)}
         items = {thread: cls._items(home, thread) for thread in threads}
-        result: dict[str, Any] = {"before": before, "moved": items, "backup": str(backup)}
+        result: dict[str, Any] = {
+            "home": str(home),
+            "root": str(root),
+            "before": before,
+            "moved": items,
+            "backup": str(backup),
+        }
         if dry_run or not threads:
             result["after"] = before
             return result
@@ -184,6 +190,33 @@ class AccountsThreadMove:
             raise AccountsError(message) from error
         result["after"] = after
         return result
+
+    @classmethod
+    def restore(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """Undoes a move from its manifest: the owner's home as it was before, the root's copy gone.
+
+        Only sound while nothing has used the owner's home since the move (the owner script keeps
+        its `ragon web` stopped until the bridge's switch succeeded): the databases come back from
+        the backup. Checked against the manifest's `before`.
+
+        Args:
+            record: The manifest `move` wrote (`home`, `root`, `backup`, `moved`, `before`).
+
+        Returns:
+            dict[str, Any]: The owner's home's manifest after the restore.
+
+        Raises:
+            AccountsError: A database is open, or the home differs from its manifest afterwards.
+        """
+        home, root, backup = Path(record["home"]), Path(record["root"]), Path(record["backup"])
+        if not backup.is_dir():
+            raise AccountsError(f"no backup at {backup}: this manifest records no move")
+        cls._refuse_open(home, root)
+        cls._restore(home, root, backup, record["moved"])
+        now = cls.manifest(home)
+        if now != record["before"]["home"]:
+            raise AccountsError("after the restore the owner's home differs from its manifest")
+        return now
 
     @classmethod
     def manifest(cls, home: Path) -> dict[str, Any]:
