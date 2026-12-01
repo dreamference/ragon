@@ -3460,19 +3460,20 @@ export function App() {
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
           ) : null}
-          {threadRequests.map((request) => (
-            // Mirrored read-only while another window holds the thread's composer: that window answers.
-            <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
-              <Approval
-                request={request}
-                airgappedOn={airgap?.level === "on"}
-                phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
-                onAnswer={(result) => answer(request, result)}
-              />
-            </div>
-          ))}
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
+        {/* Approvals sit above the composer, outside the scrolling stream (spec R27), where the reader is looking. */}
+        {threadRequests.map((request) => (
+          // Mirrored read-only while another window holds the thread's composer: that window answers.
+          <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
+            <Approval
+              request={request}
+              airgappedOn={airgap?.level === "on"}
+              phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
+              onAnswer={(result) => answer(request, result)}
+            />
+          </div>
+        ))}
         <PositionRail container={turnsRef} count={selected ? selected.turns.reduce((sum, turn) => sum + turn.items.filter((item) => item.type === "userMessage").length, 0) : 0} chat={selected?.thread.id ?? null} />
         </OpenFileContext.Provider>
 

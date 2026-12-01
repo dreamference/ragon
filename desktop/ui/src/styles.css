@@ -1512,3 +1512,6 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .toasts { position: fixed; z-index: 30; right: 16px; bottom: 96px; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
 .toast { margin: 0; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 13px; cursor: pointer; }
 .unreachable { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 13px; }
+
+/* Approvals sit above the composer, outside the scrolling stream (R27). */
+.thread-pane > .approval-host { flex: none; width: 100%; max-width: calc(var(--column) + 32px); max-height: 45%; margin: 0 auto; padding: 0 16px 8px; box-sizing: border-box; overflow-y: auto; position: static; }
