@@ -610,3 +610,45 @@ def test_e15_reads_the_account_over_the_plain_http_loopback_gate() -> None:
     )
     assert helper.account_read_answer(refused) is None
     assert helper.account_read_answer("not json\n") is None
+
+
+def _local_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn_code: int, turn_text: str, stderr: str = "") -> list[list[str]]:
+    """Runs E15's helper with `ragon` faked: the account read answers, the turn as given."""
+    helper = _helper()
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "auth.json").write_text("{}")
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        assert kwargs["env"]["RAGON_API_KEY"] == ""
+        if argv[1] == "app-server":
+            stdout = '{"id":2,"result":{"account":{"type":"chatgpt"}}}\n'
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+        if turn_text:
+            Path(argv[argv.index("-o") + 1]).write_text(turn_text)
+        return subprocess.CompletedProcess(argv, turn_code, "", stderr)
+
+    monkeypatch.setattr(helper.subprocess, "run", fake_run)
+    helper.cmd_local_read(helper.Run(str(tmp_path)))
+    return calls
+
+
+def test_e15_sends_one_turn_after_the_account_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _local_read(tmp_path, monkeypatch, 0, "pong")
+    assert [call[:2] for call in calls] == [["ragon", "app-server"], ["ragon", "exec"]]
+    config = (tmp_path / "local-read-home" / "config.toml").read_text()
+    assert 'chatgpt_base_url = "http://localhost:8000/backend-api/"' in config
+
+
+@pytest.mark.parametrize(
+    ("code", "text", "stderr"),
+    [(1, "", "workspace backend must use an HTTPS origin"), (0, "", ""), (0, "pong", "must use an HTTPS origin")],
+)
+def test_e15_fails_when_the_turn_is_refused_or_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, text: str, stderr: str
+) -> None:
+    helper = _helper()
+    with pytest.raises(Exception) as caught:
+        _local_read(tmp_path, monkeypatch, code, text, stderr)
+    assert type(caught.value).__name__ == helper.Failed.__name__
