@@ -168,6 +168,21 @@ jobs:
           npm run make
           # Again, now that the bundles exist: no credential string in the preload or Work's page.
           npx vitest run src/credentials.test.ts
+      # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
+      # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
+      # does, and have it answer `--version` with the version this build carries.
+      - name: ragon-app answers after an install
+        run: |
+          deb=$(ls desktop/electron/out/make/deb/*/*.deb | head -1)
+          fresh=$(mktemp -d)
+          dpkg-deb -x "$deb" "$fresh"
+          mkdir -p "$fresh/bin"
+          ln -s "$fresh/usr/lib/ragon/Ragon" "$fresh/bin/ragon-app"
+          # --no-sandbox: this call only prints and exits; the runner may restrict user namespaces.
+          answer=$(PATH="$fresh/bin:$PATH" ragon-app --version --no-sandbox)
+          echo "ragon-app --version: $answer"
+          # The first line is `<product> <version>` (desktop/electron/src/version.ts).
+          case "$answer" in "Ragon "*) ;; *) echo "ragon-app did not answer with its version"; exit 1 ;; esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles

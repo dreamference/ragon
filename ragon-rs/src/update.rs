@@ -282,8 +282,9 @@ pub fn app_is_behind(installed: &str, latest: &str) -> bool {
 }
 
 /// The release's desktop app for an operating system and architecture, as `std::env::consts` names
-/// them: the dmg mac-preview.yml builds (`Ragon-<version>-<arm64|x64>[-preview].dmg`) or the
-/// installer windows.yml builds (`Ragon-Setup-<version>-<arm64|x64>.exe`).
+/// them: the dmg mac-preview.yml builds (`Ragon-<version>-<arm64|x64>[-preview].dmg`), the
+/// installer windows.yml builds (`Ragon-Setup-<version>-<arm64|x64>.exe`) or the Linux package
+/// (`ragon_<version>_<arm64|amd64>.deb`).
 pub fn desktop_app_asset<'a>(names: impl IntoIterator<Item = &'a str>, os: &str, arch: &str) -> Option<String> {
     let arch = match arch {
         "aarch64" => "arm64",
@@ -299,6 +300,11 @@ pub fn desktop_app_asset<'a>(names: impl IntoIterator<Item = &'a str>, os: &str,
                     && (name.ends_with(&format!("-{arch}.dmg")) || name.ends_with(&format!("-{arch}-preview.dmg")))
             }
             "windows" => name.starts_with("Ragon-Setup-") && name.ends_with(&format!("-{arch}.exe")),
+            // release-build.yml's desktop job: ragon_<version>_<arm64|amd64>.deb.
+            "linux" => {
+                let deb_arch = if arch == "x64" { "amd64" } else { arch };
+                name.starts_with("ragon_") && name.ends_with(&format!("_{deb_arch}.deb"))
+            }
             _ => false,
         })
         .map(str::to_string)
@@ -385,6 +391,44 @@ pub fn install_app_from_dmg(
     Ok(())
 }
 
+/// Puts the app from a checked `.deb` at `app` (install.sh's Linux step): `dpkg-deb -x` unpacks it
+/// beside the app, `usr/lib/ragon` is renamed to a hidden name and then over the old app (moved
+/// aside first, so a failure leaves it in place). Nothing is installed system-wide and nothing needs
+/// root: the app's launcher link and entry point at `app`, so they keep working.
+pub fn install_app_from_deb(
+    deb: &Path,
+    app: &Path,
+    run: &dyn Fn(&str, &[&OsStr]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let dir = app.parent().context("the app's path has no folder")?;
+    let name = app.file_name().context("the app's path has no name")?.to_string_lossy().into_owned();
+    let staging = dir.join(format!(".{name}.new"));
+    let aside = dir.join(format!(".{name}.old"));
+    let extract = dir.join(format!(".{name}.extract"));
+    let _ = std::fs::remove_dir_all(&extract);
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&extract)?;
+    let unpacked = run("dpkg-deb", &[OsStr::new("-x"), deb.as_os_str(), extract.as_os_str()]).and_then(|()| {
+        let inner = extract.join("usr/lib/ragon");
+        if !inner.join("Ragon").is_file() {
+            bail!("{} holds no usr/lib/ragon/Ragon", deb.display());
+        }
+        std::fs::rename(&inner, &staging).with_context(|| format!("could not move the unpacked app to {}", staging.display()))
+    });
+    let _ = std::fs::remove_dir_all(&extract);
+    if let Err(error) = unpacked {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    let _ = std::fs::remove_dir_all(&aside);
+    if app.exists() {
+        std::fs::rename(app, &aside).with_context(|| format!("could not move {} aside", app.display()))?;
+    }
+    std::fs::rename(&staging, app)?;
+    let _ = std::fs::remove_dir_all(&aside);
+    Ok(())
+}
+
 /// Runs a checked NSIS installer silently (`/S`: for this user, no administrator, no window, the
 /// app not started), as install.ps1 does.
 fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
@@ -402,7 +446,7 @@ fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
 fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
-    if !(cfg!(target_os = "macos") || cfg!(windows)) {
+    if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
     let file = install_dir.parent()?.join(APP_RECORD);
@@ -587,6 +631,8 @@ fn finish_app(staged: Option<(PathBuf, PathBuf, AppRecord)>, work: &Path, tag: &
     println!("📦 Updating the desktop app at {}", record.path.display());
     let installed = if staged.extension() == Some(OsStr::new("dmg")) {
         install_app_from_dmg(&staged, work, &record.path, &run_tool)
+    } else if staged.extension() == Some(OsStr::new("deb")) {
+        install_app_from_deb(&staged, &record.path, &run_tool)
     } else {
         install_app_from_setup(&staged)
     };
@@ -922,7 +968,9 @@ mod tests {
         assert_eq!(pick("macos", "x86_64").as_deref(), Some("Ragon-0.9.1-x64-preview.dmg"));
         assert_eq!(pick("windows", "aarch64").as_deref(), Some("Ragon-Setup-0.9.1-arm64.exe"));
         assert_eq!(pick("windows", "x86_64").as_deref(), Some("Ragon-Setup-0.9.1-x64.exe"));
-        assert_eq!(pick("linux", "aarch64"), None);
+        assert_eq!(pick("linux", "aarch64").as_deref(), Some("ragon_0.9.1_arm64.deb"));
+        assert_eq!(pick("linux", "x86_64"), None);
+        assert_eq!(desktop_app_asset(["ragon_0.9.1_amd64.deb"], "linux", "x86_64").as_deref(), Some("ragon_0.9.1_amd64.deb"));
         // A signed dmg will drop "-preview".
         assert_eq!(
             desktop_app_asset(["Ragon-0.10.0-arm64.dmg"], "macos", "aarch64").as_deref(),
@@ -981,6 +1029,63 @@ mod tests {
         }
         assert!(calls.iter().any(|call| call.starts_with("hdiutil detach")));
         assert_eq!(calls.last().unwrap(), &format!("xattr -dr com.apple.quarantine {}", app.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in for dpkg-deb: `-x deb dir` "unpacks" an app whose Ragon file holds `new`
+    /// (or fails when `fails`).
+    fn fake_dpkg(fails: bool) -> impl Fn(&str, &[&OsStr]) -> anyhow::Result<()> {
+        move |program, args| {
+            assert_eq!(program, "dpkg-deb");
+            if fails {
+                bail!("dpkg-deb failed: not a Debian format archive");
+            }
+            let to = Path::new(args[2]).join("usr/lib/ragon");
+            std::fs::create_dir_all(&to)?;
+            std::fs::write(to.join("Ragon"), "new")?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_deb_replaces_the_linux_app_in_place() {
+        let dir = scratch("deb");
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Ragon"), "old").unwrap();
+        std::fs::write(app.join("left-over"), "old").unwrap();
+        install_app_from_deb(&dir.join("app.deb"), &app, &fake_dpkg(false)).unwrap();
+        assert_eq!(std::fs::read_to_string(app.join("Ragon")).unwrap(), "new");
+        assert!(!app.join("left-over").exists());
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, vec!["Applications", "app"], "no hidden folder is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deb_that_will_not_unpack_keeps_the_old_linux_app() {
+        let dir = scratch("deb-fails");
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("Ragon"), "old").unwrap();
+        assert!(install_app_from_deb(&dir.join("app.deb"), &app, &fake_dpkg(true)).is_err());
+        assert_eq!(std::fs::read_to_string(app.join("Ragon")).unwrap(), "old");
+        let hidden = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".app")).count();
+        assert_eq!(hidden, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deb_without_the_app_binary_is_refused() {
+        let dir = scratch("deb-empty");
+        let app = dir.join("app");
+        let nothing = |_: &str, args: &[&OsStr]| -> anyhow::Result<()> {
+            std::fs::create_dir_all(Path::new(args[2]).join("usr/lib/ragon"))?;
+            Ok(())
+        };
+        assert!(install_app_from_deb(&dir.join("app.deb"), &app, &nothing).is_err());
+        assert!(!app.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

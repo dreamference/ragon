@@ -192,18 +192,18 @@ class DesktopRunner:
 
     @classmethod
     def _no_source(cls) -> int:
-        """Says why the desktop app cannot be built on a machine installed from a release.
+        """Says why the desktop app cannot be built, or opened, on a machine installed from a release.
 
         Returns:
             int: 1.
         """
         _say(
             "❌ The desktop app is built from the repository's desktop/ project, which a release "
-            "install does not have."
+            "install does not have, and no installed app was found."
         )
         _say(
-            "💡 Install the app from the release instead: the Ragon .deb on the release page "
-            "puts `ragon-app` in your launcher."
+            "💡 The installer puts the app in place with the client (`ragon-app` on PATH). Run it "
+            "again to add the app, or `ragon update`; `--no-app` leaves the app out."
         )
         _say(
             "💡 Running an unpacked build (a zip) instead: run `./install-sandbox-profile.sh` beside its "
@@ -212,13 +212,62 @@ class DesktopRunner:
         return 1
 
     @classmethod
+    def installed_app(cls) -> str | None:
+        """Finds the desktop app a release install put in place.
+
+        `ragon-app` on PATH (the installer's link, or the `.deb`'s launcher), else the app the
+        installer's record (`desktop-app` in the install folder) names.
+
+        Returns:
+            str | None: The path to run, or None if no installed app is present.
+        """
+        on_path = shutil.which("ragon-app")
+        if on_path:
+            return on_path
+        folder = os.environ.get("RAGON_INSTALL_DIR") or str(
+            Path.home() / ".local" / "share" / "dreamference" / "ragon"
+        )
+        try:
+            lines = (Path(folder) / "desktop-app").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return None
+        recorded = [Path(line[len("path=") :]) for line in lines if line.startswith("path=")]
+        candidates = [candidate for app in recorded for candidate in (app / "Ragon", app)]
+        runnable = [c for c in candidates if c.is_file() and os.access(c, os.X_OK)]
+        return str(runnable[0]) if runnable else None
+
+    @classmethod
+    def app_version(cls, app: str) -> str | None:
+        """Asks an installed app for its version, which also proves it can start.
+
+        Args:
+            app (str): The path `installed_app` returned.
+
+        Returns:
+            str | None: What `--version` printed, or None if it did not answer.
+        """
+        try:
+            done = subprocess.run(
+                [app, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+                env=cls._environment(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        text = done.stdout.strip()
+        return text if done.returncode == 0 and text else None
+
+    @classmethod
     def _run_installed(cls) -> int:
-        """Opens the desktop app a release's `.deb` installed, where there is no project to run.
+        """Opens the desktop app a release install put in place, where there is no project to run.
 
         Returns:
             int: The app's exit code, or 1 if it is not installed.
         """
-        installed = shutil.which("ragon-app")
+        installed = cls.installed_app()
         if installed is None:
             return cls._no_source()
         _say("🚀 Opening the Ragon desktop window...")
@@ -535,10 +584,14 @@ class DesktopRunner:
 
     @classmethod
     def status(cls) -> int:
-        """Reports whether the desktop app can be built, and whether the `ragon` it bundles is built.
+        """Reports whether the desktop app can be opened here.
+
+        In a checkout: whether it can be built, and whether the `ragon` it bundles is built. On a
+        release install: whether the installed app is present and answers `--version`. Both
+        modes also say what installed app is found.
 
         Returns:
-            int: 0 if the app could be built and launched right now, 1 otherwise.
+            int: 0 if the app could be opened right now, 1 otherwise.
         """
         from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 
@@ -548,6 +601,19 @@ class DesktopRunner:
             f"{'✅' if built else '❌'} ragon, which the app bundles for Work and Ask"
             f"{f' ({ragon})' if built else ' — build it with: ragon-admin codex build'}"
         )
+        installed = cls.installed_app()
+        version = cls.app_version(installed) if installed else None
+        if installed is None:
+            _say("❌ installed app: none found (`ragon-app` is not on PATH)")
+        elif version is None:
+            _say(
+                f"❌ installed app: {installed} does not answer `--version`, so it cannot start here"
+            )
+        else:
+            _say(f"✅ installed app: {installed} ({version})")
+        if not cls.has_source():
+            # A release install: the installed app is the desktop app, and the toolchain is not used.
+            return 0 if built and version is not None else 1
         complete, _ = DesktopInstaller.report()
-        covered = cls.warn_uncovered(cls.dev_binaries()) if cls.has_source() else True
+        covered = cls.warn_uncovered(cls.dev_binaries())
         return 0 if built and complete and covered else 1

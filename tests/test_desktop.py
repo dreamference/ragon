@@ -872,7 +872,7 @@ def test_no_two_modules_differ_only_in_case():
 def test_run_without_a_checkout_or_an_installed_app_fails_and_says_why(capsys):
     with (
         patch.object(DesktopRunner, "has_source", return_value=False),
-        patch("shutil.which", return_value=None),
+        patch.object(DesktopRunner, "installed_app", return_value=None),
         patch("subprocess.call") as call,
     ):
         assert DesktopRunner.run() == 1
@@ -989,6 +989,8 @@ def test_status_is_ready_only_with_ragon_built_the_toolchain_complete_and_the_sa
             patch.object(CodexBrandedBuilder, "executable_path", return_value=path),
             patch.object(DesktopInstaller, "report", return_value=(complete, [])),
             patch.object(DesktopRunner, "has_source", return_value=source),
+            patch.object(DesktopRunner, "installed_app", return_value="/bin/ragon-app"),
+            patch.object(DesktopRunner, "app_version", return_value="Ragon 9.9.9"),
             patch.object(DesktopRunner, "dev_binaries", return_value=[]),
             patch.object(DesktopRunner, "warn_uncovered", return_value=covered),
         ):
@@ -1072,3 +1074,64 @@ def test_desktop_runner_install_desktop_entry_survives_icon_copy_failure(tmp_pat
     entry = tmp_path / "applications" / desktop_runner.DESKTOP_ENTRY_NAME
     assert entry.is_file()
     assert run.call_count == 1
+
+
+def fake_app(folder: Path, answer: str = "Ragon 9.9.9", code: int = 0) -> Path:
+    app = folder / "app" / "Ragon"
+    app.parent.mkdir(parents=True)
+    app.write_text(f"#!/bin/sh\necho '{answer}'\nexit {code}\n")
+    app.chmod(0o755)
+    return app
+
+
+def test_the_installed_app_is_found_on_path_or_by_the_installers_record(tmp_path, monkeypatch):
+    app = fake_app(tmp_path)
+    install = tmp_path / "ragon"
+    install.mkdir()
+    monkeypatch.setenv("RAGON_INSTALL_DIR", str(install))
+    with patch("shutil.which", return_value=None):
+        assert DesktopRunner.installed_app() is None  # no record, nothing on PATH
+        (install / "desktop-app").write_text(f"path={app.parent}\nversion=v9.9.9\n")
+        assert DesktopRunner.installed_app() == str(app)
+        app.chmod(0o644)
+        assert DesktopRunner.installed_app() is None  # a record naming something that cannot run
+    with patch("shutil.which", return_value="/usr/bin/ragon-app"):
+        assert DesktopRunner.installed_app() == "/usr/bin/ragon-app"
+
+
+def test_run_on_a_release_install_opens_the_installed_app_and_builds_nothing(tmp_path):
+    with (
+        patch.object(DesktopRunner, "has_source", return_value=False),
+        patch.object(DesktopRunner, "installed_app", return_value="/home/u/.local/bin/ragon-app"),
+        patch.object(DesktopRunner, "_ensure_toolchain") as toolchain,
+        patch.object(DesktopRunner, "_npm") as npm,
+        patch("subprocess.call", return_value=0) as call,
+    ):
+        assert DesktopRunner.run() == 0
+    assert call.call_args.args[0] == ["/home/u/.local/bin/ragon-app"]
+    toolchain.assert_not_called()
+    npm.assert_not_called()
+
+
+def test_status_on_a_release_install_reports_the_installed_app_as_it_is(tmp_path, capsys):
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+    ragon = tmp_path / "ragon"
+    ragon.write_text("")
+    working = fake_app(tmp_path / "ok", "Ragon 9.9.9")
+    broken = fake_app(tmp_path / "bad", "", code=1)
+    cases = [
+        (None, 1, "none found"),
+        (str(broken), 1, "does not answer"),
+        (str(working), 0, "Ragon 9.9.9"),
+    ]
+    for app, expected, said in cases:
+        with (
+            patch.object(CodexBrandedBuilder, "executable_path", return_value=str(ragon)),
+            patch.object(DesktopRunner, "has_source", return_value=False),
+            patch.object(DesktopRunner, "installed_app", return_value=app),
+            patch.object(DesktopInstaller, "report") as report,
+        ):
+            assert DesktopRunner.status() == expected, app
+            report.assert_not_called()  # the toolchain is not what a release install uses
+        assert said in capsys.readouterr().out

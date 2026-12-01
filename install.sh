@@ -45,6 +45,10 @@
 # A client has no ragon-admin: `ragon node list`, `ragon node use <address>` and `ragon exec` are its tools; ripgrep
 # is recommended (`ragon doctor` warns without it). The release key is embedded below, not a release asset.
 #
+# The desktop app comes with the client on every platform, a node with no screen included;
+# --no-app leaves it out. On Linux it is the release's .deb unpacked for this user (no password; the
+# AppArmor profile of Ubuntu 24.04+ is the one step that needs root), `ragon-app` linked beside `ragon`.
+#
 # --no-advertise keeps the node off the local network (`ragon-admin node enable` offers it later).
 #
 # It downloads the same assets, by the same names and with the same checks, as `ragon update`
@@ -507,6 +511,33 @@ if [ "$APP" = 1 ] && [ "$os" = "apple-darwin" ]; then
     fi
 fi
 
+# The desktop app on Linux: the release's .deb for this machine (release-build.yml's desktop job
+# publishes ragon_<version>_<arm64|amd64>.deb), downloaded and checked here, before anything is
+# placed; it is unpacked below.
+APP_DEB=""
+if [ "$APP" = 1 ] && [ "$os" = "unknown-linux-gnu" ]; then
+    case "$arch" in aarch64) deb_arch="arm64" ;; *) deb_arch="amd64" ;; esac
+    deb="$(awk -F'\t' -v pattern="^ragon_.*_$deb_arch[.]deb\$" '$1 ~ pattern {print $1; exit}' "$WORK/assets.tsv")"
+    if [ -z "$deb" ]; then
+        say "ℹ️  Release $TAG carries no desktop app for this machine ($(uname -m)); installing the terminal agent only."
+        step off "desktop app: release $TAG has none for $(uname -m)"
+    elif ! command -v dpkg-deb >/dev/null 2>&1; then
+        say "⚠️  The desktop app is a .deb and this machine has no dpkg-deb to unpack it; it was not installed."
+        step failed "desktop app: dpkg-deb is missing (a Debian-family system has it); run this script again"
+    elif ! { [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; }; then
+        say "⚠️  Release $TAG has no SHA256SUMS to check $deb against; the desktop app is left out."
+        step failed "desktop app: no SHA256SUMS to check $deb against"
+    else
+        wanted="$(awk -v file="$deb" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/SHA256SUMS")"
+        [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $deb; nothing was installed."
+        say "📦 Downloading the desktop app ($deb) ..."
+        fetch "$deb" || fail "${FETCH_ERR:+$FETCH_ERR: }could not download $deb; nothing was installed."
+        [ "$(sha256 "$WORK/$deb")" = "$wanted" ] \
+            || fail "$deb does not match its checksum in SHA256SUMS; nothing was installed."
+        APP_DEB="$deb"
+    fi
+fi
+
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
 mkdir -p "$INSTALL_DIR/bin" "$LINK_DIR"
@@ -601,6 +632,83 @@ if [ -n "$APP_DMG" ]; then
     fi
 elif [ "$APP" = 0 ] && [ "$os" = "apple-darwin" ]; then
     step off "desktop app: --no-app"
+fi
+
+# -- the desktop app on Linux -----------------------------------------------------------------
+
+# The release's .deb (release-build.yml's desktop job; published as ragon_<version>_<arm64|amd64>.deb,
+# a tilde in the version written as a dot) is unpacked for this user alone, so no password is asked:
+# the app goes to $INSTALL_DIR/app, `ragon-app` is linked into ~/.local/bin beside `ragon`, and a
+# launcher entry and icon go to the XDG user folders. `ragon update` updates it with the client
+# (update.rs, the record $INSTALL_DIR/desktop-app). The only step that needs root is the AppArmor
+# profile Ubuntu 24.04+ wants before Chromium may create its sandbox; it is run when sudo needs no
+# password, and otherwise the one command is printed (`ragon app` also starts an unprofiled app
+# with a setuid helper another browser installed, when there is one).
+if [ "$os" = "unknown-linux-gnu" ]; then
+    if [ "$APP" = 0 ]; then
+        step off "desktop app: --no-app"
+    else
+        if [ -n "$APP_DEB" ]; then
+            APP_PATH="$INSTALL_DIR/app"
+            rm -rf "$WORK/deb" "$INSTALL_DIR/.app.new" "$INSTALL_DIR/.app.old"
+            mkdir -p "$WORK/deb"
+            if dpkg-deb -x "$WORK/$APP_DEB" "$WORK/deb" >> "$WORK/app.log" 2>&1 \
+                    && [ -x "$WORK/deb/usr/lib/ragon/Ragon" ] \
+                    && mv "$WORK/deb/usr/lib/ragon" "$INSTALL_DIR/.app.new" 2>> "$WORK/app.log"; then
+                [ ! -e "$APP_PATH" ] || mv "$APP_PATH" "$INSTALL_DIR/.app.old"
+                mv "$INSTALL_DIR/.app.new" "$APP_PATH"
+                rm -rf "$INSTALL_DIR/.app.old"
+                ln -sfn "$APP_PATH/Ragon" "$LINK_DIR/.ragon-app.new" && mv -f "$LINK_DIR/.ragon-app.new" "$LINK_DIR/ragon-app"
+                # The launcher entry and icon of this user (ragon-admin desktop run writes the same two).
+                data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+                mkdir -p "$data_home/applications" "$data_home/icons/hicolor/256x256/apps"
+                for icon in "$WORK/deb/usr/share/icons/hicolor/256x256/apps/"*.png "$WORK/deb/usr/share/icons/hicolor/"*/apps/*.png "$WORK/deb/usr/share/pixmaps/"*.png; do
+                    [ -f "$icon" ] && { cp "$icon" "$data_home/icons/hicolor/256x256/apps/ragon-app.png"; break; }
+                done
+                printf '[Desktop Entry]\nType=Application\nName=Ragon\nComment=Ragon: Ask and Work\nExec="%s" %%U\nIcon=ragon-app\nTerminal=false\nCategories=Development;\nStartupWMClass=Ragon\nMimeType=x-scheme-handler/ragon;\n' \
+                    "$APP_PATH/Ragon" > "$data_home/applications/ragon-app.desktop"
+                # What `ragon update` reads to update the app too (update.rs, APP_RECORD).
+                printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" > "$INSTALL_DIR/desktop-app"
+                say "✅ Installed the desktop app: $APP_PATH (open it with \`ragon-app\` or \`ragon app\`, or from the application menu)"
+                step done "desktop app installed: $APP_PATH ($TAG)"
+                # The app's own check, which needs no screen: it answers when the binary and the libraries it
+                # links (the .deb's Depends are not installed by unpacking) are all there. --no-sandbox is
+                # for this one call, which only prints and exits: Chromium refuses to start at all on
+                # Ubuntu's restricted user namespace before the profile below exists, and that is
+                # reported on its own, not as a broken install.
+                if app_version="$("$APP_PATH/Ragon" --version --no-sandbox 2>>"$WORK/app.log" < /dev/null)"; then
+                    say "   ragon-app --version: $(printf '%s' "$app_version" | head -n 1)"
+                else
+                    missing="$(ldd "$APP_PATH/Ragon" 2>/dev/null | awk '/not found/ {printf "%s ", $1}')"
+                    say "⚠️  The app did not answer \`ragon-app --version\`${missing:+; libraries missing: $missing(install the packages that provide them)}."
+                    step failed "desktop app: it does not start here${missing:+ (missing $missing)}; see $WORK/app.log"
+                fi
+                if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+                    say "   This session has no screen: the app is in place and opens from a desktop session. --no-app leaves it out."
+                fi
+                # Ubuntu 24.04+ lets a program create the user namespace Chromium's sandbox needs only
+                # under an AppArmor profile; the script beside the binary writes it, with root.
+                if [ "$(cat "${RAGON_USERNS_SYSCTL:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}" 2>/dev/null)" = 1 ]; then
+                    if [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; }; then
+                        if "$APP_PATH/install-sandbox-profile.sh" >> "$WORK/app.log" 2>&1 < /dev/null; then
+                            say "   Wrote the AppArmor profile the app's sandbox needs (/etc/apparmor.d/ragon-unpacked)."
+                        else
+                            say "⚠️  Could not write the AppArmor profile; run $APP_PATH/install-sandbox-profile.sh once (it asks for sudo)."
+                            step failed "desktop app: sandbox profile not written; run $APP_PATH/install-sandbox-profile.sh"
+                        fi
+                    else
+                        say "ℹ️  Ubuntu restricts the user namespace the app's sandbox needs, and writing its AppArmor profile takes root."
+                        say "   Run once, at a terminal where sudo can ask: $APP_PATH/install-sandbox-profile.sh"
+                        step available "desktop app: run $APP_PATH/install-sandbox-profile.sh once (sudo) before the first start"
+                    fi
+                fi
+            else
+                rm -rf "$INSTALL_DIR/.app.new"
+                say "⚠️  Could not unpack $APP_DEB ($(tail -n 1 "$WORK/app.log" 2>/dev/null)); the desktop app was not installed."
+                step failed "desktop app: could not unpack $APP_DEB; run this script again"
+            fi
+        fi
+    fi
 fi
 
 # -- the node --------------------------------------------------------------------------------

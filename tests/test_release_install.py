@@ -266,6 +266,18 @@ if [ "$1" = attach ]; then
 fi
 exit 0
 """,
+    # A Linux box's dpkg-deb: `-x DEB DIR` "unpacks" the .deb as /usr/lib/ragon/Ragon, a script that
+    # answers --version with the .deb's own bytes, beside a sandbox-profile script that logs
+    # to $HOME/sandbox.log (FAKE_DPKG_FAIL: unpacking fails).
+    "dpkg-deb": r"""
+[ -n "$FAKE_DPKG_FAIL" ] && { echo "dpkg-deb: error: not a Debian format archive" >&2; exit 2; }
+[ "$1" = -x ] || exit 1
+mkdir -p "$3/usr/lib/ragon" "$3/usr/share/icons/hicolor/256x256/apps"
+printf '#!/bin/sh\n[ "$1" = --version ] && echo "Ragon %s"\n' "$(cat "$2")" > "$3/usr/lib/ragon/Ragon"
+printf '#!/bin/sh\necho "profile for $0" >> "$HOME/sandbox.log"\n' > "$3/usr/lib/ragon/install-sandbox-profile.sh"
+chmod 755 "$3/usr/lib/ragon/Ragon" "$3/usr/lib/ragon/install-sandbox-profile.sh"
+printf 'png' > "$3/usr/share/icons/hicolor/256x256/apps/ragon.png"
+""",
     "ditto": r'''cp -R "$1" "$2"''',
     "xattr": r'''echo "xattr $*" >> "$HOME/xattr.log"''',
     # $HOME/upgrades: the `Inst` lines of `apt-get -s full-upgrade`; $HOME/apt-fail: the upgrade fails.
@@ -378,6 +390,8 @@ def run_install(
         "RAGON_RELEASE_API": server.url,
         "RAGON_RELEASE_REPO": "test/ragon",
         "RAGON_LINGER_DIR": str(Path(home) / "linger"),
+        # Not this machine's own kernel setting: a test that wants the restriction writes one.
+        "RAGON_USERNS_SYSCTL": str(Path(home) / "no-userns-sysctl"),
         **(env_extra or {}),
     }
     if token:
@@ -783,6 +797,13 @@ def mac_release(target="aarch64-apple-darwin", listed=None):
     assets = binaries(signed=False, target=target)
     for arch in ("arm64", "x64"):
         assets[f"Ragon-9.9.9-{arch}-preview.dmg"] = f"the {arch} app".encode()
+    return sign(assets, listed=listed)
+
+
+def linux_release(target=TARGET, deb="ragon_9.9.9_arm64.deb", listed=None):
+    """A Linux client's release: its binaries and the .deb of the desktop job, signed."""
+    assets = binaries(signed=False, target=target)
+    assets[deb] = b"app 9.9.9 arm64"
     return sign(assets, listed=listed)
 
 
@@ -1491,7 +1512,7 @@ def test_the_desktop_app_is_not_built_without_its_project(tmp_path, monkeypatch,
     )
     assert not DesktopRunner.has_source()
     assert DesktopRunner.build() == 1 and DesktopRunner.install() == 1
-    assert "Ragon .deb" in capsys.readouterr().out
+    assert "ragon-app" in capsys.readouterr().out
     # With the release's .deb installed, `desktop run` opens that app.
     monkeypatch.setattr(
         "dreamference.chat.desktop_runner.shutil.which", lambda name: "/usr/bin/ragon-app"
@@ -2433,3 +2454,139 @@ def test_a_real_404_on_an_asset_says_the_release_is_missing_it(tmp_path, release
     assert f"release v9.9.9 is missing codex-code-mode-host-{TARGET}.gz." in result.stderr
     assert "download failed" not in result.stderr
     assert nothing_installed(tmp_path)
+
+
+# -- the desktop app on Linux ------------------------------------------------------------------
+
+SANDBOX_RESTRICTED = "restricted-sysctl"
+
+
+def restricted_sysctl(home):
+    """A stand-in for kernel.apparmor_restrict_unprivileged_userns, set to 1 (Ubuntu 24.04+)."""
+    path = Path(home) / SANDBOX_RESTRICTED
+    path.write_text("1\n")
+    return {"RAGON_USERNS_SYSCTL": str(path)}
+
+
+def test_a_linux_client_gets_the_desktop_app_unpacked_with_ragon_app_on_the_path(
+    tmp_path, release_server
+):
+    server = release_server(linux_release())
+    result = run_install(tmp_path, server)
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = tmp_path / ".local/share/dreamference/ragon/app"
+    assert (app / "Ragon").is_file()
+    link = tmp_path / ".local/bin/ragon-app"
+    assert link.is_symlink() and link.resolve() == (app / "Ragon").resolve()
+    # The app's own check answers, with the version of the release the client came from.
+    answer = subprocess.run(
+        [str(link), "--version"], capture_output=True, text=True, check=True
+    ).stdout
+    assert answer.strip() == "Ragon app 9.9.9 arm64"
+    record = tmp_path / ".local/share/dreamference/ragon/desktop-app"
+    assert record.read_text() == f"path={app}\nversion=v9.9.9\n"
+    entry = (tmp_path / ".local/share/applications/ragon-app.desktop").read_text()
+    assert f'Exec="{app}/Ragon" %U' in entry and "Icon=ragon-app" in entry
+    assert (tmp_path / ".local/share/icons/hicolor/256x256/apps/ragon-app.png").is_file()
+    assert "Installed the desktop app" in result.stdout
+    # Nothing was asked of root: no sandbox restriction here, so no profile was written.
+    assert logged(tmp_path, "sandbox.log") == ""
+
+
+def test_the_client_and_the_app_are_the_same_release(tmp_path, release_server):
+    assets = linux_release()
+    result = run_install(tmp_path, release_server(assets))
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = (tmp_path / ".local/share/dreamference/ragon/desktop-app").read_text()
+    assert "version=v9.9.9" in record
+    # The deb of release 9.9.9 is what was unpacked, and the client binaries come from the same tag.
+    assert (
+        "9.9.9"
+        in subprocess.run(
+            [str(tmp_path / ".local/bin/ragon-app"), "--version"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    assert (tmp_path / ".local/bin/ragon").is_symlink()
+
+
+def test_a_screenless_node_gets_the_app_too_and_is_told(tmp_path, release_server):
+    result = run_install(
+        tmp_path, release_server(linux_release()), env_extra={"DISPLAY": "", "WAYLAND_DISPLAY": ""}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / ".local/bin/ragon-app").is_symlink()
+    assert "no screen" in result.stdout
+
+
+def test_the_sandbox_profile_is_written_when_sudo_needs_no_password(tmp_path, release_server):
+    result = run_install(
+        tmp_path, release_server(linux_release()), env_extra=restricted_sysctl(tmp_path)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "install-sandbox-profile.sh" in logged(tmp_path, "sandbox.log")
+    assert "Wrote the AppArmor profile" in result.stdout
+
+
+def test_without_passwordless_sudo_the_one_command_is_printed_not_asked_for(
+    tmp_path, release_server
+):
+    env = {**restricted_sysctl(tmp_path), "FAKE_SUDO": "password"}
+    result = run_install(tmp_path, release_server(linux_release()), env_extra=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = tmp_path / ".local/share/dreamference/ragon/app"
+    assert (
+        f"Run once, at a terminal where sudo can ask: {app}/install-sandbox-profile.sh"
+        in result.stdout
+    )
+    assert logged(tmp_path, "sandbox.log") == ""
+    assert logged(tmp_path, "sudo-could-ask.log") == ""
+
+
+def test_no_app_leaves_the_linux_app_out(tmp_path, release_server):
+    server = release_server(linux_release())
+    result = run_install(tmp_path, server, "--no-app")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / ".local/bin/ragon-app").exists()
+    assert not (tmp_path / ".local/share/dreamference/ragon/app").exists()
+    assert not asset_requested(server, "ragon_9.9.9_arm64.deb")
+
+
+def test_a_linux_release_without_a_deb_installs_the_client_and_says_so(tmp_path, release_server):
+    result = run_install(tmp_path, release_server(binaries()))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "carries no desktop app for this machine" in result.stdout
+    assert (tmp_path / ".local/bin/ragon").is_symlink()
+
+
+def test_a_deb_that_does_not_match_its_checksum_installs_nothing(tmp_path, release_server):
+    listed = {"ragon_9.9.9_arm64.deb": "0" * 64}
+    result = run_install(tmp_path, release_server(linux_release(listed=listed)))
+    assert result.returncode == 1
+    assert "ragon_9.9.9_arm64.deb does not match its checksum" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
+def test_a_deb_that_will_not_unpack_leaves_the_client_installed_and_the_step_failed(
+    tmp_path, release_server
+):
+    result = run_install(
+        tmp_path, release_server(linux_release()), env_extra={"FAKE_DPKG_FAIL": "1"}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "the desktop app was not installed" in result.stdout
+    assert (tmp_path / ".local/bin/ragon").is_symlink()
+    assert not (tmp_path / ".local/bin/ragon-app").exists()
+    assert not (tmp_path / ".local/share/dreamference/ragon/desktop-app").exists()
+
+
+def test_running_it_again_replaces_the_linux_app_in_place(tmp_path, release_server):
+    app = tmp_path / ".local/share/dreamference/ragon/app"
+    app.mkdir(parents=True)
+    (app / "stale").write_text("old")
+    result = run_install(tmp_path, release_server(linux_release()))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (app / "stale").exists() and (app / "Ragon").is_file()
+    assert sorted(p.name for p in app.parent.iterdir() if p.name.startswith(".app")) == []

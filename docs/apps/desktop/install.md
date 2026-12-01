@@ -1,11 +1,12 @@
 # Install the desktop app
 
-`ragon-app` comes with Ragon on a GB10 and with the one-line installers on a Mac and on Windows. This
-page covers each platform, and the manual downloads.
+The one-line installers put the desktop app in place together with the `ragon` client, on Linux, a Mac
+and Windows. `ragon-app` is on your PATH afterwards (on a Mac and Windows, the app is also in
+Applications and the Start menu). This page covers each platform, and the manual downloads.
 
 ## Install and run
 
-On a Mac and on Windows, the one-line installer that installs `ragon` installs the app too:
+The one-line installer that installs `ragon` installs the app too:
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
@@ -19,10 +20,38 @@ The app is an unsigned preview, but a file a script downloads carries no browser
 or Mark of the Web, so it opens without Gatekeeper's or SmartScreen's first-launch dialog.
 `ragon update` then updates the app with the terminal agent, from the same release and under the
 same checks (it leaves the app alone while it is running: quit it and run `ragon update` again).
-`--no-app` (macOS) or `-NoApp` (Windows) leaves the app out.
+`--no-app` (`install.sh`, on Linux and macOS) or `-NoApp` (Windows) leaves the app out. A machine
+with no screen still gets the app, unless you pass that option: the installer says the session
+has no screen and that the app opens from a desktop session. The app needs no web server: it runs
+the agent itself.
 
-On Linux, the easiest way is the `.deb` on the release page: it installs the app, its launcher
-entry and the `ragon-app` command. It needs no web server: the app runs the agent itself.
+### On Linux
+
+`install.sh` takes the release's `ragon_<version>_<arm64|amd64>.deb`, checks it against the
+signed `SHA256SUMS` and unpacks it with `dpkg-deb -x` into the install folder (`app/` beside the
+client; nothing is installed system-wide). It links `~/.local/bin/ragon-app` to the app and writes
+a launcher entry and icon under `~/.local/share`. It asks for no password: the client install
+asks for none, and neither does this. It needs `dpkg-deb`, which Debian and Ubuntu have; the
+libraries the app links against (GTK and others, which the `.deb`'s own Depends line names) must be
+there already, and the installer lists any that are missing. It runs `ragon-app --version` at the
+end to prove the app starts.
+
+One step may need root: on Ubuntu 24.04 and later (where
+`kernel.apparmor_restrict_unprivileged_userns` is 1), Chromium's sandbox needs an AppArmor
+profile. The installer writes it itself when it runs as root or `sudo -n` works; otherwise it
+prints one command, to run once at a terminal where sudo can ask:
+
+```bash
+~/.local/share/dreamference/ragon/app/install-sandbox-profile.sh
+```
+
+Until then `ragon app` falls back to a setuid sandbox helper where the build has one;
+otherwise the app dies at start with `No usable sandbox!`.
+
+The release job builds the `.deb` for arm64 (a GB10) only. On a release without one for your
+machine, the installer installs the client and says the release has no app for it. The `.deb`
+installed system-wide (`sudo apt install ./ragon_<version>_arm64.deb`) still works and is the
+way to get the app in every user's launcher.
 
 From a checkout:
 
@@ -32,13 +61,20 @@ ragon-admin desktop run        # build if needed, register the launcher entry, o
 ragon-admin desktop build      # the installable .deb, in desktop/electron/out/make
 ```
 
-After the first run, open it from your application menu, or with:
+On a release install, where there is no `desktop/` project, `ragon-admin desktop run` opens the
+installed app (`ragon-app`) and builds nothing. Open it from your application menu, or with
+`ragon-app`, or with:
 
 ```bash
 ragon app
 ```
 
-`ragon-admin desktop status` reports whether everything needed to build and run it is present.
+`ragon-admin desktop status` reports what it can: in a checkout whether everything needed to
+build and run the app is present, on a release install whether the installed app is found and
+answers `ragon-app --version`; either way it prints the installed app it found.
+
+`ragon update` updates the app with the client on every platform, from the same release, so the
+two are never a version apart.
 
 ### From a zip or an unpacked folder (Linux)
 
