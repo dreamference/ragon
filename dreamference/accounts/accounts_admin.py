@@ -114,11 +114,11 @@ class AccountsAdmin:
             " into the person's own root (copied, verified, then removed; prints one JSON line)",
         )
         move.add_argument("name", help="The person's account")
-        move.add_argument("--home", type=Path, required=True, help="The owner's Ragon home")
+        move.add_argument("--home", type=Path, default=None, help="The owner's Ragon home")
         move.add_argument(
             "--take",
             type=Path,
-            required=True,
+            default=None,
             help="A copy of the person's bridge conversation.json",
         )
         move.add_argument(
@@ -134,6 +134,12 @@ class AccountsAdmin:
         move.add_argument("--backup", type=Path, default=None, help="A new folder for the backup")
         move.add_argument("--manifest", type=Path, default=None, help="Where the manifest goes")
         move.add_argument("--dry-run", action="store_true", help="Plan and measure; change nothing")
+        move.add_argument(
+            "--restore",
+            type=Path,
+            default=None,
+            help="Undo the move this manifest records (only while the owner's home was not used since)",
+        )
 
     @staticmethod
     def _say(text: str) -> None:
@@ -301,17 +307,27 @@ class AccountsAdmin:
 
     @classmethod
     def _do_move_threads(cls, args: argparse.Namespace, store: AccountsStore) -> None:
-        user = store.user_by_name(args.name)
+        # A dry run with its own --root plans before the account exists (the owner script's preview).
+        preview = bool(args.dry_run and args.root)
+        user_id = "" if preview else str(store.user_by_name(args.name)["user_id"])
+        if args.restore:
+            record = json.loads(args.restore.read_text(encoding="utf-8"))
+            after = AccountsThreadMove.restore(record)
+            restored = {"restored": list(record["moved"]), "owner_threads": len(after["threads"])}
+            sys.stdout.write(json.dumps(restored) + "\n")
+            return
+        if args.home is None or args.take is None:
+            raise AccountsError("move-threads needs --home and --take (or --restore MANIFEST)")
         data = Path.home() / ".local/share/dreamference"
         stamp = AccountsThreadMove.stamp()
-        root = args.root or data / "users" / str(user["user_id"])
+        root = args.root or data / "users" / user_id
         backup = args.backup or data / "backups" / f"move-threads-{stamp}"
         manifest = args.manifest or data / "backups" / f"move-threads-{stamp}.manifest.json"
         take = AccountsThreadMove.conversation_threads(args.take)
         keep = [t for path in args.keep for t in AccountsThreadMove.conversation_threads(path)]
         plan = AccountsThreadMove.plan(args.home, root, take, keep)
         if not args.dry_run:
-            AccountsThreadMove.prepare_root(args.home, root, str(user["user_id"]))
+            AccountsThreadMove.prepare_root(args.home, root, user_id)
         result = AccountsThreadMove.move(
             args.home, root, plan["move"], backup, dry_run=args.dry_run
         )
