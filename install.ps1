@@ -266,6 +266,60 @@ function Test-NodeOwnerTrusted([string]$Sid, [string[]]$Also) {
     return [bool]($Sid -and ((($NodeTrustedOwners + $Also) -contains $Sid) -or $Sid -like "S-1-5-80-*"))
 }
 
+# Rights bits that write: WriteData, AppendData, WriteEA, DeleteSubdirectoriesAndFiles,
+# WriteAttributes, Delete, ChangePermissions, TakeOwnership.
+$NodeTrustedWriteBits = 0xD0156
+
+# The access list of a folder as plain values, so a test can stand in for it: Protected (does not
+# inherit), and per entry Sid, Account (the name when it resolves), Rights and Type.
+function Get-NodeAclShape([string]$Path) {
+    $Acl = Get-Acl -LiteralPath $Path
+    $Rules = @()
+    foreach ($Rule in $Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        $Sid = $Rule.IdentityReference.Value
+        $Account = try { $Rule.IdentityReference.Translate([Security.Principal.NTAccount]).Value } catch { $Sid }
+        $Rules += , @{ Sid = $Sid; Account = $Account; Rights = [int]$Rule.FileSystemRights; Type = [string]$Rule.AccessControlType }
+    }
+    return @{ Protected = [bool]$Acl.AreAccessRulesProtected; Rules = $Rules }
+}
+
+# The processes that run as the job account or a sandbox account (the desktop clients share the
+# sandbox accounts): while one is alive it can write in the job folder and plant a link in it.
+function Get-NodeBusyProcesses {
+    $Names = @($NodeJobAccount) + $NodeSandboxAccounts
+    $Found = @()
+    foreach ($Process in @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue)) {
+        $User = [string]$Process.UserName
+        if ($User -and @($Names | Where-Object { $User -like "*\$_" }).Count) { $Found += "$($Process.ProcessName) ($User)" }
+    }
+    return $Found
+}
+
+# Why a folder that exists already may not be adopted, judged on its access list, because an owner
+# check alone says nothing about a handle opened before the install (it keeps WRITE_DAC, DELETE).
+#  Link:  the node's own closed folder, nothing else: protected, SYSTEM and Administrators full
+#         control, Users read and execute.
+#  State: kept data, which the previous install closed: protected, and nobody outside SYSTEM,
+#         Administrators, the service, the job account and the sandbox accounts may write, change
+#         the permissions of or delete it.
+function Find-NodeAclProblems([string]$Path, [string]$Mode, $Hooks) {
+    $Shape = & $Hooks.Acl $Path
+    $Problems = @()
+    if (-not $Shape.Protected) { $Problems += "$Path inherits its access list from its parent" }
+    foreach ($Rule in @($Shape.Rules)) {
+        $Who = if ($Rule.Account) { $Rule.Account } else { $Rule.Sid }
+        if ($Mode -eq "Link") {
+            $Max = switch ($Rule.Sid) { "S-1-5-18" { 0x1F01FF } "S-1-5-32-544" { 0x1F01FF } "S-1-5-32-545" { 0x1200A9 } default { 0 } }
+            if ($Rule.Type -ne "Allow" -or (($Rule.Rights -band (-bnot $Max)) -ne 0)) { $Problems += "$Path gives $Who more than the node's own folder does" }
+        } else {
+            $Inside = ($Rule.Sid -in @("S-1-5-18", "S-1-5-32-544")) -or ($Rule.Sid -like "S-1-5-80-*") -or
+                (@(@($NodeJobAccount) + $NodeSandboxAccounts | Where-Object { "$($Rule.Account)" -like "*\$_" }).Count -gt 0)
+            if (-not $Inside -and $Rule.Type -eq "Allow" -and (($Rule.Rights -band $NodeTrustedWriteBits) -ne 0)) { $Problems += "$Path lets $Who write, change permissions or delete" }
+        }
+    }
+    return $Problems
+}
+
 # What under $Path (itself included) is a link (junction or symbolic link) or is owned by someone
 # not trusted: such a folder may have been made by a user to keep a say over the node's files (an
 # owner can always rewrite the ACL, and a handle opened before the install keeps its rights).
@@ -295,13 +349,24 @@ function Test-NodePreflight($Paths, $Hooks, [string[]]$Also) {
         $Problems += "$($Paths.LinkBin) is a folder, not the node's junction; remove it first."
     }
     $Found = @()
+    $Acl = @()
     foreach ($Dir in @($Paths.LinkRoot, $Paths.State)) {
         if ($Dir -and (Test-Path -LiteralPath $Dir)) { $Found += @(Find-NodeUntrusted $Dir $Hooks $Also $Paths.LinkBin) }
     }
+    if ($Paths.LinkRoot -and (Test-Path -LiteralPath $Paths.LinkRoot)) { $Acl += @(Find-NodeAclProblems $Paths.LinkRoot "Link" $Hooks) }
+    if (Test-Path -LiteralPath $Paths.State) { $Acl += @(Find-NodeAclProblems $Paths.State "State" $Hooks) }
     if ($Found.Count -gt 0) {
         $Shown = @($Found | Select-Object -First 5) -join "; "
         $More = if ($Found.Count -gt 5) { " (and $($Found.Count - 5) more)" } else { "" }
-        $Problems += "these exist already and are not plain folders and files of an administrator: $Shown$More. Remove them, or take them over (takeown /R, icacls /reset /T) if they are yours."
+        # Never advise a takeover: taking over a folder another account made leaves that account's open handles working.
+        $Problems += "these exist already and are not plain folders and files of an administrator: $Shown$More. Remove them or move them away (do not take them over: whoever made them may still hold a handle to them), then run this again."
+    }
+    if ($Acl.Count -gt 0) {
+        $Problems += "these exist already and are not closed to users the way the node makes them: $(@($Acl | Select-Object -First 5) -join '; '). Remove them or move them away (do not take them over), then run this again."
+    }
+    if (Test-Path -LiteralPath $Paths.State) {
+        $Busy = @(& $Hooks.Busy)
+        if ($Busy.Count -gt 0) { $Problems += "kept data in $($Paths.State) is in use by the job or sandbox accounts ($(@($Busy | Select-Object -First 5) -join ', ')): close the desktop clients' agent sessions and any ssh session of the job account, then run this again." }
     }
     return $Problems
 }
@@ -312,7 +377,7 @@ function Test-NodePreflight($Paths, $Hooks, [string[]]$Also) {
 # as the preflight did: a folder someone made between the preflight and this call is theirs (its
 # owner can always rewrite its ACL, and a handle opened before a takeover keeps its rights), so it
 # is refused. Returns the list of problems.
-function New-NodeClosedDir([string]$Path, [string[]]$Full, [string[]]$Read, $Hooks, [string[]]$Also, [string]$Skip = "") {
+function New-NodeClosedDir([string]$Path, [string[]]$Full, [string[]]$Read, $Hooks, [string[]]$Also, [string]$Skip = "", [string]$Mode = "Link") {
     $Security = New-Object Security.AccessControl.DirectorySecurity
     $Security.SetAccessRuleProtection($true, $false)
     $Inherit = [Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"
@@ -330,7 +395,7 @@ function New-NodeClosedDir([string]$Path, [string[]]$Full, [string[]]$Read, $Hoo
     } else {
         [IO.FileSystemAclExtensions]::CreateDirectory($Security, $Path) | Out-Null
     }
-    return @(Find-NodeUntrusted $Path $Hooks $Also $Skip)
+    return @(@(Find-NodeUntrusted $Path $Hooks $Also $Skip) + @(Find-NodeAclProblems $Path $Mode $Hooks))
 }
 
 # icacls /T follows junctions (/L does not stop it), so a link someone with write access left in
@@ -357,6 +422,14 @@ function Set-NodeTree($Path, $Tools, [string[]]$Grants) {
     $Cmd = @($Path, "/inheritance:r")
     foreach ($Grant in $Grants) { $Cmd += "/grant:r"; $Cmd += $Grant }
     Invoke-NodeTool $Tools.Icacls $Cmd | Out-Null
+}
+
+# Shuts one folder to everyone but SYSTEM and Administrators, this folder only (no /T): its own
+# entries are dropped (/reset), it stops inheriting, and the two are granted. Used on kept data at
+# uninstall so no account but an administrator can write in it any more.
+function Close-NodeDir([string]$Path, $Tools) {
+    Invoke-NodeTool $Tools.Icacls @($Path, "/reset", "/Q") | Out-Null
+    Invoke-NodeTool $Tools.Icacls @($Path, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)", "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/Q") | Out-Null
 }
 
 # A space-free path to the node's ragon.exe for the job account (the forced command cannot name a
@@ -444,7 +517,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
     $NewLink = [bool]$Paths.LinkRoot -and -not (Test-Path $Paths.LinkRoot)
     $Taken = @()
     if ($Paths.LinkRoot) { $Taken += @(New-NodeClosedDir $Paths.LinkRoot @("S-1-5-18", "S-1-5-32-544") @("S-1-5-32-545") $Hooks $TrustedAlso $Paths.LinkBin) }
-    $Taken += @(New-NodeClosedDir $Paths.State @("S-1-5-18", "S-1-5-32-544") @() $Hooks $TrustedAlso)
+    $Taken += @(New-NodeClosedDir $Paths.State @("S-1-5-18", "S-1-5-32-544") @() $Hooks $TrustedAlso "" "State")
     if ($Taken.Count -gt 0) {
         # Only an empty folder is removed, and a link itself, never what it points to.
         foreach ($Made in @(@($Paths.LinkRoot) | Where-Object { $NewLink }) + @(@($Paths.State) | Where-Object { $NewState })) {
@@ -563,6 +636,12 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Remove-NodeSshdBlock $SshdConfig
         & $Hooks.RestartSshd
     }
+    # With the service gone and no new job login possible, nothing of the job or sandbox accounts
+    # may still run: it could plant a link in the kept data while icacls walks it.
+    $Busy = @(& $Hooks.Busy)
+    if ($Busy.Count -gt 0) {
+        throw "these still run as the job or sandbox accounts: $(@($Busy | Select-Object -First 5) -join ', '). Close the desktop clients' agent sessions and any ssh session of the job account, then run the uninstall again (the service and the sshd block are already gone)."
+    }
     if ($Paths.LinkBin) {
         & $Hooks.RemovePath $Paths.LinkBin
         Remove-NodeLink $Paths
@@ -578,6 +657,10 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # Kept data passes to Administrators first: files the job account wrote would otherwise be
     # owned by a deleted account's SID, which the next install refuses to adopt.
     if (-not $RemoveData -and (Test-Path $Paths.State)) {
+        # No writer but an administrator first (this folder and the job folder, no /T), then the
+        # links again (a first walk can be overtaken), then the owner.
+        Remove-NodeLinks $Paths.State
+        foreach ($Dir in @($Paths.Jobs, $Paths.State)) { if (Test-Path -LiteralPath $Dir) { Close-NodeDir $Dir $Tools } }
         Remove-NodeLinks $Paths.State
         Invoke-NodeNative $Tools.Icacls @($Paths.State, "/setowner", "*S-1-5-32-544", "/T", "/Q") | Out-Null
     }
@@ -624,6 +707,8 @@ if ($Role -eq "node") {
                  else { (Get-Command sshd.exe -ErrorAction SilentlyContinue).Source })
     }
     $NodeHooks = @{
+        Acl = { param($Path) Get-NodeAclShape $Path }
+        Busy = { Get-NodeBusyProcesses }
         UserExists = { param($Name) [bool](Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) }
         # A local account for the node's jobs: not an administrator, a long random password. The
         # first pairing (`ragon node add` on the primary) logs in with it once and authorises the
