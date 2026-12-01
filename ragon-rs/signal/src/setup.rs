@@ -451,6 +451,23 @@ pub fn pairing_code_in(output: &str) -> Option<String> {
     })
 }
 
+/// The exit status of `ragon pair signal` on a node without accounts (the launcher's
+/// `PAIR_NO_ACCOUNTS`): the bridge pairs with `ragon web` by a device cookie, as before.
+pub const PAIR_NO_ACCOUNTS: i32 = 3;
+
+/// What setup does after `ragon pair signal` exited with `code` and left `binding` (the file's
+/// text): bind with it (`Ok(Some)`), pair by a device cookie on a node without accounts
+/// (`Ok(None)`), or stop (`Err`): with accounts on there is no device-cookie way.
+pub fn binding_outcome(code: Option<i32>, binding: Option<String>) -> Result<Option<String>, ()> {
+    match (code, binding) {
+        (Some(0), Some(text)) if serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("key")?.as_str().map(str::len)).unwrap_or(0) > 0 => {
+            Ok(Some(text))
+        }
+        (Some(PAIR_NO_ACCOUNTS), _) => Ok(None),
+        _ => Err(()),
+    }
+}
+
 /// What `ragon-signal account --state DIR` prints about an instance: its number, its mode, the
 /// Linux user it serves and its account id (§18.4). A bridge binary from before §18 prints the
 /// first two words only, so the last two are optional.
@@ -540,6 +557,20 @@ pub fn memory_allows(available: u64, existing: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Item 7 of the account work: with accounts on a new bridge gets the binding `ragon pair
+    /// signal` left; the device cookie is only for a node without accounts, and a failed binding
+    /// stops setup rather than falling back to the cookie.
+    #[test]
+    fn a_new_setup_binds_with_accounts_on_and_pairs_a_device_only_without_them() {
+        let bound = r#"{"username":"ann","key":"sk-ragon-k","identity":"+15550001"}"#.to_string();
+        assert_eq!(binding_outcome(Some(0), Some(bound.clone())), Ok(Some(bound)));
+        assert_eq!(binding_outcome(Some(PAIR_NO_ACCOUNTS), None), Ok(None));
+        assert_eq!(binding_outcome(Some(1), None), Err(()));
+        assert_eq!(binding_outcome(Some(0), None), Err(()));
+        assert_eq!(binding_outcome(Some(0), Some("{}".to_string())), Err(()));
+        assert_eq!(binding_outcome(None, None), Err(()));
+    }
 
     fn first() -> Instance {
         Instance::first()
