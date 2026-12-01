@@ -55,10 +55,10 @@ const storedTheme = (home: string) => (JSON.parse(fs.readFileSync(path.join(data
 
 async function chooseTheme(page: Page, label: "System" | "Light" | "Dark"): Promise<void> {
   await page.keyboard.press("Control+,");
-  const dialog = page.getByRole("dialog", { name: "Settings" });
+  const dialog = page.getByRole("region", { name: "Settings" });
   await expect(dialog).toBeVisible();
   await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
-  await dialog.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: label }).click();
+  await dialog.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: label }).click();
   await expect(dialog.getByRole("radio", { name: label })).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

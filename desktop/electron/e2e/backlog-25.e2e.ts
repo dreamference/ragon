@@ -15,7 +15,7 @@ test("B25: Settings › Worktrees counts the kept worktrees per repository, or a
   const { page, home, close } = await open();
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Worktrees" }).click();
     const across = settings.getByRole("checkbox", { name: /across all repositories/ });
     await expect(across).not.toBeChecked();

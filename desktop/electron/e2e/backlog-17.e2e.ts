@@ -20,8 +20,8 @@ test("B17: Settings › Memories shows what the agent remembers, file by file, a
   } });
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Memories" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     const summary = settings.getByRole("textbox", { name: "memory_summary.md" });
     await expect(summary).toHaveValue("## User preferences\n- Prefers tabs.\n");
     await expect(settings.getByRole("textbox", { name: "raw_memories.md" })).toHaveCount(0);

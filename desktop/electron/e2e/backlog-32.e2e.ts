@@ -111,10 +111,10 @@ test("B32: the pull request's comments and reviews; Create pull request with a w
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Git" }).click();
     await settings.getByRole("checkbox", { name: /A pull-request tab/ }).check();
-    const instruction = settings.getByRole("textbox", { name: "Pull request description instruction" });
+    const instruction = settings.getByRole("textbox", { name: "Pull request instructions" });
     await instruction.fill("Start with the user-visible change, then a Testing section.");
     await instruction.blur();
     await page.keyboard.press("Escape");

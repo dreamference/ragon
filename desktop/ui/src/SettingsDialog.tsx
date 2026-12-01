@@ -1,9 +1,9 @@
-// The settings (specs/DREAMFERENCE_RAGON_DESKTOP_PARITY.md §2.15; Ctrl+,): pages in a dialog,
-// window settings in the window's preferences and agent settings in config.toml through the
-// server. General, Your documents (the local file index's folders, LOCAL_INDEX §8.3), Profile (statistics from the local session files), Keyboard shortcuts (§2.19),
-// Notifications, Appearance (System, Light or Dark, the §3.6 tokens over each, a theme shared as a file),
-// Personalization (`~/.ragon/AGENTS.md`), Archived threads, Git, Project, Worktrees. Pets,
-// Browser, Computer Use and Suggested prompts are not offered here (Phase 3 or not at all).
+// The settings (specs/DREAMFERENCE_RAGON_DESKTOP_PARITY.md §2.15; Ctrl+,) as a page of the main window
+// (app-UI spec R17): a navigation with a search field and groups where the sidebar is, one page in the main
+// area. Window settings are in the window's preferences and agent settings in config.toml through the server.
+// General (with the notification, file and terminal settings), Appearance, Voice, Configuration,
+// Personalization (memory, then custom instructions), Mini & Pets, Keyboard shortcuts (§2.19), Your documents,
+// Profile, Suggested prompts, Browser, Git, Worktrees, Agents, Archived chats, Node.
 
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -17,7 +17,14 @@ import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ACROSS_REPOS_KEY, type WorktreeSettings } from "./worktrees";
 
-export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "notifications" | "appearance" | "personalization" | "memories" | "archived" | "git" | "project" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice";
+export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice";
+
+/** Pages that moved into another (R29, R33): an old link or saved choice still lands somewhere. */
+export function settingsPageOf(id: string | null | undefined): SettingsPage | null {
+  if (id === "notifications" || id === "project") return "general";
+  if (id === "memories") return "personalization";
+  return id && PAGES.some((page) => page.id === id) ? (id as SettingsPage) : null;
+}
 
 export interface SettingsProps {
   page: SettingsPage;
@@ -42,62 +49,81 @@ export interface SettingsProps {
   resetMemories: () => Promise<void>;
 }
 
-const PAGES: { id: SettingsPage; label: string; desktopOnly?: boolean }[] = [
-  { id: "general", label: "General" },
-  { id: "documents", label: "Your documents" },
-  { id: "profile", label: "Profile", desktopOnly: true },
-  { id: "shortcuts", label: "Keyboard shortcuts" },
-  { id: "notifications", label: "Notifications", desktopOnly: true },
-  { id: "appearance", label: "Appearance" },
-  { id: "personalization", label: "Personalization", desktopOnly: true },
-  { id: "memories", label: "Memories" },
-  { id: "archived", label: "Archived threads" },
-  { id: "git", label: "Git", desktopOnly: true },
-  { id: "project", label: "Project and terminal", desktopOnly: true },
-  { id: "worktrees", label: "Worktrees", desktopOnly: true },
-  { id: "browser", label: "Browser", desktopOnly: true },
-  { id: "pets", label: "Pets", desktopOnly: true },
-  { id: "voice", label: "Voice", desktopOnly: true },
-  { id: "suggestions", label: "Suggested prompts" },
-  { id: "agents", label: "Agents" },
-  { id: "node", label: "Node", desktopOnly: true },
+// The groups and their order (R17, spec §4.5): Codex's groups for the pages both have, ours at the end.
+const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as const;
+type Group = (typeof GROUPS)[number];
+
+const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; words?: string }[] = [
+  { id: "general", label: "General", group: "Personal", words: "notifications terminal enter queue steer sleep file open" },
+  { id: "appearance", label: "Appearance", group: "Personal", words: "theme accent font colour mode" },
+  { id: "voice", label: "Voice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
+  { id: "configuration", label: "Configuration", group: "Personal", desktopOnly: true, words: "approval sandbox config.toml web search" },
+  { id: "personalization", label: "Personalization", group: "Personal", words: "memory custom instructions" },
+  { id: "pets", label: "Mini & Pets", group: "Personal", desktopOnly: true, words: "pet" },
+  { id: "shortcuts", label: "Keyboard shortcuts", group: "Personal", words: "keys keymap" },
+  { id: "documents", label: "Your documents", group: "Personal" },
+  { id: "profile", label: "Profile", group: "Personal", desktopOnly: true, words: "statistics" },
+  { id: "suggestions", label: "Suggested prompts", group: "Personal" },
+  { id: "browser", label: "Browser", group: "Integrations", desktopOnly: true },
+  { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request" },
+  { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true },
+  { id: "agents", label: "Agents", group: "Coding" },
+  { id: "archived", label: "Archived chats", group: "Archived" },
+  { id: "node", label: "Node", group: "Ragon", desktopOnly: true, words: "air-gapped" },
 ];
 
+/** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
+export function settingsNavigation(query: string, desktop: boolean): { group: Group; pages: typeof PAGES }[] {
+  const q = query.trim().toLowerCase();
+  const pages = PAGES.filter((page) => (!page.desktopOnly || desktop) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
+  return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
+}
+
+/** Settings as a page in the main window (R17): its navigation takes the sidebar's place, the page the main area. */
 export function SettingsDialog(props: SettingsProps) {
-  const pages = PAGES.filter((page) => !page.desktopOnly || bridge.git.available());
+  const [query, setQuery] = useState("");
+  const groups = settingsNavigation(query, bridge.git.available());
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) props.onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [props.onClose]);
   return (
-    <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog settings" role="dialog" aria-label="Settings" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Settings</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <div className="settings-body">
-          <nav className="settings-nav" aria-label="Settings pages">
-            {pages.map((page) => (
-              <button key={page.id} className={props.page === page.id ? "selected" : ""} aria-current={props.page === page.id ? "page" : undefined} onClick={() => props.setPage(page.id)}>{page.label}</button>
-            ))}
-          </nav>
-          <div className="settings-page">
-            {props.page === "general" ? <General {...props} /> : null}
-            {props.page === "documents" ? <Documents notice={props.notice} /> : null}
-            {props.page === "profile" ? <Profile /> : null}
-            {props.page === "shortcuts" ? <Shortcuts {...props} /> : null}
-            {props.page === "notifications" ? <Notifications {...props} /> : null}
-            {props.page === "appearance" ? <AppearancePage {...props} /> : null}
-            {props.page === "personalization" ? <Personalization notice={props.notice} /> : null}
-            {props.page === "memories" ? <Memories {...props} /> : null}
-            {props.page === "archived" ? <Archived {...props} /> : null}
-            {props.page === "git" ? <Git {...props} /> : null}
-            {props.page === "project" ? <Project {...props} /> : null}
-            {props.page === "worktrees" && bridge.git.available() ? <Worktrees {...props} /> : null}
-            {props.page === "browser" && bridge.preview.available() ? <Browser {...props} /> : null}
-            {props.page === "pets" && bridge.git.available() ? <Pets {...props} /> : null}
-            {props.page === "voice" && bridge.git.available() ? <Voice {...props} /> : null}
-            {props.page === "suggestions" ? <Suggestions {...props} /> : null}
-            {props.page === "agents" ? <Agents {...props} /> : null}
-            {props.page === "node" && bridge.git.available() ? <NodePage notice={props.notice} /> : null}
-          </div>
-        </div>
-      </section>
-    </div>
+    <section className="settings-view" aria-label="Settings">
+      <aside className="sidebar settings-sidebar">
+        <button className="nav-row settings-home" onClick={props.onClose} title="Back to the app"><Icon name="x" size={14} />Back to the app</button>
+        <h2>Settings</h2>
+        <input type="search" className="settings-search" value={query} placeholder="Search settings" aria-label="Search settings" onChange={(event) => setQuery(event.target.value)} />
+        <nav className="settings-nav" aria-label="Settings pages">
+          {groups.map(({ group, pages }) => (
+            <div key={group} className="settings-group">
+              <h3 className="settings-group-name">{group}</h3>
+              {pages.map((page) => (
+                <button key={page.id} className={props.page === page.id ? "selected" : ""} aria-current={props.page === page.id ? "page" : undefined} onClick={() => props.setPage(page.id)}>{page.label}</button>
+              ))}
+            </div>
+          ))}
+        </nav>
+      </aside>
+      <main className="settings-page">
+        {props.page === "general" ? <General {...props} /> : null}
+        {props.page === "documents" ? <Documents notice={props.notice} /> : null}
+        {props.page === "profile" ? <Profile /> : null}
+        {props.page === "shortcuts" ? <Shortcuts {...props} /> : null}
+        {props.page === "appearance" ? <AppearancePage {...props} /> : null}
+        {props.page === "configuration" ? <Configuration {...props} /> : null}
+        {props.page === "personalization" ? <Personalization {...props} /> : null}
+        {props.page === "archived" ? <Archived {...props} /> : null}
+        {props.page === "git" ? <Git {...props} /> : null}
+        {props.page === "worktrees" && bridge.git.available() ? <Worktrees {...props} /> : null}
+        {props.page === "browser" && bridge.preview.available() ? <Browser {...props} /> : null}
+        {props.page === "pets" && bridge.git.available() ? <Pets {...props} /> : null}
+        {props.page === "voice" && bridge.git.available() ? <Voice {...props} /> : null}
+        {props.page === "suggestions" ? <Suggestions {...props} /> : null}
+        {props.page === "agents" ? <Agents {...props} /> : null}
+        {props.page === "node" && bridge.git.available() ? <NodePage notice={props.notice} /> : null}
+      </main>
+    </section>
   );
 }
 
@@ -105,6 +131,9 @@ function General({ prefs, onChange }: SettingsProps) {
   return (
     <>
       <h3>General</h3>
+      <ProjectBlock prefs={prefs} onChange={onChange} />
+      <NotificationsBlock prefs={prefs} onChange={onChange} />
+      <CommandOutput prefs={prefs} onChange={onChange} />
       <fieldset>
         <legend>Enter in the composer</legend>
         <label><input type="radio" name="enter" checked={prefs.enterBehaviour === "enter"} onChange={() => onChange({ enterBehaviour: "enter" })} /> Enter sends; Shift+Enter starts a new line</label>
@@ -259,34 +288,46 @@ function Documents({ notice }: { notice: (error: unknown) => void }) {
 }
 
 /** Keyboard shortcuts: the table of §2.19, each binding changeable, a change refused when it clashes in its context. */
+/** The keys of `action` after one chip changes: `index` null adds one, a chord replaces the chip at `index`, null removes it (R34). */
+export function changedKeys(keys: string[], index: number | null, chord: string | null): string[] {
+  if (index === null) return chord ? [...keys, chord] : keys;
+  if (chord === null) return keys.filter((_, at) => at !== index);
+  return keys.map((key, at) => (at === index ? chord : key));
+}
+
 function Shortcuts({ prefs, onChange }: SettingsProps) {
   const [query, setQuery] = useState("");
   const [byKeys, setByKeys] = useState(false);
-  const [recording, setRecording] = useState<string | null>(null);
+  const [recordingSearch, setRecordingSearch] = useState(false);
+  const [recording, setRecording] = useState<{ id: string; index: number | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const actions = useMemo(() => KEYMAP.map((action) => ({ ...action, keys: prefs.keyOverrides[action.id] ?? action.keys })), [prefs.keyOverrides]);
+  const actions = useMemo(() => KEYMAP.map((action) => ({ ...action, keys: (prefs.keyOverrides[action.id] as string[] | undefined) ?? action.keys })), [prefs.keyOverrides]);
   const shown = actions.filter((action) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
     return byKeys ? action.keys.some((key) => key.toLowerCase() === q) : `${action.label} ${action.group}`.toLowerCase().includes(q);
   });
 
-  const record = (action: KeyAction, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+  const store = (action: KeyAction, keys: string[]) => {
+    const next = { ...prefs.keyOverrides, [action.id]: keys };
+    const trial = KEYMAP.map((entry) => ({ ...entry, keys: (next[entry.id] as string[] | undefined) ?? entry.keys }));
+    const clash = conflicts(trial);
+    if (clash.length) {
+      setProblem(`${keys[keys.length - 1]} is taken: ${clash[0]}`);
+      return false;
+    }
+    setProblem(null);
+    onChange({ keyOverrides: next });
+    return true;
+  };
+
+  const record = (action: KeyAction & { keys: string[] }, index: number | null, event: ReactKeyboardEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
     if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey) return setRecording(null);
     const chord = chordOf(event);
     if (!chord) return;
-    const next = { ...prefs.keyOverrides, [action.id]: [chord] };
-    const trial = KEYMAP.map((entry) => ({ ...entry, keys: (next[entry.id] as string[] | undefined) ?? entry.keys }));
-    const clash = conflicts(trial);
-    if (clash.length) {
-      setProblem(`${chord} is taken: ${clash[0]}`);
-      return;
-    }
-    setProblem(null);
-    setRecording(null);
-    onChange({ keyOverrides: next });
+    if (store(action, changedKeys(action.keys, index, chord))) setRecording(null);
   };
 
   const reset = (id: string) => {
@@ -300,17 +341,20 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
     <>
       <h3>Keyboard shortcuts</h3>
       <div className="shortcut-search">
-        <input type="search" value={query} placeholder={byKeys ? `Press keys, then type them here, e.g. ${keyLabel("Ctrl+K")}` : "Search by command"} aria-label="Search shortcuts"
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (!byKeys) return;
+        <input type="search" value={query} placeholder="Search shortcuts" aria-label="Search shortcuts"
+          onChange={(event) => { setQuery(event.target.value); setByKeys(false); }} />
+        {recordingSearch
+          ? <button className="recording" autoFocus aria-label="Record keys" aria-pressed="true" onBlur={() => setRecordingSearch(false)} onKeyDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey) return setRecordingSearch(false);
             const chord = chordOf(event);
-            if (chord && (event.ctrlKey || event.altKey || event.metaKey || event.key.length > 1) && event.key !== "Backspace") {
-              event.preventDefault();
-              setQuery(chord);
-            }
-          }} />
-        <label><input type="checkbox" checked={byKeys} onChange={(event) => { setByKeys(event.target.checked); setQuery(""); }} /> by keystroke</label>
+            if (!chord) return;
+            setQuery(chord);
+            setByKeys(true);
+            setRecordingSearch(false);
+          }}>Press the keys…</button>
+          : <button aria-label="Record keys" aria-pressed="false" onClick={() => setRecordingSearch(true)}>Record keys</button>}
         {Object.keys(prefs.keyOverrides).length ? <button className="link-button" onClick={() => onChange({ keyOverrides: {} })}>Reset all</button> : null}
       </div>
       {problem ? <div className="notice">{problem}</div> : null}
@@ -322,13 +366,23 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
               header ? <tr key={`g-${header}`} className="shortcut-group"><th colSpan={3}>{header}</th></tr> : null,
               <tr key={action.id} className={action.status === "planned" ? "planned" : ""}>
                 <td>{action.label}{action.status === "planned" ? <span className="planned-note"> (not yet in this build)</span> : null}{action.context !== "global" ? <span className="planned-note"> — {action.context}</span> : null}</td>
-                <td>
-                  {recording === action.id
-                    ? <button className="recording" autoFocus onKeyDown={(event) => record(action, event)} onBlur={() => setRecording(null)}>Press the new keys…</button>
-                    : action.keys.map((key) => <kbd key={key}>{keyLabel(key, action.context)}</kbd>)}
+                <td className="shortcut-keys">
+                  {action.keys.map((key, index) => (
+                    recording?.id === action.id && recording.index === index
+                      ? <button key={key} className="recording" autoFocus onKeyDown={(event) => record(action, index, event)} onBlur={() => setRecording(null)}>Press the new keys…</button>
+                      : (
+                        <span key={key} className="key-chip">
+                          <kbd>{keyLabel(key, action.context)}</kbd>
+                          <button className="icon" aria-label="Edit" title={`Edit ${keyLabel(key, action.context)}`} onClick={() => { setProblem(null); setRecording({ id: action.id, index }); }}><Icon name="pencil" size={12} /></button>
+                          <button className="icon" aria-label="Delete" title={`Delete ${keyLabel(key, action.context)}`} onClick={() => store(action, changedKeys(action.keys, index, null))}><Icon name="x" size={12} /></button>
+                        </span>
+                      )
+                  ))}
+                  {recording?.id === action.id && recording.index === null
+                    ? <button className="recording" autoFocus onKeyDown={(event) => record(action, null, event)} onBlur={() => setRecording(null)}>Press the new keys…</button>
+                    : <button className="link-button" onClick={() => { setProblem(null); setRecording({ id: action.id, index: null }); }}>{action.keys.length ? "Add a key" : "Set a key"}</button>}
                 </td>
                 <td className="shortcut-actions">
-                  <button className="link-button" onClick={() => { setProblem(null); setRecording(action.id); }}>Change</button>
                   {prefs.keyOverrides[action.id] ? <button className="link-button" onClick={() => reset(action.id)}>Reset</button> : null}
                 </td>
               </tr>,
@@ -351,9 +405,9 @@ function Worktrees(props: SettingsProps) {
           <input value={root} placeholder="~/.ragon/worktrees" aria-label="Worktree root" onChange={(event) => setRoot(event.target.value)}
             onBlur={() => root.trim() !== (props.worktrees.root ?? "") && props.onWorktree("git-worktree-root", root.trim() || null)} />
         </label>
-        <label><input type="checkbox" checked={props.worktrees.autoCleanup} onChange={(event) => props.onWorktree("worktree-auto-cleanup-enabled", event.target.checked)} /> Delete the oldest worktrees automatically (never a pinned, running or permanent one; a snapshot is kept)</label>
-        <label className="field">Keep the most recent
-          <input type="number" min={1} max={200} value={props.worktrees.keep} aria-label="Worktrees kept" onChange={(event) => Number(event.target.value) > 0 && props.onWorktree("worktree-keep-count", Math.floor(Number(event.target.value)))} />
+        <label><input type="checkbox" checked={props.worktrees.autoCleanup} aria-label="Automatically delete" onChange={(event) => props.onWorktree("worktree-auto-cleanup-enabled", event.target.checked)} /> Automatically delete old worktrees (never a pinned, running or permanent one; a snapshot is kept)</label>
+        <label className="field">Auto-delete limit: the most recent worktrees kept
+          <input type="number" min={1} max={200} value={props.worktrees.keep} aria-label="Auto-delete limit" onChange={(event) => Number(event.target.value) > 0 && props.onWorktree("worktree-keep-count", Math.floor(Number(event.target.value)))} />
         </label>
         <label><input type="checkbox" checked={props.worktrees.acrossRepos} onChange={(event) => props.onWorktree(ACROSS_REPOS_KEY, event.target.checked)} /> Count them across all repositories, not per repository</label>
       </fieldset>
@@ -384,25 +438,23 @@ function Profile() {
   );
 }
 
-function Notifications({ prefs, onChange }: SettingsProps) {
-  // The desktop decides whether notifications show at all (its own settings); the button shows one now.
+/** The notification settings, a block of General (R29). The desktop decides whether notifications show at all; the button shows one now. */
+function NotificationsBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
   return (
-    <>
-      <h3>Notifications</h3>
-      <fieldset>
-        <legend>When a turn ends</legend>
-        <label><input type="radio" name="turns" checked={prefs.notifyTurns === "unfocused"} onChange={() => onChange({ notifyTurns: "unfocused" })} /> Notify when the window is not in front</label>
-        <label><input type="radio" name="turns" checked={prefs.notifyTurns === "always"} onChange={() => onChange({ notifyTurns: "always" })} /> Always notify</label>
-        <label><input type="radio" name="turns" checked={prefs.notifyTurns === "never"} onChange={() => onChange({ notifyTurns: "never" })} /> Never</label>
-      </fieldset>
-      <fieldset>
-        <legend>When the agent waits for you</legend>
-        <label><input type="checkbox" checked={prefs.notifyApprovals} onChange={(event) => onChange({ notifyApprovals: event.target.checked })} /> Notify when it waits for an approval and the window is not in front</label>
-        <label><input type="checkbox" checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(event) => onChange({ notifyQuestions: event.target.checked })} /> Notify when it asks a question and the window is not in front</label>
-      </fieldset>
+    <fieldset className="settings-block" aria-label="Notifications">
+      <legend>Notifications</legend>
+      <label className="field">Turn completion notifications
+        <select value={prefs.notifyTurns} aria-label="Turn completion notifications" onChange={(event) => onChange({ notifyTurns: event.target.value as Prefs["notifyTurns"] })}>
+          <option value="never">Never</option>
+          <option value="unfocused">Only when unfocused</option>
+          <option value="always">Always</option>
+        </select>
+      </label>
+      <label><input type="checkbox" checked={prefs.notifyApprovals} onChange={(event) => onChange({ notifyApprovals: event.target.checked })} /> Permission notifications: when it waits for an approval and the window is not in front</label>
+      <label><input type="checkbox" checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(event) => onChange({ notifyQuestions: event.target.checked })} /> Question notifications: when it asks a question and the window is not in front</label>
       <p className="dialog-note">A notification is titled with its thread's name and says how the turn ended, or what waits. Notifications are silent: Ragon has no sounds of its own. A click on one shows its thread.</p>
       <div className="buttons dialog-buttons"><button onClick={() => void bridge.testNotification()}>Send a test notification</button></div>
-    </>
+    </fieldset>
   );
 }
 
@@ -440,44 +492,109 @@ function AppearancePage({ prefs, onChange, notice }: SettingsProps) {
     <>
       <h3>Appearance</h3>
       <fieldset>
-        <legend>Theme</legend>
-        <span className="segmented theme-choice" role="radiogroup" aria-label="Theme">
+        <legend>Mode</legend>
+        <span className="segmented theme-choice" role="radiogroup" aria-label="Mode">
           {(Object.keys(THEME_LABELS) as ThemeChoice[]).map((choice) => (
-            <button key={choice} role="radio" aria-checked={prefs.theme === choice} className={prefs.theme === choice ? "selected" : ""} onClick={() => onChange({ theme: choice })}>
-              <Icon name={choice === "system" ? "monitor" : choice === "light" ? "sun" : "moon"} size={14} /> {THEME_LABELS[choice]}
+            <button key={choice} role="radio" aria-checked={prefs.theme === choice} aria-label={THEME_LABELS[choice]} title={THEME_LABELS[choice]} className={`mode-thumbnail ${choice}${prefs.theme === choice ? " selected" : ""}`} onClick={() => onChange({ theme: choice })}>
+              <Icon name={choice === "system" ? "monitor" : choice === "light" ? "sun" : "moon"} size={16} />
+              <span className="thumbnail-name">{THEME_LABELS[choice]}</span>
             </button>
           ))}
         </span>
         <p className="dialog-note">{prefs.theme === "system" ? `System follows this computer's theme; it is ${shown} now.` : `${THEME_LABELS[prefs.theme]} whatever this computer's theme is.`}</p>
       </fieldset>
       <fieldset>
-        <legend>Colours of the {shown} theme</legend>
-        <label className="colour"><input type="color" value={colour("accent", "--accent")} aria-label="Accent colour" onChange={(event) => setColour({ accent: event.target.value })} /> Accent</label>
-        <label className="colour"><input type="color" value={colour("canvas", "--canvas")} aria-label="Background colour" onChange={(event) => setColour({ canvas: event.target.value })} /> Background</label>
-        <label className="colour"><input type="color" value={colour("text", "--text")} aria-label="Text colour" onChange={(event) => setColour({ text: event.target.value })} /> Text</label>
-        <p className="dialog-note">The {shown === "dark" ? "light" : "dark"} theme keeps colours of its own{shown === "dark" ? "; the accent is the light theme's unless set here" : ""}.</p>
+        <legend>Theme</legend>
+        <div className="buttons">
+          <label className="file-button">Import<input type="file" accept="application/json,.json" hidden aria-label="Import a theme file" onChange={(event) => {
+            // Cleared, so the same file picked again after an edit is read again.
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            void importTheme(file);
+          }} /></label>
+          <button onClick={exportTheme}>Copy to a file</button>
+          <button onClick={() => onChange({ appearance: {} })}>Back to Ragon's own</button>
+        </div>
+        <p className="dialog-note">The colours below belong to the {shown} theme; the {shown === "dark" ? "light" : "dark"} theme keeps colours of its own{shown === "dark" ? "; the accent is the light theme's unless set here" : ""}.</p>
       </fieldset>
       <fieldset>
-        <legend>Fonts</legend>
-        <label><input type="checkbox" checked={prefs.appearance.fontUi === READABLE_FONT} onChange={(event) => set({ fontUi: event.target.checked ? READABLE_FONT : undefined })} /> A font made for reading: Atkinson Hyperlegible, its letters hard to mistake for each other</label>
+        <legend>Accent</legend>
+        <label className="colour"><input type="color" value={colour("accent", "--accent")} aria-label="Accent colour" onChange={(event) => setColour({ accent: event.target.value })} /> {colour("accent", "--accent")}</label>
+      </fieldset>
+      <fieldset>
+        <legend>Background</legend>
+        <label className="colour"><input type="color" value={colour("canvas", "--canvas")} aria-label="Background colour" onChange={(event) => setColour({ canvas: event.target.value })} /> {colour("canvas", "--canvas")}</label>
+      </fieldset>
+      <fieldset>
+        <legend>Foreground</legend>
+        <label className="colour"><input type="color" value={colour("text", "--text")} aria-label="Foreground colour" onChange={(event) => setColour({ text: event.target.value })} /> {colour("text", "--text")}</label>
+      </fieldset>
+      <fieldset>
+        <legend>Font</legend>
         <label className="field">Interface font <input key={prefs.appearance.fontUi ?? ""} defaultValue={prefs.appearance.fontUi ?? ""} placeholder="Inter, sans-serif" aria-label="Interface font" onBlur={(event) => set({ fontUi: event.target.value.trim() || undefined })} /></label>
         <label className="field">Code font <input key={prefs.appearance.fontCode ?? ""} defaultValue={prefs.appearance.fontCode ?? ""} placeholder='"JetBrains Mono", monospace' aria-label="Code font" onBlur={(event) => set({ fontCode: event.target.value.trim() || undefined })} /></label>
       </fieldset>
-      <div className="buttons dialog-buttons">
-        <button onClick={exportTheme}>Save the theme to a file</button>
-        <label className="file-button">Use a theme file<input type="file" accept="application/json,.json" hidden onChange={(event) => {
-          // Cleared, so the same file picked again after an edit is read again.
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          void importTheme(file);
-        }} /></label>
-        <button onClick={() => onChange({ appearance: {} })}>Back to Ragon's own</button>
-      </div>
+      <fieldset>
+        <legend>Advanced</legend>
+        <label><input type="checkbox" checked={prefs.appearance.fontUi === READABLE_FONT} onChange={(event) => set({ fontUi: event.target.checked ? READABLE_FONT : undefined })} /> A font made for reading: Atkinson Hyperlegible, its letters hard to mistake for each other</label>
+      </fieldset>
     </>
   );
 }
 
-function Personalization({ notice }: { notice: (error: unknown) => void }) {
+export const APPROVAL_POLICIES: { value: string; label: string }[] = [
+  { value: "on-request", label: "On request" },
+  { value: "never", label: "Never ask" },
+];
+export const SANDBOX_MODES: { value: string; label: string }[] = [
+  { value: "read-only", label: "Read only" },
+  { value: "workspace-write", label: "Workspace write" },
+  { value: "danger-full-access", label: "Full access" },
+];
+export const WEB_SEARCH_MODES: { value: string; label: string }[] = [
+  { value: "disabled", label: "Disabled" },
+  { value: "cached", label: "Cached" },
+  { value: "live", label: "Live" },
+];
+
+/** The value config.toml holds for `key`, when it is one of the choices; else the default. */
+export function configChoice(config: Record<string, unknown>, key: string, choices: { value: string }[], fallback: string): string {
+  const value = config[key];
+  return typeof value === "string" && choices.some((choice) => choice.value === value) ? value : fallback;
+}
+
+/** Settings › Configuration (R32): the agent's defaults in config.toml, shared with ragon; only keys our engine reads. */
+function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
+  const [config, setConfig] = useState<Record<string, unknown> | null>(null);
+  const load = useCallback(() => readConfig().then(setConfig).catch((error) => { setConfig(null); notice(error); }), [readConfig, notice]);
+  useEffect(() => { void load(); }, [load]);
+  const write = (key: string, value: string) => writeConfig(key, value).then(load).catch(notice);
+  const select = (label: string, key: string, choices: { value: string; label: string }[], fallback: string) => (
+    <label className="field">{label}
+      <select aria-label={label} value={config ? configChoice(config, key, choices, fallback) : fallback} disabled={!config} onChange={(event) => void write(key, event.target.value)}>
+        {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+      </select>
+    </label>
+  );
+  return (
+    <>
+      <h3>Configuration</h3>
+      <p className="dialog-note">Kept in config.toml, shared with ragon. A new thread starts from these.</p>
+      <div className="buttons dialog-buttons">
+        <button onClick={() => bridge.openConfig().catch(notice)}>Open config.toml</button>
+      </div>
+      <fieldset>
+        {select("Approval policy", "approval_policy", APPROVAL_POLICIES, "on-request")}
+        {select("Sandbox settings", "sandbox_mode", SANDBOX_MODES, "workspace-write")}
+        {select("Web search", "web_search", WEB_SEARCH_MODES, "cached")}
+        <p className="dialog-note">With airgapped on, web search stays off whatever is chosen here, and Full access is refused.</p>
+      </fieldset>
+    </>
+  );
+}
+
+function Personalization(props: SettingsProps) {
+  const { notice } = props;
   const [file, setFile] = useState<{ path: string; text: string } | null>(null);
   const [text, setText] = useState("");
   const [saved, setSaved] = useState(false);
@@ -493,6 +610,8 @@ function Personalization({ notice }: { notice: (error: unknown) => void }) {
   return (
     <>
       <h3>Personalization</h3>
+      <MemoryBlock {...props} />
+      <h4>Custom instructions</h4>
       <p className="dialog-note">Instructions every thread on this machine reads, before a project's own AGENTS.md{file ? ` (${file.path})` : ""}.</p>
       <textarea className="personal" rows={14} value={text} aria-label="Personal instructions" onChange={(event) => { setText(event.target.value); setSaved(false); }}
         placeholder="For example: answer in British English; prefer small commits." />
@@ -608,7 +727,7 @@ function Archived({ listArchived, unarchive, notice, removedProjects, restorePro
           </table>
         </>
       ) : null}
-      <h3>Archived threads</h3>
+      <h3>Archived chats</h3>
       {threads === null ? <p className="empty small">…</p> : threads.length === 0 ? <p className="empty small">No archived threads.</p> : (
         <table className="shortcut-table archived">
           <tbody>
@@ -631,72 +750,81 @@ function Git({ prefs, onChange }: SettingsProps) {
     <>
       <h3>Git</h3>
       <fieldset>
-        <legend>Branches</legend>
-        <label className="field">Create branch here starts the name with
+        <label className="field">Branch prefix
           <input defaultValue={prefs.branchPrefix} aria-label="Branch prefix" onBlur={(event) => onChange({ branchPrefix: event.target.value.trim() })} />
         </label>
-        <label><input type="checkbox" checked={prefs.forcePush} onChange={(event) => onChange({ forcePush: event.target.checked })} /> Push with --force-with-lease by default</label>
+        <span className="planned-note">Create branch here starts the name with it.</span>
+        <label><input type="checkbox" checked={prefs.forcePush} aria-label="Always force push" onChange={(event) => onChange({ forcePush: event.target.checked })} /> Always force push: pushes use --force-with-lease, which refuses to overwrite work you have not seen</label>
       </fieldset>
       <fieldset>
-        <legend>The instruction a written commit message starts from</legend>
-        <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label="Commit message instruction" placeholder="Empty: Ragon's own (a summary line in the imperative, then why)"
-          onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} />
-      </fieldset>
-      <fieldset>
-        <legend>/review delivers its findings</legend>
+        <legend>Review delivery: /review delivers its findings</legend>
         <label><input type="radio" name="review" checked={prefs.reviewDelivery === "inline"} onChange={() => onChange({ reviewDelivery: "inline" })} /> Inline, in the thread</label>
         <label><input type="radio" name="review" checked={prefs.reviewDelivery === "detached"} onChange={() => onChange({ reviewDelivery: "detached" })} /> Detached, in a review thread of their own</label>
       </fieldset>
-      <p className="dialog-note">The review pane's Pull request opens the forge's own page in your browser; Create pull request in the pull-request tab opens one through <code>gh</code>.</p>
       <fieldset>
         <legend>Pull requests</legend>
         <label><input type="checkbox" checked={prefs.pullRequests} onChange={(event) => onChange({ pullRequests: event.target.checked })} /> A pull-request tab, through your GitHub CLI (<code>gh</code>) and its sign-in</label>
-        <span className="planned-note">Off by default: it talks to GitHub, so it is refused while airgapped is on. Review with Ragon and Fix put a request in the composer; a review is submitted as you only after you confirm.</span>
+        <span className="planned-note">Off by default: it talks to GitHub, so it is refused while airgapped is on. Review with Ragon and Fix put a request in the composer; a review is submitted as you only after you confirm. The review pane's Pull request opens the forge's own page in your browser.</span>
       </fieldset>
       <fieldset>
-        <legend>The instruction a written pull request description starts from</legend>
-        <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label="Pull request description instruction" placeholder="Empty: Ragon's own (what changes and why, then how it was tested)"
+        <legend>Commit instructions</legend>
+        <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label="Commit instructions" placeholder="Empty: Ragon's own (a summary line in the imperative, then why)"
+          onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} />
+      </fieldset>
+      <fieldset>
+        <legend>Pull request instructions</legend>
+        <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label="Pull request instructions" placeholder="Empty: Ragon's own (what changes and why, then how it was tested)"
           onBlur={(event) => onChange({ pullRequestPrompt: event.target.value.trim() || null })} />
       </fieldset>
     </>
   );
 }
 
-function Project({ prefs, onChange }: SettingsProps) {
+/** Where files open and where terminals open (R29), moved here from the page "Project and terminal". */
+function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
   const [editors, setEditors] = useState<bridge.Editor[]>([]);
   useEffect(() => {
     bridge.listEditors().then(setEditors).catch(() => setEditors([]));
   }, []);
   return (
     <>
-      <h3>Project and terminal</h3>
       <fieldset>
-        <legend>Commands the agent runs, in the thread</legend>
-        <label><input type="radio" name="commands" checked={prefs.commandOutput === "running"} onChange={() => onChange({ commandOutput: "running" })} /> Show the output while a command runs</label>
-        <label><input type="radio" name="commands" checked={prefs.commandOutput === "collapsed"} onChange={() => onChange({ commandOutput: "collapsed" })} /> Fold every command (click to open)</label>
-        <label><input type="radio" name="commands" checked={prefs.commandOutput === "hidden"} onChange={() => onChange({ commandOutput: "hidden" })} /> Hide commands</label>
-      </fieldset>
-      <fieldset>
-        <legend>Terminal tabs</legend>
-        <label className="field">Shell (empty for your login shell, $SHELL)
-          <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
-        </label>
-        <label><input type="radio" name="terminal-place" checked={prefs.terminalPlace === "panel"} onChange={() => onChange({ terminalPlace: "panel" })} /> Open terminals in the bottom panel</label>
-        <label><input type="radio" name="terminal-place" checked={prefs.terminalPlace === "tabs"} onChange={() => onChange({ terminalPlace: "tabs" })} /> Open terminals as tabs beside the thread, with its files</label>
-        <p className="dialog-note">A terminal opens with {shortcutLabel("terminal")} or New tab › Terminal, in the thread's folder, under the permissions the composer shows, so airgapped holds for what you type there too.</p>
-        <label><input type="checkbox" checked={prefs.agentReadsWindow} onChange={(event) => onChange({ agentReadsWindow: event.target.checked })} /> Let the agent read the thread's terminal tabs and the preview's console when it needs to (new threads)</label>
-        <p className="dialog-note">It reads them on this machine, the latest lines only, with anything that looks like a password or token masked; nothing is sent anywhere else.</p>
-      </fieldset>
-      <fieldset>
-        <legend>Where files open</legend>
+        <legend>Default file open destination</legend>
         <label className="field">From the review pane and the header's Open
-          <select value={prefs.editor ?? ""} aria-label="Editor" onChange={(event) => onChange({ editor: event.target.value || null })}>
+          <select value={prefs.editor ?? ""} aria-label="Default file open destination" onChange={(event) => onChange({ editor: event.target.value || null })}>
             <option value="">The system's choice</option>
             {editors.map((editor) => <option key={editor.id} value={editor.id}>{editor.name}</option>)}
           </select>
         </label>
       </fieldset>
+      <fieldset>
+        <legend>Default terminal location</legend>
+        <label className="field">A terminal opens
+          <select value={prefs.terminalPlace} aria-label="Default terminal location" onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
+            <option value="panel">Bottom panel</option>
+            <option value="tabs">Side panel</option>
+          </select>
+        </label>
+        <label className="field">Shell (empty for your login shell, $SHELL)
+          <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
+        </label>
+        <p className="dialog-note">A terminal opens with {shortcutLabel("terminal")} or New tab › Terminal, in the thread's folder, under the permissions the composer shows, so airgapped holds for what you type there too.</p>
+        <label><input type="checkbox" checked={prefs.agentReadsWindow} onChange={(event) => onChange({ agentReadsWindow: event.target.checked })} /> Let the agent read the thread's terminal tabs and the preview's console when it needs to (new threads)</label>
+        <p className="dialog-note">It reads them on this machine, the latest lines only, with anything that looks like a password or token masked; nothing is sent anywhere else.</p>
+      </fieldset>
     </>
+  );
+}
+
+/** How the thread shows a command's output (once the project page's, now General's). */
+function CommandOutput({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
+  return (
+    <fieldset>
+      <legend>Commands the agent runs, in the thread</legend>
+      <label><input type="radio" name="commands" checked={prefs.commandOutput === "running"} onChange={() => onChange({ commandOutput: "running" })} /> Show the output while a command runs</label>
+      <label><input type="radio" name="commands" checked={prefs.commandOutput === "collapsed"} onChange={() => onChange({ commandOutput: "collapsed" })} /> Fold every command (click to open)</label>
+      <label><input type="radio" name="commands" checked={prefs.commandOutput === "hidden"} onChange={() => onChange({ commandOutput: "hidden" })} /> Hide commands</label>
+    </fieldset>
   );
 }
 
@@ -712,7 +840,7 @@ export function memorySwitches(config: Record<string, unknown>): { enabled: bool
   };
 }
 
-function Memories({ readConfig, writeConfig, notice, memoryStatus, resetMemories, prefs, onChange }: SettingsProps) {
+function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemories, prefs, onChange }: SettingsProps) {
   const [switches, setSwitches] = useState<ReturnType<typeof memorySwitches> | null>(null);
   const [status, setStatus] = useState<{ v2ConsolidatedThreads: number; v2Ready: boolean } | null>(null);
   useEffect(() => {
@@ -727,7 +855,7 @@ function Memories({ readConfig, writeConfig, notice, memoryStatus, resetMemories
   if (!switches) return <p className="empty small">…</p>;
   return (
     <>
-      <h3>Memories</h3>
+      <h4>Memory</h4>
       <p className="dialog-note">Memories are notes the agent keeps between threads, under ~/.ragon/memories/. Making them runs on the model this machine serves; nothing leaves it. Kept in config.toml, shared with ragon.</p>
       <fieldset>
         <label><input type="checkbox" checked={switches.enabled} aria-label="Memories" onChange={(event) => void write("features.memories", event.target.checked)} /> Memories on</label>
@@ -870,7 +998,7 @@ function Voice({ prefs, onChange }: SettingsProps) {
 function Pets({ prefs, onChange, notice }: SettingsProps) {
   return (
     <>
-      <h3>Pets</h3>
+      <h3>Mini &amp; Pets</h3>
       <p className="dialog-note">A small companion above your other windows that shows what the agent is doing: resting, working, waiting for you, done. Click it for a quick question or to open Ragon; drag it anywhere. Super+Alt+P shows or hides it.</p>
       <fieldset>
         <legend>The pet</legend>

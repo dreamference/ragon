@@ -110,7 +110,7 @@ test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approva
 
     // The follow-up preference (Settings › General), then a message into a running turn waits.
     await page.keyboard.press("Control+,");
-    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Settings" })).toBeVisible();
     await page.getByLabel(/Queue: it waits/).check();
     await shoot("4-settings-general.png");
     await page.keyboard.press("Escape");
@@ -463,11 +463,11 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
     await page.keyboard.press("Control+w");
     // Rebind the model picker in Settings › Keyboard shortcuts, then use the new keys.
     await page.keyboard.press("Control+/");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("searchbox", { name: "Search shortcuts" }).fill("model");
-    await settings.locator("tr", { hasText: "Model and effort picker" }).getByRole("button", { name: "Change" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("searchbox", { name: "Search shortcuts" }).fill("effort");
+    await settings.locator("tr", { hasText: "Select effort" }).getByRole("button", { name: "Edit" }).click();
     await page.keyboard.press("Control+Alt+m");
-    await expect(settings.locator("tr", { hasText: "Model and effort picker" }).locator("kbd")).toHaveText("Ctrl+Alt+M");
+    await expect(settings.locator("tr", { hasText: "Select effort" }).locator("kbd")).toHaveText("Ctrl+Alt+M");
     await shoot("2-keyboard-shortcuts.png");
     await page.keyboard.press("Escape");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
@@ -603,20 +603,20 @@ test("9 layout: the review tab beside the thread, in full, hidden, and back", as
   }
 });
 
-test("10 settings: Profile, Notifications, Appearance, Personalization, Archived threads, Git, Project", async () => {
+test("10 settings: Profile, General, Appearance, Personalization, Archived chats, Git", async () => {
   const { page, home, shoot, close } = await open();
   const day = path.join(home, ".ragon", "sessions", "2015", "10", "15");
   fs.mkdirSync(day, { recursive: true });
   fs.writeFileSync(path.join(day, "rollout-2015-10-15T09-00-00-0199aaaa.jsonl"), JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 48210 } } } }) + "\n");
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     const go = (name: string) => settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name, exact: true }).click();
     await go("Profile");
     await expect(settings.locator(".info-rows")).toContainText("48,210");
     await shoot("10-settings-profile.png");
-    await go("Notifications");
-    await settings.getByLabel("Never").check();
+    await go("General");
+    await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("never");
     await go("Appearance");
     await settings.getByLabel("Accent colour").fill("#7c3aed");
     await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--accent"))).toBe("#7c3aed");
@@ -627,7 +627,7 @@ test("10 settings: Profile, Notifications, Appearance, Personalization, Archived
     await settings.getByRole("button", { name: "Save" }).click();
     await expect.poll(() => fs.existsSync(path.join(home, ".ragon", "AGENTS.md")) && fs.readFileSync(path.join(home, ".ragon", "AGENTS.md"), "utf8")).toBe("Answer in British English.");
     await shoot("10-settings-personalization.png");
-    await go("Archived threads");
+    await go("Archived chats");
     await expect(settings).toContainText("Try a smaller hero image");
     await shoot("10-settings-archived.png");
     await settings.getByRole("button", { name: "Unarchive" }).click();
@@ -639,8 +639,8 @@ test("10 settings: Profile, Notifications, Appearance, Personalization, Archived
     const prefsFile = path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json");
     await expect.poll(() => JSON.parse(fs.readFileSync(prefsFile, "utf8")).branchPrefix).toBe("dgx/");
     expect(JSON.parse(fs.readFileSync(prefsFile, "utf8")).notifyTurns).toBe("never");
-    await go("Project and terminal");
-    await expect(settings.getByRole("combobox", { name: "Editor" })).toBeVisible();
+    await go("General");
+    await expect(settings.getByRole("combobox", { name: "Default file open destination" })).toBeVisible();
   } finally {
     await close();
   }
@@ -725,12 +725,12 @@ test("Settings › Node: the nodes on the network by name, the one in use marked
     await expect(table.locator("tr.in-use")).toContainText("spark-1");
     await expect(table).toContainText("RadixArk/Qwen3.8-27B-NVFP4");
     // Names only: no address on the page.
-    await expect(page.getByRole("dialog", { name: "Settings" })).not.toContainText("192.168.");
+    await expect(page.getByRole("region", { name: "Settings" })).not.toContainText("192.168.");
     await shoot("node-settings.png");
     await table.locator("tr", { hasText: "spark-2" }).getByRole("button", { name: "Use" }).click();
     await expect(page.getByText("Using spark-2.")).toBeVisible();
     await expect(table.locator("tr.in-use")).toContainText("spark-2");
-    await expect(page.getByRole("dialog", { name: "Settings" })).not.toContainText("192.168.");
+    await expect(page.getByRole("region", { name: "Settings" })).not.toContainText("192.168.");
     expect(runs(home).filter((args) => args[0] === "node").map((args) => args.join(" "))).toEqual(["node list --json", "node use spark-2", "node list --json"]);
   } finally {
     await close();
@@ -751,8 +751,8 @@ test("13 subagents and memories: the panel of a thread's subagents with Stop, th
     await panel.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => received(home).find((m) => m.method === "turn/interrupt")?.params).toEqual({ threadId: "s1", turnId: "ts1" });
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Memories" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     await settings.getByRole("checkbox", { name: "Memories", exact: true }).click();
     await expect.poll(() => received(home).find((m) => m.method === "config/value/write")?.params).toEqual({ keyPath: "features.memories", value: true, mergeStrategy: "upsert" });
     await shoot("13-settings-memories.png");
@@ -783,16 +783,16 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
     });
     const shown = () => app.evaluate(() => (globalThis as unknown as { shown: string[] }).shown);
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Notifications" }).click();
-    await settings.getByLabel("Always notify").check();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "General" }).click();
+    await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("always");
     // Questions have their own switch, on while approvals are, until it is set.
-    const questions = settings.getByLabel("Notify when it asks a question and the window is not in front");
+    const questions = settings.getByLabel("Question notifications");
     await expect(questions).toBeChecked();
     await questions.uncheck();
     const prefsFile = path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json");
     await expect.poll(() => JSON.parse(fs.readFileSync(prefsFile, "utf8")).notifyQuestions).toBe(false);
-    await expect(settings.getByLabel("Notify when it waits for an approval and the window is not in front")).toBeChecked();
+    await expect(settings.getByLabel("Permission notifications")).toBeChecked();
     await settings.getByRole("button", { name: "Send a test notification" }).click();
     await expect.poll(shown).toContain("Notifications reach you like this.");
     await shoot("14-settings-notifications.png");
@@ -873,8 +873,8 @@ test("13 memories held half: /memories per thread, the status, Delete", async ()
     await composer.press("Enter");
     await expect.poll(() => received(home).find((m) => m.method === "thread/memoryMode/set")?.params).toEqual({ threadId: "w3", mode: "disabled" });
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Memories" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     await expect(settings).toContainText("7 threads remembered");
     await shoot("13-memories-status.png");
     page.once("dialog", (dialog) => void dialog.accept());

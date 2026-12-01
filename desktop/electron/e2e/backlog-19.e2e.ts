@@ -29,8 +29,8 @@ test("B19: the Codex app's other links: a new thread with its words and folder, 
     await page.waitForTimeout(300);
     await expect(page.getByRole("textbox", { name: "Project folder" })).toHaveValue(fetcher);
     await link(app, "ragon://settings/notifications");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await expect(settings.getByRole("heading", { name: "Notifications" })).toBeVisible();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await expect(settings.getByRole("group", { name: "Notifications" })).toBeVisible();
     await page.keyboard.press("Escape");
     await link(app, "ragon://automations");
     await expect(page.getByRole("dialog", { name: "Scheduled" })).toBeVisible();

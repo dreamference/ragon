@@ -18,4 +18,4 @@ export function sameRemote(a: string, b: string): boolean {
 }
 
 /** The Settings pages a link may open by name (`ragon://settings/<page>`). */
-export const LINKED_SETTINGS = ["general", "documents", "profile", "shortcuts", "notifications", "appearance", "personalization", "memories", "archived", "git", "project", "worktrees", "browser", "pets", "suggestions", "agents", "node", "voice"] as const;
+export const LINKED_SETTINGS = ["general", "documents", "profile", "shortcuts", "notifications", "appearance", "configuration", "personalization", "memories", "archived", "git", "project", "worktrees", "browser", "pets", "suggestions", "agents", "node", "voice"] as const;

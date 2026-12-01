@@ -4,7 +4,7 @@
   {
    "id": "commandMenu",
    "group": "General",
-   "label": "Command menu",
+   "label": "Open command menu",
    "keys": [
     "Ctrl+Shift+P",
     "Ctrl+K"
@@ -35,7 +35,7 @@
   {
    "id": "shortcuts",
    "group": "General",
-   "label": "Keyboard shortcuts",
+   "label": "Show keyboard shortcuts",
    "keys": [
     "Ctrl+/"
    ],
@@ -148,7 +148,7 @@
   {
    "id": "clearUnread",
    "group": "General",
-   "label": "Clear unread indicators",
+   "label": "Clear all unreads",
    "keys": [
     "Shift+Escape"
    ],
@@ -158,7 +158,7 @@
   {
    "id": "undoAction",
    "group": "General",
-   "label": "Undo the last app action",
+   "label": "Undo last action",
    "keys": [
     "Ctrl+Z"
    ],
@@ -168,7 +168,7 @@
   {
    "id": "redoAction",
    "group": "General",
-   "label": "Redo the last app action",
+   "label": "Redo last action",
    "keys": [
     "Ctrl+Shift+Z",
     "Ctrl+Y"
@@ -271,7 +271,7 @@
   {
    "id": "markUnread",
    "group": "Chats",
-   "label": "Mark unread",
+   "label": "Mark as unread",
    "keys": [
     "Ctrl+Shift+U"
    ],
@@ -281,7 +281,7 @@
   {
    "id": "pinChat",
    "group": "Chats",
-   "label": "Pin thread",
+   "label": "Toggle pin",
    "keys": [
     "Ctrl+Alt+P"
    ],
@@ -301,7 +301,7 @@
   {
    "id": "sideChat",
    "group": "Chats",
-   "label": "Side chat",
+   "label": "Open side chat",
    "keys": [
     "Ctrl+Alt+S"
    ],
@@ -349,7 +349,7 @@
   {
    "id": "previousChat",
    "group": "Chats",
-   "label": "Previous thread or tab",
+   "label": "Previous chat",
    "keys": [
     "Ctrl+Shift+Tab",
     "Ctrl+PageUp",
@@ -361,7 +361,7 @@
   {
    "id": "nextChat",
    "group": "Chats",
-   "label": "Next thread or tab",
+   "label": "Next chat",
    "keys": [
     "Ctrl+Tab",
     "Ctrl+PageDown",
@@ -373,7 +373,7 @@
   {
    "id": "nextAttention",
    "group": "Chats",
-   "label": "Next thread waiting for you",
+   "label": "Next chat needing attention",
    "keys": [
     "Ctrl+Alt+A"
    ],
@@ -383,7 +383,7 @@
   {
    "id": "recentChat1",
    "group": "Chats",
-   "label": "Recent thread 1",
+   "label": "Go to recent chat 1",
    "keys": [
     "Ctrl+Alt+1"
    ],
@@ -393,7 +393,7 @@
   {
    "id": "recentChat2",
    "group": "Chats",
-   "label": "Recent thread 2",
+   "label": "Go to recent chat 2",
    "keys": [
     "Ctrl+Alt+2"
    ],
@@ -403,7 +403,7 @@
   {
    "id": "recentChat3",
    "group": "Chats",
-   "label": "Recent thread 3",
+   "label": "Go to recent chat 3",
    "keys": [
     "Ctrl+Alt+3"
    ],
@@ -413,7 +413,7 @@
   {
    "id": "recentChat4",
    "group": "Chats",
-   "label": "Recent thread 4",
+   "label": "Go to recent chat 4",
    "keys": [
     "Ctrl+Alt+4"
    ],
@@ -423,7 +423,7 @@
   {
    "id": "recentChat5",
    "group": "Chats",
-   "label": "Recent thread 5",
+   "label": "Go to recent chat 5",
    "keys": [
     "Ctrl+Alt+5"
    ],
@@ -433,7 +433,7 @@
   {
    "id": "recentChat6",
    "group": "Chats",
-   "label": "Recent thread 6",
+   "label": "Go to recent chat 6",
    "keys": [
     "Ctrl+Alt+6"
    ],
@@ -533,7 +533,7 @@
   {
    "id": "modelPicker",
    "group": "Input",
-   "label": "Model and effort picker",
+   "label": "Select effort",
    "keys": [
     "Ctrl+Shift+M"
    ],
@@ -543,7 +543,7 @@
   {
    "id": "recentModels",
    "group": "Input",
-   "label": "Recent models",
+   "label": "Open recent models",
    "keys": [
     "Alt+M"
    ],
@@ -553,7 +553,7 @@
   {
    "id": "projectPicker",
    "group": "Input",
-   "label": "Project picker",
+   "label": "Open project picker",
    "keys": [
     "Ctrl+Alt+Shift+O"
    ],
@@ -623,7 +623,7 @@
   {
    "id": "approve",
    "group": "Input",
-   "label": "Approve",
+   "label": "Approve request",
    "keys": [
     "Enter"
    ],
@@ -633,7 +633,7 @@
   {
    "id": "decline",
    "group": "Input",
-   "label": "Decline",
+   "label": "Decline request",
    "keys": [
     "Escape"
    ],
@@ -683,7 +683,7 @@
   {
    "id": "activityView",
    "group": "Input",
-   "label": "Activity view",
+   "label": "Toggle activity view",
    "keys": [
     "Ctrl+Alt+U"
    ],
@@ -733,7 +733,7 @@
   {
    "id": "chatTabsToggle",
    "group": "Workspace",
-   "label": "Thread or tabs",
+   "label": "Switch between Chat and tabs",
    "keys": [
     "Ctrl+Alt+B"
    ],
@@ -773,7 +773,7 @@
   {
    "id": "addressBar",
    "group": "Workspace",
-   "label": "Address bar",
+   "label": "Focus browser address bar",
    "keys": [
     "Ctrl+L"
    ],
@@ -783,7 +783,7 @@
   {
    "id": "previewOpen",
    "group": "Workspace",
-   "label": "Open a preview tab",
+   "label": "Open browser tab",
    "keys": [
     "Ctrl+T"
    ],
@@ -793,7 +793,7 @@
   {
    "id": "previewBack",
    "group": "Workspace",
-   "label": "Preview back",
+   "label": "Browser back",
    "keys": [
     "Alt+ArrowLeft"
    ],
@@ -803,7 +803,7 @@
   {
    "id": "previewForward",
    "group": "Workspace",
-   "label": "Preview forward",
+   "label": "Browser forward",
    "keys": [
     "Alt+ArrowRight"
    ],
@@ -813,7 +813,7 @@
   {
    "id": "previewReload",
    "group": "Workspace",
-   "label": "Preview reload",
+   "label": "Reload Browser Page",
    "keys": [
     "Ctrl+R"
    ],
@@ -823,7 +823,7 @@
   {
    "id": "previewReloadHard",
    "group": "Workspace",
-   "label": "Reload the previewed page without its cache",
+   "label": "Force Reload Browser Page",
    "keys": [
     "Ctrl+Shift+R"
    ],
@@ -853,7 +853,7 @@
   {
    "id": "copyConversationPath",
    "group": "Workspace",
-   "label": "Copy the conversation's path",
+   "label": "Copy conversation path",
    "keys": [
     "Ctrl+Alt+Shift+C"
    ],
@@ -863,7 +863,7 @@
   {
    "id": "copyDeepLink",
    "group": "Workspace",
-   "label": "Copy a link to this thread",
+   "label": "Copy deeplink",
    "keys": [
     "Ctrl+Alt+L"
    ],
@@ -873,7 +873,7 @@
   {
    "id": "copyWorkingDirectory",
    "group": "Workspace",
-   "label": "Copy the working directory",
+   "label": "Copy working directory",
    "keys": [
     "Ctrl+Shift+C"
    ],

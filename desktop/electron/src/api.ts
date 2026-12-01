@@ -158,6 +158,7 @@ export type FromView =
   | { type: "work/attach"; name: string; kind: "image" | "file"; data: string }
   /** A file shown in the system's file manager (DESKTOP §16 B14). */
   | { type: "open/reveal"; path: string }
+  | { type: "config/open" }
   /** The memory files, and an edit of one (memoryfiles.ts, DESKTOP §16 B17). */
   | { type: "memories/files" }
   | { type: "memories/save"; name: string; text: string }

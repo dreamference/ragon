@@ -20,10 +20,9 @@ test("B28: a terminal opens as a tab in the tab area, from New tab or, when Sett
     await page.getByRole("button", { name: "Decline" }).click();
     // Settings › Terminal tabs: in the tab area.
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("button", { name: "Project and terminal" }).click();
-    const tabsPlace = settings.getByRole("radio", { name: /Open terminals as tabs/ });
-    await tabsPlace.check();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("button", { name: "General", exact: true }).click();
+    await settings.getByRole("combobox", { name: "Default terminal location" }).selectOption("tabs");
     await expect.poll(() => readPrefs(home).terminalPlace).toBe("tabs");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+`");

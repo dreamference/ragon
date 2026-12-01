@@ -15,7 +15,7 @@ test("B22: Enter sends a one-line prompt and, once it has several lines, starts 
   const { page, home, close } = await open();
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByLabel(/Enter sends a one-line prompt/).check();
     await expect.poll(() => readPrefs(home).enterBehaviour).toBe("multiline");
     await page.keyboard.press("Escape");

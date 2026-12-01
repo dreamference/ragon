@@ -53,7 +53,7 @@ test("B43: a chat idle for a day gets a two-line summary from the served model, 
 
     // Settings › Suggested prompts turns it off (on by default): the summary is no longer shown.
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Suggested prompts" }).click();
     const switchOff = settings.getByLabel("Summarize a chat left alone for a day");
     await expect(switchOff).toBeChecked();

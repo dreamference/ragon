@@ -22,7 +22,7 @@ test("B20: File › New Thread, Open Folder… and Settings…, and Help › Sho
   const { app, page, home, close } = await open();
   try {
     await clickMenu(app, "File", "Settings…");
-    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Settings" })).toBeVisible();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await page.locator(".thread", { hasText: "Compress the hero" }).click();

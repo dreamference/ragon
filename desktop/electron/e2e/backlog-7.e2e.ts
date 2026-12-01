@@ -14,7 +14,7 @@ test("B7: Ctrl+Shift+V starts and stops dictation, and the word list in Settings
   const { app, page, home, close } = await open({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Voice" }).click();
     const words = settings.getByRole("textbox", { name: "Words to spell as written" });
     await words.fill("NVFP4\nfetcher/client.py\n\nNVFP4");

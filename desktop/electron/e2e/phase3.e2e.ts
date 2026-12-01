@@ -356,7 +356,7 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
     await view.locator("#out").click({ noWaitAfter: true });
     await expect(page.locator(".preview-blocked")).toContainText("blocked in Settings");
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Browser" }).click();
     await expect(settings.getByRole("combobox", { name: "example.com: allow or block" })).toHaveValue("block");
     await shoot("4-preview-settings.png");
@@ -415,8 +415,8 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
   const { app, page, home, close } = await open();
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("button", { name: "Pets" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("button", { name: "Mini & Pets" }).click();
     await settings.getByRole("checkbox", { name: "Show the pet" }).check();
     await page.keyboard.press("Escape");
     await expect.poll(() => app.windows().some((entry) => entry.url().endsWith("#pet")), { timeout: 15_000 }).toBe(true);
@@ -466,7 +466,7 @@ test("7 suggested prompts: off by default; on, a finished turn brings the predic
     expect(received(home).filter((message) => message.method === "thread/start" && (message.params as { ephemeral?: boolean })?.ephemeral)).toHaveLength(0);
 
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Suggested prompts" }).click();
     await settings.getByRole("checkbox", { name: "Predict my next message when a turn ends" }).check();
     await page.keyboard.press("Escape");
@@ -561,7 +561,7 @@ test("9 pull requests: off by default; through gh, an inbox, checks, Fix and Rev
     await page.getByRole("button", { name: "Decline" }).click();
     await expect(page.getByRole("button", { name: "Pull requests" })).toHaveCount(0);
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Git" }).click();
     await settings.getByRole("checkbox", { name: /A pull-request tab/ }).check();
     await page.keyboard.press("Escape");
@@ -614,7 +614,7 @@ test("10 message board: off until Settings › Agents turns it on; the subagents
     await page.getByRole("button", { name: "Work", exact: true }).click();
     await expect(page.getByRole("button", { name: "Message board" })).toHaveCount(0);
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
+    const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Agents" }).click();
     await settings.getByRole("checkbox", { name: /A message board for subagents/ }).click();
     await expect(settings.getByRole("checkbox", { name: /A message board for subagents/ })).toBeChecked();
@@ -758,7 +758,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
     await expect.poll(() => received(home).filter((m) => m.method === "project/update").pop()?.params?.metadata).toEqual({ "ragon.instructions": "Write for nurses, not doctors.", "ragon.removed": "1" });
     await expect(page.locator(".server-project", { hasText: "Launch" })).toHaveCount(0);
     await page.keyboard.press("Control+,");
-    await page.getByRole("button", { name: "Archived threads" }).click();
+    await page.getByRole("button", { name: "Archived chats" }).click();
     await page.locator("tr", { hasText: "Launch" }).getByRole("button", { name: "Restore" }).click();
     await expect.poll(() => received(home).filter((m) => m.method === "project/update").pop()?.params?.metadata).toEqual({ "ragon.instructions": "Write for nurses, not doctors." });
   } finally {

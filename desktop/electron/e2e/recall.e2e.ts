@@ -36,8 +36,8 @@ test("off by default; on, the skill and a copy of each Ask question (not Work's)
     expect(fs.existsSync(copies)).toBe(false);
 
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Memories" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     const box = settings.getByRole("checkbox", { name: "Let the agent search your earlier Ask questions" });
     await expect(box).not.toBeChecked();
     await box.check();
@@ -58,7 +58,7 @@ test("off by default; on, the skill and a copy of each Ask question (not Work's)
 
     // Off: the skill and every copy deleted.
     await page.keyboard.press("Control+,");
-    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Memories" }).click();
+    await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     await box.uncheck();
     await expect.poll(() => fs.existsSync(skill) || fs.existsSync(copies)).toBe(false);
     expect(runs(home).filter((args) => args.includes("app-server"))).toHaveLength(1);

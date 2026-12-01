@@ -14,8 +14,8 @@ test("B18: the pet lists the threads that need you, opens one, and keeps its pla
   const { app, page, home, close } = await open();
   try {
     await page.keyboard.press("Control+,");
-    const settings = page.getByRole("dialog", { name: "Settings" });
-    await settings.getByRole("button", { name: "Pets" }).click();
+    const settings = page.getByRole("region", { name: "Settings" });
+    await settings.getByRole("button", { name: "Mini & Pets" }).click();
     await settings.getByRole("checkbox", { name: "Show the pet" }).check();
     await page.keyboard.press("Escape");
     await expect.poll(() => app.windows().some((entry) => entry.url().endsWith("#pet")), { timeout: 15_000 }).toBe(true);

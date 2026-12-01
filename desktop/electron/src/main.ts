@@ -963,6 +963,15 @@ export async function main(options: MainOptions): Promise<void> {
         shell.showItemInFolder(file);
         return null;
       }
+      case "config/open": {
+        // Settings › Configuration › Open config.toml: the agent's settings file, in the system's editor for it.
+        const home = codexHome();
+        if (!home) throw new Error("ragon's home folder is unknown: HOME is not set");
+        const file = path.join(home, "config.toml");
+        const failed = await shell.openPath(file);
+        if (failed) throw new Error(`config.toml was not opened: ${failed}`);
+        return null;
+      }
       case "memories/files":
       case "memories/save": {
         // Memories one by one (DESKTOP §16 B17): the consolidated summary and index, nothing else.

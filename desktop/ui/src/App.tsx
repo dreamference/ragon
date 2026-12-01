@@ -75,7 +75,7 @@ import { CONSOLE_TOOL, MAX_LINES, TERMINAL_TOOL, consoleAnswer, linesAsked, term
 import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
-import { SettingsDialog, type SettingsPage } from "./SettingsDialog";
+import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
 import { SideChat } from "./SideChat";
 import { firstMessage, keptMessage, keptName, sideChatParams, sideMessages } from "./sidechatstate";
 import { agentsPath, initPrompt } from "./init";
@@ -96,7 +96,7 @@ import { busyHere } from "./checkouts";
 import { drawDiagrams } from "./diagrams";
 import { AgentMark } from "./agentmarks";
 import { ExportDialog } from "./ExportDialog";
-import { LINKED_SETTINGS, sameRemote } from "./links2";
+import { sameRemote } from "./links2";
 import { GitBar } from "./GitBar";
 import { backTarget, DrawerFiles, NARROW_MEDIA_QUERY } from "./phone";
 import { ReposView } from "./ReposView";
@@ -1842,9 +1842,10 @@ export function App() {
     for (const project of projects(state, askRoot, (thread) => projectFolder(thread, links))) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
     }
-    entries.push({ id: "general", kind: "settings", label: "General", detail: "Settings", shortcut: shortcutLabel("settings") });
-    entries.push({ id: "shortcuts", kind: "settings", label: "Keyboard shortcuts", detail: "Settings", shortcut: shortcutLabel("shortcuts") });
-    if (bridge.git.available()) entries.push({ id: "worktrees", kind: "settings", label: "Worktrees", detail: "Settings", shortcut: null });
+    // Every Settings page is in the palette (R17).
+    for (const { pages } of settingsNavigation("", bridge.git.available())) {
+      for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: "Settings", shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
+    }
     return entries;
   };
 
@@ -2009,7 +2010,7 @@ export function App() {
       return;
     }
     if (target.page === "settings") {
-      const page = (LINKED_SETTINGS as readonly string[]).includes(target.settingsPage ?? "") ? (target.settingsPage as SettingsPage) : "general";
+      const page = settingsPageOf(target.settingsPage) ?? "general";
       setSettingsPage(page);
       return setSettingsOpen(true);
     }

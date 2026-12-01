@@ -403,6 +403,9 @@ export const listEditors = () => send<Editor[]>({ type: "editors/list" });
 /** Shows a file in the system's file manager (DESKTOP §16 B14); the app only. */
 export const revealFile = (path: string) => send<null>({ type: "open/reveal", path });
 
+/** Opens the agent's config.toml in the system's editor for it (Settings › Configuration); the app only. */
+export const openConfig = () => send<null>({ type: "config/open" });
+
 export const openInEditor = (root: string, path: string, line: number | null, editor: string | null) =>
   send<null>({ type: "editor/open", root, path, line, editor });
 
