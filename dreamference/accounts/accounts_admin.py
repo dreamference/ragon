@@ -36,6 +36,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "bind",
     "unbind",
     "move-threads",
+    "home",
     "log",
     "usage",
     "export",
@@ -95,6 +96,15 @@ class AccountsAdmin:
             "--json", action="store_true", help="Print the new key as one JSON line (for a pipe)"
         )
         cls._add_move_parser(sub)
+        home = sub.add_parser(
+            "home",
+            help="Write the unit and root script that give a further account its own Unix user,"
+            " home and `ragon web` (runs nothing; prints the command to run as root)",
+        )
+        home.add_argument("name")
+        home.add_argument("--port", type=int, required=True, help="Its ragon web's loopback port")
+        home.add_argument("--install", type=Path, default=None, help="Default: the ragon on PATH")
+        home.add_argument("--out", type=Path, default=None, help="Default: accounts/homes/<id>")
         sub.add_parser("log", help="The audit lines from the journal")
         usage = sub.add_parser("usage", help="Requests and tokens per user per day and client kind")
         usage.add_argument("--days", type=int, default=7)
@@ -304,6 +314,20 @@ class AccountsAdmin:
             cls._say(f"✅ Unbound {kind} {args.identity} from {args.name}; its key is revoked")
         else:
             cls._say(f"✅ {args.name} has no {kind} binding of {args.identity}")
+
+    @classmethod
+    def _do_home(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        from dreamference.accounts.accounts_home import AccountsHome
+
+        user = store.user_by_name(args.name)
+        install = args.install or AccountsHome.default_install()
+        if install is None:
+            raise AccountsError("No ragon on PATH: name the install with --install.")
+        short = AccountsHome.short_id(str(user["user_id"]))
+        out = args.out or Path.home() / ".local/share/dreamference/accounts/homes" / short
+        done = AccountsHome.render(user, args.port, install, out)
+        cls._say(f"✅ Wrote {done['unit_file']} and {done['script']} (nothing run yet)")
+        cls._say(f"💡 As root: sudo bash {done['script']}")
 
     @classmethod
     def _do_move_threads(cls, args: argparse.Namespace, store: AccountsStore) -> None:
