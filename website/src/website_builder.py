@@ -65,7 +65,7 @@ SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
 NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
 RELEASE_FILE: Final[Path] = WEBSITE_DIR / "src" / "release.txt"
-RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v\d+\.\d+\.\d+")
+RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v\d+\.\d+\.\d+(?:\.\d+)?")
 # The repository's star count, one integer on one line. The docs workflow rewrites it from the GitHub API before
 # it builds (every run, release and daily), so the visitor's browser never asks anyone for it.
 STARS_FILE: Final[Path] = WEBSITE_DIR / "src" / "stars.txt"
@@ -665,7 +665,7 @@ class WebsiteBuilder:
         """
         tag = RELEASE_FILE.read_text(encoding="utf-8").strip()
         if not RELEASE_TAG.fullmatch(tag):
-            raise ValueError(f"{RELEASE_FILE} must hold a tag like v0.9.9, not {tag!r}")
+            raise ValueError(f"{RELEASE_FILE} must hold a tag like v0.9.9 or v0.9.9.1, not {tag!r}")
         return tag
 
     @classmethod

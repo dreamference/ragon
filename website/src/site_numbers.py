@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Final
 
 DATE: Final[re.Pattern[str]] = re.compile(r"\d{4}-\d{2}-\d{2}")
-RELEASE: Final[re.Pattern[str]] = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+RELEASE: Final[re.Pattern[str]] = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:\.\d+)?")
 SOURCE_FIELDS: Final[tuple[str, ...]] = ("method", "evidence")
 # Measured for 0.9.7 / 0.9.8 when 0.9.9 was the latest release (2026-12-01): re-measure, then delete.
 STALE_ALLOWED: Final[frozenset[str]] = frozenset(
