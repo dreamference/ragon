@@ -69,6 +69,18 @@ pub fn default_socket(state_dir: &Path) -> PathBuf {
     }
 }
 
+/// The socket of the app-server serving `codex_home`: the shared one ([`default_socket`]) for the
+/// user's own home (`~/.ragon`, the one the gate's app-server unit serves), else one in the state
+/// folder. A second home on the node (a person's root, served by a `ragon web` of its own) must
+/// never reach the owner's app-server through the shared socket: it starts its own.
+pub fn socket_for(codex_home: &Path, home: &Path, state_dir: &Path) -> PathBuf {
+    if codex_home == home.join(".ragon") {
+        default_socket(state_dir)
+    } else {
+        state_dir.join("run").join("app-server.sock")
+    }
+}
+
 impl AppServer {
     pub fn new(socket: PathBuf, launch: Launch) -> AppServer {
         let (stderr, _) = broadcast::channel(256);
@@ -193,6 +205,17 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     static ENV: StdMutex<()> = StdMutex::new(());
+
+    #[test]
+    fn a_second_home_never_shares_the_owners_socket() {
+        let _env = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let home = Path::new("/home/someone");
+        let own = home.join(".ragon");
+        let other = home.join(".local/share/dreamference/users/7");
+        assert_eq!(socket_for(&own, home, &own.join("web")), default_socket(&own.join("web")));
+        let theirs = socket_for(&other, home, &other.join("web"));
+        assert!(theirs.starts_with(other.join("web").join("run")), "{theirs:?}");
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-app-server-test-{tag}-{}", std::process::id()));

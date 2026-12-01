@@ -452,7 +452,7 @@ async fn serve_command(args: &[String], environment: &Environment) -> i32 {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
             .unwrap_or_default(),
-        socket: app_server::default_socket(&state),
+        socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
         launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: state.join("app-server.log") },
         images_dir: environment.home.join(crate::sidecars::IMAGE_STORE),
         speech_addr: crate::sidecars::SPEECH_ADDR.to_string(),
