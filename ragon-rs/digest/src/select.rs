@@ -78,12 +78,12 @@ impl Default for Rules {
             shorter_only: true,
             head: 3,
             facts: true,
-            context_before: 2,
+            context_before: 3,
             order: true,
             fill: true,
             producer: true,
-            min_bytes: 8000,
-            max_line_chars: 400,
+            min_bytes: 20_000,
+            max_line_chars: 300,
         }
     }
 }
@@ -289,12 +289,36 @@ fn plural(count: usize, word: &str) -> String {
     if count == 1 { word.to_string() } else { format!("{word}s") }
 }
 
-/// `line`, cut to `max` characters with its length named (0: as it is).
+/// `line`, cut to `max` characters: its first and last 100, plus the 100 around the first
+/// error word when it sits well inside the line; the gaps named by their length (0: as it is).
 fn cut(line: &str, max: usize) -> String {
-    match line.char_indices().nth(max) {
-        Some((at, _)) if max > 0 => format!("{} … [line cut, {} characters]", &line[..at], line.chars().count()),
-        _ => line.to_string(),
+    let len = line.chars().count();
+    if max == 0 || len <= max {
+        return line.to_string();
     }
+    let mut out = String::new();
+    out.push_str(&line.chars().take(100).collect::<String>());
+    let mut next = 100;
+    let lower = line.to_lowercase();
+    for word in words(&lower) {
+        if !ERROR_WORDS.contains(&word) {
+            continue;
+        }
+        if let Some(p) = lower.find(word).map(|at| lower[..at].chars().count()) {
+            if p >= 100 && p + 100 <= len - 100 {
+                let span: String = line.chars().skip(p).take(100).collect();
+                out.push_str(&format!("… [{} characters cut] …", p - next));
+                out.push_str(&span);
+                next = p + 100;
+            }
+            break;
+        }
+    }
+    if next < len - 100 {
+        out.push_str(&format!("… [{} characters cut] …", len - 100 - next));
+        out.push_str(&line.chars().skip(len - 100).collect::<String>());
+    }
+    out
 }
 
 /// What stage A chose for one output, before it is written out.

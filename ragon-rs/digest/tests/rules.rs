@@ -43,7 +43,7 @@ fn pytest_log() -> String {
 fn the_default_is_the_set_that_beat_truncation() {
     let rules = Rules::default();
     assert!(rules.shorter_only && rules.facts && rules.order && rules.fill && rules.producer);
-    assert_eq!((rules.head, rules.context_before, rules.min_bytes, rules.max_line_chars), (3, 2, 8000, 400));
+    assert_eq!((rules.head, rules.context_before, rules.min_bytes, rules.max_line_chars), (3, 3, 20_000, 300));
     assert_eq!(Rules::TODAY, Rules { shorter_only: false, head: 0, facts: false, context_before: 0, order: false, fill: false, producer: false, min_bytes: 0, max_line_chars: 0 });
 }
 
@@ -62,7 +62,7 @@ fn a_few_wide_lines_are_digested_with_their_long_lines_cut() {
     assert_eq!(text(&digester("wide-today", 61, Rules::TODAY), "./dump", &output, 0), output);
     let digest = text(&digester("wide-rules", 61, Rules::default()), "./dump", &output, 0);
     assert!(digest.starts_with("[digest] 10 lines, exit code 0; no error lines."), "{digest}");
-    assert!(digest.contains("… [line cut, 2007 characters]"), "{digest}");
+    assert!(digest.contains("… [1807 characters cut] …"), "start and end kept, 100 characters each: {digest}");
     assert!(digest.len() < output.len() / 4, "{}", digest.len());
 }
 
@@ -83,10 +83,11 @@ fn the_first_error_comes_first_with_the_lines_above_it_and_the_banner_stays() {
     let digest = text(&digester("order", 61, Rules::default()), "pytest", &pytest_log(), 1);
     assert!(digest.lines().count() <= MAX_LINES, "{digest}");
     let body: Vec<&str> = digest.lines().skip(1).collect();
-    // The first error and the two lines above it, right under the header.
-    assert_eq!(body[0].trim_start(), "145:         value = compute(3)", "{digest}");
-    assert_eq!(body[1].trim_start(), "146: >       assert value == 4");
-    assert_eq!(body[2].trim_start(), "147: E       assert 5 == 4");
+    // The first error and the three lines above it, right under the header.
+    assert_eq!(body[0].trim_start(), "144:     def test_broken():", "{digest}");
+    assert_eq!(body[1].trim_start(), "145: value = compute(3)".replace(": ", ":         "), "{digest}");
+    assert_eq!(body[2].trim_start(), "146: >       assert value == 4");
+    assert_eq!(body[3].trim_start(), "147: E       assert 5 == 4");
     // The banner's first lines, and the last line last.
     assert!(digest.contains("  1: ============ test session starts"), "{digest}");
     assert!(digest.contains("  3: rootdir: /testbed"), "{digest}");
@@ -104,4 +105,52 @@ fn a_test_run_piped_to_a_filter_is_digested() {
     assert!(text(&digester("pipe-rules", 61, Rules::default()), command, &pytest_log(), 1).starts_with("[digest]"));
     let read = "cat tests/test_a.py | head -n 300";
     assert_eq!(text(&digester("pipe-read", 61, Rules::default()), read, &pytest_log(), 0), pytest_log());
+}
+
+#[test]
+fn an_overlong_line_keeps_its_start_its_end_and_the_error_spot() {
+    // 12-01 answer 5: a line over the limit (300) shows 100 characters of start, 100 around the
+    // first error word and 100 of end; the full line stays in the raw file.
+    let mut line = String::from("START-");
+    line.push_str(&"a".repeat(993));
+    line.push(' ');
+    line.push_str("error: the real cause");
+    line.push_str(&"b".repeat(980));
+    line.push_str("-END");
+    let output: String = (0..230).map(|i| if i == 100 { format!("{line}\n") } else { format!("ok {i}\n") }).collect();
+    let digest = text(&digester("spot", 200, Rules::default()), "make", &output, 2);
+    let shown = digest.lines().find(|l| l.contains("START-")).expect("the long line is shown");
+    assert!(shown.contains("error: the real cause"), "{shown}");
+    assert!(shown.ends_with("-END") && shown.contains("START-"), "{shown}");
+    assert!(shown.contains("characters cut] …"), "{shown}");
+    assert!(shown.chars().count() < 420, "{}", shown.chars().count());
+    let short = format!("{}\n", "y".repeat(300));
+    let output: String = (0..230).map(|_| short.clone()).collect();
+    let digest = text(&digester("exact", 200, Rules::default()), "./dump", &output, 0);
+    assert!(!digest.contains("characters cut"), "a line of exactly the limit is not cut");
+}
+
+#[test]
+fn the_character_limit_triggers_a_digest_below_the_line_trigger() {
+    // The limit is 20,000 characters (design value): 150 lines of 150 characters are 22,500.
+    let wide: String = (0..150).map(|i| format!("row {i}: {}\n", "z".repeat(140))).collect();
+    let digest = text(&digester("chars", 200, Rules::default()), "./dump", &wide, 0);
+    assert!(digest.starts_with("[digest] 150 lines"), "{digest}");
+    let under: String = (0..100).map(|i| format!("row {i}: {}\n", "z".repeat(140))).collect();
+    assert_eq!(text(&digester("under", 200, Rules::default()), "./dump", &under, 0), under, "15,000 characters pass through");
+}
+
+#[test]
+fn three_lines_around_each_of_the_first_errors() {
+    // Names, not numbers: lines that differ only in a number would be collapsed as a repeat.
+    let name = |i: usize| format!("step {}{}", (b'a' + (i / 26) as u8) as char, (b'a' + (i % 26) as u8) as char);
+    let mut lines: Vec<String> = (0..230).map(name).collect();
+    lines[100] = "error: first".to_string();
+    lines[150] = "error: second".to_string();
+    let output = lines.join("\n") + "\n";
+    let digest = text(&digester("context", 200, Rules::default()), "make", &output, 2);
+    for i in [97, 98, 99, 101, 102, 103, 147, 148, 149, 151, 152, 153] {
+        let line = name(i);
+        assert!(digest.lines().any(|l| l.ends_with(&line)), "{line} missing: {digest}");
+    }
 }
