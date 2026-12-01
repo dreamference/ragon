@@ -235,13 +235,25 @@ impl Server {
 
     /// A Bearer's identity when the accounts service accepts it AND it is the account this server
     /// serves; another account's JWT or binding key opens nothing here, so one person's threads are
-    /// never served to another. A server that knows no account keeps the 0.9.9 rule: any account.
+    /// never served to another. A server that knows no account yet opens to no Bearer: its first
+    /// browser sign-in from this machine or a paired device names it ([`Server::claim_account`]).
     pub async fn verify_served(&self, token: &str) -> Option<crate::web_login::Identity> {
         let identity = self.login.verify(token).await?;
-        match self.served_account() {
-            Some(served) if served != identity.user_id => None,
-            _ => Some(identity),
-        }
+        (self.served_account()? == identity.user_id).then_some(identity)
+    }
+
+    /// A home with no account takes the first sign-in handed over from a caller this machine
+    /// already trusts (its own session or a paired device's cookie): `served-account.json` names it
+    /// from then on. Before this, any account's token opened a home that named none.
+    pub fn claim_account(&self, headers: &HeaderMap, identity: &crate::web_login::Identity) -> bool {
+        self.served_account().is_none()
+            && self.authenticated("/api/auth/session", headers)
+            && auth::private_dir(&self.config.state_dir).is_ok()
+            && auth::write_private(
+                &self.config.state_dir.join(SERVED_ACCOUNT),
+                &format!("{}\n", json!({ "user_id": identity.user_id, "username": identity.username })),
+            )
+            .is_ok()
     }
 
     /// Whether a request carries a valid credential: this machine's session cookie or a paired
@@ -453,6 +465,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/airgapped", get(airgapped))
         .route("/api/chat/settings", get(chat_settings))
+        .route("/api/bridge/conversation", get(bridge_conversation_get).post(bridge_conversation_put))
         .route("/api/ask/files", get(ask_files))
         .route("/api/night/repos", get(night_repos))
         .route("/api/night/add", post(night_add))
@@ -562,7 +575,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
 /// account id in `<codex_home>/auth.json`.
 pub fn served_account_in(state_dir: &Path, codex_home: &Path) -> Option<String> {
     let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    if let Some(value) = read(state_dir.join("served-account.json")) {
+    if let Some(value) = read(state_dir.join(SERVED_ACCOUNT)) {
         return value.get("user_id").map(|id| id.as_str().map_or_else(|| id.to_string(), str::to_string)).filter(|id| !id.is_empty());
     }
     let auth = read(codex_home.join("auth.json"))?;
@@ -570,10 +583,20 @@ pub fn served_account_in(state_dir: &Path, codex_home: &Path) -> Option<String> 
     auth.pointer(&format!("/entries/{active}/tokens/account_id")).and_then(serde_json::Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
 }
 
+/// The file in `ragon web`'s state folder that names the account it serves.
+pub const SERVED_ACCOUNT: &str = "served-account.json";
+
+/// What `ragon web pair` answers a Signal bridge on a home with an account.
+pub const BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT: &str =
+    "A Signal bridge pairs through your Ragon account now: run `ragon signal setup` (or `ragon signal migrate` for a bridge paired before).\n";
+
+/// What a valid credential of another account gets (AUTH §14.6).
+pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
+
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices") || path.starts_with("/api/night/")
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
 }
 
 fn secured(mut response: Response) -> Response {
@@ -1055,6 +1078,54 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
 
 /// How the phone bridges behave, from the `[chat]` table of the user's configuration
 /// (chat_settings.rs), for the Signal bridge, which cannot read the home folder.
+/// Where a bound phone bridge keeps its conversation (the thread in use, the recent ones, the
+/// messages it has seen): in the account's own home, never in the bridge's folder (AUTH §14.1).
+pub const BRIDGE_CONVERSATION: &str = "/api/bridge/conversation";
+
+/// The largest conversation a bridge may store.
+const BRIDGE_CONVERSATION_MAX: usize = 256 << 10;
+
+/// The file of the bridge whose binding key the request carries: `chat/bridges/<key name>.json`
+/// in the served home. Only a binding key names one: a person's credential opens none.
+async fn bridge_conversation_file(server: &Server, headers: &HeaderMap) -> Option<PathBuf> {
+    let token = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))?;
+    let identity = server.verify_served(token).await.filter(crate::web_login::Identity::is_binding)?;
+    let key = identity.key_name?;
+    let safe = !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    safe.then(|| server.config.codex_home.join("chat").join("bridges").join(format!("{key}.json")))
+}
+
+/// `{"conversation": …}`: what the bridge stored last, null when it stored nothing yet.
+async fn bridge_conversation_get(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let Some(file) = bridge_conversation_file(&server, &headers).await else {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "a phone bridge's binding key is needed" }));
+    };
+    let stored = match std::fs::read_to_string(&file) {
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) => value,
+            Err(_) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "the stored conversation is unreadable" })),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() })),
+    };
+    json_response(StatusCode::OK, json!({ "conversation": stored }))
+}
+
+/// Stores the bridge's conversation (a JSON object), replacing it whole.
+async fn bridge_conversation_put(State(server): State<Arc<Server>>, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
+    let Some(file) = bridge_conversation_file(&server, &headers).await else {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "a phone bridge's binding key is needed" }));
+    };
+    let value = match serde_json::from_slice::<serde_json::Value>(&raw) {
+        Ok(value) if value.is_object() && raw.len() <= BRIDGE_CONVERSATION_MAX => value,
+        _ => return json_response(StatusCode::BAD_REQUEST, json!({ "error": "a conversation is one JSON object" })),
+    };
+    match auth::write_private(&file, &format!("{value}\n")) {
+        Ok(()) => json_response(StatusCode::OK, json!({ "ok": true })),
+        Err(err) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() })),
+    }
+}
+
 async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
     json_response(StatusCode::OK, crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref()).to_json())
 }
@@ -1255,8 +1326,13 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     };
     // Only the account this `ragon web` serves hands its tokens to the app-server: another account's
     // session would make the owner's agent run as that account.
-    let Some(identity) = server.verify_served(token).await else {
-        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
+    let identity = match server.verify_served(token).await {
+        Some(identity) => identity,
+        None => match server.login.verify(token).await {
+            Some(identity) if server.claim_account(&headers, &identity) => identity,
+            Some(_) => return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })),
+            None => return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" })),
+        },
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
     let told = server.login.set_session(token, refresh, identity.clone());
@@ -1266,7 +1342,7 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
 /// Logout: the app-server's session is forgotten (the page clears its local storage itself).
 async fn auth_logout(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     let known = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) => server.login.verify(token).await.is_some(),
+        Some(token) => server.verify_served(token).await.is_some(),
         None => false,
     };
     if !known {
@@ -1453,6 +1529,12 @@ async fn pair(State(server): State<Arc<Server>>, Form(form): Form<HashMap<String
     let code = form.get("code").map(|code| code.trim().to_string()).unwrap_or_default();
     let name = form.get("name").map(String::as_str).unwrap_or_default();
     let state = &server.config.state_dir;
+    // On a home with an account a messenger bridge pairs through that account (a binding and its
+    // key, AUTH §14.1), never as a device: no cookie it could keep without one. Devices paired
+    // before stay until their migration revokes them.
+    if ask::is_bridge_device(name) && server.served_account().is_some() {
+        return text(StatusCode::FORBIDDEN, BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+    }
     if auth::take_pairing_code(state, &code) {
         server.pairing_failures.store(0, Ordering::Relaxed);
         return match auth::add_device(state, name) {

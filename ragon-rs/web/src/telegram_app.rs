@@ -191,10 +191,17 @@ pub fn bound_telegram_users(chat: &Path, username: &str) -> Vec<i64> {
         .collect()
 }
 
-/// The user name of the account signed in on this home: the `preferred_username` of the active
-/// entry's ID token in `<codex home>/auth.json` (the version 2 layout, or the old one-entry file).
-/// `None` for a key-only or missing sign-in. Read at every call, so a new sign-in counts at once.
+/// The user name of the account this home serves: the one `ragon web`'s `served-account.json` names
+/// (the same file [`crate::server::served_account_in`] reads first), else the `preferred_username` of
+/// the active entry's ID token in `<codex home>/auth.json` (the version 2 layout, or the old
+/// one-entry file). `None` for a key-only or missing sign-in. Read at every call, so a new sign-in
+/// counts at once.
 pub fn home_account(codex_home: &Path) -> Option<String> {
+    let served = crate::auth::state_dir(codex_home).join(crate::server::SERVED_ACCOUNT);
+    if let Ok(text) = std::fs::read_to_string(served) {
+        let name = serde_json::from_str::<Value>(&text).ok().and_then(|doc| doc.get("username")?.as_str().map(|n| n.trim().to_string()));
+        return name.filter(|name| !name.is_empty());
+    }
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
     let entry = if doc.get("version").and_then(Value::as_u64) == Some(2) { doc.pointer("/entries")?.get(doc.get("active")?.as_str()?)? } else { &doc };
     let payload = entry.pointer("/tokens/id_token")?.as_str()?.split('.').nth(1)?;
@@ -698,6 +705,11 @@ mod tests {
         };
         std::fs::write(home.join("auth.json"), format!(r#"{{"version":2,"active":"p","entries":{{"p":{{"tokens":{{"id_token":"{}"}}}}}}}}"#, jwt("ada"))).unwrap();
         assert_eq!(home_account(&home).as_deref(), Some("ada"));
+        let state = crate::auth::state_dir(&home);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(crate::server::SERVED_ACCOUNT), r#"{"user_id":"u-9","username":"bea"}"#).unwrap();
+        assert_eq!(home_account(&home).as_deref(), Some("bea"), "the served account wins over the sign-in");
+        std::fs::remove_file(state.join(crate::server::SERVED_ACCOUNT)).unwrap();
         // Accounts on (a binding exists): 42 is bound to ada, 43 to someone else, 44 is only in the legacy list.
         std::fs::write(chat.join("telegram.json"), r#"{"token":"1:a","users":[42,43,44]}"#).unwrap();
         std::fs::write(
