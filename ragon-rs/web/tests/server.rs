@@ -2196,3 +2196,114 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }
+
+/// A web CA name-constrained to one node's two overlay names and a certificate under it for them,
+/// written as `web-server.pem` and `web-server.key`; the web CA's certificate in DER.
+fn web_certificate(dir: &Path, names: &[String]) -> rustls::pki_types::CertificateDer<'static> {
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    ca_params.name_constraints = Some(rcgen::NameConstraints {
+        permitted_subtrees: names.iter().map(|name| rcgen::GeneralSubtree::DnsName(name.clone())).collect(),
+        excluded_subtrees: Vec::new(),
+    });
+    let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(names.to_vec()).unwrap();
+    let certificate = params.signed_by(&key, &ca).unwrap();
+    std::fs::write(dir.join("web-server.pem"), certificate.pem()).unwrap();
+    std::fs::write(dir.join("web-server.key"), key.serialize_pem()).unwrap();
+    ca.der().clone()
+}
+
+fn connector_trusting(ca: rustls::pki_types::CertificateDer<'static>) -> tokio_rustls::TlsConnector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(Arc::new(client))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overlay_name_gets_the_web_cas_certificate_and_the_lan_names_keep_the_gate_s() {
+    use ragon_web_server::tls;
+    let scratch = scratch("tls-web");
+    let folder = scratch.dir.join("tls");
+    let gate_ca = node_certificate(&folder);
+    let id = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+    let names = vec![format!("ragon-{id}.netbird.selfhosted"), format!("mightling-{id}.netbird.selfhosted")];
+    let web_ca = web_certificate(&folder, &names);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = Server::new(config(&scratch.dir, port, Vec::new())).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve_with(server.clone(), vec![listener], tls::load(&folder).unwrap(), async move {
+        let _ = stopped.await;
+    }));
+    let handshake = |connector: tokio_rustls::TlsConnector, name: String| async move {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from(name).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), connector.connect(name, tcp)).await.unwrap().is_ok()
+    };
+    for name in &names {
+        assert!(handshake(connector_trusting(web_ca.clone()), name.clone()).await, "{name} under the web CA");
+        assert!(!handshake(connector_trusting(gate_ca.clone()), name.clone()).await, "{name} is not signed by the gate CA");
+    }
+    assert!(!handshake(connector_trusting(web_ca.clone()), "ragon-other.netbird.selfhosted".to_string()).await, "another node's name");
+    assert!(handshake(connector_trusting(gate_ca.clone()), "localhost".to_string()).await, "the LAN names keep the gate CA");
+    assert!(!handshake(connector_trusting(web_ca.clone()), "localhost".to_string()).await, "the web CA signs no LAN name");
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
+#[test]
+fn only_a_nodes_overlay_names_and_the_overlay_range_are_the_overlays() {
+    use ragon_web_server::tls::{in_overlay_range, is_overlay_name};
+    for name in ["ragon-abc.netbird.selfhosted", "MIGHTLING-abc.Netbird.Selfhosted.", "ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted"] {
+        assert!(is_overlay_name(name), "{name}");
+    }
+    for name in ["localhost", "spark.local", "netbird.selfhosted", "evil.ragon-abc.netbird.selfhosted", "ragon-abc.netbird.selfhosted.evil.org", "ragon-abc.example.org", "a.b.netbird.selfhosted"] {
+        assert!(!is_overlay_name(name), "{name}");
+    }
+    for ip in ["100.64.0.1", "100.100.3.4", "100.127.255.255", "::ffff:100.64.9.9"] {
+        assert!(in_overlay_range(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in ["100.63.255.255", "100.128.0.0", "192.168.1.5", "127.0.0.1", "::1", "10.0.0.1"] {
+        assert!(!in_overlay_range(ip.parse().unwrap()), "{ip}");
+    }
+}
+
+#[tokio::test]
+async fn over_the_overlay_a_response_carries_hsts_and_every_cookie_is_secure() {
+    use axum::extract::ConnectInfo;
+    use ragon_web_server::tls::{Peer, overlay_hardening};
+    use tower::ServiceExt;
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                let mut response = axum::response::Response::new(axum::body::Body::empty());
+                for cookie in ["a=1; HttpOnly; Path=/", "b=2; Secure; Path=/"] {
+                    response.headers_mut().append(axum::http::header::SET_COOKIE, cookie.parse().unwrap());
+                }
+                response
+            }),
+        )
+        .layer(axum::middleware::from_fn(overlay_hardening));
+    let peer = std::net::SocketAddr::from(([100, 64, 0, 9], 4000));
+    for (overlay, hardened) in [(true, true), (false, false)] {
+        let mut request = axum::http::Request::builder().uri("/").body(axum::body::Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo(Peer(peer, overlay)));
+        let response = app.clone().oneshot(request).await.unwrap();
+        let cookies: Vec<&str> = response.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(response.headers().contains_key("strict-transport-security"), hardened);
+        if hardened {
+            assert_eq!(cookies, ["a=1; HttpOnly; Path=/; Secure", "b=2; Secure; Path=/"]);
+        } else {
+            assert_eq!(cookies, ["a=1; HttpOnly; Path=/", "b=2; Secure; Path=/"]);
+        }
+    }
+}

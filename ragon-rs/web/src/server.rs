@@ -1554,6 +1554,7 @@ pub async fn serve_with(
                 let listener = crate::tls::SniffingListener::new(listener, config.clone())?;
                 let app = router(server.clone())
                     .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+                    .layer(axum::middleware::from_fn(crate::tls::overlay_hardening))
                     .into_make_service_with_connect_info::<crate::tls::Peer>();
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
