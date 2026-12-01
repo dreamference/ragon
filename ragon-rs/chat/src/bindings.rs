@@ -202,11 +202,13 @@ pub const RELEASE_098_MARKER: &str = "0.9.9";
 pub const REPAIRED_MARKER: &str = "bindings.v2.dropped-0.9.8";
 
 /// Whether the bridge pairs through accounts, from the gate's answer (`Some(true)`: it advertises
-/// an accounts service; `Some(false)`: it answered without one; `None`: no answer). Without an
-/// answer nothing on disk changes and the folder decides: an accounts drop already ran, or a chat
-/// is bound.
+/// an accounts service; `Some(false)`: it answered successfully without one; `None`: no answer or
+/// an error answer). It fails closed: accounts are off only for a definite "no accounts" while
+/// nothing is bound and no accounts drop ever ran. Otherwise the folder decides (a chat is bound,
+/// or the accounts marker is there), so a wrong answer cannot hand a bound node back to the
+/// unauthenticated 0.9.7 pairing.
 pub fn accounts_mode(dir: &Path, gate: Option<bool>) -> bool {
-    gate.unwrap_or_else(|| marker_text(dir).as_deref() == Some(ACCOUNTS_MARKER.trim()) || !Bindings::load(dir).is_empty())
+    gate == Some(true) || marker_text(dir).as_deref() == Some(ACCOUNTS_MARKER.trim()) || !Bindings::load(dir).is_empty()
 }
 
 fn marker_text(dir: &Path) -> Option<String> {

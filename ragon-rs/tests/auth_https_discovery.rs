@@ -61,8 +61,20 @@ async fn a_refusal_of_plain_http_is_not_an_answer_about_accounts() {
     assert!(!auth::gate_has_accounts(&gate).await);
     // The chat bridge acts on a definite answer only (AUTH §14.1): a refusal is none.
     assert_eq!(auth::gate_accounts(&gate).await, None);
+    // An error answer (an older node's 404, a proxy's 403, a 500) is no answer for the bridge: it
+    // fails closed. The CLI's own pair command still reads a 404 as "no accounts".
     let older = serve("404 Not Found", "{}");
-    assert_eq!(auth::gate_accounts(&older).await, Some(false));
+    assert_eq!(auth::gate_accounts(&older).await, None);
+    assert_eq!(auth::gate_accounts_lenient(&older).await, Some(false));
+    let forbidden = serve("403 Forbidden", r#"{"error":"forbidden"}"#);
+    assert_eq!(auth::gate_accounts(&forbidden).await, None);
+    let broken = serve("500 Internal Server Error", "{}");
+    assert_eq!(auth::gate_accounts(&broken).await, None);
+    // Only a successful answer is definite.
+    let plain = serve("200 OK", r#"{"node_id":"n1"}"#);
+    assert_eq!(auth::gate_accounts(&plain).await, Some(false));
+    let with = serve("200 OK", r#"{"node_id":"n1","accounts":true}"#);
+    assert_eq!(auth::gate_accounts(&with).await, Some(true));
 }
 
 #[test]

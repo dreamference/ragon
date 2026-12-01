@@ -208,12 +208,27 @@ pub fn no_accounts_line(gate: &str) -> String {
 }
 
 /// What a gate's info says of accounts, telling "no" from "no answer": `Some(true)` when it
-/// advertises an accounts service, `Some(false)` when it answered without one (a 4xx such as an
-/// older node's 404, or an info without the field), `None` when it gave no answer (refused, timed
-/// out, a 5xx). The chat bridge acts on a definite answer only (AUTH §14.1).
+/// advertises an accounts service, `Some(false)` when it answered successfully without one (an info
+/// without the field), `None` for every other answer: refused, timed out, any error status (a 4xx
+/// such as a proxy's 403 or 404, a 5xx). The chat bridge acts on a definite answer only and fails
+/// closed (AUTH §14.1).
 pub async fn gate_accounts(gate: &str) -> Option<bool> {
     let gate = gate.trim_end_matches('/');
     let client = reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).timeout(Duration::from_secs(5)).build().ok()?;
+    let response = client.get(format!("{gate}/ragon/v1/info")).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let text = response.text().await.ok()?;
+    Some(parse_info(&text).is_some_and(|info| info.accounts))
+}
+
+/// What a gate says of accounts for the CLI's own pair command, where an older node's error answer
+/// (a 404) is a definite "no accounts": `Some(false)` for any non-5xx error answer that is not the
+/// plain-HTTP refusal. The chat bridge must not use this (see [`gate_accounts`]).
+pub async fn gate_accounts_lenient(gate: &str) -> Option<bool> {
+    let gate = gate.trim_end_matches('/');
+    let client = gate_client(gate).ok()?;
     let response = client.get(format!("{gate}/ragon/v1/info")).send().await.ok()?;
     let status = response.status();
     if status.is_server_error() {
@@ -221,7 +236,6 @@ pub async fn gate_accounts(gate: &str) -> Option<bool> {
     }
     let text = response.text().await.ok()?;
     if !status.is_success() {
-        // A gate that refuses plain HTTP from this machine has said nothing about accounts.
         return if https_required(status.as_u16(), &text) { None } else { Some(false) };
     }
     Some(parse_info(&text).is_some_and(|info| info.accounts))

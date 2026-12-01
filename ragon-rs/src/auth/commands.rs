@@ -878,7 +878,7 @@ pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut I
     let primary = connect(gate, codex_home).await?;
     if primary.bearer().is_none() {
         // A node without accounts (0.9.8's default) pairs phones as 0.9.7 did, on the bridge's machine.
-        if super::gate_accounts(gate).await == Some(false) {
+        if super::gate_accounts_lenient(gate).await == Some(false) {
             writeln!(io.out, "{}", no_accounts_pair_line(kind))?;
             return Ok(Outcome::done(1));
         }
