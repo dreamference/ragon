@@ -1006,10 +1006,16 @@ class RemoteAccess:
                 label, which `revoke` accepts; sorted by label.
         """
         node_id = cls._node_id()
-        own = str(record.get("overlay_name") or "").strip().lower().rstrip(DOT)
-        domain = str(record.get("overlay_domain") or "").strip().lower().strip(DOT)
-        if not node_id or not own or not domain:
+        if not node_id:
             return []
+        # `overlay_name` is the node's own label only once management confirmed it (`node_peer`);
+        # setup also writes it when the join failed or management gave the node another label.
+        own = (
+            str(record.get("overlay_name") or "").strip().lower().rstrip(DOT)
+            if record.get("node_peer")
+            else ""
+        )
+        domain = str(record.get("overlay_domain") or OVERLAY_DOMAIN).strip().lower().strip(DOT)
         labels = {
             f"{prefix}{node_id.strip().lower()}.{domain}" for prefix in ("ragon-", "mightling-")
         }
@@ -1023,6 +1029,7 @@ class RemoteAccess:
             if label == own and not own_seen:
                 own_seen = True
                 continue
+            # A second peer on the node's exact label is flagged too: `revoke` then lists both.
             claimants.append((str(peer.get("name") or ""), raw))
         return sorted(claimants, key=lambda item: item[1])
 

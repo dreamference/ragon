@@ -2570,7 +2570,26 @@ def test_a_hostname_of_the_nodes_name_does_not_make_a_squatter_the_nodes_own_pee
     squatter = {"id": "s", "name": f"mightling-{NODE_ID}", "dns_label": _label("mightling-")}
     _squat_setup(monkeypatch, [own, squatter])
     assert RemoteAccess.status() == 1
-    assert len(_warnings(capsys)) == 1
+    lines = _warnings(capsys)
+    assert len(lines) == 1 and lines[0].startswith(f"mightling-{NODE_ID} claims")
+    assert lines[0].endswith(_label("mightling-"))
+
+
+def test_without_a_confirmed_node_peer_any_peer_on_the_label_is_flagged(monkeypatch, capsys):
+    node = {"id": "a", "name": "node", "dns_label": f"ragon-{NODE_ID}-abc.netbird.selfhosted"}
+    squatter = {"id": "s", "name": "evil", "dns_label": _label("ragon-")}
+    _squat_setup(monkeypatch, [node, squatter])
+    RemoteSettings.write({**RemoteSettings.read(), "node_peer": False})
+    assert RemoteAccess.status() == 1
+    lines = _warnings(capsys)
+    assert len(lines) == 1 and lines[0].startswith("evil claims")
+
+
+def test_a_record_without_a_domain_uses_the_default_overlay_domain(monkeypatch):
+    squatter = {"id": "s", "name": "evil", "dns_label": _label("ragon-")}
+    record = {"overlay_name": "x", "node_peer": True}
+    monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
+    assert RemoteAccess.squatters([squatter], record) == [("evil", _label("ragon-"))]
 
 
 def test_an_upper_case_label_and_a_nameless_squatter_are_flagged_by_label(monkeypatch, capsys):
