@@ -13,7 +13,6 @@
 // `rg`); never the Codex app's analytics flag.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { clientPath } from "./nodes";
 import { command } from "./platform";
 import path from "node:path";
 import readline from "node:readline";
@@ -61,7 +60,6 @@ export class AppServer {
     const ragon = findRagon(this.resourcesPath);
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
-    env.PATH = clientPath();
     if (overlayHost) env.DREAMFERENCE_VLLM_HOST = overlayHost;
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
     const run = command(ragon, ["-c", "features.code_mode_host=true", "app-server"]);

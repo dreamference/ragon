@@ -12,7 +12,8 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isIP } from "node:net";
-import { command, programOnPath } from "./platform";
+import { command } from "./platform";
+import { netbirdPath } from "./netbird";
 
 export interface NodeEntry {
   name: string;
@@ -100,18 +101,10 @@ export class Nodes {
   }
 }
 
-/** GUI launches may omit the directory where remote join installed NetBird. */
-export function clientPath(): string {
-  const installed = process.platform === "win32"
-    ? path.join(process.env.ProgramFiles || "C:\\Program Files", "Ragon", "NetBird")
-    : "/usr/local/bin";
-  return [process.env.PATH, installed].filter(Boolean).join(path.delimiter);
-}
-
 const DNS_NAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /** Only a remembered overlay name carrying the remembered node's own id can become a server URL. */
-export async function vpnRoute(home: string | null, client = programOnPath("netbird", process.platform, clientPath())) {
+export async function vpnRoute(home: string | null, client: string | null = netbirdPath()) {
   if (!home) throw new Error("The remembered node is unavailable.");
   let record;
   try {
