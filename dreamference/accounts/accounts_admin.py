@@ -19,6 +19,7 @@ from dreamference.accounts.accounts_store import (
     AccountsError,
     AccountsStore,
 )
+from dreamference.accounts.accounts_thread_move import AccountsThreadMove
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 
@@ -34,6 +35,7 @@ COMMANDS: Final[tuple[str, ...]] = (
     "key",
     "bind",
     "unbind",
+    "move-threads",
     "log",
     "usage",
     "export",
@@ -68,7 +70,10 @@ class AccountsAdmin:
             "--exist-ok", action="store_true", help="An existing user of that name is not an error"
         )
         for verb, text in (
-            ("bind", "Bind a chat identity to a user and print the bridge key as JSON (for a pipe)"),
+            (
+                "bind",
+                "Bind a chat identity to a user and print the bridge key as JSON (for a pipe)",
+            ),
             ("unbind", "Remove a user's binding of a chat identity and revoke its key"),
         ):
             bind = sub.add_parser(verb, help=text)
@@ -86,6 +91,10 @@ class AccountsAdmin:
         key.add_argument("name")
         key.add_argument("--name", dest="key_name", default="default", help="The key's name")
         key.add_argument("--revoke", default=None, help="Revoke the key of this name")
+        key.add_argument(
+            "--json", action="store_true", help="Print the new key as one JSON line (for a pipe)"
+        )
+        cls._add_move_parser(sub)
         sub.add_parser("log", help="The audit lines from the journal")
         usage = sub.add_parser("usage", help="Requests and tokens per user per day and client kind")
         usage.add_argument("--days", type=int, default=7)
@@ -96,6 +105,35 @@ class AccountsAdmin:
         )
         sub.add_parser("export", help="Print users, roles and key hashes as JSON (never tokens)")
         sub.add_parser("import", help="Import an export").add_argument("file")
+
+    @classmethod
+    def _add_move_parser(cls, sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+        move = sub.add_parser(
+            "move-threads",
+            help="Move the threads a person's Signal bridge started out of the owner's Ragon home"
+            " into the person's own root (copied, verified, then removed; prints one JSON line)",
+        )
+        move.add_argument("name", help="The person's account")
+        move.add_argument("--home", type=Path, required=True, help="The owner's Ragon home")
+        move.add_argument(
+            "--take",
+            type=Path,
+            required=True,
+            help="A copy of the person's bridge conversation.json",
+        )
+        move.add_argument(
+            "--keep",
+            type=Path,
+            action="append",
+            default=[],
+            help="A copy of the owner's bridge conversation.json (repeatable)",
+        )
+        move.add_argument(
+            "--root", type=Path, default=None, help="Default: users/<id> in the data dir"
+        )
+        move.add_argument("--backup", type=Path, default=None, help="A new folder for the backup")
+        move.add_argument("--manifest", type=Path, default=None, help="Where the manifest goes")
+        move.add_argument("--dry-run", action="store_true", help="Plan and measure; change nothing")
 
     @staticmethod
     def _say(text: str) -> None:
@@ -128,7 +166,7 @@ class AccountsAdmin:
             )
             return 1
         store = store or AccountsStore()
-        handler = getattr(cls, f"_do_{command}")
+        handler = getattr(cls, f"_do_{command.replace('-', '_')}")
         try:
             handler(args, store)
         except AccountsError as error:
@@ -225,6 +263,11 @@ class AccountsAdmin:
         if args.revoke:
             store.revoke_key(args.name, args.revoke)
             cls._say(f"✅ Revoked key {args.revoke} of {args.name}")
+        elif getattr(args, "json", False):
+            key = store.mint_key(args.name, args.key_name)
+            sys.stdout.write(
+                json.dumps({"username": args.name, "name": args.key_name, "key": key}) + "\n"
+            )
         else:
             cls._say(cls._snippets(store.mint_key(args.name, args.key_name)))
 
@@ -255,6 +298,39 @@ class AccountsAdmin:
             cls._say(f"✅ Unbound {kind} {args.identity} from {args.name}; its key is revoked")
         else:
             cls._say(f"✅ {args.name} has no {kind} binding of {args.identity}")
+
+    @classmethod
+    def _do_move_threads(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        user = store.user_by_name(args.name)
+        data = Path.home() / ".local/share/dreamference"
+        stamp = AccountsThreadMove.stamp()
+        root = args.root or data / "users" / str(user["user_id"])
+        backup = args.backup or data / "backups" / f"move-threads-{stamp}"
+        manifest = args.manifest or data / "backups" / f"move-threads-{stamp}.manifest.json"
+        take = AccountsThreadMove.conversation_threads(args.take)
+        keep = [t for path in args.keep for t in AccountsThreadMove.conversation_threads(path)]
+        plan = AccountsThreadMove.plan(args.home, root, take, keep)
+        if not args.dry_run:
+            AccountsThreadMove.prepare_root(args.home, root, str(user["user_id"]))
+        result = AccountsThreadMove.move(
+            args.home, root, plan["move"], backup, dry_run=args.dry_run
+        )
+        manifest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({**result, "plan": plan}, indent=1) + "\n", encoding="utf-8")
+        manifest.chmod(0o600)
+        before, after = result["before"], result["after"]
+        summary = {
+            "dry_run": args.dry_run,
+            "root": str(root),
+            "moved": plan["move"],
+            "already": plan["already"],
+            "uncertain": plan["uncertain"],
+            "owner_threads": [len(before["home"]["threads"]), len(after["home"]["threads"])],
+            "root_threads": [len(before["root"]["threads"]), len(after["root"]["threads"])],
+            "backup": str(backup) if plan["move"] and not args.dry_run else "",
+            "manifest": str(manifest),
+        }
+        sys.stdout.write(json.dumps(summary) + "\n")
 
     @classmethod
     def _do_usage(cls, args: argparse.Namespace, store: AccountsStore) -> None:

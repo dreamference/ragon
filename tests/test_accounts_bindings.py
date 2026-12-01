@@ -166,5 +166,7 @@ def test_bindings_users_me_names_a_signal_binding_key_and_nothing_for_a_token(oa
         "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
     }
     headers = {"content-type": "application/x-www-form-urlencoded"}
-    _, _, token = oauth.handle("POST", "/oauth/token", headers, urllib.parse.urlencode(form).encode())
+    _, _, token = oauth.handle(
+        "POST", "/oauth/token", headers, urllib.parse.urlencode(form).encode()
+    )
     assert "key_name" not in call(oauth, "GET", "/ragon/v1/users/me", token["access_token"])[2]
