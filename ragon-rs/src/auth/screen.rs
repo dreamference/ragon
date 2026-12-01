@@ -718,7 +718,8 @@ fn client(node: &Node) -> anyhow::Result<reqwest::Client> {
         let pem = std::fs::read(ca)?;
         builder = builder.tls_built_in_root_certs(false).add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
     }
-    Ok(builder.build()?)
+    // At the overlay name: the proven addresses, the pin only, no redirect (REMOTE_ACCESS §16.4.1).
+    Ok(crate::proxy::bound_for(&node.gate, builder).build()?)
 }
 
 /// Sends the grant and, on success, writes the tokens and reloads every registered auth manager.
