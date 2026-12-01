@@ -478,6 +478,81 @@ pub fn overlay_up() -> bool {
     netbird_status().is_some_and(|status| management_connected(&status))
 }
 
+/// NetBird's fixed places per system, one list for the launcher and the desktop app
+/// (`netbird-paths.json`; REMOTE_ACCESS §16.1.2, row R10).
+const NETBIRD_PATHS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/netbird-paths.json"));
+
+/// The environment variable tests set so that the fixed list is looked up under a folder of
+/// their own, never in `/usr/local/bin` or `%ProgramFiles%`.
+pub const NETBIRD_ROOT_ENV: &str = "RAGON_NETBIRD_ROOT";
+
+/// The entries of one system's list (`linux`, `macos` or `windows`), in order.
+fn netbird_list(platform: &str) -> Vec<String> {
+    let text = NETBIRD_PATHS;
+    let Some(start) = text.find(&format!("\"{platform}\"")) else { return Vec::new() };
+    let rest = &text[start..];
+    let (Some(open), Some(close)) = (rest.find('['), rest.find(']')) else { return Vec::new() };
+    let mut entries = Vec::new();
+    let mut chars = rest[open + 1..close].chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut entry = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => entry.extend(chars.next()),
+                other => entry.push(other),
+            }
+        }
+        entries.push(entry);
+    }
+    entries
+}
+
+/// NetBird's candidate places on `platform`, first match first. `root` is the test seam: every
+/// place is looked up under it (`%ProgramFiles%` as `<root>/ProgramFiles`); `program_files` is the
+/// Windows variable's value, when `root` is not set.
+pub fn netbird_candidates(platform: &str, root: Option<&Path>, program_files: Option<&str>) -> Vec<PathBuf> {
+    netbird_list(platform)
+        .into_iter()
+        .map(|entry| {
+            let (base, tail) = match entry.strip_prefix("%ProgramFiles%") {
+                Some(tail) => match root {
+                    Some(root) => (root.join("ProgramFiles").display().to_string(), tail.to_string()),
+                    None => (program_files.unwrap_or("C:\\Program Files").to_string(), tail.to_string()),
+                },
+                None => match root {
+                    Some(root) => (root.display().to_string(), entry.clone()),
+                    None => (String::new(), entry.clone()),
+                },
+            };
+            PathBuf::from(format!("{base}{tail}"))
+        })
+        .collect()
+}
+
+/// The first of `candidates` that is a file.
+pub fn first_file(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|candidate| candidate.is_file())
+}
+
+/// NetBird's client: the first file of this system's fixed list. `PATH` is never consulted, so a
+/// `netbird` another user can write to is never run in its place.
+pub fn netbird_path() -> Option<PathBuf> {
+    let platform = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let root = std::env::var_os(NETBIRD_ROOT_ENV).map(PathBuf::from);
+    let program_files = std::env::var("ProgramFiles").ok();
+    first_file(netbird_candidates(platform, root.as_deref(), program_files.as_deref()))
+}
+
 /// How long `netbird status --json` may take before NetBird counts as absent: a hung daemon must
 /// not stall every start.
 const NETBIRD_WAIT: Duration = Duration::from_secs(2);
@@ -486,7 +561,7 @@ const NETBIRD_WAIT: Duration = Duration::from_secs(2);
 /// [`NETBIRD_WAIT`]. It asks the local daemon only: no name is resolved and nothing leaves the
 /// machine.
 pub fn netbird_status() -> Option<String> {
-    let mut command = Command::new("netbird");
+    let mut command = Command::new(netbird_path()?);
     command.args(["status", "--json"]);
     output_within(command, NETBIRD_WAIT)
 }
@@ -902,6 +977,37 @@ fn find_program(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn netbird_list_per_platform() {
+        let root = Path::new("/r");
+        let show = |platform: &str| -> Vec<String> {
+            netbird_candidates(platform, Some(root), None).iter().map(|p| p.display().to_string()).collect()
+        };
+        assert_eq!(show("linux"), ["/r/usr/local/bin/netbird"]);
+        assert_eq!(show("macos"), ["/r/usr/local/bin/netbird", "/r/Applications/NetBird.app/Contents/MacOS/netbird"]);
+        assert_eq!(show("windows"), ["/r/ProgramFiles\\Ragon\\NetBird\\netbird.exe", "/r/ProgramFiles\\NetBird\\netbird.exe"]);
+        let plain: Vec<String> = netbird_candidates("windows", None, Some("D:\\PF")).iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(plain, ["D:\\PF\\Ragon\\NetBird\\netbird.exe", "D:\\PF\\NetBird\\netbird.exe"]);
+        assert!(netbird_candidates("plan9", None, None).is_empty());
+    }
+
+    #[test]
+    fn netbird_found_with_empty_path_and_path_is_not_preferred() {
+        let dir = std::env::temp_dir().join(format!("ragon-nb-{}", std::process::id()));
+        let fixed = dir.join("root/usr/local/bin");
+        let on_path = dir.join("pathdir");
+        std::fs::create_dir_all(&fixed).unwrap();
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::write(on_path.join("netbird"), "x").unwrap();
+        // PATH holds a netbird and the fixed list does not: it is not found.
+        let candidates = netbird_candidates("linux", Some(&dir.join("root")), None);
+        assert_eq!(first_file(candidates.clone()), None);
+        // Once the fixed place has one, it is the one found, whatever PATH holds.
+        std::fs::write(fixed.join("netbird"), "y").unwrap();
+        assert_eq!(first_file(candidates), Some(fixed.join("netbird")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn node() -> Node {
         Node {

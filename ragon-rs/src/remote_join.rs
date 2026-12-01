@@ -432,14 +432,10 @@ pub fn write_key_file(folder: &Path, key: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The installed client, if any: on PATH, or where this command installs it.
+/// The installed client, if any: the first of NetBird's fixed places (one list with the desktop
+/// app, `ragon-node-locator`). `PATH` is not consulted: only root-owned places count.
 fn installed_client() -> Option<String> {
-    let name = if cfg!(windows) { "netbird.exe" } else { "netbird" };
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
-    });
-    let fixed = if cfg!(windows) { PathBuf::from(windows_client_path()) } else { PathBuf::from("/usr/local/bin/netbird") };
-    on_path.or_else(|| fixed.is_file().then_some(fixed)).map(|path| path.display().to_string())
+    ragon_node_locator::netbird_path().map(|path| path.display().to_string())
 }
 
 fn linux_tool() -> Option<&'static str> {

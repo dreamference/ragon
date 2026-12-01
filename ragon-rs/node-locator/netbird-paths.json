@@ -1,0 +1,12 @@
+{
+  "note": "Where NetBird's client may be: root-owned (Windows: Administrators-writable) places only, first match wins, PATH is never consulted. Read by ragon-node-locator (include_str) and desktop/electron/src/netbird.ts; ragon-web-rs/netbird-paths.json is a byte-identical copy (tests/test_node.py compares). %ProgramFiles% is the Windows environment variable.",
+  "linux": ["/usr/local/bin/netbird"],
+  "macos": [
+    "/usr/local/bin/netbird",
+    "/Applications/NetBird.app/Contents/MacOS/netbird"
+  ],
+  "windows": [
+    "%ProgramFiles%\\Ragon\\NetBird\\netbird.exe",
+    "%ProgramFiles%\\NetBird\\netbird.exe"
+  ]
+}
