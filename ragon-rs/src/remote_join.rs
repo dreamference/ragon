@@ -186,10 +186,10 @@ fn constraint_entry_is_a_domain(entry: &str) -> bool {
 /// Checks the bundle's CA before it goes in the system trust store, where it could vouch for any
 /// site: it must be one CA that signs no other CA (`basicConstraints` critical, `CA:TRUE,
 /// pathlen:0`), with critical `nameConstraints` that permit only DNS domains, none excluded, one of
-/// them the management host or a domain above it. The certificate's DER is read here, with no
+/// them exactly the management host or the relay host, the management host among them. The certificate's DER is read here, with no
 /// `openssl`, so the check runs everywhere `join` does; the node makes its CA this way in
 /// `dreamference/remote/remote_certificate_authority.py`.
-pub fn constrained_ca(pem: &str, management_host: &str) -> Result<(), String> {
+pub fn constrained_ca(pem: &str, hosts: &[&str]) -> Result<(), String> {
     let malformed = || "the CA in the bundle is not a well-formed certificate".to_string();
     let body: String = pem.lines().filter(|line| !line.starts_with("-----")).map(str::trim).collect();
     let bytes = base64::engine::general_purpose::STANDARD.decode(body).map_err(|_| malformed())?;
@@ -233,18 +233,95 @@ pub fn constrained_ca(pem: &str, management_host: &str) -> Result<(), String> {
             (0x30, [(0x82, name)]) => String::from_utf8_lossy(name).to_ascii_lowercase(),
             _ => return Err("the CA's name constraints must permit DNS domains only and exclude none".to_string()),
         };
-        let entry = entry.trim_start_matches('.').to_string();
+        // No leading dot is trimmed: ".host" permits the subtree below host, not host itself.
+        let entry = entry.strip_suffix('.').unwrap_or(&entry).to_string();
         if !constraint_entry_is_a_domain(&entry) {
             return Err(format!("the CA's name constraint {entry:?} is not a domain"));
         }
         entries.push(entry);
     }
-    let host = management_host.to_ascii_lowercase();
-    let host = host.trim_end_matches('.');
-    if !entries.iter().any(|entry| host == entry || host.ends_with(&format!(".{entry}"))) {
-        return Err(format!("the CA in the bundle is not constrained to {host} (it permits {})", entries.join(", ")));
+    // Exactly the management host and the relay host, nothing above or below them (re-check 3
+    // M1(b)): the CA stays out of the overlay's names however the bundle's other fields read.
+    let Some((management, relay)) = hosts.split_first() else {
+        return Err("the CA has no host to be constrained to".to_string());
+    };
+    if let Some(extra) = entries.iter().find(|entry| entry.as_str() != *management && !relay.contains(&entry.as_str())) {
+        return Err(format!("the CA permits {extra}, which is neither the management host nor the relay host"));
+    }
+    if !entries.iter().any(|entry| entry == *management) {
+        return Err(format!("the CA in the bundle is not constrained to {management} (it permits {})", entries.join(", ")));
     }
     Ok(())
+}
+
+/// The overlay domain every honest node runs on; a bundle naming another is refused (re-check 5 C1),
+/// so a held domain can never be one a node joined earlier could have named as its relay host.
+pub const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
+
+/// A host name in its comparison form: lowercased, one trailing dot removed, ASCII only (an IDNA
+/// name is compared as its `xn--` form, so a non-ASCII name is refused here), no IP literal, two or
+/// more labels, each of letters, digits and hyphens, none empty or starting or ending in a hyphen
+/// (re-check 5 C2: `""`, `"."`, `".selfhosted"` and `rels://:33080` are not hosts).
+pub fn plain_host(host: &str) -> Result<String, String> {
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host).to_string();
+    let label_ok = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    let all_digits = |label: &&str| !label.is_empty() && label.chars().all(|c| c.is_ascii_digit());
+    if labels.len() < 2 || !labels.iter().all(|label| label_ok(label)) || labels.last().is_some_and(|last| all_digits(last)) {
+        return Err(format!("{host:?} is not a host name of two or more labels"));
+    }
+    Ok(host)
+}
+
+/// The host of a relay address (`rels://host:port`): userinfo, port, path and the scheme are
+/// dropped before the host is compared, because the host is what the CA must equal.
+pub fn relay_host(relay: &str) -> Result<String, String> {
+    let rest = relay.strip_prefix("rels://").or_else(|| relay.strip_prefix("rel://")).ok_or_else(|| format!("{relay:?} is not a relay address"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    if authority.contains('[') {
+        return Err(format!("{relay:?}: the relay host is an IP literal"));
+    }
+    plain_host(authority.split(':').next().unwrap_or_default())
+}
+
+/// Refuses a management or relay host that is, or reaches, a name in the overlay (re-check 4 F1):
+/// one that equals or lies under an overlay domain, is a parent of one (a name constraint permits a
+/// whole subtree), or whose first label starts `ragon-` or `mightling-`. Both hosts must already be
+/// in `plain_host` form. Every joining path (bundle, join record, the one-line script's CA and a
+/// pin-only rejoin) goes through this one function.
+pub fn refuse_overlay_host(host: &str, overlay_domain: &str) -> Result<(), String> {
+    let domains = [OVERLAY_DOMAIN, overlay_domain.to_ascii_lowercase().trim_end_matches('.')]
+        .map(str::to_string);
+    for domain in &domains {
+        if host == domain || host.ends_with(&format!(".{domain}")) || domain.ends_with(&format!(".{host}")) {
+            return Err(format!("{host} is in or above the overlay's domain {domain}; a node's CA may not permit it"));
+        }
+    }
+    let first = host.split('.').next().unwrap_or_default();
+    if first.starts_with("ragon-") || first.starts_with("mightling-") {
+        return Err(format!("{host} looks like an overlay name"));
+    }
+    Ok(())
+}
+
+/// The two hosts a node's remote-access CA may permit, checked and normalized: the management host
+/// (from the URL) first, then the relay's. The bundle's overlay domain must be the default one.
+pub fn ca_hosts(management_host: &str, relay: &str, overlay_domain: &str) -> Result<Vec<String>, String> {
+    if overlay_domain.to_ascii_lowercase().trim_end_matches('.') != OVERLAY_DOMAIN {
+        return Err(format!("the overlay domain {overlay_domain:?} is not {OVERLAY_DOMAIN}"));
+    }
+    let hosts = vec![plain_host(management_host)?, relay_host(relay)?];
+    for host in &hosts {
+        refuse_overlay_host(host, overlay_domain)?;
+    }
+    Ok(hosts)
 }
 
 /// Checks the node's answer and reads the bundle.
@@ -288,7 +365,8 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
     {
         return Err("the CA in the bundle is not one certificate".to_string());
     }
-    constrained_ca(&bundle.ca, host.split(':').next().unwrap_or_default())?;
+    let hosts = ca_hosts(host.split(':').next().unwrap_or_default(), &bundle.relay, &bundle.overlay_domain)?;
+    constrained_ca(&bundle.ca, &hosts.iter().map(String::as_str).collect::<Vec<_>>())?;
     if bundle.setup_key.is_empty() || !bundle.setup_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("the setup key in the bundle is malformed".to_string());
     }
@@ -944,17 +1022,17 @@ mod tests {
 
     const NODE_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
     // Made the way the node makes its CA (remote_certificate_authority.py), constrained to
-    // example.org and netbird.selfhosted, and the ways one could be made to vouch for more.
+    // relay.example.org alone, and the ways one could be made to vouch for more.
     const GOOD_CA: &str = "-----BEGIN CERTIFICATE-----\n\
-        MIIBlDCCATqgAwIBAgIUQYiLH6Ase6KR+pYLH0M87QvBr50wCgYIKoZIzj0EAwIw\n\
-        DDEKMAgGA1UEAwwBdDAeFw0yNjEwMjkyMDM0NTBaFw0zNjEwMjYyMDM0NTBaMAwx\n\
-        CjAIBgNVBAMMAXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQpdHNEPm7q7lgS\n\
-        TDXlc9rFvDOdWizQy37IUON2kjfteym4U2YYMsfuobYyZVmrX/S4MkPxFnZMETUz\n\
-        JjzVa/z4o3oweDASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIBBjAz\n\
-        BgNVHR4BAf8EKTAnoCUwDYILZXhhbXBsZS5vcmcwFIISbmV0YmlyZC5zZWxmaG9z\n\
-        dGVkMB0GA1UdDgQWBBTq5bDiI7+cmIIoWBqH41ePLIuUVTAKBggqhkjOPQQDAgNI\n\
-        ADBFAiEArqIdW7P3TiYK5kkM9Lxs/HHw7waDZWUZKbAAKJFdTQwCIDU15ieYWRCY\n\
-        1sXiQhztvnGxbF0JMvaUGRRSUjmG43K6\n\
+        MIIBhTCCASqgAwIBAgIUEGEdqD5pdQu2/aIscpSgdaXL3mkwCgYIKoZIzj0EAwIw\n\
+        DDEKMAgGA1UEAwwBdDAeFw0yNjEyMDExOTM1MDFaFw0zNjExMjgxOTM1MDFaMAwx\n\
+        CjAIBgNVBAMMAXQwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAT1miOP61uAP07p\n\
+        Pmk+uPj1JL+AdDAPZ9/UxUmAHfAEB/WeNvkfgQ68a6QYz4USftxW58qOfPALj7Wn\n\
+        VAOhDSWJo2owaDASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwICBDAj\n\
+        BgNVHR4BAf8EGTAXoBUwE4IRcmVsYXkuZXhhbXBsZS5vcmcwHQYDVR0OBBYEFKUQ\n\
+        +xKWORCkT5VUuS8zEhjkb8ZYMAoGCCqGSM49BAMCA0kAMEYCIQDsOjO+n0l7InlR\n\
+        9RiKZV9Z5R1Bs7l/J+JkWTEFa2FuhAIhANklUyzY3qXPnoibHJgk51WDNEiFILHY\n\
+        guomBkyXdKdl\n\
         -----END CERTIFICATE-----";
     const CA_WITHOUT_NAME_CONSTRAINTS: &str = "-----BEGIN CERTIFICATE-----\n\
         MIIBYDCCAQWgAwIBAgIUDh15IzVbQc/judCtvhaYx6F4z2cwCgYIKoZIzj0EAwIw\n\
@@ -1121,14 +1199,88 @@ mod tests {
     }
 
     #[test]
-    fn the_ca_must_be_constrained_to_the_management_host() {
-        for host in ["relay.example.org", "example.org.", "Relay.Example.Org"] {
-            assert_eq!(constrained_ca(GOOD_CA, host), Ok(()), "{host}");
-        }
+    fn the_ca_must_be_constrained_to_exactly_the_management_and_relay_hosts() {
+        let relay = ["relay.example.org"];
+        assert_eq!(constrained_ca(GOOD_CA, &relay), Ok(()));
         // A comment is only text in the DER: it cannot pass for a constraint.
-        assert_eq!(constrained_ca(CA_WITH_A_COMMENT, "relay.example.org"), Ok(()));
-        for host in ["relay.example.net", "evilexample.org", "org", ""] {
-            assert!(constrained_ca(GOOD_CA, host).is_err(), "{host}");
+        assert!(constrained_ca(CA_WITH_A_COMMENT, &relay).is_err());
+        for hosts in [vec!["relay.example.net"], vec!["evilexample.org"], vec!["org"], vec![""], vec![]] {
+            assert!(constrained_ca(GOOD_CA, &hosts).is_err(), "{hosts:?}");
+        }
+        // The relay host may differ from the management host, and both may be permitted.
+        let both = certificate(0x30, &[constrained(&[dns("mgmt.example.org"), dns("relay.example.org")])]);
+        assert_eq!(constrained_ca(&both, &["mgmt.example.org", "relay.example.org"]), Ok(()));
+        // Not a name above, below or besides the two hosts, and the management host must be there.
+        for (label, names) in [
+            ("a parent", vec!["example.org"]),
+            ("a leading dot", vec![".relay.example.org"]),
+            ("a third name", vec!["relay.example.org", "other.example.org"]),
+            ("the overlay domain", vec!["relay.example.org", "netbird.selfhosted"]),
+            ("only the relay", vec!["relay.example.org"]),
+        ] {
+            let subtrees: Vec<Vec<u8>> = names.iter().map(|name| dns(name)).collect();
+            let ca = certificate(0x30, &[constrained(&subtrees)]);
+            assert!(constrained_ca(&ca, &["mgmt.example.org", "relay.example.org"]).is_err(), "{label}");
+        }
+        let upper = certificate(0x30, &[constrained(&[dns("Relay.Example.ORG"), dns("mgmt.example.org.")])]);
+        assert_eq!(constrained_ca(&upper, &["mgmt.example.org", "relay.example.org"]), Ok(()), "case and a trailing dot");
+    }
+
+    #[test]
+    fn a_host_is_a_plain_name_of_two_or_more_labels() {
+        assert_eq!(plain_host("Relay.Example.Org."), Ok("relay.example.org".to_string()));
+        for host in ["", ".", ".selfhosted", "selfhosted", "a..b", "-a.example.org", "a-.example.org", "1.2.3.4", "a.b.7", "ex ample.org", "bücher.example.org", "a.example.org.."] {
+            assert!(plain_host(host).is_err(), "{host:?}");
+        }
+        assert_eq!(relay_host("rels://Relay.Example.org.:33080"), Ok("relay.example.org".to_string()));
+        assert_eq!(relay_host("rels://user:pw@relay.example.org:33080/x?y"), Ok("relay.example.org".to_string()));
+        for relay in ["", "rels://:33080", "rels://.:33080", "rels://.selfhosted:33080", "rels://[::1]:33080", "rels://10.0.0.1:33080", "https://relay.example.org", "relay.example.org"] {
+            assert!(relay_host(relay).is_err(), "{relay:?}");
+        }
+    }
+
+    fn overlay_refusals(management: &str, relay: &str, domain: &str) -> Result<Vec<String>, String> {
+        ca_hosts(management, relay, domain)
+    }
+
+    #[test]
+    fn a_host_in_or_above_the_overlay_or_named_like_a_node_is_refused() {
+        let id = NODE_ID;
+        assert!(overlay_refusals("relay.example.org", "rels://relay.example.org:33080", "netbird.selfhosted").is_ok());
+        for host in [
+            format!("ragon-{id}.netbird.selfhosted"),
+            format!("RAGON-{id}.NETBIRD.SELFHOSTED."),
+            format!("mightling-{id}.netbird.selfhosted"),
+            "anything.netbird.selfhosted".to_string(),
+            "netbird.selfhosted".to_string(),
+            "ragon-x.example.org".to_string(),
+            "mightling-x.example.org.".to_string(),
+        ] {
+            for (management, relay) in [("relay.example.org".to_string(), format!("rels://{host}:33080")), (host.clone(), "rels://relay.example.org:33080".to_string())] {
+                let answer = overlay_refusals(&management, &relay, "netbird.selfhosted");
+                assert!(answer.is_err(), "{management} {relay}");
+            }
+        }
+        // A single label (a parent of the overlay domain), empty, root and leading-dot relays.
+        for relay in ["rels://selfhosted:33080", "rels://:33080", "rels://.:33080", "rels://.selfhosted:33080", "rels://10.1.2.3:33080"] {
+            assert!(overlay_refusals("relay.example.org", relay, "netbird.selfhosted").is_err(), "{relay}");
+        }
+        // Any other overlay domain is refused whatever the join order (re-check 5 C1).
+        assert!(overlay_refusals("relay.example.org", "rels://relay.example.org:33080", "mesh.example.org").is_err());
+        assert!(overlay_refusals("relay.example.org", "rels://relay.example.org:33080", "").is_err());
+    }
+
+    #[test]
+    fn verify_refuses_a_relay_that_names_the_overlay_even_when_the_ca_permits_exactly_it() {
+        let nonce = "ab".repeat(16);
+        let overlay = format!("ragon-{NODE_ID}.netbird.selfhosted");
+        let ca = certificate(0x30, &[constrained(&[dns("relay.example.org"), dns(&overlay)])]);
+        for relay in [format!("rels://{overlay}:33080"), format!("rels://{}.:33080", overlay.to_ascii_uppercase())] {
+            let mut value: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+            value["ca"] = serde_json::Value::String(ca.clone());
+            value["relay"] = serde_json::Value::String(relay.clone());
+            let text = value.to_string();
+            assert!(verify("12345678", &nonce, &answer("12345678", &nonce, &text), NODE_ID).is_err(), "{relay}");
         }
     }
 
@@ -1153,7 +1305,7 @@ mod tests {
         bytes.push(0);
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let trailing = format!("-----BEGIN CERTIFICATE-----\n{encoded}\n-----END CERTIFICATE-----");
-        assert!(constrained_ca(&trailing, "relay.example.org").is_err(), "a byte past the certificate");
+        assert!(constrained_ca(&trailing, &["relay.example.org"]).is_err(), "a byte past the certificate");
     }
 
     #[test]
@@ -1213,31 +1365,31 @@ mod tests {
     }
 
     #[test]
-    fn a_dns_constraint_may_have_a_leading_dot_and_any_case() {
-        for name in ["example.org", ".example.org", "Example.ORG"] {
-            assert_eq!(constrained_ca(&certificate(0x30, &[constrained(&[dns(name)])]), "relay.example.org"), Ok(()), "{name}");
+    fn a_dns_constraint_may_have_any_case_and_a_trailing_dot() {
+        for name in ["relay.example.org", "Relay.Example.ORG", "relay.example.org."] {
+            assert_eq!(constrained_ca(&certificate(0x30, &[constrained(&[dns(name)])]), &["relay.example.org"]), Ok(()), "{name}");
         }
     }
 
     #[test]
     fn a_ca_read_by_hand_still_needs_each_check() {
-        let host = "relay.example.org";
+        let host = &["relay.example.org"][..];
         let names = |subtrees: &[Vec<u8>]| extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa0, subtrees));
         let basic = extension(BASIC_CONSTRAINTS, Some(0xff), CA_PATHLEN_ZERO);
-        let good = constrained(&[dns("example.org")]);
-        let mut subtree_with_a_minimum = tlv(0x82, b"example.org");
+        let good = constrained(&[dns("relay.example.org")]);
+        let mut subtree_with_a_minimum = tlv(0x82, b"relay.example.org");
         subtree_with_a_minimum.extend(tlv(0x80, &[0]));
         for (label, ca) in [
             ("the to-be-signed part is not a SEQUENCE", certificate(0x31, std::slice::from_ref(&good))),
             ("two extension lists", certificate(0x30, &[good.clone(), good.clone()])),
             (
                 "name constraints marked FALSE in the flag",
-                certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0x00), &name_constraints(0xa0, &[dns("example.org")]))]]),
+                certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0x00), &name_constraints(0xa0, &[dns("relay.example.org")]))]]),
             ),
-            ("name constraints twice", certificate(0x30, &[vec![basic.clone(), names(&[dns("example.org")]), names(&[dns("example.org")])]])),
-            ("only an excluded subtree", certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa1, &[dns("example.org")]))]])),
-            ("an email domain", certificate(0x30, &[constrained(&[tlv(0x30, &tlv(0x81, b"example.org"))])])),
-            ("a subtree that is a SET", certificate(0x30, &[constrained(&[tlv(0x31, &tlv(0x82, b"example.org"))])])),
+            ("name constraints twice", certificate(0x30, &[vec![basic.clone(), names(&[dns("relay.example.org")]), names(&[dns("relay.example.org")])]])),
+            ("only an excluded subtree", certificate(0x30, &[vec![basic.clone(), extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa1, &[dns("relay.example.org")]))]])),
+            ("an email domain", certificate(0x30, &[constrained(&[tlv(0x30, &tlv(0x81, b"relay.example.org"))])])),
+            ("a subtree that is a SET", certificate(0x30, &[constrained(&[tlv(0x31, &tlv(0x82, b"relay.example.org"))])])),
             ("a subtree with a minimum", certificate(0x30, &[constrained(&[tlv(0x30, &subtree_with_a_minimum)])])),
         ] {
             assert!(constrained_ca(&ca, host).is_err(), "{label}");
