@@ -1,6 +1,6 @@
 //! With the setting on: long outputs become a digest of at most 60 lines naming a raw file whose
-//! lines are the output's lines; short, reading and machine-format outputs pass through; three raw
-//! reads in a row switch a command kind off and say so in the journal.
+//! lines are the output's lines; short, reading and machine-format outputs pass through; raw opens are
+//! logged in the journal and never switch a command kind off.
 
 use std::path::PathBuf;
 
@@ -82,33 +82,29 @@ fn a_binary_output_is_a_short_note() {
 }
 
 #[test]
-fn three_raw_reads_in_a_row_switch_the_kind_off_for_the_session() {
-    let home = home("streak");
+fn raw_opens_are_logged_with_whether_they_read_the_whole_file_and_never_switch_the_kind_off() {
+    // 12-01 answer 7: the three-opens rule is dropped; Digest never switches itself off.
+    let home = home("opens");
     let digester = Digester::new(&home, ragon_digest::MIN_LINES);
-    let read = |n: usize, also_read: bool| {
+    let open = |n: usize, command: &dyn Fn(&std::path::Path) -> String| {
         let output = build_log(300 + n);
         let digest = String::from_utf8(digester.process("cargo test -q", output.clone(), Some(1))).unwrap();
-        assert!(digest.starts_with("[digest]"), "digest {n}");
-        if also_read {
-            let path = raw_path(&digest);
-            let command = format!("sed -n '1,50p' '{}'", path.display());
-            assert_eq!(digester.process(&command, output.clone(), Some(0)), output);
-        }
+        assert!(digest.starts_with("[digest]"), "digest {n} still made after {n} opens");
+        let path = raw_path(&digest);
+        assert_eq!(digester.process(&command(&path), output.clone(), Some(0)), output);
     };
-    read(0, true);
-    read(1, true);
-    read(2, false); // not read: the streak starts again
-    read(3, true);
-    read(4, true);
-    assert!(!digester.is_off("cargo test"));
-    read(5, true);
-    assert!(digester.is_off("cargo test"));
+    for n in 0..4 {
+        open(n, &|path| format!("sed -n '1,50p' '{}'", path.display()));
+    }
+    open(4, &|path| format!("cat '{}'", path.display()));
+    open(5, &|path| format!("cat '{}'", path.display()));
     let output = build_log(600);
-    assert_eq!(digester.process("cargo test -q", output.clone(), Some(1)), output, "off for the session");
-    assert!(digester.process("cargo build", output.clone(), Some(1)).starts_with(b"[digest]"), "other kinds stay on");
+    assert!(digester.process("cargo test -q", output.clone(), Some(1)).starts_with(b"[digest]"), "never switched off");
     let journal = std::fs::read_to_string(digester.journal_path()).unwrap();
-    assert_eq!(journal.matches("\"event\":\"raw_read\"").count(), 5, "{journal}");
-    assert!(journal.contains("\"event\":\"switched_off\",\"kind\":\"cargo test\",\"reads\":3"), "{journal}");
+    assert!(!journal.contains("switched_off"), "{journal}");
+    assert_eq!(journal.matches("\"event\":\"raw_read\"").count(), 6, "{journal}");
+    assert_eq!(journal.matches("\"full\":true").count(), 2, "only the two whole-file opens: {journal}");
+    assert_eq!(journal.matches("\"full\":false").count(), 4, "{journal}");
 }
 
 #[test]

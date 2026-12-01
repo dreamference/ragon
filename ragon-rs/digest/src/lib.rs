@@ -18,7 +18,7 @@ pub mod model;
 pub mod select;
 pub mod text;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
@@ -37,9 +37,6 @@ pub const CAP_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A binary output at least this large is replaced by a note (answer 81).
 const BINARY_MIN_BYTES: usize = 4096;
-
-/// Raw reads in a row after which a command kind is no longer digested this session (answer 50).
-pub const READS_TO_SWITCH_OFF: u32 = 3;
 
 /// How often the raw folder is pruned while a session runs.
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -90,23 +87,14 @@ pub async fn inside(command: &str, output: Vec<u8>, exit_code: Option<i32>) -> V
     }
 }
 
-/// The streak of one command kind: how many of its digests in a row were followed by a raw read.
-#[derive(Default)]
-struct Streak {
-    reads: u32,
-    last_read: bool,
-}
-
 #[derive(Default)]
 struct State {
     /// Raw file name to the kind of the command that wrote it.
     kinds: HashMap<String, String>,
-    streaks: HashMap<String, Streak>,
-    off: HashSet<String>,
     pruned: Option<SystemTime>,
 }
 
-/// The digest of one session: where raw outputs go, and the per-kind switch-off.
+/// The digest of one session: where raw outputs go.
 pub struct Digester {
     dir: PathBuf,
     options: Options,
@@ -177,14 +165,9 @@ impl Digester {
         self.dir.join("raw")
     }
 
-    /// The local journal of raw reads and switch-offs (answers 40, 50).
+    /// The local journal of raw reads (answer 40).
     pub fn journal_path(&self) -> PathBuf {
         self.dir.join("journal.jsonl")
-    }
-
-    /// Whether `kind` was switched off for this session.
-    pub fn is_off(&self, kind: &str) -> bool {
-        self.lock().off.contains(kind)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -242,9 +225,6 @@ impl Digester {
             return Staged::Done(output);
         }
         let kind = command::kind(command);
-        if self.is_off(&kind) {
-            return Staged::Done(output);
-        }
         let binary = output.len() >= BINARY_MIN_BYTES && text::is_binary(&output);
         // A successful run is sampled whatever its length, so a short good run counts too.
         let good = self.options.last_good && !binary && exit_code == Some(0);
@@ -297,11 +277,6 @@ impl Digester {
         if let Some(name) = path.file_name() {
             state.kinds.insert(name.to_string_lossy().into_owned(), kind.to_string());
         }
-        let streak = state.streaks.entry(kind.to_string()).or_default();
-        if !streak.last_read {
-            streak.reads = 0;
-        }
-        streak.last_read = false;
     }
 
     fn note_raw_read(&self, command: &str) {
@@ -315,17 +290,12 @@ impl Digester {
                 .map(|(name, kind)| (name.clone(), kind.clone()))
                 .collect();
             for (name, kind) in kinds {
-                let streak = state.streaks.entry(kind.clone()).or_default();
-                if streak.last_read {
-                    continue;
-                }
-                streak.last_read = true;
-                streak.reads += 1;
-                let reads = streak.reads;
-                events.push(format!("\"event\":\"raw_read\",\"kind\":{},\"file\":{}", quote(&kind), quote(&name)));
-                if reads >= READS_TO_SWITCH_OFF && state.off.insert(kind.clone()) {
-                    events.push(format!("\"event\":\"switched_off\",\"kind\":{},\"reads\":{reads}", quote(&kind)));
-                }
+                events.push(format!(
+                    "\"event\":\"raw_read\",\"kind\":{},\"file\":{},\"full\":{}",
+                    quote(&kind),
+                    quote(&name),
+                    reads_whole_file(command)
+                ));
             }
         }
         self.journal(&events);
@@ -379,6 +349,16 @@ pub fn prune(raw_dir: &Path, now: SystemTime, cap: u64) -> usize {
         }
     }
     removed
+}
+
+/// Whether `command` opens the whole file, not just a line range.
+fn reads_whole_file(command: &str) -> bool {
+    !command.contains("sed -n")
+        && !command.contains("head")
+        && !command.contains("tail")
+        && !command.contains("awk")
+        && !command.contains("--lines")
+        && !command.contains(" -n ")
 }
 
 /// Whether `command` names the raw folder, in either slash style.
