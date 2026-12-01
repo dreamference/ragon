@@ -549,6 +549,18 @@ def render(chrome: Chrome, base: str, path: str, size: tuple[int, int], out: Pat
             },
             session=session,
         )
+        # The pages are judged against the dark tokens: the docs follow the browser's colour scheme, and a CI
+        # browser prefers light. A stored palette choice from an earlier page must not leak in either.
+        chrome.send(
+            "Emulation.setEmulatedMedia",
+            {"features": [{"name": "prefers-color-scheme", "value": "dark"}]},
+            session=session,
+        )
+        chrome.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": "try{localStorage.clear()}catch(e){}"},
+            session=session,
+        )
         chrome.send("Network.setCacheDisabled", {"cacheDisabled": True}, session=session)
         url = base.rstrip("/") + path
         answer = chrome.send("Page.navigate", {"url": url}, session=session)
