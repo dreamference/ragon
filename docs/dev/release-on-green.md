@@ -66,3 +66,12 @@ To see what it would do without the switch: run `GITHUB_REPOSITORY=<owner/repo> 
 python3 scripts/release_on_green.py --dry` in a clone with `gh` signed in.
 
 Tests: `tests/test_release_on_green.py` (every `gh` and `git` call faked).
+
+## What a release waits for, and what it only reports
+
+Owner rulings of 2026-12-01:
+
+- **The own-model share is reported, not a gate.** The weekly share of work done by Ragon's own model
+  goes into the weekly report; a release no longer waits for it. The measured gates decide the date.
+- **Release candidates run three nights**, counted from the night after the gates are met (it was five
+  to seven). A candidate that fails a gate does not count that night.

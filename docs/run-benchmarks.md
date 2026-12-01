@@ -27,6 +27,9 @@ fail, because a fast wrong answer is not a result:
 python3 scripts/decode_speed.py --host http://localhost:<port> --runs 3 --out result.json
 ```
 
+A speed row you publish has at least 3 repetitions and at least 400 words written (the prose answer). The script refuses
+`--out` with fewer than 3 `--runs`, and refuses to write a result whose prose answer is under 400 words.
+
 ## Coding tasks: `ragon-admin swe-bench`
 
 The SWE-bench Verified numbers on [Benchmarks](reference/benchmarks.md) come from these commands (all options:

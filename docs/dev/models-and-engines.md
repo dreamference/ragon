@@ -51,6 +51,13 @@ After the NVFP4 canary, `server start` checks a **tool call through `/v1/respons
 
 It is the only model served, and was the only model in the registry: the Qwen 3.5 122B fallbacks and Qwen 3.6 35B were removed, with their vLLM recipes, their images (`Dockerfile.dflash`, `Dockerfile.dense`) and the `runtime/` patches. The vLLM launcher stays, tested against test-only recipes (`vllm_recipes` in `tests/conftest.py`).
 
+## Rules for engine contributors
+
+- **A replaced path stays behind a switch for one release, with a written end date**, then it is
+  removed. The switch's description names the release it goes and the date.
+- **Identical output is the default.** A change that alters output needs equal task quality on a
+  benchmark night before it may become a default; until then it stays behind its switch.
+
 ## A candidate checkpoint: Minima
 
 `qwen3.8-27b-minima-nvfp4-dflash2` serves `minima-ai/mnma_qwen3.8_27b_nvfp4`, Qwen3.8-27B with all 496 linear layers in NVFP4 (compressed-tensors, text only, 18.8 GB). It exists for a SWE-bench A/B against production and is never the default. Spec: `specs/DREAMFERENCE_MODELS.md` §2.2.

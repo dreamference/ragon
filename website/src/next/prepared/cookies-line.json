@@ -1,0 +1,12 @@
+{
+  "rule": "R47, owner 2026-12-01: say both plainly in one line next to the privacy claim",
+  "state": "prepared, not wired in and not deployed; a follow-up deploy adds the key to the hero section's English strings and its place below, after the owner's look (R61: a new claim)",
+  "key": "hero.cookies_line",
+  "string": "The product sends nothing. This website uses cookies to count visits.",
+  "place": {
+    "section": "hero",
+    "after_key": "hero.lede",
+    "also_next_to": ["features.c2_h", "top.tagline"]
+  },
+  "privacy_page": "website/i18n/next/privacy/en.json says which cookies and when; its cookies line must agree with this one"
+}

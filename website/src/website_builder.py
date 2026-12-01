@@ -90,6 +90,8 @@ BUILD_META: Final[re.Pattern[str]] = re.compile(r'<meta name="build"')
 BUILD_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._-]{1,80}")
 # The static style check the new page must pass before it becomes the front page (see ``check_front_styles``).
 STATIC_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_static_check.py"
+NUMBERS_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_numbers.py"
+FACTS_FILE: Final[Path] = WEBSITE_DIR.parent / "docs" / "facts.json"
 ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
 
 GLOBE_ICON: Final[str] = (
@@ -742,6 +744,22 @@ class WebsiteBuilder:
             )
 
     @classmethod
+    def check_numbers(cls) -> None:
+        """Fail the build on a site number without a source, or older than its release (R66).
+
+        Raises:
+            ValueError: Naming each number.
+        """
+        spec = importlib.util.spec_from_file_location("site_numbers", NUMBERS_CHECK)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"cannot load {NUMBERS_CHECK}")
+        numbers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(numbers)
+        found = numbers.check(FACTS_FILE, RELEASE_FILE)
+        if found:
+            raise ValueError("site numbers need a source and their release:\n" + "\n".join(found))
+
+    @classmethod
     def build(cls, out_dir: Path = WEBSITE_DIR) -> list[Path]:
         """Write every page; also ``next/`` when the new-page switch is on.
 
@@ -753,6 +771,7 @@ class WebsiteBuilder:
         Returns:
             The paths written.
         """
+        cls.check_numbers()
         if cls.front() == FRONT_NEXT:
             return cls.build_front(out_dir)
         languages = cls.languages()
