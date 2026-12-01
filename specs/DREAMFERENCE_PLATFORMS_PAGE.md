@@ -1,8 +1,10 @@
-# Show every Ragon platform
+# Dec 1 GitHub Pages improvement spec
 
 **Proposed · 2026-12-01 · public baseline v0.9.9**
 
-Keep **Frontier AI on hardware you own** as the official tagline. Show visitors which machines serve the model, which devices connect to it, and which options ship in a future release. Give the same answer on the front page, in the docs, on GitHub and in link previews.
+This is the owner's "Dec 1 GitHub Pages improvement spec". Sections 1 to 6 are the platform design; sections 7 to 9 are research sections (install box, three front-page changes, lessons from viral AI projects); section 10 is the build order; section 11 collects the owner questions. Owner rulings of 2026-12-01 are applied throughout (see 6.0).
+
+Keep **Frontier AI on hardware you own** as the official tagline. In public text the node machine is always called **DGX Spark** (never the chip name alone), and other makers' machines with the same chip are named "DGX Spark and compatible machines" followed by the maker logos. Show visitors which machines serve the model, which devices connect to it, and which options ship in a future release. Give the same answer on the front page, in the docs, on GitHub and in link previews.
 
 ## 1. Release truth
 
@@ -10,8 +12,8 @@ Checked against the [published v0.9.9 release and assets](https://github.com/dre
 
 | Platform | Model server in v0.9.9 | Client or integration in v0.9.9 | Desktop in v0.9.9 | Planned change |
 | --- | --- | --- | --- | --- |
-| NVIDIA GB10, 128 GB, Linux arm64 | Available on documented DGX OS 7 or supported Ubuntu 24.04 with Docker and NVIDIA Container Toolkit | Terminal on the node or against another node | Separate `ragon_0.9.9_arm64.deb` on a supported desktop | Automatic desktop co-install coming in 0.9.10, subject to release asset and install checks |
-| Linux arm64 without eligible GB10 | — | Available, `ragon-aarch64-unknown-linux-gnu.gz` | Separate arm64 Debian package on a compatible system with dependencies and sandbox setup. Package architecture and inference eligibility are independent | Automatic desktop co-install coming in 0.9.10 |
+| NVIDIA DGX Spark and compatible machines, 128 GB, Linux arm64 | Available on documented DGX OS 7 or supported Ubuntu 24.04 with Docker and NVIDIA Container Toolkit | Terminal on the node or against another node | Separate `ragon_0.9.9_arm64.deb` on a supported desktop | Automatic desktop co-install coming in 0.9.10, subject to release asset and install checks |
+| Linux arm64 without an eligible DGX Spark or compatible machine | — | Available, `ragon-aarch64-unknown-linux-gnu.gz` | Separate arm64 Debian package on a compatible system with dependencies and sandbox setup. Package architecture and inference eligibility are independent | Automatic desktop co-install coming in 0.9.10 |
 | Linux x86-64 | — | Available, `ragon-x86_64-unknown-linux-gnu.gz` | No published amd64 desktop binary for v0.9.9. The browser can use the web UI | Target 0.9.10 for an amd64 desktop build and co-install. Main's installer accepts amd64 packages. Display “Coming in 0.9.10” for this architecture after scope confirmation |
 | macOS Intel | — | Available, `ragon-x86_64-apple-darwin.gz` | Ad-hoc-signed, unnotarized preview for macOS 12+, `Ragon-0.9.9-x64-preview.dmg` | No Intel node release planned |
 | macOS Apple silicon | — | Available, `ragon-aarch64-apple-darwin.gz` | Ad-hoc-signed, unnotarized preview for macOS 12+, `Ragon-0.9.9-arm64-preview.dmg` | Node tiers below. Use the Metal node's own OS floor |
@@ -39,29 +41,29 @@ Setup sources are [Installation](../docs/get-started/installation.md), [Desktop 
 
 | Option | Headline | Sub-line |
 | --- | --- | --- |
-| A · recommended | **One model on your desk. Ragon on your other devices.** | Run the model on a GB10 today. Code from Linux, macOS or Windows, or ask from your phone. |
+| A · recommended | **One model on your desk. Ragon on your other devices.** | Run the model on a DGX Spark today. Code from Linux, macOS or Windows, or ask from your phone. |
 | B | **Put your AI on your desk. Take Ragon with you.** | Your own node serves the model. Use Ragon in your terminal, desktop app, browser or a phone messenger you enable. |
-| C | **Code here. Run the model on hardware you own.** | Use Ragon on Linux, macOS and Windows. Serve the model on a GB10 today, with qualifying Windows and Apple silicon nodes coming in 0.9.10. |
+| C | **Code here. Run the model on hardware you own.** | Use Ragon on Linux, macOS and Windows. Serve the model on a DGX Spark today, with qualifying Windows and Apple silicon nodes coming in 0.9.10. |
 
 A makes the two roles memorable enough to repeat and answers the first question about a laptop or phone in one line. Keep the official tagline once as the hero's brand line. When node previews ship, update A's sub-line from release facts and keep the preview labels. Keep the standard page title independent of the current node list.
 
 Use the existing centered hero, nearly black neutral surfaces, orange primary action, current spacing and typography, and one live Ask/Work product view immediately after the install area. Keep logo colours inside their individual approved artwork. Use small line icons for controls, with the established 24 px grid and two-pixel stroke. Use the real product UI as the source for the live view, with local canned data, selectable text, theme adaptation, keyboard controls and no requests or storage. Logo assets stay outside live-view containers.
 
-**Runs on.** Build a single wrapping band with visible role labels. **Devices you can use** contains the approved Linux, macOS and Windows marks. Place “Windows 11 client preview” in normal UI text near its option. **Hardware that serves the model** shows the approved NVIDIA mark and a GB10 eligibility label. On the same row, show a separate status for approved Windows/AMD and Apple silicon entries reading “Coming in 0.9.10”. Place the eight GB10 makers one level down inside “GB10 systems”, with real marks linking to eligibility details. Keep phone and IDE marks near their integration links in the docs and the relevant surface cards. Use approved logo files paired with accessible labels. Assets pending rights stay out of any logo row. Eligibility, installation and setup stay accessible through normal headings and links. At 390 px, wrap or stack to respect minimum logo sizes. Let the product view follow the compact hero on mobile, with the full maker list in the hardware details.
+**Runs on.** Build a single wrapping band with visible role labels. **Devices you can use** contains the approved Linux, macOS and Windows marks. Place “Windows 11 client preview” in normal UI text near its option. **Hardware that serves the model** shows the approved NVIDIA mark and a DGX Spark eligibility label. On the same row, show a separate status for approved Windows/AMD and Apple silicon entries reading “Coming in 0.9.10”. Place the eight DGX Spark makers one level down inside “DGX Spark systems”, with real marks linking to eligibility details. Keep phone and IDE marks near their integration links in the docs and the relevant surface cards. Use approved logo files paired with accessible labels. Assets pending rights stay out of any logo row. Eligibility, installation and setup stay accessible through normal headings and links. At 390 px, wrap or stack to respect minimum logo sizes. Let the product view follow the compact hero on mobile, with the full maker list in the hardware details.
 
-**README hero.** Use the recommended headline and tagline with a generated image of the live demo, then the short support line, the verified install entry points and a link to the compatibility table. Put real approved marks beside linked platform labels where sizing permits. Use status badges for “GB10 node available”, “macOS desktop preview”, “Windows 11 client and desktop preview” and “Node previews coming in 0.9.10”. Badges are version or state labels and link to matching matrix rows. Preserve the existing GB10 anchor as a compatibility link. Mobile-width README render shows platform and role before the image link.
+**README hero.** Use the recommended headline and tagline with a generated image of the live demo, then the short support line, the verified install entry points and a link to the compatibility table. Put real approved marks beside linked platform labels where sizing permits. Use status badges for “DGX Spark node available”, “macOS desktop preview”, “Windows 11 client and desktop preview” and “Node previews coming in 0.9.10”. Badges are version or state labels and link to matching matrix rows. Preserve the existing DGX Spark anchor as a compatibility link. Mobile-width README render shows platform and role before the image link.
 
-**Social preview.** Use a 1200×630 card with Ragon's mark, the official tagline, a crop of the same self-contained real product view, and “Model on your GB10 today · Clients on Linux, macOS and Windows”. Include only approved marks that remain legible in a thumbnail. The preview can use Ragon's mark alone while third-party rights are pending. Refresh copy on node qualification and only name released nodes in the current-status line. Provide locale-matched Open Graph title, description, image alt, locale and URLs, and matching large-card metadata. Give each card a stable versioned URL and update the legacy fallback too. Generate from the headless site component, independent of any physical display. Check card text against the release facts before publication.
+**Social preview.** Use a 1200×630 card with Ragon's mark, the official tagline, a crop of the same self-contained real product view, and “Model on your DGX Spark today · Clients on Linux, macOS and Windows”. Include only approved marks that remain legible in a thumbnail. The preview can use Ragon's mark alone while third-party rights are pending. Refresh copy on node qualification and only name released nodes in the current-status line. Provide locale-matched Open Graph title, description, image alt, locale and URLs, and matching large-card metadata. Give each card a stable versioned URL and update the legacy fallback too. Generate from the headless site component, independent of any physical display. Check card text against the release facts before publication.
 
 **GitHub repository description.** “Open-source coding agent. Run the model on your own node and use Ragon from Linux, macOS, Windows or your phone.”
 
 ## 3. What do you have?
 
-Use the research recommendation of a short terms line and a full-width command field, with tabs, **Copy install command**, **Read the script** and **Verify checksums**. Link verification to matching signed checksum instructions. Show what happens next for the selected role. On the GB10 path, list the one-time setup prompt, model download and the first verified command, including local sign-in. Include the download size now and add timing after separate reference runs for node and client. One copy action receives accent emphasis. After a successful clipboard write, announce “Copied. Paste into your terminal and press Enter.” On failure, select the command and give keyboard and touch copy instructions. Keep the command left-to-right even in Arabic and Urdu. Wrap the container, preserve shell text exactly and test copy at 390 px. Local platform detection may suggest a client tab. Choose the node role explicitly. Preserve normal links and visible commands when scripts are unavailable. Use native accessible controls or a complete keyboard-operable tab pattern with a live copy result. Let a link to a selection reopen the same role without a cookie.
+Use the research recommendation of a short terms line and a full-width command field, with tabs, **Copy install command**, **Read the script** and **Verify checksums**. Link verification to matching signed checksum instructions. Show what happens next for the selected role. On the DGX Spark path, list the one-time setup prompt, model download and the first verified command, including local sign-in. Include the download size now and add timing after separate reference runs for node and client. One copy action receives accent emphasis. After a successful clipboard write, announce “Copied. Paste into your terminal and press Enter.” On failure, select the command and give keyboard and touch copy instructions. Keep the command left-to-right even in Arabic and Urdu. Wrap the container, preserve shell text exactly and test copy at 390 px. Local platform detection may suggest a client tab. Choose the node role explicitly. Preserve normal links and visible commands when scripts are unavailable. Use native accessible controls or a complete keyboard-operable tab pattern with a live copy result. Let a link to a selection reopen the same role without a cookie.
 
 | Picker choice | Exact released command | What the visitor gets |
 | --- | --- | --- |
-| GB10 · serve the model | `curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh \| bash -s -- --role node` | Node software, first model download and setup. Show “GB10 · about 20 GB download · uses sudo · never reboots itself.” Offer verification and the separate arm64 app package in v0.9.9 |
+| DGX Spark · serve the model | `curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh \| bash -s -- --role node` | Node software, first model download and setup. Show “DGX Spark · about 20 GB download · uses sudo · never reboots itself.” Offer verification and the separate arm64 app package in v0.9.9 |
 | Linux arm64 or x86-64 · connect to a node | `curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh \| bash -s -- --role client` | Terminal client. Link the separate arm64 desktop package or the web UI according to architecture and release |
 | Mac, Apple silicon or Intel · connect | `curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh \| bash -s -- --role client` | Terminal client plus matching unsigned desktop preview. Needs a reachable node |
 | Windows 11 x64 or arm64 · connect | `irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 \| iex` | PowerShell installer for the client plus matching unsigned desktop preview. Show preview and first-run policy details before copy |
@@ -72,18 +74,18 @@ Use the research recommendation of a short terms line and a full-width command f
 
 The command text in an implementation must contain the ordinary pipe with no Markdown escape. The two Linux roles are explicit because they have different effects. Verify copied bytes against the command provided by the release, along with next steps, package availability and flags. Keep the install-time estimate out until measured. The research suggests using public installer download counts before and after the change, with release and launch effects recorded. Use that comparison as a directional proxy. Keep tracking out of the picker.
 
-**Documentation layout.** Put the role explanation and a compatibility link before installation commands. Make the release-truth table the model for the public compatibility page. Group node, client, desktop and integrations with headers that persist on small screens. List architecture, requirements, package/command, status, release and limitations. Link each row to its install or setup guide and its script where applicable. Explain what GB10 means in the dedicated prerequisites section. Change generic prose to “Ragon node”, “your node” or “the node that serves the model”, and retain correctly scoped GB10 setup, benchmarks and hardware-specific constraints.
+**Documentation layout.** Put the role explanation and a compatibility link before installation commands. Make the release-truth table the model for the public compatibility page. Group node, client, desktop and integrations with headers that persist on small screens. List architecture, requirements, package/command, status, release and limitations. Link each row to its install or setup guide and its script where applicable. Explain what DGX Spark means in the dedicated prerequisites section. Change generic prose to “Ragon node”, “your node” or “the node that serves the model”, and retain correctly scoped DGX Spark setup, benchmarks and hardware-specific constraints.
 
 ## 4. Official logo inventory
 
-Each mark is an official, unaltered file from the rights holder. An owner-approved list scopes which makers to show. The rights holder's published terms or written grant govern each use. Keep ordinary compatibility labels and instructions accessible in text. A visual logo slot either renders its approved asset or is absent. Never substitute stylized text, a generic icon, an emoji, a recreated wordmark or artwork from a logo aggregator. Phrases such as “Runs on” label factual compatibility at the section level. Add no “Works with”, partner, endorsement or certification lockup without the applicable program's authorization. Match the mark to the product or company being identified.
+Each mark is an official, unaltered file from the rights holder. An owner-approved list scopes which makers to show. The owner stated on 2026-12-01 that they hold permission for the eight maker logos (recorded as the owner's statement; the grants and the artwork files still go into the manifest). The brand conditions of every other mark stay as written below. Marks are real logos everywhere, never text placeholders (owner ruling 3). The rights holder's published terms or written grant govern each use. Keep ordinary compatibility labels and instructions accessible in text. A visual logo slot either renders its approved asset or is absent. Never substitute stylized text, a generic icon, an emoji, a recreated wordmark or artwork from a logo aggregator. Phrases such as “Runs on” label factual compatibility at the section level. Add no “Works with”, partner, endorsement or certification lockup without the applicable program's authorization. Match the mark to the product or company being identified.
 
 | Mark | Official source and file to obtain | Rules and clearance |
 | --- | --- | --- |
-| NVIDIA · DGX Spark / GB10 maker and platform | [Logo and Brand Guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/). Official vertical `nvidia-logo-vert.svg`, or authorized `nvidia-logo-horz.svg`. Use the same mark for the maker and GB10 platform if cleared for both | Written authorization required, even for a logo garden. Two-colour preferred, official alternate only. Clear space at least the height of the “n”, published 1:10 contrast and digital minimum heights of 38 px vertical or 13 px horizontal. Keep the eye and wordmark together |
+| NVIDIA · DGX Spark maker and platform | [Logo and Brand Guidelines](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/). Official vertical `nvidia-logo-vert.svg`, or authorized `nvidia-logo-horz.svg`. Use the same mark for the maker and DGX Spark platform if cleared for both | Written authorization required, even for a logo garden. Two-colour preferred, official alternate only. Clear space at least the height of the “n”, published 1:10 contrast and digital minimum heights of 38 px vertical or 13 px horizontal. Keep the eye and wordmark together |
 | Acer · Veriton GN100 | [Acer legal notice](https://www.acer.com/legal/index.html). Request the official Acer master wordmark SVG and digital kit directly | Commercial graphics use requires written permission. Use only kit-approved colours, minimum and spacing. Public legal page gives no numerical dimensions |
 | ASUS · Ascent GX10 | [ASUS press kit](https://press.asus.com/media/corporate-assets) and [official terms §1.4](https://www.asus.com/terms_of_use_notice_privacy_policy/official-site/). Select ASUS Logo, official white for dark and grey for light, or request the equivalent official SVG and digital rules | Site terms grant no logo rights. Written consent, permitted colours, minimum and padding needed from the branded kit |
-| Dell · Pro Max with GB10 | [Dell trademarks](https://www.dell.com/en-us/legal/lp/trademarks) and [brand guidelines](https://delldesignsystem-pc1.us.dell.com/partners/brand). Request the permitted primary digital maker asset. Official brand page identifies the Dell Technologies mark, with the blue RGB example named `DellTech_Logo_Prm_Blue_rgb.png` on the trademark page | Prior written permission. Confirm which corporate or product mark the grant covers. Follow the shipped rules for colour, minimum, clear space and attribution. A certification mark's dimensions do not establish the corporate mark's dimensions |
+| Dell · Pro Max (DGX Spark compatible) | [Dell trademarks](https://www.dell.com/en-us/legal/lp/trademarks) and [brand guidelines](https://delldesignsystem-pc1.us.dell.com/partners/brand). Request the permitted primary digital maker asset. Official brand page identifies the Dell Technologies mark, with the blue RGB example named `DellTech_Logo_Prm_Blue_rgb.png` on the trademark page | Prior written permission. Confirm which corporate or product mark the grant covers. Follow the shipped rules for colour, minimum, clear space and attribution. A certification mark's dimensions do not establish the corporate mark's dimensions |
 | GIGABYTE · AI TOP ATOM | [Logo and Brand Guidelines](https://www.gigabyte.com/About/logo-brand-usage). Official current GIGABYTE wordmark from the brand download | Prior written approval for the materials. 140 px wide digital, one capital G height clear on every side. Use supplied blue or black/white variant as approved. No effects, enclosure, distortion or attached tagline |
 | HP · ZGX Nano | [Brand Central](https://www.hp.com/us-en/hp-information/brandcentral.html) and [authorized-logo terms](https://www.hp.com/sg-en/terms-of-use.html). Request the sanctioned HP corporate logo digital SVG | Separate written agreement. At least 20% clear space on each side under the public usage rule. Use supplied colour variant, never on a conflicting background, and record the agreement's digital minimum |
 | Lenovo · ThinkStation PGX | [Lenovo Brand World](https://brandworld.lenovo.com/visual-identity/logo/). Approved horizontal Lenovo logo without tagline from the official kit | Confirm external logo approval with the Brand Help Desk. At least 100 px wide digitally, clear space measured by the width of the “L”. Use a supplied colour variant on a contrasting background. Keep corporate logo and subbrand wordmarks separate |
@@ -114,16 +116,344 @@ Record the exact original filename, source URL, distribution grant and variants 
 5. **Before deployment.** Run the full repository suite, the front page builder and strict MkDocs build. Assemble the same Pages artifact as [docs.yml](../.github/workflows/docs.yml). Run `website/src/site_static_check.py _site --skip docs` and `scripts/site_quality.py _site --out site-quality-before --no-sandbox`. Add build assertions for all 20 locale key sets, roles, preview and future states, command byte equality, maker assets, menus, link targets and social metadata. Check nav and legacy URLs against the built site. In headless Chrome verify the picker, focus, copying, no-script links, live product views, approved assets and page weight at desktop and mobile widths, in both themes and with locales including RTL. Confirm published package and verification links. Record the owner's rendered review through the site deploy gate before authorized deployment.
 6. **Deploy and verify.** Dry-run the registered site gate with `coord-deploy site --ref <reviewed-sha> --dry-run` and use the registered gate for the actual rollout. After the reviewed SHA reaches live `build.txt`, run the post-deploy check against the live URL with `--expect-build <reviewed-sha>`. Confirm the live install paths, locale and legacy routes, preview card and docs links. The gate rolls back a failed verification and checks the restored build. Repeat release fact verification immediately before any coming row is promoted, and update the status-bearing surfaces in one change.
 
-## 6. Owner decisions
+## 6. Owner rulings and decisions
 
-1. **Headline.** Default to A, “One model on your desk. Ragon on your other devices.”
-2. **Pending marks.** Default to shipping compatibility copy and picker first if necessary, with logo positions omitted until their evidence clears. Keep the full set of eight approved maker names in ordinary hardware reference prose without using names as badges.
-3. **Eight maker marks.** Default to requesting or recording rights-holder grants for NVIDIA, Acer, ASUS, Dell, GIGABYTE, HP, Lenovo and MSI for the site, docs, GitHub README, social artwork where used and public asset distribution. Owner approval of the makers defines the requested set. Ask the owner for existing grants and the approved artwork.
-4. **AMD, Mac and Windows.** Default to requesting AMD and Mac grants. Use the Windows standalone compatibility-symbol exception only in the qualifying multi-platform placement. Seek permission for a standalone promotion or a Windows wordmark lockup. Use Tux under its published credit terms.
-5. **Integration marks.** Default to the referential docs placements under published terms, and obtain confirmation for Signal, JetBrains and promotional uses outside the VS Code, Telegram or Discord guidance. Hold Discord promotion until a manual phone check passes.
-6. **Future tiers and Linux desktop.** Default to named 0.9.10 preview rows for qualified Strix Halo and Mac 128 GB. Require explicit proof and approval before advertising the 64 GB limits or the Linux amd64 desktop. Keep the compact target internal pending its deferred study, then use “Coming in 0.9.11” only if confirmed.
-7. **Picker and launch.** Default to explicit role tabs, a copy-first install box, release feed for coming/no-hardware states and no telemetry. Deploy after the rendered review and site gate. Use public release download counts as a directional check. Ask a future installer job to align its final next-step line with the verified path. Describe removal only when the matching instructions exist.
-8. **Short install link.** Default to the existing GitHub release URL. Prototype a short address only after verifying that it still resolves to the same signed release assets and that its measurement can be compared with the current path.
+### 6.0 Owner rulings of 2026-12-01 (applied through the whole document)
+
+1. **Name.** The document, its specs/README entry and its pull request are called "Dec 1 GitHub Pages improvement spec".
+2. **Wording.** Always "DGX Spark" instead of the chip name in all public text. For other makers' machines with the same chip the phrase is "DGX Spark and compatible machines", followed by the maker logos. The audit in Appendix A quotes strings that are live today; those quotes stay verbatim and each is replaced by the proposed wording when its step goes live.
+3. **Logos.** Real product and company logos everywhere, never text placeholders. The owner stated on 2026-12-01 that they hold permission for the eight maker logos (the owner's statement; the brand conditions of the other marks stay as written in section 4).
+4. **Star count.** Shown in the GitHub button at the top left of the front page (beside the version badge) and in the menu bar's Star button, put in at build time by the docs workflow (every release, refreshed daily), so the visitor's browser makes no request to another party; no telemetry. Format 1.2k above 999.
+5. **Platforms not yet released** (Windows and Mac nodes) are shown in the platform strip with their logos, marked "Coming in 0.9.10".
+6. **Other makers' same-chip machines:** "DGX Spark and compatible machines" and the maker logos.
+7. **Star count floor:** none; shown from the first star.
+8. **Timing.** Build and go live now, in steps, before 0.9.10. Wording fixes, logos, the star count and the install box go live as each is ready, each step through the deploy checks; the bigger pieces follow (section 10). Routine parts on the cheapest model.
+
+### 6.1 The eight questions of the platform design: status
+
+1. **Headline. OPEN**, merged into the one headline question in section 11 (question 1) with the candidates of section 8.
+2. **Pending marks. ANSWERED** by rulings 3 and 6: real logos, no text placeholders; the owner holds permission for the eight maker logos. What remains is work, not a decision: put the grants and the supplied artwork into the manifest before a logo slot renders (section 4 tests stay).
+3. **Eight maker marks. ANSWERED** by the owner's statement of 2026-12-01 that they hold permission for the eight maker logos (NVIDIA, Acer, ASUS, Dell, GIGABYTE, HP, Lenovo, MSI). Recorded as the owner's statement; no grant text was seen by this spec.
+4. **AMD, Mac and Windows. OPEN.** Default: request AMD and Mac grants; use the Windows standalone compatibility-symbol exception only in the qualifying multi-platform placement; seek permission for a standalone promotion or a Windows wordmark lockup; use Tux under its published credit terms. (The statement covers the eight makers only.)
+5. **Integration marks. OPEN.** Default: the referential docs placements under published terms, with confirmation for Signal, JetBrains and promotional uses outside the VS Code, Telegram or Discord guidance. Hold Discord promotion until a manual phone check passes.
+6. **Future tiers and Linux desktop. PARTLY ANSWERED** by ruling 5: Windows and Mac nodes appear in the strip with logos, "Coming in 0.9.10". Still OPEN, with the default: require explicit proof and approval before advertising the 64 GB Mac limits or the Linux amd64 desktop; keep the compact tier internal pending its deferred study, then use "Coming in 0.9.11" only if confirmed.
+7. **Picker and launch. PARTLY ANSWERED** by ruling 8 (timing: now, in steps, each through the deploy checks). Still OPEN, with the default: explicit role tabs, a copy-first install box, the release feed for coming and no-hardware states, no telemetry; use public release download counts as a directional check; align the installer's final next-step line with the verified path; describe removal only when the matching instructions exist.
+8. **Short install link. OPEN.** Default: keep the existing GitHub release URL; prototype a short address only after verifying that it still resolves to the same signed release assets and that its measurement can be compared with the current path. (The install-box section's question 1 is this same question; its own default, a stub on our own domain, is the alternative.)
+
+Questions 9 to 12 of section 11 come from the install-box section (7). The star-count floor, asked by the research, is answered (ruling 7).
+
+## 7. The install box
+
+Status: proposal (2026-12-01). Research behind it: `scratch/reports/research-install-box.md` (23 front pages, 6 mock-ups) and `scratch/reports/research-install-box-viral.md` (the install moment of 16 tools, evidence, measurement). Nothing on the live page changes with this section. The owner rulings of 2026-12-01 (6.0) are applied to every wording below.
+
+### Why this box decides the page
+
+The install command is the one part of the page a visitor uses, and it is the product's only conversion. Developers copy code blocks more than ten times as often as the text around them (Stack Overflow, 2021). So the box has four jobs: be readable, say what happens next, earn trust for a script piped into a shell, and give the visitor something worth passing on.
+
+### Faults in the box today, each with its fix
+
+| # | Fault (seen in the live page's markup and headless renders, 2026-11-30/12-01) | Fix |
+|---|---|---|
+| 1 | The command is cut off ("curl -fsSL https://github.com/dream…") in a one-line scroller at 1440 and 390 px. A visitor cannot read what they will pipe to a shell. 19 of the other 20 command pages we swept show it whole at 1440. | The command wraps (`white-space: pre-wrap`, break after `/`), never scrolls, on every width. A shorter address (below) cuts the length too. |
+| 2 | "Runs on every GB10" is wrong as a headline: the client installs on Linux (arm64, x86-64), macOS (Apple silicon, Intel) and Windows (arm64, x64); only the node needs a DGX Spark. It sits beside a placeholder icon. | A system strip with the real logos of Linux, macOS, Windows and NVIDIA DGX Spark, taken from the platforms table of this spec (owner rule: real logos, never placeholders). A platform without a release stays in the strip with its logo and is marked "Coming in 0.9.10" (owner ruling 5), never shown as available. The node strip reads "DGX Spark and compatible machines" followed by the maker logos (owner ruling 6; the logo rules are in section 4). |
+| 3 | Nothing says what happens after the command: size, sudo, time, the first thing to run. | A three-step "what happens" row under the button; the time appears only once it has been measured on a reference machine. |
+| 4 | No trust line for `curl … \| bash`. | One line of facts that are true today (list below), each linked. |
+| 5 | The button says "Copy" and nothing follows it. | "Copy install command"; after the write succeeds: "Copied. Paste it into a terminal and press Enter." If the clipboard is refused, the command is selected and the text says "Press Ctrl+C". |
+| 6 | "No account" meets a sign-in step at first start (the first account on a node is its admin). | Say "No cloud account" in the box; the local sign-in is explained in the what-happens row. (Owner question 10.) |
+
+### What others do at the install moment (16 tools)
+
+Front-page facts are from our 2026-11-30 sweep; script facts are from the install scripts fetched on 2026-12-01 (read-only). Patterns only; no text or artwork copied.
+
+| Tool | Box pattern | After install: the script's last words | Time to first result stated |
+|---|---|---|---|
+| bun | tabs macOS+Linux / Windows; "Copied — now paste it in a terminal"; "View install script" link | "To get started, run: bun --help" | no |
+| deno | install page per system | "Deno was installed successfully … Run 'deno --help' to get started" | no |
+| uv | tabs macOS+Linux / Windows; wget variant; version pinning | the script verifies a sha256 of what it downloads | no |
+| rustup | auto-detected system ("You appear to be running Unix"); flags `--proto '=https' --tlsv1.2` in the command | interactive menu that pauses before it changes anything | no |
+| Homebrew | one command, says where it runs (macOS, Linux, WSL) | "explains what it will do and then pauses" | no |
+| mise | Copy with a Ctrl/Cmd+C fallback; example output "installed 2 tools in 6.2s" beside it; a 1:22 demo | "run `mise doctor` to verify" | yes, in the example |
+| atuin | the product's live search view beside the command | asks about sync at the end | no |
+| k3s | one command, then the next command | comment "takes ~30 seconds" | yes |
+| Tailscale | one command | "Installation complete! Log in … by running: tailscale up" | no |
+| Claude Code | install page per system | checks a manifest checksum; "✅ Installation complete!" | no |
+| OpenCode | tabs curl / brew / npm / bun / pnpm | an ASCII banner, then "cd <project>" and "opencode" with a comment on each | no |
+| Ollama | tabs macOS / Linux / Windows; "Copy prompt" to have your coding agent install it | "Install complete. Run "ollama"…"; names the API address | no |
+| pnpm | tabs Windows / Docker / curl / wget; "No Node.js required" | checksum logic in the script | no |
+| chezmoi | per-distro list; a "Verify your download" section | "installed <path>" | no |
+| Zed | one command | "To run Zed now, '~/.local/bin/zed'" | no |
+| Node.js | auto-detected ("for Linux using nvm"); a verify link | n/a | no |
+
+What it shows:
+- Only two of 16 state a time (k3s, mise). Nobody states "N seconds to your first answer". That is open ground, but only if we measure it.
+- Tabs or auto-detection appear on 8 of the 16 (bun, uv, rustup, pnpm, Ollama, OpenCode, Node.js, Homebrew's text). Ours has none.
+- A visible "view script" or "verify" link: bun, chezmoi, Node.js. Ours has none, though SHA256SUMS and its signature ship with every release.
+- The closing words are one line that names the first command. OpenCode adds a banner that works as a screenshot. Starship ends with "follow the steps for your shell": an extra step, which we avoid.
+- Ours is the only one of the 23 command pages whose address is a github.com release path. All others use a short host of their own (bun.sh/install, mise.run, get.k3s.io, sh.rustup.rs …).
+
+### What makes an install box shared: evidence and its strength
+
+| Claim | Evidence | Strength |
+|---|---|---|
+| People share a self-measured number | llama.cpp threads on M-series (98 comments) and on DGX Spark (32 comments, 119 replies) are full of posted tok/s | Medium: activity, not conversion |
+| A launch post lifts stars | Hacker News: median 74 to 138 stars in 3 days (arXiv 1908.04219); AI tools +121 in 24 h (arXiv 2511.04453) | Medium-strong, for HN, not for the box |
+| The command block is the used part | 10x copy rate (Stack Overflow, 2021) | Strong, but about Q&A pages |
+| A short command is easier to pass on | Project authors say so (a short-install-router project states it was built out of frustration with long commands); all other pages use short hosts | Weak: anecdote and convention |
+| A stated "N seconds" is shared | None found. Two pages state a time, none tested it | None; treat as a hypothesis |
+| A one-screen recording beside the box lifts installs | None found for developer tools (our earlier sweep found no demo-first versus install-first test) | None |
+| A screenshot-able end-of-install screen is shared | Neofetch's stated purpose was screenshots; OpenCode prints a banner; no measured effect | Weak |
+| A share line after success | No developer-tool test found | None |
+
+Honest summary: no source we found measures "the install line was the shared thing". The recommendation therefore rests on removing observed faults (strong) and on making a shareable moment cheap to build (weak evidence, low cost). Every "viral" element is measured after launch, not assumed.
+
+### Trust line: each claim checked against the repository (2026-12-01)
+
+- "Signed releases": install.sh checks an Ed25519 signature on SHA256SUMS (install.sh lines 66-67, 420-460) and refuses an unsigned release; the v0.9.9 release carries SHA256SUMS and SHA256SUMS.sig. True.
+- "Every download checked": binaries, the desktop installers and the wheel are checked against SHA256SUMS (install.sh header, lines 441-446, 491, 501; one exception prints a warning when a release has no SUMS, line 732). True for signed releases.
+- "Read the script": install.sh and install.ps1 are release assets, so the link points at the release asset. True.
+- "No account to install": true; the local sign-in at first start is separate (fault 6).
+- "No telemetry": README says none; the privacy page and `audit egress` back it. True. The wording on the page must match the privacy page.
+- "Prints each sudo command before running it": README states it. Verify with a run on a clean DGX Spark before the page says it.
+- "Undo": `ragon uninstall` removes the client only; node removal is not documented. Do not write "easy to undo" until it is.
+
+### Design
+
+Parts, top to bottom:
+1. Lede, one line: "Ragon runs AI on your own machine. No cloud account, no bill per use."
+2. System tabs with real logos: Linux, macOS, Windows, preselected from the visitor's system (navigator.userAgentData, then userAgent; Linux when unknown; without script, all three show stacked). Where node and client differ, a second switch: "On a DGX Spark (node)" / "On this computer (client)". A node on macOS or Windows reads "Coming in 0.9.10".
+3. The command for that tab (Linux and macOS: the curl line; Windows: the `irm … | iex` line), in a wrapping block, never cut off.
+4. Button "Copy install command" and the line that follows the copy.
+5. What happens, three steps: "1 Asks for your sudo password once (DGX Spark). 2 Downloads the model, about 20 GB. 3 Run `ragon` in a project." The time is added after measurement.
+6. Trust line with links (Signed releases · Read the script · Checksums · No cloud account · No telemetry).
+7. "Live demo" link, and "No DGX Spark? Follow releases" (the releases Atom feed, no account).
+
+**A shorter address.** We own dreamference.ai and the site is served by GitHub Pages. `ragon.dreamference.ai/install` returns 404 today. Pages can serve a static file named `install` and one named `install.ps1`, giving `curl -fsSL ragon.dreamference.ai/install | bash` (49 characters against 83) and `irm ragon.dreamference.ai/install.ps1 | iex`. The file would be a small stub that fetches the release's install.sh (the real script keeps verifying the signature), so it cannot drift. The owner decides (question 8, the same question as the short install link, section 6 item 8): it adds our own domain to the trust path, and a hijacked domain would then serve the script. Until decided the box keeps the github.com path, wrapped.
+
+**The terminal's last line.** Today install.sh ends "🎉 Done. `ragon` is the terminal agent here, and `ragon` on your other computers finds this node." Proposed: one closing line that names the first command and repeats the promise, for example "Ragon is ready. No account, no telemetry. First run:  cd your-project && ragon". A speed-card line ("ragon card") is added only when that command ships (decision 1643, planned for 0.9.11: "coming in 0.9.11").
+
+**Three variants, ranked**
+1. Recommended: detected tabs + wrapped command + what-happens row + trust line. Fixes faults 1-6, uses only facts that are true today, about a day of work.
+2. Variant 1 plus a short recorded terminal session beside the box (about 20 s, real, from a DGX Spark), shown with the measured time. Build after variant 1 once the time is measured.
+3. Variant 1 plus a "does it fit my machine" check and a "Copy prompt" for a coding agent. Needs fit.sh from 0.9.11; the prompt route needs its own trust review.
+
+**Recommended box as live markup** (the site's tokens; no image; logos are the real ones from the platforms table, inlined as SVG where that table allows):
+
+```html
+<section class="install" aria-labelledby="install-h">
+  <h2 id="install-h">Ragon runs AI on your own machine. <span>No cloud account, no bill per use.</span></h2>
+  <div class="install-tabs" role="tablist" aria-label="Your system">
+    <button role="tab" aria-selected="true"  data-os="linux">  <svg aria-hidden="true"><!-- Linux logo --></svg>Linux</button>
+    <button role="tab" aria-selected="false" data-os="macos">  <svg aria-hidden="true"><!-- Apple logo --></svg>macOS</button>
+    <button role="tab" aria-selected="false" data-os="windows"><svg aria-hidden="true"><!-- Windows logo --></svg>Windows</button>
+  </div>
+  <p class="install-role">On a DGX Spark this installs the node: model and server, about 20 GB. On any other computer it installs the client, which finds your node.</p>
+  <pre class="install-cmd" id="cmd-linux"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></pre>
+  <button class="install-copy" data-copy-target="#cmd-linux">Copy install command</button>
+  <p class="install-after" role="status" aria-live="polite" hidden>Copied. Paste it into a terminal and press Enter.</p>
+  <ol class="install-steps">
+    <li>Asks for your sudo password once.</li>
+    <li>Downloads the model, about 20 GB.</li>
+    <li>Run <code>ragon</code> in a project.</li>
+  </ol>
+  <p class="install-trust">
+    <a href="https://github.com/dreamference/ragon/releases/latest/download/SHA256SUMS.sig">Signed releases</a> ·
+    <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Read the script</a> ·
+    <a href="https://github.com/dreamference/ragon/releases/latest">Checksums</a> ·
+    No cloud account · <a href="/docs/reference/privacy/">No telemetry</a>
+  </p>
+</section>
+<style>
+.install { max-width: 40rem; color: var(--color-ink); }
+.install-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--color-line); }
+.install-tabs button { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; padding: 0 14px;
+  background: none; border: 0; color: var(--color-ink-soft); font: inherit; }
+.install-tabs button svg { width: 18px; height: 18px; fill: currentColor; }
+.install-tabs button[aria-selected="true"] { color: var(--color-ink); box-shadow: inset 0 -2px 0 var(--color-accent); }
+.install-cmd { margin: 12px 0; padding: 14px 16px; background: var(--color-code-bg); color: var(--color-code-ink);
+  border: 1px solid var(--color-line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.install-copy { min-height: 44px; padding: 0 23px; border: 0; border-radius: 8px; font-weight: 600;
+  background: var(--color-accent); color: #141414; }
+.install-steps, .install-trust, .install-role, .install-after { color: var(--color-ink-soft); }
+@media (max-width: 480px) { .install-copy { width: 100%; } }
+</style>
+```
+(The tabs' script, the system detection and the copy handler extend `copy.js`; they are build work, not part of this proposal.)
+
+### Measuring with no telemetry, ever
+
+- Release download counts by asset (`gh api repos/dreamference/ragon/releases`, field `download_count`). The `install.sh` and `install.ps1` counts are installs started from the box; the dmg, exe and deb counts show the desktop route. Compare per release.
+- The repository's traffic page (clones, views, referrers and popular paths; the API works with push access today, e.g. 8,961 clones in the last 14 days). GitHub keeps 14 days only, so a daily job stores the numbers in a file in the repository.
+- Stars over time (a daily count), read together with the 6M-fake-star caveat.
+- Issues opened by people on their first day: an "install" label and a field in the issue form for the installer version. First-hour timing is not observable without telemetry, so the form asks "how long did the install take".
+- Before/after, not split: change the box once, compare the two weeks either side. The Pages site has no analytics and gets none.
+
+### Questions for the owner (default in brackets; kept as questions 8 to 12 in section 11)
+
+8. Serve a short install address from our own domain (`ragon.dreamference.ai/install`)? [Yes: a stub that fetches the release's install.sh; the script still verifies the signature]
+9. May the box state "about 20 GB" and, later, a measured time? [Yes for the size now; time only after a measured run on a reference DGX Spark and client]
+10. Say "No cloud account" in place of "No account", given the local sign-in at first start? [Yes]
+11. Change install.sh's last line to name the first command? [Yes; one line, no new claim]
+12. Add node-removal documentation before the page says "easy to undo"? [Yes: the page leaves "undo" out until it exists]
+
+The star count in the install area and the menu bar is specified in section 8 (change 3). The measuring list above and the counters of section 9 (idea 4) use the same public numbers and the same build step.
+
+## 8. Three critical changes to the front page
+
+Question: which three changes to https://ragon.dreamference.ai/ would most raise the chance that a visitor tells someone else? Method: the live page read on 2026-12-01 in a headless browser at 1280 px and 390 px width (markup, text and the first screen), set against fifteen launches of the last twelve months that spread among developers, taken from the public Hacker News search (Show HN posts since 2025-12-01 with more than 300 points) and read from their own pages and READMEs. Evidence is public numbers only (points, stars, downloads); nothing was posted, voted or submitted. Owner rulings of 2026-12-01 (6.0) are applied to every wording below. Our own numbers today: 41 stars, about 3,300 release downloads.
+
+### What spreading launches do (patterns, with evidence)
+
+| Launch (Show HN points; stars where read) | First screen | Ten-second action | The shareable unit |
+|---|---|---|---|
+| [TurboFieldfare](https://github.com/drumih/turbo-fieldfare), 919 pts, 7.5k stars in 2 weeks | "Gemma 4 26B-A4B inference in about 2 GB of RAM", an app picture, a "Memory got expensive" story line | Quick start, a "contribute your numbers" page | one number in the title |
+| [witr](https://pranshuparmar.github.io/witr/), 526 pts, 23.5k stars | "Why is this running?" | a simulated terminal playground, "Your turn: investigate what is on the port" | the question as a name, the playground link |
+| [Needle 3](https://cactuscompute.com/needle) (earlier Needle: 776 pts) | "8-29 MB ... beats models 10x its size", then stars and downloads as numbers | "Try it in your browser" (runs locally in the page) | the size number |
+| [WhatCable](https://whatcable.uk), 566 pts, 9.5k stars | "Know what your USB-C cable can really do" | one free download | one plain-language answer per cable |
+| [Micasa](https://micasa.dev), 657 pts | an ASCII house, "Home maintenance, from the terminal", then four questions a visitor already asks | Install | the questions |
+| [Ghost Pepper](https://github.com/matthartman/ghost-pepper), 467 pts | "100% private on-device ... no data leaves your machine" and a Download for Mac button | one download | the privacy claim in four words |
+| [Semble](https://github.com/MinishLab/semble), 445 pts, 6.5k stars | "Uses ~99% fewer tokens than grep+read" under the logo | pip install | a measured claim with a method |
+| [Isometric NYC](https://cannoneyed.com/isometric-nyc/), 1,325 pts | the thing itself fills the screen | pan and zoom | a screenshot of any spot |
+| [Tiny SFO](https://tinysfo.com/), 620 pts | a live model, a one-line explanation | explore | a live view people post |
+| [Bento](https://bento.page/slides/), 1,033 pts | the product is its own demonstration | open the file | the file |
+| [KittenTTS](https://github.com/KittenML/KittenTTS), 561 pts, 17k stars | "smallest less than 25 MB", a Hugging Face demo badge | hear it | the size |
+| [Beacon](https://beacon.sh) (top of Product Hunt, November 2026) | one sentence, a "Copy setup prompt" button beside a visible star count (3.6K) | copy one prompt | the count |
+| [Sweep next-edit 1.5B](https://huggingface.co/sweepai/sweep-next-edit-1.5B), 534 pts; [Forge](https://github.com/antoinezambelli/forge), 687 pts ("53% to 99%") | a number in the title (title read only) | n/a | the number |
+
+Three things repeat. (1) The claim is one concrete number or one named question, never an adjective ("2 GB", "25 MB", "99% fewer tokens", "why is this running?"). (2) The visitor does something with the thing in ten seconds, and it is the real thing or an honest simulation of it, with no machine of their own needed (witr, Needle, Isometric NYC, Tiny SFO). (3) What gets shared is one object with its own link: a number, a view, a file. Weaker evidence: Hacker News ranking depends on timing and luck, and a front-page post is reported to bring 5,000 to 30,000 visitors in a day; we cannot say how much of the spread each pattern caused.
+
+### Where our page fails against them, in order
+
+- **Menu bar**: Features, Platforms and Resources hold about 30 entries; 19 languages sit in the same bar. Nothing here is a claim.
+- **First screen** (1280 px): the headline "Frontier AI on hardware you own." is an adjective claim; no other launch above opens that way, and "frontier" is a statement we cannot back with a number on that screen. "Ragon runs AI on your own machine. No account, no bill per use." is true but is what every local tool says. "Runs on every GB10" tells a visitor without that machine that the page is not for them. The install line is cut off at the edge on both desktop and phone (the visitor cannot read the command they are asked to copy), and at both widths the page scrolls sideways. On a phone the first screen holds no product at all. The eight maker names are grey text, not logos.
+- **Live demo**: the strongest element and the only one a visitor can act on, but it starts below the fold on a phone, plays on its own, and says it "uses sample responses" only in small text at its foot. The only action offered is Approve or Reject on a patch the visitor has not asked for.
+- **Feature sections** (Fast, Nothing leaves the machine, Night Shift, Web search, Code index, Desktop app): each is a small, truthful terminal picture, but none states one number. "4 active agents" and "42.2 tok/s" are there, as sample captions, not as a claim.
+- **"5 ways to use Ragon"** repeats the desktop, web, terminal and phone views already shown above; the page says the same things twice.
+- **Install on your platform**: the install command now appears three times (hero, platform section, footer band).
+- **"Your code stays on your desk"** (0 phone-home connections, 262K tokens of context, $0 per token): this is the page's one checkable claim and the best candidate for the headline. It is eleven screens down, after the FAQ's neighbour sections.
+- **Proof and development share**: honest numbers, but with no link to copy, no card, and no way to show one to another person.
+- **FAQ, comparison, footer**: sourced and good; the comparison names Ollama, LM Studio and llama.cpp, which a visitor already knows, and is the only place the page says what we are compared with.
+- **Sharing**: one social picture for the whole site (assets/og/main.png), one description line. No section has its own address a person could post. The star count is not yet on the GitHub button or on the menu bar's Star button (owner ruling 4; the build step is in change 3).
+
+### The three changes
+
+**1. Lead with the one claim a visitor can check: "0 connections", with the check beside it (cost S). The headline words are an open owner question (question 1 in section 11); the layout change is independent of the words.**
+- Pattern and evidence: TurboFieldfare, Semble, Needle, KittenTTS, Ghost Pepper and Forge all open with one number or one privacy sentence, and the number sits where the title is. Ghost Pepper (467 points, 3.2k stars) opens with "100% private ... no data leaves your machine", which is the same promise as ours, in the first line.
+- What changes (if the owner picks this headline): the headline becomes the claim: "Your code never leaves your machine. Check it: 0 outbound connections." with the line `ragon-admin audit egress` and its real output ("Egress audit: pass, Network destinations: none") drawn as live markup on the first screen in the site's look (the audit view already exists further down and moves up). The sub-line keeps "no account, no bill per use". "Frontier AI" leaves the headline (it is an adjective we cannot measure; it may stay as a lower line if the owner wants it). The install line gets a full-width row so it is never cut (the install box itself is section 7). The section "Your code stays on your desk" is deleted from the lower page, since the first screen now holds it.
+- Cost: S. One page, no new data.
+- Must not break: the zero is true only where the audit says so; the markup must be the real command's real output format (the page says sample if it is simulated); no telemetry, no third-party request; "DGX Spark" wording; maker logos (rulings 5 to 8).
+- Seen working: stars gained in the 7 days after it goes live compared with the 7 before (public API), downloads of install.sh from the Releases page, and whether anyone quotes the line (a GitHub search of the exact words).
+
+**2. Make the live demo a "your turn" the visitor performs in ten seconds, on any machine (cost M).**
+- Pattern and evidence: witr's playground opens on an error and says "Your turn" (526 points, 23.5k stars, a page of its own that people link); Needle 3 puts "Try it in your browser" first; Isometric NYC and Tiny SFO are the product on the first screen.
+- What changes: the demo moves to sit directly under the claim and fills the first screen on a phone; it stops auto-playing and opens on one invitation: "Your turn: the parser test fails. Ask Ragon to fix it." with one button that types the request, then shows the diff, then "Approve" in the visitor's hands; the result is a three-line summary. The line "Sample responses, nothing is sent anywhere" moves above the demo in plain words. The demo gets its own address (`#demo`) so it can be linked. Everything stays live markup in the site's look, with no video or image.
+- Cost: M. The demo script already exists; the change is order, autoplay and one step.
+- Must not break: the scripted run must keep saying it is a sample; no request leaves the page; the site stays readable without script (the existing static state).
+- Seen working: the same weekly stars and downloads, and the number of visits to the page's `#demo` link in the public Pages traffic is NOT available without telemetry, so use stars and issue or discussion posts that quote it.
+
+**3. Give each proof its own address and its own card, built at build time (cost M).**
+- Pattern and evidence: what travelled in the launches above was a single object: a number (2 GB, 25 MB, 99%), a view (Tiny SFO), a file (Bento). Beacon's visible star count and Needle's downloads-and-stars row turn the page into a number a visitor can screenshot. Our page has one social picture for everything.
+- What changes: every figure on the page (0 connections, 262K tokens of context, 4 agents at once, the development-share week, the star count) becomes a small card with a stable `#anchor`, a "Copy link" control and its own social picture, generated at build time by the docs workflow from the same live markup (the same step that will put the star count in at build time). Pasting `…/#zero-connections` into a chat then shows that card. The star count goes into the GitHub button beside the version badge and into the menu bar's Star button: the number is written into the page at build time by the docs workflow (rebuilt on every release and refreshed daily), so the visitor's browser makes no request to another party. It is shown from the first star with no floor (owner ruling 7), in the 1.2k style above 999. The menu bar also sheds the 19-language list into a single "Language" control, and the "5 ways" section is merged into the features above it (the second copy goes), so the page is shorter and every card sits near the top.
+- Cost: M, with a build step for the pictures.
+- Must not break: each card carries its source and date ("where each comes from"); pictures are produced from numbers the build reads from files in the repository, never typed by hand; no third-party image service, no request from the page; no benchmark figures beyond those already published.
+- Seen working: public weekly stars, release downloads, and a GitHub or web search for the card addresses; nothing is counted on the page.
+
+### Considered and rejected
+- A demo video or GIF: the site's rules say live markup, not images, and a recording cannot show "your turn".
+- A Product Hunt or Show HN launch as a page change: it is a posting action for the owner, not something the page does; the page's job is to make that post land.
+- Testimonials or user quotes: we have none to quote, and inventing them breaks truth.
+- A chart of speed or benchmark comparisons as the lead: the rule against benchmark figures on this page stands, and the privacy claim is the one we can prove on the visitor's own terms.
+- More languages or a bigger comparison table: 19 languages and a sourced table exist; neither is what the evidence shows spreading.
+- A Discord or community badge: the evidence shows no link to adoption here, and it would add a request to another party.
+- A free hosted try-out of the model: it breaks "nothing leaves the machine".
+
+### Order of work
+Change 1 first (S, goes live alone through the deploy checks), then 2, then 3 with the build step for the star count. Open question for the owner: the headline (question 1 in section 11), which also decides whether "Frontier AI" stays anywhere on the page. This research's own default is the second line of the hero, not the headline. The routine parts of this order (the wording, the star count) are done on the cheapest model (owner ruling 8); the order as a whole is section 10.
+
+## 9. Lessons from this year's most viral AI projects
+
+The owner rulings of 2026-12-01 (6.0) apply to every wording below. Ideas that repeat a proposal of an earlier section point to it and add only what is new. Source and method: public data read on 2026-12-01 (GitHub repository API for stars, forks, open issues, creation date and release downloads; the star-history chart for the shape of growth; the Hacker News search API for front-page stories; each project's README, site and docs read as a visitor, nothing posted, starred or submitted). Projects are chosen by measured 2026 growth among those a developer installs and runs. Patterns are described, nothing is copied. The numbers are public and change daily.
+
+### The projects
+
+| Project | Stars | Forks | Open issues | Created | Gained in 2026 | HN stories (best score) | First-screen pattern |
+|---|---:|---:|---:|---|---|---|---|
+| [openclaw/openclaw](https://github.com/openclaw/openclaw) | 395,500 | 83,046 | 9,541 | 2025-11-24 | about 394,000 (chart read; steepest week about 35,500 starting 2026-01-30) | 38 (219) | one-line outcome, banner, install line for three OS under the title |
+| [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) | 267,424 | 60,840 | 54,149 | 2025-07-22 | not measurable (no chart data) | 8 (8) | one bold claim, 7-row table, install block, 7 translated READMEs |
+| [ultraworkers/claw-code](https://github.com/ultraworkers/claw-code) | 194,685 | 106,973 | 5 | 2026-03-31 | 194,685 | 1 (1) | links to sibling projects; fork count and issue count look unlike the others, so we treat its stars as unreliable |
+| [stablyai/orca](https://github.com/stablyai/orca) | 148,666 | 9,520 | 10,155 | 2026-03-17 | 148,666 | 1 (21) | tagline, one download link, big hero picture, platform badge, downloads badge |
+| [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify) | 155,691 | 14,986 | 1,781 | 2026-04-03 | 155,691 | 6 (3) | one-line promise, three honest bullets (what runs locally, how each edge is labelled) |
+| [paperclipai/paperclip](https://github.com/paperclipai/paperclip) | 118,607 | 19,757 | 6,796 | 2026-03-02 | 118,607 | 5 (6) | a one-sentence contrast with a known project, rank badge, demo video, quickstart |
+| [nexu-io/open-design](https://github.com/nexu-io/open-design) | 110,520 | 12,462 | 1,495 | 2026-04-28 | 110,520 | 2 (232) | wide hero, tour of core pages, milestone banner |
+| [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus) | 96,112 | 2,067 | 1,636 | 2026-05-31 | 96,112 | 0 | one screenshot, copy-paste quick start, packaging-status badge |
+| [cheaper-inference/OmniRoute](https://github.com/cheaper-inference/OmniRoute) | 91,571 | 14,339 | 1,076 | 2026-02-13 | 91,571 | 0 | a counted headline number with a "how we count" link |
+| [rtk-ai/rtk](https://github.com/rtk-ai/rtk) | 88,394 | 5,697 | 1,720 | 2026-01-22 | 88,394 | 15 (18) | a measured claim in the tagline, install-and-forget block |
+| [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | 85,688 | 14,975 | 3,984 | 2026-02-08 | 85,688 | 3 (6) | download, iOS, Android and web links in the first row; "what you get" list of seven bold-led lines |
+| [open-webui/open-webui](https://github.com/open-webui/open-webui) | 160,094 | n/a | n/a | 2023-10-06 | about 43,500 (chart read) | n/a | 15 translated READMEs, nine badges |
+| [google-gemini/gemini-cli](https://github.com/google-gemini/gemini-cli) | 109,615 | n/a | n/a | 2025-04-17 | about 23,900 (chart read) | n/a | one install line, docs link |
+
+How to read it: stars tell reach, not use. Forks, open issues, release downloads and stories on Hacker News tell more. Only two projects here have a Hacker News story above 200 points (and the star-history chart of the fastest one rises over weeks, not on one day), so most growth came through social channels and trending lists, not from one launch day. Our own numbers on the same day: 41 stars, 0 forks, 11 open issues, about 3,300 release downloads.
+
+What the sites do in the first screen, in short: most put one outcome sentence, the install or download action and one product picture in the first screen; the install reaches a first result in one to three steps; five of the six project sites we fetched serve a machine-readable index (`/llms.txt`) and a sitemap; most keep a translated README or docs switcher; three show live counters (stars, release downloads, rank) in the badge row.
+
+### The 10 ideas, ranked by expected effect
+
+Each idea fits the site rules already decided (look follows the reference site; docs organisation follows the docs reference; pictures are live product views, small line icons and real logos; no text placeholders). Measures are public numbers only: stars, forks, release downloads, open issues, the docs search of the code host. We have no telemetry and never will.
+
+1. **Install above everything else, per platform.** (Same direction as section 7; this adds the README order.) Pattern: the install block is within the first screen, one copy-paste line per system, with the requirement in one sentence ([openclaw](https://github.com/openclaw/openclaw), [hermes-agent](https://github.com/NousResearch/hermes-agent), [orca](https://github.com/stablyai/orca)). Change: README: move the RBRB benchmark section below the install block (today the install starts after it). Front page: keep the one-liner in the hero (done) and add the line for each client system, with "Coming in 0.9.10" for the Windows and Mac nodes. The install box itself is section 7. Docs: the quick start page repeats the same block. Effort S. Measure: weekly release downloads of the installer and of the desktop app, and the count of open issues tagged install.
+2. **A live first-screen product view in the README too.** Pattern: a wide hero picture right under the tagline ([orca](https://github.com/stablyai/orca), [t3code](https://github.com/pingdotgg/t3code), [open-design](https://github.com/nexu-io/open-design)). Change: README: one hero picture under the headline, a script-made screenshot of our live product views (the rule allows a bitmap only here), regenerated at each release, never a video or GIF; the same image as the social preview card. Effort M. Measure: weekly star gain in the four weeks after the change against the four weeks before (visit counts are not public).
+3. **Every number carries its method and a command to check it.** (Joins change 3 of section 8: each figure gets its own address and card; this idea adds the "check it yourself" command and the source line.) Pattern: the headline figure has a "how we count" link and says what it leaves out ([OmniRoute](https://github.com/cheaper-inference/OmniRoute), [rtk](https://github.com/rtk-ai/rtk), [graphify](https://github.com/Graphify-Labs/graphify) labelling which edges were read and which inferred). Change: the three proof numbers in our README (0 phone-home connections, $0 per token, 262K context) each get a one-line "check it yourself" command (`audit egress` for the first) and a link to the proof page row. No figure without its source; a figure we cannot back is left out. Effort S. Measure: open issues that dispute a number (target zero), forks and stars from the proof page.
+4. **Live public counters instead of logos and quotes.** Pattern: stars, release downloads and a star-history rank badge in the badge row ([orca](https://github.com/stablyai/orca), [paperclip](https://github.com/paperclipai/paperclip)). Change: add a downloads badge (summed over releases) and a latest-release badge next to the telemetry badge; on the front page show the same counters in text (stars, downloads, releases) read at build time, the star count also in the GitHub button and the menu bar's Star button, shown from the first star, with no request from the visitor's browser (owner rulings 4 and 7; the build step is in section 8, change 3); no customer logos, quotes or avatars until real and approved. Effort S. Measure: the counters themselves, tracked weekly by us in a public file.
+5. **A platform and requirement matrix that is honest about status.** Pattern: platform badge in the first row and one list of supported agents, systems and clients ([orca](https://github.com/stablyai/orca), [t3code](https://github.com/pingdotgg/t3code)). Change: one table (node: DGX Spark; clients: Linux, Mac, Windows 11 preview, phone messenger) with columns "released in", "needs", "one-line install"; unreleased cells read "Coming in 0.9.10" and carry the real logo (owner ruling 5). This is the same table as sections 1 and 3 of this spec; the data file is the one named in section 5, step 1. The same table in README, front page and the docs platforms page, generated from one data file. Effort M. Measure: open issues asking "does it run on X" (fewer), downloads per platform asset.
+6. **A docs landing that sells the quick start.** Pattern: each docs section as a card with its purpose in one line and its page count, search on the key press, a quick start that ends in a first result ([paperclip docs](https://docs.paperclip.ing), [openclaw docs](https://docs.openclaw.ai/start/getting-started), [hermes docs](https://hermes-agent.nousresearch.com/docs/)). Change: docs home gets section cards with page counts and a "first answer in N steps" line; quick start ends with a visible result and the next three pages. Follows the docs reference organisation. Effort M. Measure: open issues labelled docs or question, per release.
+7. **Machine-readable site: `/llms.txt`, per-page Markdown, a complete sitemap.** Pattern: five of the six project sites we checked serve `/llms.txt` and a sitemap ([openclaw](https://openclaw.ai), [orca](https://orca.dev), [t3](https://t3.codes)); ours returns 404 for `/llms.txt` today. Change: generate `/llms.txt` and a Markdown copy of each docs page at build time, and add a "copy page" control to each docs page. Effort S. Measure: stars and downloads only indirectly; the direct public check is the file being present and the page count it lists.
+8. **A language switcher in the README, not only on the site.** Pattern: one line of translated README links under the badges ([hermes-agent](https://github.com/NousResearch/hermes-agent), [open-webui](https://github.com/open-webui/open-webui), [orca](https://github.com/stablyai/orca)). Change: our docs already ship nineteen languages; add the README language line pointing at each language's front page of the docs, and one README translation for the three largest. Effort S. Measure: stars and issues written in those languages.
+9. **A sourced compare page and a "what we delete or lose" note.** Pattern: a compare page in the docs navigation ([hermes docs](https://hermes-agent.nousresearch.com/docs/), [openclaw docs](https://docs.openclaw.ai/start/getting-started)) and an admission of what was removed because it did not help. Change: extend our Ollama compare page with one for cloud coding agents (cost per month, where the code goes, what works offline), every cell sourced; a "what we dropped" paragraph in the roadmap. Effort M. Measure: referrals are not available; use stars after publication and issues quoting the page.
+10. **One quotable line, one place to share it.** (The line itself is the headline question of section 11, question 1.) Pattern: a sentence people repeat: a contrast with a known project ([paperclip](https://github.com/paperclipai/paperclip)), a joke-sized promise, or a "start here, approve there" flow ([t3code](https://github.com/pingdotgg/t3code)). Change: one sentence for the README subtitle, front-page headline support text and social card (for example the no-cloud, no-bill, no-telemetry triple already in the README) and a "Spread the word" block that links to the card; keep every claim one we can back. Effort S. Measure: forks and stars in the week after each release against the average.
+
+### What not to copy
+
+Fork and issue counts that look unnatural next to stars (one project above) show why proof built on stars alone is weak; we keep proof to numbers that can be reproduced by a reader. We also do not copy milestone banners that sell a paid plan, video or GIF heroes, emoji headings, or logo walls, which the site rules forbid.
+
+## 10. Build order
+
+Each step goes live on its own, through the registered site gate (dry-run, rendered review, the site static check and site quality check, then the live check with the expected build). Routine parts run on the cheapest model (ruling 8). Sizes: S is under a day, M a few days, L a week or more. Nothing here is deployed by this document.
+
+| Step | What goes live | Size | Its check |
+|---|---|---|---|
+| 1 | Wording fixes: "DGX Spark" instead of the chip name on the live page, README, docs and metadata (current strings are listed in Appendix A); the phrase "DGX Spark and compatible machines" | S | Text search of the built site and docs finds no chip-name-only claim; the 20 locale key sets still match; the site gate passes |
+| 2 | Star count in the GitHub button and the menu bar's Star button, written at build time, from the first star | S | Built page shows the number; the page makes no request to another party (network log in headless Chrome); a daily rebuild refreshes it; 1.2k format above 999 |
+| 3 | Install box (section 7, variant 1): wrapping command, system tabs, what-happens row, trust line, copy text; the trust claims verified first | S to M | The command is never cut at 1440 and 390 px; copy works with and without clipboard permission; each trust link resolves; no-script state shows all three systems |
+| 4 | Platform strip with logos already cleared (the eight makers under the owner's statement, Linux, macOS, Windows), with Windows and Mac nodes marked "Coming in 0.9.10" | M | Every logo slot renders a hash-matched manifest file (section 4 tests); no text placeholder; both themes; the "Coming in" state is not shown as available |
+| 5 | Compatibility data file and the picker, the README hero and badges, repository description, social card (sections 1 to 3) | M to L | Build assertions of section 5 step 5; the same table in README, front page and docs; command byte equality |
+| 6 | Front-page change 1 (the claim and its check on the first screen), after the owner picks the headline | S | Rendered review; the audit output shown matches the real command's format; the page says "sample" where simulated |
+| 7 | Front-page change 2 (the demo as "your turn") | M | Works without script; no request leaves the page; still says it is a sample |
+| 8 | Front-page change 3 (a card and address for each figure, social pictures built at build time) | M | Each card carries its source and date; numbers come from repository files; no third-party image service |
+| 9 | Machine-readable site and docs (section 9, ideas 7 and 2 to 6), language line in the README | M | The file is served and lists the page count; the docs strict build passes |
+| 10 | Translation of every changed string, then the long tail of Appendix A | L | All 20 locale key sets, RTL and CJK checks (section 5 step 4) |
+| 11 | Promote a "Coming in 0.9.10" row to available when 0.9.10 ships | S | Release facts re-verified immediately before, all status-bearing surfaces in one change |
+
+## 11. Open owner questions (all, with defaults)
+
+1. **Headline (one question; the candidates side by side).** Default: A of section 2. The candidates:
+   - **A** (the design's default, section 2): "One model on your desk. Ragon on your other devices."
+   - **B** (section 2): "Put your AI on your desk. Take Ragon with you."
+   - **C** (section 2): "Code here. Run the model on hardware you own."
+   - **T** (the official tagline): "Frontier AI on hardware you own." Stays the official tagline whichever headline is picked; the question is only whether it is also the headline.
+   - **D** (the front-page research, section 8): "Your code never leaves your machine. Check it: 0 outbound connections." with the audit output beside it; that research moves "Frontier AI" to the second hero line.
+   Section 8 argues that D is the one claim a visitor can check on their own machine; section 2 argues for A because it answers "what machines" first. This spec does not decide.
+2. Pending marks: answered (6.1).
+3. Eight maker marks: answered (6.1).
+4. AMD, Mac and Windows marks. Default as in 6.1.
+5. Integration marks. Default as in 6.1.
+6. Future tiers and Linux desktop (the rest after ruling 5). Default as in 6.1.
+7. Picker and launch (the rest after ruling 8). Default as in 6.1.
+8. Short install link, and the install-box section's short address on our own domain (the same question). Default: keep the GitHub release URL; the alternative is a stub on our own domain that fetches the release's install.sh, with the signature still verified.
+9. May the install box state "about 20 GB" and, later, a measured time? Default: yes for the size now; the time only after a measured run on a reference DGX Spark and client.
+10. Say "No cloud account" in place of "No account", given the local sign-in at first start? Default: yes.
+11. Change install.sh's last line to name the first command? Default: yes, one line, no new claim.
+12. Add node-removal documentation before the page says "easy to undo"? Default: yes; the page leaves "undo" out until it exists.
+
+Answered by the owner on 2026-12-01 and no longer questions: the document name, the DGX Spark wording, real logos, the star count (button, menu, build time, no floor), "Coming in 0.9.10" marking, the "DGX Spark and compatible machines" phrase, and the go-live-now timing (6.0).
 
 ## Appendix A. Copy audit
 
