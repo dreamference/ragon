@@ -94,6 +94,10 @@ fn stub(taken: &'static [&'static str]) -> Stub {
                     json!({"sessions": [{"id": "s1", "machine": "laptop", "client": "ragon-cli", "last_used": "today"}],
                            "bindings": [{"id": "b1", "kind": "signal", "last_used": "never"}]}),
                 ),
+                ("POST", "/ragon/v1/bindings/redeem") if auth.ends_with("sk-ragon-svc") && parsed["code"] == "ABC234" => {
+                    (200, json!({"id": "b1", "username": "ann", "key": "sk-ragon-bound", "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
+                }
+                ("POST", "/ragon/v1/bindings/redeem") => (401, json!({"error": "invalid_token"})),
                 ("POST", "/ragon/v1/bindings") => (200, json!({"code": "ABC234", "chat_kind": parsed["chat_kind"], "expires_in": 3600})),
                 ("DELETE", _) => (200, json!({})),
                 _ => (404, json!({})),
@@ -320,6 +324,55 @@ async fn pair_prints_a_code_for_the_signed_in_user_and_leaves_the_bridge_its_pri
     assert_eq!(code, 2, "{out}");
 }
 
+#[cfg(unix)]
+async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i32, String) {
+    let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+    let mut input = Cursor::new(stdin.as_bytes().to_vec());
+    let mut out = Vec::new();
+    let outcome = {
+        let mut io = Io { input: &mut input, out: &mut out, tty: false };
+        commands::run_pair(&args, &stub.gate, home, &mut io).await.unwrap()
+    };
+    (outcome.code, String::from_utf8(out).unwrap())
+}
+
+/// `ragon signal setup` with accounts on: the signed-in user gives the password again, the code
+/// minted for that user is redeemed with the node's service key, and the binding goes to a 0600
+/// file for the bridge, never to the output.
+#[cfg(unix)]
+#[tokio::test]
+async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_bridge() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = stub(&[]);
+    let base = tempdir("pair-signal");
+    let home = base.join(".ragon");
+    std::fs::create_dir_all(&home).unwrap();
+    let file = base.join("binding.json");
+    let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
+    let (code, out) = pair_in(&args, &stub, &home, "").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.starts_with("Not signed in"), "{out}");
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&args, &stub, &home, "wrong\n").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("Password for ann"), "{out}");
+    assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("POST /ragon/v1/bindings ")), "no code without the password");
+    let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no node service key"), "{out}");
+    std::fs::create_dir_all(base.join(".config/dreamference")).unwrap();
+    std::fs::write(base.join(".config/dreamference/service-key"), "sk-ragon-svc\n").unwrap();
+    let (code, out) = pair_in(&args, &stub, &home, "right\n").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Signal +15550001 is bound to ann") && !out.contains("sk-ragon-bound"), "{out}");
+    let binding: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(binding, json!({"username": "ann", "key": "sk-ragon-bound", "identity": "+15550001"}));
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let seen = stub.seen.lock().unwrap();
+    assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
+    assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
+}
+
 /// A gate that answers 404 to everything: a node without accounts (0.9.8's default).
 #[cfg(unix)]
 fn no_accounts_gate() -> String {
@@ -353,6 +406,10 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     assert!(out.contains("ragon chat discord pair"), "{out}");
     let (_, out) = pair(&["matrix"], &stub, &home).await;
     assert!(out.contains("ragon-admin matrix add-user"), "{out}");
+    let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
+    assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
+    #[cfg(target_os = "linux")]
+    assert_eq!(commands::PAIR_NO_ACCOUNTS, ragon_signal::setup::PAIR_NO_ACCOUNTS, "what `ragon signal setup` reads as accounts off");
     assert!(!home.join("chat/primary.json").exists(), "nothing is written for the bridge");
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let gate = format!("http://{}", closed.local_addr().unwrap());

@@ -771,6 +771,71 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
     run_login(&primary, cmd, io).await
 }
 
+/// The chat kind of the Signal bridge, which `ragon signal setup` pairs (not a chat bridge's bot).
+pub const SIGNAL_KIND: &str = "signal";
+
+/// The exit status of `ragon pair signal` against a node without accounts: the bridge pairs with
+/// `ragon web` by a device cookie, as before.
+pub const PAIR_NO_ACCOUNTS: i32 = 3;
+
+/// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
+/// link is done (AUTH §14.1): the signed-in user gives the password again, the primary mints a
+/// pairing code for that user, and this machine redeems it at once with the node's service key for
+/// the Signal account. The binding (`{username, key, identity}`) goes to FILE (created `0600`, never
+/// stdout, so the prompts stay on the terminal and the key in no pipe or log), from which setup
+/// hands it to the bridge. Exit [`PAIR_NO_ACCOUNTS`] when the node has no accounts.
+///
+/// # Errors
+/// The accounts server cannot be reached or FILE cannot be written.
+#[cfg(unix)]
+async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
+        writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
+        return Ok(Outcome::done(2));
+    };
+    if super::gate_accounts(gate).await == Some(false) {
+        writeln!(io.out, "This node has no accounts, so the Signal bridge pairs with ragon web as before.")?;
+        return Ok(Outcome::done(PAIR_NO_ACCOUNTS));
+    }
+    let primary = connect(gate, codex_home).await?;
+    let Some((username, _)) = primary.entry().as_ref().and_then(claims_of).filter(|_| primary.bearer().is_some()) else {
+        writeln!(io.out, "Not signed in. Run ragon login, then ragon signal setup: a Signal bridge is bound to your account.")?;
+        return Ok(Outcome::done(1));
+    };
+    let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
+    if let Err(text) = primary.sign_in(&username, &password).await? {
+        writeln!(io.out, "{text}")?;
+        return Ok(Outcome::done(1));
+    }
+    let home = codex_home.parent().unwrap_or(codex_home);
+    let Some(service_key) = ragon_chat::bindings::service_key(home) else {
+        writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
+        return Ok(Outcome::done(1));
+    };
+    let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(json!({ "chat_kind": SIGNAL_KIND }))).await?;
+    let status = response.status();
+    let doc: Value = response.json().await.unwrap_or(Value::Null);
+    let Some(code) = doc.get("code").and_then(Value::as_str).filter(|_| status.is_success()) else {
+        writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
+        return Ok(Outcome::done(1));
+    };
+    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
+    let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
+        Ok(bound) => bound,
+        Err(refused) => {
+            writeln!(io.out, "{} did not bind Signal {identity} to {username} ({refused:?}): is the service key current?", primary.primary_name())?;
+            return Ok(Outcome::done(1));
+        }
+    };
+    let binding = json!({ "username": bound.username, "key": bound.key, "identity": identity }).to_string();
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out).with_context(|| format!("could not create {out}"))?;
+    file.write_all(binding.as_bytes())?;
+    writeln!(io.out, "Signal {identity} is bound to {} on {}.", bound.username, primary.node_name())?;
+    Ok(Outcome::done(0))
+}
+
 /// `ragon pair <chat kind>` on Windows: the messenger bridges are not built there yet.
 ///
 /// # Errors
@@ -812,6 +877,9 @@ pub fn no_accounts_pair_line(kind: &str) -> String {
 /// The accounts server cannot be reached or the chat folder cannot be written.
 #[cfg(unix)]
 pub async fn run_pair(args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
+    if args.first().is_some_and(|kind| kind == SIGNAL_KIND) {
+        return pair_signal(&args[1..], gate, codex_home, io).await;
+    }
     let kinds = ragon_chat::bindings::KINDS;
     let kind = match args {
         [kind] if kinds.contains(&kind.as_str()) => kind.as_str(),
