@@ -122,7 +122,7 @@ import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
 import { ProjectDialog } from "./ProjectDialog";
 import { ProjectPage } from "./ProjectPage";
-import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
+import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
@@ -2980,6 +2980,7 @@ export function App() {
         dispatch({ type: "select", threadId: null });
       }}>
         <Icon name="folderTree" size={14} />{project.name}
+        {needsFolder(project, where) ? <span className="planned-note" title="This project has no folder: add one in Edit project before starting work in it."> no folder</span> : null}
         <span className="menu-anchor">
           <button className="icon project-action" title="Project" aria-label={`Project ${project.name}`} aria-haspopup="menu"
             onClick={(event) => { event.stopPropagation(); setProjectMenu(projectMenu === project.id ? null : project.id); }}><Icon name="more" size={12} /></button>
@@ -3055,7 +3056,7 @@ export function App() {
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
   const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? "New question" : "New thread") : view === "ask" ? (incognitoNext ? "New incognito question" : "New question") : "Ragon";
-  const canCompose = view === "ask" || selected !== null || newCwd.trim() !== "";
+  const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
     ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
     : view === "ask" ? "Ask anything… ($ for a skill, / for commands)" : "Ask Ragon… (@ for a file, $ for a skill, / for commands)";
@@ -3431,6 +3432,11 @@ export function App() {
               <h1>Ask Ragon</h1>
               <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}. Attach images or files with the paperclip, or paste a screenshot.</p>
             </div>
+          ) : needsFolder(startingProject, view) && startingProject ? (
+            <div className="empty folder-needed" role="status">
+              <p>The project {startingProject.name} has no folder yet. Add a folder before work can start.</p>
+              <button className="primary" onClick={() => setProjectDialog({ project: startingProject, folder: null })}>Add folder</button>
+            </div>
           ) : <p className="empty">{startingProject ? `A new thread in the project ${startingProject.name}${primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}: write the first message below.` : newCwd.trim() ? `A new thread in ${newCwd.trim()}: write the first message below.` : "Open a thread, or name a project folder for a new one."}</p>}
           {selected && view === "work" && bridge.host() === "electron" ? (
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
@@ -3687,6 +3693,11 @@ export function App() {
           onSaved={(saved) => {
             setProjectDialog(null);
             void loadProjects();
+            if (projectDialog.project && projectDialog.project.id === newProject && view === "work") {
+              // A folder added to the project the next thread starts in: the message box appears at once.
+              const added = primaryFolder(saved);
+              if (added) setNewCwd(added);
+            }
             if (!projectDialog.project) {
               // A new project is where the next thread (or question) starts.
               setNewProject(saved.id);
