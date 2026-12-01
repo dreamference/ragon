@@ -33,6 +33,8 @@ Range: `git log v0.9.8.1..v0.9.9-rc.6` (302 commits). There is no new engine ima
 
 **SWE-bench Verified slices on the release candidate.** One run per slice on 0.9.9-rc.6, on this machine class only; this is not a leaderboard score. Slice 1 27 of 39, slice 2 59 of 88 (a partial run), slice 3 69 of 105, slice 4 69 of 104. Compared like for like with the 0.9.8 reference set, every slice is within its spread: no regression.
 
+**Ragon builds Ragon (RBRB).** Week 2026-W48 (11-23 to 11-29): 14.2 % of generated tokens were Ragon's against a 9 % gate, which passed.
+
 ### Since 0.9.8.1
 
 - **Accounts:** on by default. The first account is made on the node and makes it the primary. The accounts service runs beside the gate as a user unit and restarts with every server start.

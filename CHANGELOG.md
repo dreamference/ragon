@@ -10,6 +10,7 @@ The full notes of each release are in `specs/DREAMFERENCE_RELEASE_<version>.md`.
 - Every session runs with feedback uploads off and the realtime address pointed at the node, so nothing leaves for the Codex vendor's servers.
 - `--version`, the session header and the node's advertisement print the release's own number.
 - Phones must be paired again after the update.
+- RBRB week 2026-W48: 14.2 % of generated tokens were Ragon's against a 9 % gate, which passed.
 
 ## 0.9.8.1 "Illuyanka" (2026-11-21)
 
