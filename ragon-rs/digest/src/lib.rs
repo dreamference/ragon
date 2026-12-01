@@ -216,7 +216,7 @@ impl Digester {
         {
             let (text, outcome) = model::step(selector, command, &plan, &lines, exit_code, &path).await;
             let event = match &outcome {
-                model::Outcome::Used { picked } => format!("\"event\":\"model_used\",\"picked\":{picked}"),
+                model::Outcome::Used { picked, dropped } => format!("\"event\":\"model_used\",\"picked\":{picked},\"dropped\":{dropped}"),
                 model::Outcome::Discarded(why) => format!("\"event\":\"model_discarded\",\"why\":{}", quote(why)),
             };
             self.journal(&[event]);

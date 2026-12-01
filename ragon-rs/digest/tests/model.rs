@@ -120,10 +120,18 @@ fn a_wrong_format_is_asked_once_more_and_a_number_out_of_range_leaves_stage_a() 
     let dir = home("range");
     let stand_in = StandIn::new(&[Ok("LINES: 250, 401\nSUMMARY: A type error."), Ok("LINES: 250\nSUMMARY: x.")]);
     let digest = run(&digester(&dir, true, &stand_in));
-    assert_eq!(stand_in.asked(), 1, "out of range is discarded, not asked again");
-    assert!(same(&digest) && !digest.contains(NOTE));
+    assert_eq!(stand_in.asked(), 1, "a number out of range is not asked again");
+    assert!(digest.contains(&format!("250: {NOTE}")), "the valid number stands: {digest}");
+    assert!(digest.contains("1 line number out of range, dropped"), "{digest}");
     let journal = std::fs::read_to_string(dir.join("digest/journal.jsonl")).unwrap();
-    assert!(journal.contains("line 401 is out of range"), "{journal}");
+    assert!(journal.contains("\"event\":\"model_used\"") && journal.contains("\"dropped\":1"), "{journal}");
+
+    let dir = home("allbad");
+    let stand_in = StandIn::new(&[Ok("LINES: 401, 999\nSUMMARY: A type error.")]);
+    let digest = run(&digester(&dir, true, &stand_in));
+    assert!(same(&digest) && !digest.contains(NOTE), "no valid number: the digest without the model");
+    let journal = std::fs::read_to_string(dir.join("digest/journal.jsonl")).unwrap();
+    assert!(journal.contains("out of range"), "{journal}");
 
     let dir = home("silent");
     let stand_in = StandIn::new(&[Err("timed out after 20 s")]);

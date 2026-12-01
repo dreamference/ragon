@@ -65,6 +65,8 @@ pub struct Answer {
     pub lines: Vec<usize>,
     /// At most three sentences.
     pub retelling: String,
+    /// Line numbers the reply named that were dropped: 0, above the output, or not shown.
+    pub dropped: usize,
 }
 
 /// Why a reply was not used.
@@ -219,6 +221,8 @@ pub fn parse(reply: &str, total: usize, shown: &[usize]) -> Result<Answer, Refus
     let numbers = numbers.ok_or_else(|| Refusal::Format("no LINES field".to_string()))?;
     let summary = summary.ok_or_else(|| Refusal::Format("no SUMMARY field".to_string()))?;
     let mut picked: Vec<usize> = Vec::new();
+    let mut dropped = 0;
+    let mut first_bad: Option<usize> = None;
     let named = numbers.trim().trim_matches(['.', '[', ']']);
     if !(named.is_empty() || named.eq_ignore_ascii_case("none")) {
         for token in named.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|token| !token.is_empty()) {
@@ -234,7 +238,11 @@ pub fn parse(reply: &str, total: usize, shown: &[usize]) -> Result<Answer, Refus
             }
             for line in from..=to {
                 if line == 0 || line > total || shown.binary_search(&(line - 1)).is_err() {
-                    return Err(Refusal::OutOfRange(line));
+                    dropped += 1;
+                    if first_bad.is_none() {
+                        first_bad = Some(line);
+                    }
+                    continue;
                 }
                 if !picked.contains(&(line - 1)) {
                     picked.push(line - 1);
@@ -242,7 +250,13 @@ pub fn parse(reply: &str, total: usize, shown: &[usize]) -> Result<Answer, Refus
             }
         }
     }
-    Ok(Answer { lines: picked, retelling: retelling(&summary) })
+    if picked.is_empty()
+        && !(named.is_empty() || named.eq_ignore_ascii_case("none"))
+        && let Some(first) = first_bad
+    {
+        return Err(Refusal::OutOfRange(first));
+    }
+    Ok(Answer { lines: picked, retelling: retelling(&summary), dropped })
 }
 
 /// The first three sentences of `summary`, on one line, within [`RETELLING_CHARS`].
@@ -280,15 +294,21 @@ pub fn compose(plan: &Plan, lines: &[String], exit_code: Option<i32>, path: &Pat
             picked.push(index);
         }
     }
-    let retelling = if answer.retelling.is_empty() { "(none given)" } else { answer.retelling.as_str() };
-    plan.render(lines, exit_code, path, &picked, Some(retelling))
+    let mut retelling = if answer.retelling.is_empty() { String::from("(none given)") } else { answer.retelling.clone() };
+    if answer.dropped > 0 {
+        retelling.push_str(&match answer.dropped {
+            1 => " (1 line number out of range, dropped)".to_string(),
+            n => format!(" ({n} line numbers out of range, dropped)"),
+        });
+    }
+    plan.render(lines, exit_code, path, &picked, Some(&retelling))
 }
 
 /// How one model step ended, for the journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The answer was used.
-    Used { picked: usize },
+    Used { picked: usize, dropped: usize },
     /// No usable answer; stage A's digest stands.
     Discarded(String),
 }
@@ -314,7 +334,7 @@ pub async fn step(
         match parse(&reply, lines.len(), &shown) {
             Ok(answer) => {
                 let text = compose(plan, lines, exit_code, path, &answer);
-                return (Some(text), Outcome::Used { picked: answer.lines.len() });
+                return (Some(text), Outcome::Used { picked: answer.lines.len(), dropped: answer.dropped });
             }
             Err(Refusal::OutOfRange(line)) => {
                 return (None, Outcome::Discarded(format!("line {line} is out of range")));
@@ -354,9 +374,14 @@ mod tests {
     #[test]
     fn a_number_outside_the_output_or_the_shown_lines_discards_the_answer() {
         let shown: Vec<usize> = (0..100).collect();
-        assert_eq!(parse("LINES: 3, 101\nSUMMARY: x.", 100, &shown), Err(Refusal::OutOfRange(101)));
+        // One good number among a bad one: the good line stands, the bad number is dropped.
+        let partial = parse("LINES: 3, 101\nSUMMARY: x.", 100, &shown).unwrap();
+        assert_eq!(partial.lines, vec![2]);
+        assert_eq!(partial.dropped, 1);
+        assert_eq!(parse("LINES: 101\nSUMMARY: x.", 100, &shown), Err(Refusal::OutOfRange(101)));
         assert_eq!(parse("LINES: 0\nSUMMARY: x.", 100, &shown), Err(Refusal::OutOfRange(0)));
-        assert_eq!(parse("LINES: 98-102\nSUMMARY: x.", 100, &shown), Err(Refusal::OutOfRange(101)));
+        let range = parse("LINES: 98-102\nSUMMARY: x.", 100, &shown).unwrap();
+        assert_eq!((range.lines, range.dropped), (vec![97, 98, 99], 2));
         let partial: Vec<usize> = (0..10).chain(90..100).collect();
         assert_eq!(parse("LINES: 50\nSUMMARY: x.", 100, &partial), Err(Refusal::OutOfRange(50)));
         assert!(matches!(parse("SUMMARY: x.", 100, &shown), Err(Refusal::Format(_))));
