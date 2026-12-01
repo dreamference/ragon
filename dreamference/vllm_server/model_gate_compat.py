@@ -74,6 +74,12 @@ EMPTY_LIST_TAILS: Final[tuple[str, ...]] = (
     "plugins/installed",
 )
 EMPTY_SETTINGS_TAILS: Final[tuple[str, ...]] = ("settings/user",)
+# The reset credits a usage reader lists (GET only; `.../consume` stays unknown): with unlimited
+# credits there is never one to spend, so the list is empty.
+RESET_CREDITS_TAILS: Final[tuple[str, ...]] = (
+    "wham/rate-limit-reset-credits",
+    "api/codex/rate-limit-reset-credits",
+)
 ACCOUNT_TAILS: Final[tuple[str, ...]] = ("accounts/check", "wham/accounts/check")
 PROFILE_TAILS: Final[tuple[str, ...]] = ("profiles/me",)
 # Answered with the 404 shape on purpose: cloud tasks, the config bundle, thread usage, analytics.
@@ -403,6 +409,8 @@ class ModelGateCompat:
             }
         if tail.endswith(EMPTY_SETTINGS_TAILS):
             return {}
+        if tail.endswith(RESET_CREDITS_TAILS):
+            return {"credits": [], "available_count": 0}
         if tail.endswith(EMPTY_LIST_TAILS):
             return {"items": [], "data": [], "plugins": [], "connectors": []}
         return None
