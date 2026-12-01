@@ -4,6 +4,8 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::SinkExt;
@@ -94,16 +96,61 @@ async fn fake_ragon_web_with(
     refuse_bearer: bool,
     credentials: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> u16 {
+    fake_ragon_web_keeping(seen, airgap, refuse_bearer, credentials, Arc::new(Mutex::new(None))).await
+}
+
+/// [`fake_ragon_web_with`], keeping a bound bridge's conversation in `kept` (`/api/bridge/conversation`).
+async fn fake_ragon_web_keeping(
+    seen: tokio::sync::mpsc::UnboundedSender<Value>,
+    airgap: &'static str,
+    refuse_bearer: bool,
+    credentials: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    kept: Arc<Mutex<Option<Value>>>,
+) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let seen = seen.clone();
             let credentials = credentials.clone();
+            let kept = kept.clone();
             tokio::spawn(async move {
                 // The air-gap poll and checks are plain HTTP. Anything else is the bridge.
                 let mut peek = [0u8; 32];
                 let read = stream.peek(&mut peek).await.unwrap_or(0);
+                if peek[..read].starts_with(b"GET /api/bridge/conversation") || peek[..read].starts_with(b"POST /api/bridge/conversation") {
+                    use tokio::io::AsyncWriteExt;
+                    let mut stream = stream;
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await.unwrap_or(0);
+                        request.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&request).into_owned();
+                        let Some(end) = text.find("\r\n\r\n") else {
+                            if n == 0 { break } else { continue }
+                        };
+                        let length = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_string)).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                        if n == 0 || request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let bearer = text.lines().any(|l| l.to_ascii_lowercase().starts_with("authorization: bearer "));
+                    let (status, body) = if !bearer || refuse_bearer {
+                        (401, json!({ "error": "a phone bridge's binding key is needed" }))
+                    } else if text.starts_with("GET") {
+                        (200, json!({ "conversation": kept.lock().unwrap().clone() }))
+                    } else {
+                        let sent: Value = serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap_or(Value::Null);
+                        *kept.lock().unwrap() = Some(sent);
+                        (200, json!({ "ok": true }))
+                    };
+                    let body = body.to_string();
+                    let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    return;
+                }
                 if peek[..read].starts_with(b"GET /api/airgapped") {
                     use tokio::io::AsyncWriteExt;
                     let mut stream = stream;
@@ -629,4 +676,69 @@ async fn a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_i
         assert_eq!(std::fs::read_to_string(state.join("signal-cli/keys")).unwrap(), "kept");
         daemon.abort();
     }
+}
+
+/// AUTH §14.1 / the 0.9.9.2 storage rule: a bound bridge keeps its conversation in the account's
+/// home through `ragon web`; the folder's own `conversation.json` from before the binding is handed
+/// over at the first start, read back, and only then removed. Nothing else in the folder changes.
+#[tokio::test]
+async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_none_itself() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-conv-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+    std::fs::write(state.join("signal-cli/keys"), "kept").unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
+    let kept = Arc::new(Mutex::new(None));
+    let port = fake_ragon_web_keeping(seen_tx, "off", false, None, kept.clone()).await;
+    Config {
+        mode: Mode::Dedicated,
+        account: "+15550000".to_string(),
+        own_uuid: Some("bridge".to_string()),
+        owner: Some(Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+        binding: None,
+        port,
+        node: "test-node".to_string(),
+        signal_cli: fake_signal_cli(&dir.0, &log, &dedicated_messages()),
+        signal_cli_env: vec![],
+        signal_cli_version: "0.14.9".to_string(),
+        vision: false,
+        instance: None,
+        user: None,
+        delivery: Delivery::Edit,
+    }
+    .save(&state)
+    .unwrap();
+    let before = ragon_signal::state::Conversation::from_json(&json!({ "current": null, "recent": [{ "id": "th-old", "title": "an earlier one" }], "lastActivityMs": 5 }));
+    before.save(&state).unwrap();
+    let binding = ragon_signal::state::AccountBinding { username: "ada".into(), key: "sk-ragon-bound".into(), identity: "+15550000".into() };
+    ragon_signal::state::save_binding(&state, &binding).unwrap();
+    let daemon = {
+        let state = state.clone();
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("The answer is 4.") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no answer; signal-cli saw:\n{text}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!state.join("conversation.json").exists(), "the folder keeps no conversation of its own");
+    // The answer's thread reaches the account's home (the writer sends the newest state).
+    loop {
+        let held = kept.lock().unwrap().clone().unwrap_or(Value::Null);
+        if held["seen"].as_array().is_some_and(|seen| !seen.is_empty()) {
+            assert!(held["recent"].as_array().is_some_and(|recent| recent.iter().any(|r| r["id"] == "th-old")), "the earlier threads went along: {held}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the account's home never got the conversation: {held}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(ragon_signal::state::load_binding(&state), Some(binding));
+    assert_eq!(std::fs::read_to_string(state.join("signal-cli/keys")).unwrap(), "kept");
+    daemon.abort();
 }

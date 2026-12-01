@@ -377,6 +377,37 @@ pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>)
     }
 }
 
+/// Where a bound bridge's conversation lives: the account's own home, through `ragon web`
+/// (`chat/bridges/<key>.json` there), never this bridge's folder.
+pub const CONVERSATION_PATH: &str = "/api/bridge/conversation";
+
+/// What `ragon web` holds of this bridge's conversation: `Ok(None)` when it holds nothing yet,
+/// `Err((status, why))` when it did not answer (status 0) or refused.
+pub async fn stored_conversation(port: u16, credential: &str) -> Result<Option<Value>, (u16, String)> {
+    let auth = credential_line(credential);
+    let request = format!("GET {CONVERSATION_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
+    let (status, _, raw) = http(port, request.as_bytes()).await.map_err(|err| (0, err))?;
+    if status != 200 {
+        return Err((status, format!("ragon web refused the conversation (HTTP {status})")));
+    }
+    let value: Value = serde_json::from_slice(&raw).map_err(|_| (status, "ragon web answered without JSON".to_string()))?;
+    Ok(value.get("conversation").filter(|stored| stored.is_object()).cloned())
+}
+
+/// Stores this bridge's conversation in the account's home, replacing it whole.
+pub async fn store_conversation(port: u16, credential: &str, conversation: &Value) -> Result<(), String> {
+    let auth = credential_line(credential);
+    let body = conversation.to_string();
+    let request = format!(
+        "POST {CONVERSATION_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    match http(port, request.as_bytes()).await? {
+        (200, _, _) => Ok(()),
+        (status, _, _) => Err(format!("ragon web did not store the conversation (HTTP {status})")),
+    }
+}
+
 /// The chat settings of the user's configuration (`[chat]`), as `ragon web` reads them for the
 /// bridge, which cannot (`/api/chat/settings`; specs/DREAMFERENCE_RAGON_SIGNAL.md §19).
 #[derive(Clone, Debug, PartialEq, Eq)]

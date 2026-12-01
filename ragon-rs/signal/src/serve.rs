@@ -82,6 +82,8 @@ struct Daemon {
     /// A refused key never unlinks the device or deletes Signal state (AUTH §14.1's unlink on a
     /// revoked binding is not built: a refusal must never lose the owner's Signal link).
     fallback_cookie: Option<String>,
+    /// A bound bridge's conversation on its way to the account's home (the newest one wins).
+    conversation_out: tokio::sync::watch::Sender<Option<Value>>,
     /// When the bridge last delivered an answer to the owner over the binding (status.json, for
     /// `ragon signal migrate`, which revokes the old device only after that).
     binding_answered_ms: Option<u64>,
@@ -133,6 +135,71 @@ impl From<String> for Stop {
 pub const UNLINKED_TEXT: &str = "Signal refused this device's credentials: it was probably unlinked from the phone (or the account was registered again). \
 Its keys are still in the bridge's state: `ragon signal remove` deletes them; `ragon signal setup` links again.";
 
+/// The conversation the bridge continues. A bound bridge's lives in its account's home, reached
+/// through `ragon web` (specs/DREAMFERENCE_AUTH.md §14.1: nothing of the person's stays in the
+/// bridge's folder); the folder's own copy, from before the binding, is handed over once, read
+/// back, and only then removed. An unbound bridge (or one whose key `ragon web` refuses, or a
+/// `ragon web` from before this route) keeps using its folder's copy.
+async fn open_conversation(state_dir: &Path, port: u16, credential: &str) -> Result<Conversation, Stop> {
+    if !credential.starts_with(agent::BEARER) {
+        return Ok(Conversation::load(state_dir));
+    }
+    let stored = match agent::stored_conversation(port, credential).await {
+        Ok(stored) => stored,
+        Err((401 | 403 | 404, _)) => return Ok(Conversation::load(state_dir)),
+        Err((_, why)) => return Err(Stop::Failed(format!("{why}; the bridge's conversation is kept there, so it starts once ragon web answers"))),
+    };
+    if !Conversation::on_disk(state_dir) {
+        return Ok(stored.map(|value| Conversation::from_json(&value)).unwrap_or_default());
+    }
+    let local = Conversation::load(state_dir);
+    let held = stored.as_ref().map(Conversation::from_json);
+    // Both: a stop between the hand-over and the removal, or a spell on the device cookie; the
+    // one that moved last wins.
+    let keep = match held {
+        Some(held) if held.last_activity_ms >= local.last_activity_ms => held,
+        _ => local,
+    };
+    let value = keep.to_json();
+    agent::store_conversation(port, credential, &value).await.map_err(Stop::Failed)?;
+    match agent::stored_conversation(port, credential).await {
+        Ok(Some(back)) if back == value => {
+            Conversation::remove_from_disk(state_dir).map_err(|err| Stop::Failed(format!("could not remove the folder's conversation.json: {err}")))?;
+            eprintln!("ragon-signal: the conversation moved from the bridge's folder into the account's home");
+            Ok(keep)
+        }
+        _ => Err(Stop::Failed("ragon web did not keep the conversation as sent; the folder's copy stays".to_string())),
+    }
+}
+
+/// Sends a bound bridge's conversation to its account's home whenever it changes: the newest one
+/// only, again every 2 s while `ragon web` does not take it.
+fn conversation_writer(port: u16, credential: &str) -> tokio::sync::watch::Sender<Option<Value>> {
+    let (out, mut pending) = tokio::sync::watch::channel(None::<Value>);
+    if credential.starts_with(agent::BEARER) {
+        let credential = credential.to_string();
+        tokio::spawn(async move {
+            while pending.changed().await.is_ok() {
+                let mut told = false;
+                loop {
+                    let Some(value) = pending.borrow_and_update().clone() else { break };
+                    match agent::store_conversation(port, &credential, &value).await {
+                        Ok(()) => break,
+                        Err(err) => {
+                            if !told {
+                                eprintln!("ragon-signal: {err}; trying again");
+                                told = true;
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    out
+}
+
 /// Runs until signal-cli exits or the process is stopped. An error makes systemd restart it,
 /// except [`Stop::Unlinked`].
 pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), Stop> {
@@ -143,7 +210,8 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         Some(binding) => (binding.credential(), state::load_cookie(state_dir)),
         None => (state::load_cookie(state_dir).ok_or_else(|| "the bridge is not paired with `ragon web` (run `ragon signal setup`)".to_string())?, None),
     };
-    let conversation = Conversation::load(state_dir);
+    let conversation = open_conversation(state_dir, config.port, &cookie).await?;
+    let conversation_out = conversation_writer(config.port, &cookie);
     let launch = Launch::json_rpc(
         config.signal_cli.clone(),
         &state_dir.join("signal-cli"),
@@ -168,6 +236,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         config,
         cookie,
         fallback_cookie,
+        conversation_out,
         binding_answered_ms: None,
         signal,
         gate,
@@ -247,6 +316,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
             _ = airgap.tick() => daemon.poll_airgap().await,
             _ = stop.recv() => {
                 daemon.save_conversation();
+                daemon.flush_conversation().await;
                 daemon.write_status(false);
                 daemon.signal.kill().await;
                 return Ok(());
@@ -866,7 +936,31 @@ impl Daemon {
     }
 
     fn save_conversation(&mut self) {
-        let conversation = Conversation {
+        let conversation = self.conversation();
+        if self.cookie.starts_with(agent::BEARER) {
+            // Bound: the account's home keeps it, through `ragon web` (conversation_writer).
+            self.conversation_out.send_replace(Some(conversation.to_json()));
+            return;
+        }
+        if let Err(err) = conversation.save(&self.state_dir) {
+            self.note_error(format!("could not save conversation.json: {err}"));
+        }
+    }
+
+    /// Stores a bound bridge's conversation before the bridge stops (the writer may be mid-try).
+    async fn flush_conversation(&mut self) {
+        if !self.cookie.starts_with(agent::BEARER) {
+            return;
+        }
+        let value = self.conversation().to_json();
+        let store = agent::store_conversation(self.config.port, &self.cookie, &value);
+        if let Ok(Err(err)) | Err(err) = tokio::time::timeout(Duration::from_secs(5), store).await.map_err(|_| "ragon web did not answer in 5 s".to_string()) {
+            self.note_error(format!("could not store the conversation on stopping: {err}"));
+        }
+    }
+
+    fn conversation(&self) -> Conversation {
+        Conversation {
             current: self.bridge.current.clone(),
             recent: self.bridge.recent.clone(),
             seen: self.gate.seen(),
@@ -874,9 +968,6 @@ impl Daemon {
             identity_refusals: self.gate.identity_refusals,
             last_activity_ms: self.bridge.last_activity_ms,
             night_seen: self.night_seen.clone(),
-        };
-        if let Err(err) = conversation.save(&self.state_dir) {
-            self.note_error(format!("could not save conversation.json: {err}"));
         }
     }
 
