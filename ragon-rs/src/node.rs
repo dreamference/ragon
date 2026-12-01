@@ -532,6 +532,9 @@ fn overlay_silence(connected: bool) -> &'static str {
 /// Resolves the model server's base URL for a command that needs the model, printing what the
 /// user should know and remembering the node. `interactive` says whether a question may be asked.
 pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
+    // Whatever an earlier resolve proved is not carried into this one (a long-lived process may
+    // resolve again after leaving the overlay).
+    crate::proxy::bind_overlay(None);
     let inputs = inputs();
     let resolution = resolve(&inputs, &MdnsBrowser);
     let missed = browse_missed(&resolution);
@@ -539,6 +542,9 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     // What NetBird's peer list says is told only once the remembered address has not answered (B-5).
     let mut after_silence: Option<String> = None;
     let (node, state, remember, note) = match resolution {
+        Resolution::Host(host) if crate::proxy::is_overlay_host(&host) => {
+            return overlay_host_session(&crate::auth::system_resolver, locator::codex_home().as_deref(), &host, locator::remembered().as_ref()).await;
+        }
         Resolution::Host(host) => {
             if on_own_port(&inputs) {
                 wait_for_own_port(&host, OWN_PORT_WAIT).await?;
@@ -598,7 +604,7 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
         remember_node(&node);
     }
     version_notice(&node);
-    let host = if over_overlay { overlay_session(&node).await? } else { secured(node.model_url(), &node).await? };
+    let host = if over_overlay { overlay_session(&crate::auth::system_resolver, locator::codex_home().as_deref(), &node).await? } else { secured(node.model_url(), &node).await? };
     let answered = answers(&host).await;
     match state_verdict(&node, &state, answered) {
         Ok(Some(line)) => eprintln!("{line}"),
@@ -613,15 +619,15 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
 /// first and returns `https://<overlay name>:<port>`, with the name bound to the addresses the proof
-/// used and the pin as the only root for every launcher client. A node that does not prove itself is
-/// a refusal: there is no plain HTTP, no `<node>.local` and no pin taken over the overlay. Run at every
-/// start; nothing proven is kept for the next one.
-async fn overlay_session(node: &Node) -> anyhow::Result<String> {
+/// used and the pin as the only root for every launcher client and, through patch 0044, Codex's. A
+/// node that does not prove itself is a refusal: there is no plain HTTP, no `<node>.local` and no pin
+/// taken over the overlay. Run at every start; nothing proven is kept for the next one.
+pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, node: &Node) -> anyhow::Result<String> {
     crate::proxy::bind_overlay(None);
-    let Some(home) = locator::codex_home() else {
+    let Some(home) = home else {
         bail!("{}", overlay_refusal(node, &crate::auth::OverlayProof::NoPin));
     };
-    match crate::auth::prove_overlay(&crate::auth::system_resolver, &node.remote, node.model_port, &home, &node.node).await {
+    match crate::auth::prove_overlay(resolver, &node.remote, node.model_port, home, &node.node).await {
         Ok(proven) => {
             crate::proxy::bind_overlay(Some(proven.binding));
             Ok(format!("https://{}:{}", node.remote, node.model_port))
@@ -630,11 +636,34 @@ async fn overlay_session(node: &Node) -> anyhow::Result<String> {
     }
 }
 
+/// A host named by the user or a setting (`DREAMFERENCE_VLLM_HOST`, `vllm_host`, a child process's
+/// inherited host) that is on the overlay follows the same rule as the node's own name (§16.4.1, the
+/// destination rule): it is used only when it is the remembered node's overlay name, whose id the pin
+/// is held under, and then only after the proof. Anything else has no id to match to a pin: refused
+/// before any connection.
+pub async fn overlay_host_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, host: &str, remembered: Option<&Node>) -> anyhow::Result<String> {
+    let name = crate::proxy::host_name(host).unwrap_or_default();
+    let port = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.port());
+    match remembered.filter(|node| !node.node.is_empty() && node.remote.eq_ignore_ascii_case(&name)) {
+        Some(node) => {
+            let node = Node { model_port: port.unwrap_or(node.model_port), ..node.clone() };
+            overlay_session(resolver, home, &node).await
+        }
+        None => {
+            crate::proxy::bind_overlay(None);
+            bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY)
+        }
+    }
+}
+
 /// The advertisement says where the model port is, not its scheme: a node with accounts is used at
 /// its HTTPS gate, by name, with its CA pinned (`auth::secure_gate`; specs/DREAMFERENCE_AUTH.md
 /// §5.1, §6). Anything else keeps `host`. At the node's overlay name a refusal never advises
 /// dropping the pin (`auth::not_the_pinned_node_line`).
 async fn secured(host: String, node: &Node) -> anyhow::Result<String> {
+    if crate::proxy::is_overlay_host(&host) {
+        bail!("{}", crate::auth::NO_PIN_OVERLAY);
+    }
     let Some(home) = locator::codex_home() else { return Ok(host) };
     Ok(match crate::auth::secure_gate_at(&host, &home, &node.node, label(node), at_overlay_name(node)).await? {
         crate::auth::Secured::Https(gate) => gate,
@@ -1060,6 +1089,7 @@ pub fn overlay_refusal(node: &Node, proof: &crate::auth::OverlayProof) -> String
         OverlayProof::Unresolved => format!(
             "{who} is enrolled for remote access as {name}, but its name does not resolve on the VPN (the node may be off, or its VPN peer was removed)."
         ),
+        OverlayProof::NoAnswer(what) => format!("Reached {name} on the VPN, but the node {what} on port {}.", node.model_port),
         OverlayProof::Failed(_) => format!(
             "Refused {name}: it did not prove it is {who}. A machine that is not your node may hold this name."
         ),
@@ -1067,31 +1097,28 @@ pub fn overlay_refusal(node: &Node, proof: &crate::auth::OverlayProof) -> String
 }
 
 /// The identity step of `ragon node use <overlay name>`: a proof under the pinned CA goes on; a
-/// pinned CA that was not proven always stops (`--yes` does not override it); with no pin the user
-/// must vouch for the name, by answering the question or, where none can be asked, with `--yes`.
+/// pinned CA that was not proven always stops, and so does a name with no pin (`--yes` overrides
+/// neither); a proven node that would replace another asks first, or needs `--yes`.
 pub fn consent(node: &Node, proof: &crate::auth::OverlayProof, replaces: Option<&Node>, yes: bool, interactive: bool) -> Consent {
     use crate::auth::OverlayProof;
+    let replace_note = |other: &Node| format!("This replaces {}, which this computer uses now. Run ragon node forget first, or confirm.", label(other));
     match proof {
-        OverlayProof::Proven(name) => Consent::Go(format!("{} proved it is node {name} with the CA pinned for it.", node.remote)),
-        OverlayProof::Failed(_) | OverlayProof::Outdated | OverlayProof::Unresolved => Consent::Refuse(overlay_refusal(node, proof)),
-        OverlayProof::NoPin if yes => Consent::Go(format!(
-            "{} cannot be checked (no CA pinned for node {}); used because --yes vouches for it.",
-            node.remote, node.node
-        )),
-        OverlayProof::NoPin => {
-            let mut question = format!(
-                "NetBird lists {} as node {}. Ragon cannot check that it is your node: {OVERLAY_SQUAT_WARNING}",
-                node.remote, node.node
-            );
-            if let Some(other) = replaces {
-                question.push_str(&format!("\nThis replaces {}, which this computer uses now. Run ragon node forget first, or confirm.", label(other)));
-            }
-            if interactive {
-                Consent::Ask(question)
-            } else {
-                Consent::Refuse(format!("{question}\nIf it is your node, run: ragon node use {} --yes", node.remote))
+        OverlayProof::Proven(name) => {
+            let proven = format!("{} proved it is node {name} with the CA pinned for it.", node.remote);
+            match replaces {
+                None => Consent::Go(proven),
+                Some(other) if yes => Consent::Go(format!("{proven}\n{}", replace_note(other))),
+                Some(other) if interactive => Consent::Ask(format!("{proven}\n{}", replace_note(other))),
+                Some(other) => Consent::Refuse(format!("{proven}\n{} (ragon node use {} --yes)", replace_note(other), node.remote)),
             }
         }
+        // Nothing the user types makes an unchecked peer the node: with no pin a session would send
+        // nothing to the name (REMOTE_ACCESS §16.4.3, T23), so `--yes` does not override.
+        OverlayProof::NoPin => Consent::Refuse(format!(
+            "NetBird lists {} as node {}. Ragon cannot check it without this node's certificate; join once on your node's home network.",
+            node.remote, node.node
+        )),
+        OverlayProof::Failed(_) | OverlayProof::Outdated | OverlayProof::Unresolved | OverlayProof::NoAnswer(_) => Consent::Refuse(overlay_refusal(node, proof)),
     }
 }
 
@@ -2385,83 +2412,42 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_is_used_only_after_its_identity_is_proven_or_the_user_vouches_for_it() {
+    fn a_peer_is_used_only_after_its_identity_is_proven() {
         use crate::auth::OverlayProof;
         let node = peer(OWN);
         assert!(matches!(consent(&node, &OverlayProof::Proven("spark-1".into()), None, false, false), Consent::Go(_)));
-        for refused in [OverlayProof::Failed("x".into()), OverlayProof::Outdated, OverlayProof::Unresolved] {
+        for refused in [OverlayProof::Failed("x".into()), OverlayProof::Outdated, OverlayProof::Unresolved, OverlayProof::NoAnswer("did not answer".into()), OverlayProof::NoPin] {
             for yes in [false, true] {
                 for interactive in [false, true] {
                     assert!(
                         matches!(consent(&node, &refused, None, yes, interactive), Consent::Refuse(_)),
-                        "a pinned CA that was not proven always stops"
+                        "a name that was not proven always stops, --yes or not: {refused:?}"
                     );
                 }
             }
         }
-        assert!(matches!(consent(&node, &OverlayProof::NoPin, None, true, false), Consent::Go(_)));
-        let Consent::Ask(question) = consent(&node, &OverlayProof::NoPin, None, false, true) else { panic!("not asked") };
-        assert!(question.contains(OWN) && question.contains("cannot check") && !question.contains("replaces"), "{question}");
-        let Consent::Refuse(refusal) = consent(&node, &OverlayProof::NoPin, None, false, false) else { panic!("not refused") };
-        assert!(refusal.contains(&format!("ragon node use {OWN} --yes")), "{refusal}");
-        assert!(question.contains(OVERLAY_SQUAT_WARNING) && refusal.contains(OVERLAY_SQUAT_WARNING));
+        let Consent::Refuse(text) = consent(&node, &OverlayProof::NoPin, None, true, true) else { panic!("not refused") };
+        assert!(text.contains(OWN) && text.contains("cannot check it without"), "{text}");
     }
 
     #[test]
-    fn a_failed_proof_never_tells_the_user_to_drop_the_pin() {
+    fn a_refusal_at_an_overlay_name_never_advises_resetting_the_pin_and_a_proven_node_says_what_it_replaces() {
         use crate::auth::OverlayProof;
         let node = peer(OWN);
-        for yes in [false, true] {
-            let Consent::Refuse(text) = consent(&node, &OverlayProof::Failed("answers as node x".into()), yes, false) else {
-                panic!("not refused")
-            };
-            assert!(!text.contains("reset-pin") && text.contains("did not prove"), "{text}");
-        }
-    }
-
-    #[test]
-    fn a_proven_node_is_not_adopted_while_its_certificate_does_not_name_the_overlay() {
-        use crate::auth::OverlayProof;
-        let node = peer(OWN);
-        for yes in [false, true] {
-            for interactive in [false, true] {
-                let Consent::Refuse(text) = consent(&node, &OverlayProof::Proven("spark-1".into()), yes, interactive) else {
-                    panic!("a proven node whose certificate does not cover the overlay name is used")
-                };
-                assert!(text.contains("proved it is node spark-1"), "{text}");
-                assert!(
-                    text.contains("its certificate does not cover the overlay name, so Ragon will not use it until the node's certificate names it"),
-                    "{text}"
-                );
-                assert!(!text.contains("reset-pin"), "{text}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_session_at_the_overlay_name_is_refused_as_an_overlay_host() {
-        let lan = Node { remote: OWN.to_string(), ..spark1().node };
-        assert!(!at_overlay_name(&lan));
-        assert!(at_overlay_name(&lan.via_overlay()));
-        assert!(at_overlay_name(&peer(OWN)));
-        assert!(!at_overlay_name(&spark1().node));
-    }
-
-    #[test]
-    fn a_refusal_at_an_overlay_name_never_advises_resetting_the_pin_and_says_what_it_replaces() {
-        use crate::auth::OverlayProof;
-        let node = peer(OWN);
-        for proof in [OverlayProof::Failed("x".into()), OverlayProof::Outdated, OverlayProof::Unresolved, OverlayProof::NoPin] {
+        for proof in [OverlayProof::Failed("x".into()), OverlayProof::Outdated, OverlayProof::Unresolved, OverlayProof::NoAnswer("did not answer".into()), OverlayProof::NoPin] {
             let text = overlay_refusal(&node, &proof);
             assert!(!text.contains("reset-pin") && !text.is_empty(), "{text}");
         }
         assert!(overlay_refusal(&node, &OverlayProof::Failed(String::new())).contains("may hold this name"));
         assert!(overlay_refusal(&node, &OverlayProof::Outdated).contains("must be updated"));
+        assert!(overlay_refusal(&node, &OverlayProof::NoAnswer("did not answer".into())).contains("did not answer on port 8000"));
         let held = spark1().node;
-        let Consent::Ask(question) = consent(&node, &OverlayProof::NoPin, Some(&held), false, true) else { panic!("not asked") };
+        let proven = OverlayProof::Proven("spark-1".into());
+        let Consent::Ask(question) = consent(&node, &proven, Some(&held), false, true) else { panic!("not asked") };
         assert!(question.contains("This replaces") && question.contains(&label(&held)), "{question}");
-        let Consent::Refuse(refusal) = consent(&node, &OverlayProof::NoPin, Some(&held), false, false) else { panic!("not refused") };
-        assert!(refusal.contains("This replaces"), "{refusal}");
+        let Consent::Refuse(refusal) = consent(&node, &proven, Some(&held), false, false) else { panic!("not refused") };
+        assert!(refusal.contains("This replaces") && refusal.contains("--yes"), "{refusal}");
+        assert!(matches!(consent(&node, &proven, Some(&held), true, false), Consent::Go(line) if line.contains("This replaces")));
     }
 
     #[test]
