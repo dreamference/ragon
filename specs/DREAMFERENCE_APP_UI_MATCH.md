@@ -74,6 +74,22 @@ terminal tab in the right pane (Y038) and the thread view with the pane closed (
 cite these where a row named a stand-in scenario, and the code otherwise. Where a Y### screen and `origin/main` differ, the row says
 so; none of the rows in §3 found such a difference.
 
+**Study 12-01 (both apps, overnight 2026-12-01/02).** **NC:** ids are Codex states and **NO:** ids are
+ours, taken in one run with the same tool on a private virtual display (nothing on the owner's
+screen): Codex 26.930.31730 (the Linux package, in Codex mode) and ours 0.9.9 (the installed
+package, tag `v0.9.9`, 2c239c672395, on a spare copy of the app data). Each state has pictures at
+1440x900 and 1024x768 in dark and light, its DOM, accessibility tree, computed styles, visible text
+and the time it took to settle. Codex was compared in its dark theme only, because its window frame
+does not follow an emulated light theme. Codex's states are named C#### (the walk), CS-* (one per
+Settings page), CC-*/CX-* (composer and chat), CP*/C-* (the sandbox chat and project); ours are
+O####, OS-*, OC-*/OX-*, OP*/O-*. The same eight harmless prompts went to a throwaway sandbox
+project in each app; Codex refused the configured local model, so its chat states stop at that
+refusal and the earlier C120–C125 stand for a running chat. 75 pairs of states, matched by
+function, were read one by one, and every claim about ours was checked again against our own
+picture. §3.13 holds the rows this added, and §3.14 lists the earlier rows the study saw again. The
+pictures and a private review page (one card per difference, with the options) stay in the job's
+scratch folder.
+
 **How sure.**
 
 - **Established**: seen in an owner capture, or stated in the vendor's documentation text.
@@ -132,7 +148,8 @@ Opening our app at 1440x900 beside Codex (C02 vs `O:work-empty`), the first diff
 
 The complete list. One table per screen group, in the order a user meets them: window frame and
 menu bar, sidebar, home, thread view, composer, Settings tab by tab, menus, dialogs, empty states,
-keyboard shortcuts shown in the UI, then the screens only Codex has and the screens only we have.
+keyboard shortcuts shown in the UI, then the screens only Codex has and the screens only we have; §3.13 adds what the 12-01 study found and
+§3.14 lists the earlier rows it saw again.
 Columns: **#** · **was** (the row's number in the first draft, D1–D57, which §4, §5, §9 and the
 questions file still cite; "—" for a row new in this version) · **element** · **Codex shows** (with
 its source) · **ours shows** (with its source) · **change** (what to do) · **goes to** (the requirement,
@@ -150,7 +167,7 @@ established"; those rows point to §9.
 | U2 | D17 | menu bar | Always visible: File, Edit, View, Help (K001–K005) | Hidden; Alt shows it (`work.ts` `autoHideMenuBar`) | Show it always | R15 | S |
 | U3 | D18 | File menu | New Window; New Chat Ctrl+N; New Temporary Chat Ctrl+Shift+N; Open Folder… Ctrl+O; Close Ctrl+W; Settings… Ctrl+,; Log Out; Quit Ctrl+Q (K002) | New Window **Ctrl+Shift+N**; New Thread Ctrl+N; Open Folder… Ctrl+O; Ask Alt+1; Work Alt+2; Settings…; Quit (`shell.ts:31–69`); no Close, no Log Out | Codex's entries, names, order and keys; Ask / Work move out of File (Q3) | R16, Q9 | S |
 | U4 | D19 | View menu | Toggle Sidebar Ctrl+Shift+S; Toggle Bottom Panel Ctrl+J; Toggle Pinned Summary; Open Terminal Ctrl+\`; Toggle navigation panel Ctrl+Shift+E; Switch between Chat and tabs Alt+Ctrl+B; Browser ›; Find Ctrl+F; Previous / Next Chat Ctrl+Shift+[ / ]; Back Ctrl+[; Forward; Zoom In, Zoom Out, Actual Size; Toggle Full Screen F11 (K004) | Full screen only (`shell.ts`), although `keymap.json` has most of these keys | Codex's entries in Codex's order, wired to our existing actions; Toggle Pinned Summary waits for U30 | R16 | S |
-| U5 | D20 | Help menu | Documentation, Keyboard Shortcuts Ctrl+/, What's New, Troubleshooting, System Status, Send Feedback, Task Manager, Start Performance Trace, About (K005) | Show Logs only, and only when that action exists (`shell.ts:67`) | Documentation, Keyboard Shortcuts Ctrl+/, What's New, Troubleshooting, About; our Show Logs under Troubleshooting | R16 | S |
+| U5 | D20 | Help menu | Documentation, Keyboard Shortcuts Ctrl+/, What's New, Troubleshooting, System Status, Send Feedback, Task Manager, Start Performance Trace, About (K005) | Show Logs only, and only when that action exists (`shell.ts:67`) | Documentation, Keyboard Shortcuts Ctrl+/, What's New, Troubleshooting, About; our Show Logs under Troubleshooting **12-01:** About opens a small window of its own (name, version, release date, OK); ours has no About entry or window (NC:C0011; NO:Yask). | R16 | S |
 | U6 | D16 | top of the main area | Almost empty: one icon at the top right that opens the side panel's New tab (K001, C02) | A header bar with the page title, Incognito and Sign out (Y001); in a Work chat a row of chips (working count, node, signed-in name, air-gapped, context, fork, pop-out, branch, Hand off, folder, Review) that wraps to two rows at 1440 (`O:work-thread`) | Empty the top: chips move into the places U7, U8, U42, U104 and §6 name; one side-panel icon at the top right | R9, §6 | M |
 | U7 | — | Incognito | A File-menu entry New Temporary Chat Ctrl+Shift+N; no switch in the window (K002) | An Incognito switch in the header bar on Ask's start screen (Y001; `App.tsx:3302`) | Keep the function; offer it as File › New Temporary Chat with Codex's key, and take the switch out of the header | Q9 | S |
 | U8 | D29 | Sign out | In the avatar menu (Log out) and File › Log Out (K027, K002) | A Sign out button in the header bar (Y001) | Move to the avatar menu and File (U3, U62) | R9, R26 | S |
@@ -165,7 +182,7 @@ established"; those rows point to §9.
 | U12 | D11 | sidebar body | **New chat** and **Quick chat**; **Projects** with a "…" and **Add new project** (+); **Recents** with a "…" and a new-chat icon; the Getting started card at the bottom (K001, K092) | New thread (Work) or New question (Ask); Files from answers; a search field; New project; a "Project folder" path field; Recent; one group per folder (Y001, Y003) | Codex's order and names; Projects and Recents as sections with their own "…" and "+"; the path field goes (U28) | R12 | M |
 | U13 | — | Quick chat | A Quick chat button beside New chat (K001), Ctrl+Alt+N | None in the sidebar; our Quick Entry is a global shortcut set in General | A Quick chat button beside New chat that opens Quick Entry; what Codex's button opens is not established (§9) | — | S |
 | U14 | — | section options menus | Projects' "…": Organize sidebar ›, Sort chats by › (K087). Recents' "…": Organize sidebar ›, Sort chats by ›, Projects (a check), New section (K088) | A "Chronological" toggle beside the search field (Y003) | Replace the toggle by the two "…" menus with Codex's entries; the entries of Organize sidebar › and Sort chats by › are not established (§9) | — | M |
-| U15 | D40 | a chat's row | On hover two icons, Pin chat and Archive chat, at the row's right (K001, C120–C122) | A "…" button that opens the thread's menu (`O:thread-more-menu`); in Ask, Pin and Archive are buttons in the open question's header (Y005) | Pin and Archive on the row's hover; the "…" goes to the chat header (U63) | R27 | S |
+| U15 | D40 | a chat's row | On hover two icons, Pin chat and Archive chat, at the row's right (K001, C120–C122) | A "…" button that opens the thread's menu (`O:thread-more-menu`); in Ask, Pin and Archive are buttons in the open question's header (Y005) | Pin and Archive on the row's hover; the "…" goes to the chat header (U63) **12-01:** in the installed 0.9.9 a hovered row shows no control at all, no "…" either (NO:OX-row-hover2); Codex's row shows Pin chat and Archive chat (NC:CX-row-hover2). | R27 | S |
 | U16 | D12 | Activity | The bell turns the sidebar itself into an activity view; the main area stays; the bell's label becomes "Turn off activity view"; the view has an options "…" (K085, C11, C102) | An Activity row at the bottom of the sidebar opens a **modal dialog** over the app with two tab buttons, Needs you and What the agent did (Y008, Y009; on main too: `ActivityView.tsx:33–34`) | The bell toggles the sidebar into the view; no dialog | R13 | M |
 | U17 | D13 | Activity filters | Show: Priority section, Pinned, Scheduled; Mark all as read; Archive chats (C102, S5) | Needs you / What the agent did, then Work, Ask, Pinned, Scheduled and Mark all as read (Y008) | Codex's names in the options "…" menu; the What-the-agent-did timeline stays ours (U99) | R13, Q3 | S |
 | U18 | D26 | Scheduled | The rail's Scheduled turns the sidebar into Scheduled (search, New task, a filter menu Active / Paused / Completed); the main area shows a heading that invites a new task and suggestion cards (K019–K021) | A modal dialog with a task form (project, task, test command, repeat, node, attempts, Queue, Run now) and lists Inbox, Repeating, Queued, Archive (Y007) | Codex's layout: sidebar list with New task and the filter menu, the form opens from New task; our Night Shift fields stay inside that form | R19 | M |
@@ -203,7 +220,7 @@ established"; those rows point to §9.
 | # | was | element | Codex shows | ours shows | change | goes to | size |
 |---|---|---|---|---|---|---|---|
 | U37 | D5 | "+" | **Add files and more** "+" opens a menu: Files and folders, Work in a project, Goal, Plan mode, Sketch; then plugins (K001, C14, C106) | Attach (a paperclip, files only) and a separate Plan switch (Y001) | One "+" with Codex's entries; Plan mode moves into it | R7 | M |
-| U38 | D6 | approval picker | **Change permissions**: Ask for approval, Approve for me, Full access, each with a line, and Learn more (K091) | None in Ask (Y001); in Work a select Read only / Workspace / Full Access (`store.ts:479–481`) | Codex's three names; Read only moves to Settings › Configuration (U52) | R5, Q6 | S / M |
+| U38 | D6 | approval picker | **Change permissions**: Ask for approval, Approve for me, Full access, each with a line, and Learn more (K091) | None in Ask (Y001); in Work a select Read only / Workspace / Full Access (`store.ts:479–481`) | Codex's three names; Read only moves to Settings › Configuration (U52) **12-01:** owner rule 6 keeps Read only as a fourth choice in this picker, after Codex's three; ours is a plain system select with no line per choice (NO:O-permissions-menu; NC:C0026, NC:CX-perm-chat). | R5, Q6 | S / M |
 | U39 | D7 | model and effort | One chip with the model and the effort word ("model · Medium ▾"); its popover lists Select model and the models with a check (K092, C16). The chip also carries the effort levels None, Minimal, Light, Medium, High and one more whose name the capture cut off (K092). Where the level is picked is not established | A chip with the model only; its menu lists the model and a Reasoning effort group with "none (default)" (Y033) | The effort word in the chip; Codex's level names | R6; §9 | S |
 | U40 | D8 | placeholder and buttons | A short placeholder; at the right Dictate, then a round Start new voice chat button (K001) | A placeholder naming @, $ and /; Attach, Dictate, the model chip, Plan, Send (Y001) | Codex's order: "+", permissions, model, Dictate, then the send button | R8 | S |
 | U41 | D37 | composer in a narrow column | With the side panel open the chips show icons only (C38, C100) | No narrow form | Icons-only form below a width | R21 | S |
@@ -251,7 +268,7 @@ established"; those rows point to §9.
 | U68 | — | views opened as modal dialogs | Activity, Scheduled, Customize and Settings are views of the sidebar or full pages; nothing covers the app (K019, K022, K028, K085) | Activity, Scheduled, Skills and tools, Settings and Files from answers open as modal dialogs with a Close button over the app (Y004, Y007, Y008, Y010, Y015) | Pages and sidebar views, as U16, U18, U19, U43 | see those rows | — |
 | U69 | D3 | new project | Choose project opens a list with Search projects and New project (K089) | A New project modal (`O:work-new-project-dialog`) | Codex's list and its New project | R3, R4 | S |
 | U70 | — | colour, language and voice dialogs | A colour dialog with Color and Hue sliders (K036); a searchable language list (K081); Choose a voice with Cancel / Done (K043) | Text fields for colours (Y020); no language list; no voice choice | With U44, U48, U49 | see those rows | — |
-| U71 | D28 | non-fatal errors | Toasts (S8) | A full error page with Start again when the server exits (`O:error-server-exit`) | Inferred; R22 pending | R22; §9 | M |
+| U71 | D28 | non-fatal errors | Toasts (S8) | A full error page with Start again when the server exits (`O:error-server-exit`) | Inferred; R22 pending **12-01:** seen in Codex: a refused model shows as one notice line with an error mark in the chat, and a red mark on the chat's row (NC:CX-chat, NC:CP1w-01-idle); established for that case, owner rule 32. | R22; §9 | M |
 | U72 | D32 | sign-in | Sign-in in the browser (S4) | Username and password in the app (`O:signin-*`) | Keep (owner decision 2026-11-19) | §6 | — |
 
 ### 3.9 Empty states
@@ -303,11 +320,256 @@ established"; those rows point to §9.
 | U100 | — | Files from answers | — | A sidebar row opening a dialog (Y004) | Keep; listed in Explore (U65) | §6 | S |
 | U101 | — | Your documents | — | Settings page with folders, Rebuild, Remove, Choose…, Add (Y016) | Keep, in Settings › Personal | §6 | — |
 | U102 | — | Project and terminal | — | Settings page: command folding, terminal shell, terminal place, editor (Y025) | Merge into General as Codex places these (U44) | R29 | S |
-| U103 | — | Agents, Node | — | Settings pages (Y031, Y032) | Keep, in Settings › Coding | §6 | — |
+| U103 | — | Agents, Node | — | Settings pages (Y031, Y032) | Keep, in Settings › Coding **12-01:** owner rule 12 backs Settings › Connections with nodes, pairing and remote access, so the Node page's content moves there; Agents stays in Coding (NO:OS-node, NC:CS-connections). | §6 | — |
 | U104 | D16 | node, air-gapped and working chips | — | Chips in the top bar (`O:work-thread`) | Keep the information; move it into a status popover (§6) | R9 | M |
 | U105 | — | Plan switch | Plan mode is an entry of "+" (C14) | A Plan switch in the composer (Y001) | See U37 | see U37 | — |
 
 Rows per group: 3.1: 8 · 3.2: 15 · 3.3: 5 · 3.4: 8 · 3.5: 6 · 3.6: 19 · 3.7: 5 · 3.8: 6 · 3.9: 5 · 3.10: 6 · 3.11: 14 · 3.12: 8; 105 rows in all. The counts include the rows that only point to another row ("see U#") and the rows marked Keep.
+
+### 3.13 Found in the 12-01 study
+
+Rows the overnight comparison of 2026-12-01/02 added (§0, study 12-01). Each row cites the Codex state (NC:) and ours (NO:)
+it was read from; the private review page has both pictures side by side. Size is a first guess.
+
+#### 3.13.1 Home
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U106 | — | whole screen | start screen with centred 28px heading asking what to build in the project, logo above it, composer at bottom centre (NC:Chome) | sidebar plus an empty main pane with one 14px grey line "Open a thread, or name a project folder for a new one."; no heading, no logo, no composer (heading 28px vs 14px line) (NO:OX-work-home, NO:OX-ask-home) | Build it as Codex has it, drawn by us (rule 21) | see U24; owner rule 24 | M |
+| U107 | — | font/colour | system font stack, white text on rgb(24,24,24), weights 400/430/500 (NC:Chome) | stack adds Inter/Roboto/Hanken, weights 400/500, text 12/13.5/14px, sidebar rgb(249,249,249) (light), radii 8/6 (radii 12.5/10 vs 8/6) (NO:OX-work-home, NO:OX-ask-home) | Match Codex's value with our own drawing (rule 15) | owner rule 15 | S |
+
+#### 3.13.2 Sidebar
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U108 | — | whole screen | sidebar hidden but icon rail stays; sidebar slides back as a floating rounded overlay card on hover (shows Codex, New chat, Projects, Recents, Getting started card); chat shows user bubble right, error line and right "Outputs/Sources" panel (NC:CX-sidebar-hidden) | with the sidebar hidden the content column is about 760px wide (x 340-1100), centred in the window; not ~1050px. Rail absence is right (sidebar 52px rail vs 0) (NO:OX-sidebar-hidden) | Match Codex's value with our own drawing (rule 15) | owner rule 5 | M |
+
+#### 3.13.3 Menus
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U109 | — | descriptions | each mode has a subtitle explaining it (NC:C0017) | no subtitles or tooltips explaining Ask vs Work (NO:O0003) | Build it as Codex has it, drawn by us (rule 21) | see U64; owner rule 21 | M |
+
+#### 3.13.4 Command
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U110 | — | backdrop | no dimming of the page (NC:C0020) | page behind dimmed strongly (NO:OX-cmdk, NO:OX-cmdp) | Match Codex's value with our own drawing (rule 15) | see U67; owner rule 21 | S |
+| U111 | — | editing | read-only list (NC:C0055, NC:CX-shortcuts) | each row has a "Change" link to rebind keys (and a "by keystroke" search) (NO:OX-shortcuts) | Keep it where it does not crowd Codex's layout (rule 13) | see U51; owner rule 13, 21 | S |
+| U112 | — | density | rows ~24px, 14px text, section headings 14px bold (NC:C0055, NC:CX-shortcuts) | rows 19-32px, 12px text, tiny section label "General" (14px vs 12px) (NO:OX-shortcuts) | Match Codex's value with our own drawing (rule 15) | see U51; owner rule 24 | S |
+
+#### 3.13.5 Composer
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U113 | — | slash popover | "/" opens a floating card (~490x205, radius ~12px) above the composer with 2-column rows: icon, name, grey hint; entries Feedback, Goal, MCP (submenu chevron), Model (chevron), Pet, Plan mode, Reasoning "Medium" (chevron), Sketch, Status, Usage & billing, Work in a project; first row highlighted (NC:CC-slash) | popover is 742x280, radius 12px (x 479-1221), rows about 32px apart, text 14px names and 12.5px hints, not ~495x185 or 19-22px rows; names are bold sans-serif, not monospace (row ~19px vs ~22px) (NO:OC-slash) | Match Codex's value with our own drawing (rule 15) | owner rule 15 | M |
+| U114 | — | at popover | "@" opens the same card with sections "Add" (Files and folders, Work in a project, Goal, Plan mode, Sketch) and "Plugins" (Documents, PDF, Spreadsheets, Presentations) with coloured icons and hints (NC:CC-at) | nothing appears after typing "@"; composer shows only the character (no popover) (popover ~490x205) (NO:OC-at) | Build it as Codex has it, drawn by us (rule 21) | owner rule 15 | M |
+| U115 | — | dollar popover | "$" opens a long scrollable skills list (~490x210): each row has a small icon, a name, a grey description and a right-aligned source label (Built-in, From Work Pets, From Template Creator, Sites); last row highlighted (NC:CC-dollar) | nothing appears after typing "$"; the composer shows just the character (popover ~490x210, rows 19px) (NO:OC-dollar) | Build it as Codex has it, drawn by us (rule 21) | owner rule 15 | M |
+| U116 | — | slash typed /rev | popover filters to 4 skill rows (Review Agent, Caveman Review, Business Review, Operating Review) with matching letters highlighted brighter and right tags System / Personal (NC:CC-slash-typed) | no popover shown for "/rev" (just the text in the composer); no match list or "no match" message (popover ~490x80) (NO:OC-slash-typed) | Build it as Codex has it, drawn by us (rule 21) | owner rule 21 | M |
+| U117 | — | send button | white circle, dark arrow (NC:CP1-00-composed) | teal circle (rgb(10,186,181)), white arrow (NO:OP1-00-composed) | Match Codex's value with our own drawing (rule 15) | see U40; owner rule 21 | S |
+| U118 | — | wording | three levels, explained inline (NC:C0026, NC:CX-perm-chat) | control labelled "Workspace" with no explanation visible; levels unknown from the shot (NO:O-permissions-menu) | Use Codex's wording / order / key (rules 2, 14, 21) | see U38; owner rule 21 | S |
+| U119 | — | danger styling | Full access in warning orange with an alert icon (NC:C0026, NC:CX-perm-chat) | not shown (NO:O-permissions-menu) | Match Codex's value with our own drawing (rule 15) | see U38; owner rule 15 | S |
+| U120 | — | user bubble | user bubble in neutral grey rounded pill (seen in other shots) (NC:C0026, NC:CX-perm-chat) | user bubble in teal tint with teal border (NO:O-permissions-menu) | Match Codex's value with our own drawing (rule 15) | see U31; owner rule 4 | S |
+| U121 | — | features | Goal, Plan mode, Sketch, plugin shortcuts in the menu (NC:CX-addfiles-menu, NC:C0025) | "Plan" is a separate toggle in the composer bar; no Goal, Sketch or plugin shortcuts (none) | Build it as Codex has it, drawn by us (rule 21) | see U105; owner rule 14 | M |
+| U122 | — | icons | every command has a small line icon (NC:CC-slash) | none (NO:OC-slash) | Match Codex's value with our own drawing (rule 15) | owner rule 15 | S |
+| U123 | — | submenus | MCP, Model and Reasoning open sub-pages (chevron at right edge) (NC:CC-slash) | no chevrons; commands run or insert text (e.g. "/plan [what to plan]" shows an argument hint) (NO:OC-slash) | Behave as Codex does (rule 21) | owner rule 21 | M |
+| U124 | — | command set | feedback, goal, MCP, model, pet, plan, reasoning, sketch, status, usage, work in project (NC:CC-slash) | new, model, plan, status, skills, mcp, apps, resume, night (shorter, thread/tool oriented) (NO:OC-slash) | Use Codex's wording / order / key (rules 2, 14, 21) | owner rule 25 | S |
+| U125 | — | file mention | "@" mixes actions and plugins (Files and folders row first) (NC:CC-at) | the Ask-mode placeholder is "Ask anything... ($ for a skill, / for commands)" with no "@ for a file"; that wording is only in the Work-mode composer (NO:OC-at) | Behave as Codex does (rule 21) | owner rule 21 | M |
+| U126 | — | skills source labels | right-aligned origin tag per skill (NC:CC-dollar) | no popover, so no origin tags (they appear only in the Skills modal as "yours" / "built in") (NO:OC-dollar) | Build it as Codex has it, drawn by us (rule 21) | owner rule 21 | M |
+| U127 | — | hint | placeholder replaced by the typed char, send button turns white arrow (NC:CC-dollar) | placeholder promised "$ for a skill" but nothing opens in Ask mode (NO:OC-dollar) | Behave as Codex does (rule 21) | see U40; owner rule 21 | M |
+
+#### 3.13.6 Chat
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U128 | — | rename/pin/archive | Rename, Pin, Archive for a chat available in menu (NC:CX-chat-actions) | none visible in the header (NO:OX-chat) | Build it as Codex has it, drawn by us (rule 21) | see U63; owner rule 21 | M |
+| U129 | — | window layout | 52px icon rail + 288px sidebar (340 total) with a title bar menu (File Edit View Help) (NC:CX-chat-summary) | single 260px sidebar, no menu bar in the shot, Ask/Work segmented switch on top (sidebar 340px vs 260px) (NO:O-review-pane) | Build it as Codex has it, drawn by us (rule 21) | see U9; owner rule 29 | M |
+| U130 | — | text size | 14px/13px, weight 430 (NC:CX-chat-summary) | chat reply prose is 15px (facts: 15px x4, 13.5px, 14px); 12.5px (x45) and 12px (x43) are diff pane and controls, weights 400/500 correct (14px vs 12.5px body) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | see U31; owner rule 15 | S |
+| U131 | — | radii | pills 9999px, cards 12.5px/25px (NC:CX-chat-summary) | 6-8px (radius 12.5px vs 8px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | see U31; owner rule 4 | S |
+| U132 | — | hover reveal | actions appear only on hover (NC:CX-msg-hover) | actions permanently visible under the turn (NO:OX-chat) | Behave as Codex does (rule 21) | see U32; owner rule 21 | M |
+| U133 | — | timestamp | time shown next to the message actions (NC:CX-msg-hover) | none shown; only a grey note "Earlier turns were compacted." (NO:OX-chat) | Build it as Codex has it, drawn by us (rule 21) | see U32; owner rule 21 | M |
+| U134 | — | content width | narrow centred column 736px wide (NC:CX-msg-hover) | reply text runs from x465 to x1220, about 755px wide in a 1180px content area, not 640px; headings, numbered list, inline code chips are right (NO:OX-chat) | Match Codex's value with our own drawing (rule 15) | see U31; owner rule 21 | M |
+| U135 | — | edit entry point | edit is entered from the message itself (copy/pencil on hover) (NC:CX-edit-message) | action row "Revert / Edit / Fork from here / Edit in a new thread" (12px, icon plus text) under the last reply, Edit shown with a pill highlight, small copy icon above the row (NO:OX-edit-message) | Behave as Codex does (rule 21) | see U32; owner rule 21 | M |
+
+#### 3.13.7 Panels
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U136 | — | tools launcher | "Tools" section with two cards: "Terminal" (shortcut Ctrl+` and (wording not quoted) button) and "New page" (NC:C-side-split-newtab) | only a text menu with Terminal and Preview; no launcher cards (NO:O0047) | Build it as Codex has it, drawn by us (rule 21) | see U34; owner rule 14 | M |
+| U137 | — | shortcut | Ctrl+` hint on the Terminal card (NC:C-side-split-newtab) | none shown (NO:O0047) | Use Codex's wording / order / key (rules 2, 14, 21) | see U34; owner rule 14 | S |
+
+#### 3.13.8 Projects
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U138 | — | dialog size | small centred dialog 400x301, radius 20px, bg 40,40,40 (NC:C-trust-dialog) | large form dialog 560x600, radius 16px (400x301 vs 560x600; radius 20px vs 16px) (NO:O0005, NO:O-newproject-filled) | Match Codex's value with our own drawing (rule 15) | see U28; owner rule 15 | M |
+| U139 | — | content | folder path, short warning that the assistant can read, edit and run files in it (NC:C-trust-dialog) | fields Name (focused teal ring), Folders with help text, "No folders.", "Add folder..." button and path input, Instructions textarea, Knowledge files note (NO:O0005, NO:O-newproject-filled) | Keep it where it does not crowd Codex's layout (rule 13) | see U28; owner rule 13, 21 | S |
+| U140 | — | title | centred bold title (wording not quoted) with x top right (NC:C-trust-dialog) | left-aligned title "New project" (17px, weight 600) with x at right (NO:O0005, NO:O-newproject-filled) | Use Codex's wording / order / key (rules 2, 14, 21) | see U28; owner rule 21 | S |
+
+#### 3.13.9 Pages
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U141 | — | templates | six ready-made task templates with illustrations (NC:C0012) | none (NO:O0006) | Build it as Codex has it, drawn by us (rule 21) | see U74; owner rule 21 | M |
+| U142 | — | empty state | friendly centred illustration + invitation (NC:C0012) | stacked grey one-line empties per section (NO:O0006) | Use Codex's wording / order / key (rules 2, 14, 21) | see U74; owner rule 21 | S |
+| U143 | — | form | no form on page; creating task needs a dialog (NC:C0012) | inline form with 6 controls in two rows (heights 32-37px, radius 8px), technical wording (worktree, node, test command) (NO:O0006) | Keep it where it does not crowd Codex's layout (rule 13) | see U18; owner rule 13, 21 | S |
+| U144 | — | warning | none (NC:C0012) | red/coral text warning about a CLI command ("ragon-admin night enable") (NO:O0006) | Keep it where it does not crowd Codex's layout (rule 13) | see U18; owner rule 13, 21 | S |
+| U145 | — | repeat/time | Repeat and Time pickers in a rounded group card (NC:C0057) | "Tonight" select only; repeat options mentioned in text ("choose how often in Repeat above") but no Repeat control visible (NO:O0006) | Build it as Codex has it, drawn by us (rule 21) | see U18; owner rule 21 | M |
+| U146 | — | skill identity | friendly title-cased names with small coloured icon (NC:C0062) | monospace $names, no icon (NO:O0032) | Match Codex's value with our own drawing (rule 15) | see U21; owner rule 15 | S |
+| U147 | — | tooltip/shortcut | tooltip with Ctrl+Alt+U (NC:C0052) | no shortcut shown (NO:O0007) | Use Codex's wording / order / key (rules 2, 14, 21) | see U16; owner rule 14 | S |
+| U148 | — | behaviour | activity is a persistent sidebar mode you toggle (NC:C0052) | transient modal, the page behind is dimmed (NO:O0007) | Behave as Codex does (rule 21) | see U68; owner rule 21 | M |
+
+#### 3.13.10 Settings
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U149 | — | title | "Settings" bold in nav column, big 28px page heading "General" in content (NC:Csettings) | "Settings" 17px weight 600 in dialog, small 12px grey section label "General" above content (28px vs 12px heading) (NO:Ysettings) | Match Codex's value with our own drawing (rule 15) | see U43; owner rule 7 | S |
+| U150 | — | nav grouping | grouped with headings Personal, Integrations, Coding, Codex Cloud, Code Review, Archived; about 27 items (NC:Csettings) | one flat list of 18 items, no group headings (27 vs 18 items) (NO:Ysettings) | Build it as Codex has it, drawn by us (rule 21) | see U43; owner rule 11 | M |
+| U151 | — | nav icons | line icon before each item, external-link arrow on Profile and Account (NC:Csettings) | text only, no icons (NO:Ysettings) | Match Codex's value with our own drawing (rule 15) | see U43; owner rule 15 | S |
+| U152 | — | content design | settings grouped in rounded cards ("Permissions", "General") with rows: title, grey description, control right-aligned, hairline dividers (NC:CS-general) | groups are drawn as thin-bordered rounded boxes with the heading sitting on the border (fieldset look), so partly card-like; still no per-row descriptions, dividers or right-aligned controls (NO:OS-general) | Build it as Codex has it, drawn by us (rule 21) | see U43; owner rule 6 | M |
+| U153 | — | heading | 28px heading "Notifications", section label "ChatGPT" (NC:CS-notifications) | "Notifications" is a 12px grey label (right) but group titles ("When a turn ends", "When the agent waits for you") are 14px weight 500, not 13px bold (facts 14px x35, 13px x6) (28px vs 12px) (NO:OS-notifications) | Match Codex's value with our own drawing (rule 15) | see U45; owner rule 24 | S |
+| U154 | — | stats | five-tile stats strip (loading) in a rounded outline (NC:CS-profile) | five label/value text rows: Sessions, Tokens all time, The busiest day, Streak, The longest session (local numbers) (NO:OS-profile) | Match Codex's value with our own drawing (rule 15) | see U47; owner rule 21 | M |
+| U155 | — | hero preview | large preview card (about 485x140) with a coloured animated mascot, small toolbar (edit, waveform, chevron) and a "Customize" button (NC:CS-mini-pets) | no preview of the pet at all (card h about 140) (NO:OS-pets) | Build it as Codex has it, drawn by us (rule 21) | see U50; owner rule 15 | M |
+| U156 | — | pet gallery | "My pets" grid of 3-column tiles (224px high, radius 20px) with illustrated pets (None, Codex, Dewey, more), name and one-line description, selected tile has a ring; "Create pet" button and refresh icon (NC:CS-mini-pets) | no gallery; options are radios: Size (Mini/Medium/Large) and Look (Ragon's ragon / own picture PNG, GIF, WebP, SVG, JPEG 2 MB) (tile 224px) (NO:OS-pets) | Build it as Codex has it, drawn by us (rule 21) | see U50; owner rule 15 | M |
+| U157 | — | visuals | rich illustrations (NC:CS-mini-pets) | text only (NO:OS-pets) | Match Codex's value with our own drawing (rule 15) | see U50; owner rule 21 | S |
+| U158 | — | density | about 8 rows visible, 40px per row (NC:CS-keyboard-shortcuts) | about 19 rows visible at about 30.5px per row (not 22 rows at 20px); text 13px names and 11.5px chips is right (40 vs 20px) (NO:OS-keyboard-shortcuts) | Match Codex's value with our own drawing (rule 15) | see U51; owner rule 21 | S |
+| U159 | — | error text | none (NC:CS-connections) | raw multi-line error strings (handshake failed, HTTP 404) clipped at the dialog edge with a horizontal scroll (NO:O0037, NO:O0038) | Use Codex's wording / order / key (rules 2, 14, 21) | see U103; owner rule 21 | S |
+| U160 | — | toggles | (wording not quoted) toggle, "Automatically delete old worktrees" toggle (NC:CS-worktrees) | checkbox "Delete the oldest worktrees automatically (never a pinned, running or permanent one; a snapshot is kept)", "Keep the most recent" number field, checkbox "Count them across all repositories, not per repository" (NO:OS-worktrees) | Match Codex's value with our own drawing (rule 15) | see U56; owner rule 21 | S |
+| U161 | — | nav item style | 30px rows, radius 12.5px, active row filled grey (NC:Csettings) | 32px rows, radius 8px, active row light grey fill (row 30px vs 32px; radius 12.5px vs 8px) (NO:Ysettings) | Match Codex's value with our own drawing (rule 15) | see U43; owner rule 15 | S |
+| U162 | — | nav width | 288px next to a 52px icon rail (NC:Csettings) | 180px nav inside dialog (288 vs 180) (NO:Ysettings) | Match Codex's value with our own drawing (rule 15) | see U43; owner rule 5 | M |
+| U163 | — | backdrop | main app not visible (page replaced) (NC:Csettings) | app dimmed behind, in "Ask" mode with composer (NO:Ysettings) | Behave as Codex does (rule 21) | see U43; owner rule 21 | M |
+| U164 | — | missing | Language, default permissions/full access, file open destination, bottom panel toggle (NC:CS-general) | none of these in General (NO:OS-general) | Build it as Codex has it, drawn by us (rule 21) | see U44; owner rule 6 | M |
+| U165 | — | text size | row title 13px, description 12px grey small (NC:CS-general) | option text is 14px weight 500 (facts: 14px x42, 12px x7, 13px x7), not 12.5-13px (NO:OS-general) | Match Codex's value with our own drawing (rule 15) | see U44; owner rule 21 | S |
+| U166 | — | extra | none (NC:CS-notifications) | "Send a test notification" button and explanation that notifications are silent and a click opens the thread (NO:OS-notifications) | Keep it where it does not crowd Codex's layout (rule 13) | see U45; owner rule 13, 21 | S |
+| U167 | — | automatic sync | "Automatic sync" card with toggle "Keep imports in sync" and a disabled "Customize" button (NC:CS-import) | none (NO:O0040) | Build it as Codex has it, drawn by us (rule 21) | see U46; owner rule 21 | M |
+| U168 | — | scope | imports from other AI apps (setup, projects, chats) (NC:CS-import) | imports another coding agent's instructions, skills, MCP servers, hooks, commands and past sessions found locally (NO:O0040) | Use Codex's wording / order / key (rules 2, 14, 21) | see U46; owner rule 8 | S |
+| U169 | — | theme presets | theme dropdown with named presets and import/export icon buttons (NC:CS-appearance) | no preset list; save/use theme file as text buttons (NO:OS-appearance) | Build it as Codex has it, drawn by us (rule 21) | see U48; owner rule 8 | M |
+| U170 | — | fonts | single "Font" dropdown "System" (NC:CS-appearance) | two free-text font fields (interface, code) plus reading-font checkbox (NO:OS-appearance) | Use Codex's wording / order / key (rules 2, 14, 21) | see U48; owner rule 15 | S |
+| U171 | — | dictionary | "Voice dictionary" row with "Manage" button (NC:CS-voice) | the textarea is about 165px high (y272-y437 at 1440x900), not 100px; resizable, placeholder shows three example lines (textarea about 100px high) (NO:OS-voice) | Match Codex's value with our own drawing (rule 15) | see U49; owner rule 21 | M |
+| U172 | — | shortcut | hotkey shown as "Off" with an edit icon (NC:CS-voice) | Ctrl+Shift+V in text (NO:OS-voice) | Use Codex's wording / order / key (rules 2, 14, 21) | see U49; owner rule 14 | S |
+| U173 | — | commands display | none (NC:CS-configuration) | radio group "Commands the agent runs, in the thread": show output while running / fold every command / hide commands (NO:OS-project-and-terminal) | Keep it where it does not crowd Codex's layout (rule 13) | see U102; owner rule 13, 21 | S |
+| U174 | — | scope selector | "Codex" dropdown at top and "Open config.toml" link (NC:CS-configuration) | none (NO:OS-project-and-terminal) | Build it as Codex has it, drawn by us (rule 21) | see U52; owner rule 21 | M |
+| U175 | — | select style | custom pill dropdowns, h 28px (NC:CS-configuration) | a native select spanning the full width, square-ish, radius 8px (28px vs 32px) (NO:OS-project-and-terminal) | Match Codex's value with our own drawing (rule 15) | see U52; owner rule 4 | S |
+| U176 | — | instructions | custom instructions opened through chevron rows (ChatGPT, Codex instructions) (NC:CS-personalization) | the monospace textarea is about 267px high (y245-y512), not 180px; placeholder is one line (NO:OS-personalization) | Match Codex's value with our own drawing (rule 15) | see U53; owner rule 21 | M |
+| U177 | — | Codex content | custom-instruction rows with chevrons, "Writing" toggle "Reference my writing style", "Reference photos" with Add > rows, "ChatGPT characteristics" dropdown rows (Base style and tone, Warmth, Enthusiasm, Headers and lists, each "Default") (NC:CS-personalization-middle) | none of these (NO:OS-memories) | Build it as Codex has it, drawn by us (rule 21) | see U53; owner rule 21 | M |
+| U178 | — | control type | toggle switches and dropdown pills (NC:CS-personalization-middle) | checkboxes (the first looks unchecked while the others look greyed/checked) (NO:OS-memories) | Match Codex's value with our own drawing (rule 15) | see U53; owner rule 4 | S |
+| U179 | — | text density | short 12px descriptions per row (NC:CS-personalization-middle) | long grey paragraphs 12px with file paths (NO:OS-memories) | Use Codex's wording / order / key (rules 2, 14, 21) | see U53; owner rule 21 | S |
+| U180 | — | enable | "Show mini" button top right, subtitle saying how to show it with Alt+Super+P (NC:CS-mini-pets) | checkbox "Show the pet" under "The pet", paragraph describing the companion and "Super+Alt+P" (NO:OS-pets) | Behave as Codex does (rule 21) | see U50; owner rule 14 | M |
+| U181 | — | key chip | small rounded text chip, plain UI font (NC:CS-keyboard-shortcuts) | monospace chip with border (11.5px) (NO:OS-keyboard-shortcuts) | Match Codex's value with our own drawing (rule 15) | see U51; owner rule 15 | S |
+| U182 | — | edit | pencil icon per binding (NC:CS-keyboard-shortcuts) | text "Change" in accent teal (NO:OS-keyboard-shortcuts) | Match Codex's value with our own drawing (rule 15) | see U51; owner rule 15 | S |
+| U183 | — | scroll content | Environment action 3-9, Commit or push, Create branch, Create draft PR, Create PR, Merge PR (git-flow actions) (NC:CS-keyboard-shortcuts-middle) | Find previous, Previous/Next thread or tab, Next thread waiting for you, Recent thread 1-6 (Ctrl+Alt+n), Go to thread 1-9 (Ctrl+n), group heading "Input", Model and effort picker (NO:OS-keyboard-shortcuts-middle) | Use Codex's wording / order / key (rules 2, 14, 21) | see U51; owner rule 21 | S |
+| U184 | — | sub-tabs | tabs Apps 8 / MCPs 2 / Skills 7 with counts, and a pill "Search apps" field (NC:CS-plugins) | top-level tabs without counts, a plain "Search plugins" field (NO:O0036) | Use Codex's wording / order / key (rules 2, 14, 21) | see U57; owner rule 4 | S |
+| U185 | — | add marketplace | "Add" dropdown (NC:CS-plugins) | text input "owner/repo, a git URL or a folder" plus "Add marketplace" and a "Remove marketplace" teal link per marketplace section (NO:O0036) | Keep it where it does not crowd Codex's layout (rule 13) | see U57; owner rule 13, 21 | S |
+| U186 | — | missing in codex | no node/machine switching (NC:CS-cloud-computer) | node switcher (multi-machine) (NO:OS-node) | Keep it where it does not crowd Codex's layout (rule 13) | see U103; owner rule 13, 21 | S |
+| U187 | — | empty / content | empty-state card (wording not quoted) (NC:CS-hooks) | one hook row: event name in monospace (sessionStart, compact), command path in monospace, config file path, status "on · trusted", "Turn off" button (NO:O0039) | Keep it where it does not crowd Codex's layout (rule 13) | see U58; owner rule 13, 21 | S |
+| U188 | — | merge method | Merge / Squash choice (NC:CS-git) | none (NO:OS-git) | Build it as Codex has it, drawn by us (rule 21) | see U95; owner rule 21 | M |
+| U189 | — | auto-merge | (wording not quoted): Auto-merge when ready toggle with instruction box (NC:CS-git) | none (NO:OS-git) | Build it as Codex has it, drawn by us (rule 21) | see U95; owner rule 21 | M |
+| U190 | — | descriptions | one grey 12px description under every row title (NC:CS-git) | no per-option descriptions, but long notes in places (airgapped behaviour, CLI sign-in) (NO:OS-git) | Use Codex's wording / order / key (rules 2, 14, 21) | see U55; owner rule 21 | S |
+| U191 | — | tabs | tabs General / Environments at top (NC:CS-worktrees) | none (NO:OS-worktrees) | Build it as Codex has it, drawn by us (rule 21) | see U56; owner rule 21 | M |
+| U192 | — | worktree root | row with label, two-line description and text field (path) (NC:CS-worktrees) | label "Worktree root" with a field (placeholder path) full width below (NO:OS-worktrees) | Match Codex's value with our own drawing (rule 15) | see U56; owner rule 21 | M |
+| U193 | — | error state | none (none) | shows a "not installed" message with a build command inside settings (NO:OS-agents, NO:OS-suggested-prompts, NO:OS-your-documents) | Use Codex's wording / order / key (rules 2, 14, 21) | see U59; owner rule 21 | S |
+| U194 | — | style | card rows with toggles (none) | single checkbox and long grey paragraphs at 12px, no cards (NO:OS-agents, NO:OS-suggested-prompts, NO:OS-your-documents) | Build it as Codex has it, drawn by us (rule 21) | see U103; owner rule 21 | M |
+
+#### 3.13.11 Keyboard shortcuts
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U195 | — | Ctrl+Shift+B: Codex toggles the browser panel, ours cycles the layout | Ctrl+Shift+B shows or hides the browser panel. (NC:C0055, NC:CS-keyboard-shortcuts) | Ctrl+Shift+B cycles the pane layout. (NO:OS-keyboard-shortcuts, NO:OX-shortcuts) | Take Codex's key for Codex's action; move ours to a free key (rule 14) | see U80; owner rule 14, 18 | S |
+
+#### 3.13.12 Behaviour seen in the sandbox prompts
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U196 | — | asking before a risky step | An approval popover above the composer for a command that needs more than the chosen level (C15, C107, C108; the picker NC:C0026) | None of the eight prompts produced a request: in Workspace the network command was blocked without a word, in Read only the file write failed and only the answer said so (NO:OP7-03-idle, NO:OP8-04-idle) | Ask inline above the composer with Codex's buttons and order; a desktop notice when the window is behind | see U38; owner rule 27 | M |
+
+### 3.14 Rows re-checked in the 12-01 study
+
+Earlier rows the study saw again, with the states that show them and the review cards that discuss them. Where the study
+found the row out of date, the row itself carries a **12-01** note.
+
+| row | Codex states | our states | review cards |
+|---|---|---|---|
+| U1 | NC:C0004, NC:C0006, NC:C0007, NC:CX-sidebar-hidden | NO:OX-sidebar-hidden, NO:OX-tip-hide-sidebar | F020, F021, F025, F026, F027, F028 |
+| U2 | NC:C0008 |  | F036, F039, F046 |
+| U3 | NC:C0009 |  | F037, F047 |
+| U4 | NC:C0008 |  | F036, F039, F046 |
+| U5 | NC:C0010, NC:C0011 |  | F040, F041, F313 |
+| U6 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
+| U8 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
+| U9 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
+| U11 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
+| U12 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
+| U15 | NC:CX-row-hover2 | NO:OX-row-hover2 | F022, F034, F131 |
+| U16 | NC:C0052 | NO:O0007 | F169, F182, F188 |
+| U17 | NC:C0073 | NO:O0035 | F170, F189 |
+| U18 | NC:C0012, NC:C0057 | NO:O0006 | F161, F163, F172, F173, F174, F175 |
+| U19 | NC:C0013 | NO:O0036 | F164, F165, F176, F185 |
+| U20 | NC:C0013 | NO:O0036 | F164, F165, F176, F185 |
+| U21 | NC:C0062 | NO:O0032 | F166, F167, F177, F178, F186 |
+| U22 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
+| U24 | NC:C-project-added, NC:CP1-00-composed, NC:Chome | NO:OP1-00-composed, NO:OX-ask-home, NO:OX-work-home | F001, F002, F003, F006, F007, F008 |
+| U25 | NC:C-project-added | NO:O-project-added | F004, F005, F013, F014, F015, F016 |
+| U26 | NC:C0023, NC:C0024, NC:C0074 |  | F064, F078, F090, F091 |
+| U28 | NC:C-project-added, NC:C-trust-dialog | NO:O-newproject-filled, NO:O-project-added, NO:O0005 | F004, F005, F013, F014, F015, F016 |
+| U29 | NC:CP1w-01-idle, NC:CX-chat, NC:CX-tip-chat-actions, NC:CX-tip-summary | NO:OP1-03-idle, NO:OX-chat | F097, F103, F104, F105, F106, F121 |
+| U30 | NC:CX-chat-summary | NO:O-review-pane | F099, F100, F110, F111, F112, F113 |
+| U31 | NC:CP1w-01-idle, NC:CX-chat | NO:OP1-03-idle, NO:OX-chat | F076, F097, F103, F104, F105, F106 |
+| U32 | NC:CX-edit-message, NC:CX-msg-hover | NO:OX-chat, NO:OX-edit-message | F101, F102, F116, F117, F119, F120 |
+| U34 | NC:C-side-split-newtab, NC:C-terminal-bottom, NC:C0082 | NO:O-terminal-tab, NO:O0047 | F133, F134, F135, F136, F137, F138 |
+| U35 | NC:C-terminal-newtab-menu | NO:O-side-newtab-menu | F141, F142, F143, F148 |
+| U36 | NC:CX-chat-summary | NO:O-review-pane | F099, F100, F110, F111, F112, F113 |
+| U37 | NC:C0025, NC:CX-addfiles-menu |  | F063 |
+| U38 | NC:C0026, NC:CX-perm-chat | NO:O-permissions-menu | F060, F073, F074, F075, F128, F129 |
+| U39 | NC:C-chat-model-menu, NC:C0084 | NO:O0009, NO:OX-model-menu-chat | F061, F062, F089 |
+| U40 | NC:C0027, NC:C0028, NC:CP1-00-composed | NO:OP1-00-composed | F069, F070, F071, F072, F084, F086 |
+| U43 | NC:Csettings | NO:Ysettings | F190, F191, F192, F193, F194, F195 |
+| U44 | NC:CS-general | NO:OS-general | F197, F198, F199, F226, F227, F282 |
+| U45 | NC:CS-notifications | NO:OS-notifications | F200, F201, F228, F283 |
+| U46 | NC:CS-import | NO:O0040 | F202, F203, F229, F230, F284 |
+| U47 | NC:CS-profile | NO:OS-profile | F204, F205, F206, F207, F231, F285 |
+| U48 | NC:CS-appearance | NO:OS-appearance | F200, F208, F232, F233, F234, F286 |
+| U49 | NC:CS-voice | NO:OS-voice | F200, F209, F235, F236, F237, F288 |
+| U50 | NC:CS-mini-pets | NO:OS-pets | F211, F212, F213, F249, F293, F314 |
+| U51 | NC:C0055, NC:CS-keyboard-shortcuts, NC:CS-keyboard-shortcuts-middle, NC:CX-shortcuts | NO:OS-keyboard-shortcuts, NO:OS-keyboard-shortcuts-middle, NO:OX-shortcuts | F051, F055, F056, F059, F214, F215 |
+| U52 | NC:C0130, NC:C0131, NC:CS-configuration | NO:OS-project-and-terminal | F210, F239, F240, F241, F242, F289 |
+| U53 | NC:CS-personalization, NC:CS-personalization-middle | NO:OS-memories, NO:OS-personalization | F200, F243, F244, F245, F246, F247 |
+| U54 |  | NO:OS-agents, NO:OS-suggested-prompts | F275, F276, F277, F278 |
+| U55 | NC:CS-git | NO:OS-git | F198, F221, F270, F302 |
+| U56 | NC:CS-worktrees | NO:OS-worktrees | F222, F271, F272, F273, F303 |
+| U57 | NC:CS-plugins | NO:O0036 | F202, F217, F257, F258, F297 |
+| U58 | NC:CS-hooks | NO:O0039 | F202, F263, F300 |
+| U59 | NC:CS-browser | NO:OS-browser | F200, F259, F260, F279, F298 |
+| U60 | NC:CS-archived-chats | NO:OS-archived-threads | F274, F304 |
+| U61 | NC:CS-connections | NO:O0037, NO:O0038 | F219, F264, F265, F266, F301 |
+| U62 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
+| U63 | NC:CX-chat-actions | NO:OX-chat | F098, F107, F108, F124 |
+| U64 | NC:C0017 | NO:O0003 | F044, F045, F049 |
+| U65 | NC:C0014 |  | F179, F180 |
+| U67 | NC:C0020 | NO:OX-cmdk, NO:OX-cmdk-typed, NO:OX-cmdp, NO:OX-search-typed | F023, F024, F029, F030, F035, F050 |
+| U68 |  |  | F183 |
+| U69 | NC:C-trust-dialog | NO:O-edit-project, NO:O-newproject-filled, NO:O-project-settings, NO:O0005 | F153, F154, F156, F157, F158, F159 |
+| U71 |  |  | F130 |
+| U74 |  |  | F162, F171 |
+| U78 |  |  | F306 |
+| U80 |  |  | F308, F310, F311 |
+| U81 |  |  | F307, F309 |
+| U82 |  |  | F312 |
+| U83 |  |  | F305 |
+| U85 | NC:C0015 | NO:O0046 | F168, F181, F187 |
+| U86 | NC:CS-account, NC:CS-usage-billing |  | F256, F296 |
+| U87 | NC:CS-account, NC:CS-usage-billing |  | F256, F296 |
+| U88 | NC:CS-parental-controls, NC:CS-trusted-contact |  | F287 |
+| U89 | NC:CS-parental-controls, NC:CS-trusted-contact |  | F287 |
+| U92 | NC:CS-cloud-computer | NO:OS-node | F218, F261, F299 |
+| U95 | NC:CS-code-review |  | F267, F268, F269 |
+| U97 |  |  | F314 |
+| U98 | NC:C-project-added, NC:C0017 | NO:O0003, NO:OX-work-home | F003, F006, F011, F017, F044, F049 |
+| U99 | NC:C0073 | NO:O0035 | F170, F189 |
+| U101 |  | NO:OS-agents, NO:OS-suggested-prompts | F275, F276, F277, F278 |
+| U102 | NC:CS-configuration | NO:OS-project-and-terminal | F210, F238, F239, F289 |
+| U103 | NC:CS-cloud-computer | NO:OS-agents, NO:OS-node, NO:OS-suggested-prompts | F218, F220, F261, F262, F275, F276 |
+| U104 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
+| U105 | NC:CC-slash | NO:OX-plan-on | F077, F085, F095 |
 
 ---
 
