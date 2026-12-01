@@ -283,7 +283,7 @@ def test_a_certificate_that_cannot_be_issued_stops_setup_before_the_secret(monke
         "issue",
         classmethod(lambda cls, label, names: None if label == failing else (label, label)),
     )
-    run = {"scope": "example.org", "dns_name": BOX}
+    run = {"scope": "example.org", "dns_name": BOX, "node_id": "n1"}
     assert RemoteAccess._stage_certificates(run) is False
     assert RemoteSettings.read_private("relay-secret") is None
 

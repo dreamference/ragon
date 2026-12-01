@@ -25,6 +25,7 @@ CA_CERT: Final[str] = "ca.pem"
 CA_KEY: Final[str] = "ca.key"
 SERVER_CERT: Final[str] = "server.pem"
 SERVER_KEY: Final[str] = "server.key"
+WEB_CA_CERT: Final[str] = "web-ca.pem"
 # The files the gate's container gets: never the CA's key.
 STAGED_FILES: Final[tuple[str, ...]] = (SERVER_CERT, SERVER_KEY, CA_CERT)
 # The directory beside the gate's state that holds them.
@@ -274,6 +275,12 @@ class ModelGateTls:
                 cls.write_private(target / name, data)
             else:
                 (target / name).write_bytes(data)
+        # The per-node web CA's certificate (public) is served at /ragon/v1/web-ca.pem when present.
+        staged_web_ca = target / WEB_CA_CERT
+        if (folder / WEB_CA_CERT).is_file():
+            staged_web_ca.write_bytes((folder / WEB_CA_CERT).read_bytes())
+        else:
+            staged_web_ca.unlink(missing_ok=True)
         return True
 
     @classmethod

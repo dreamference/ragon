@@ -65,29 +65,53 @@ class RemoteCertificateAuthority:
         """The CA's name constraints.
 
         Args:
-            scope: The domain it may sign under (`remote setup --ca-scope`; by default the parent
-                of the box's name, so a later box under the same domain needs no new CA).
+            scope: The control plane's host name, the one name it may sign (re-check 3 M1: not the
+                parent domain, and not the overlay's domain, which every self-hosted network
+                shares; the relay uses a certificate of this CA only under this same name).
 
         Returns:
-            str: The `nameConstraints` extension's value: the scope and the overlay's domain.
+            str: The `nameConstraints` extension's value: that name alone.
         """
-        return f"critical,permitted;DNS:{scope},permitted;DNS:{OVERLAY_DOMAIN}"
+        return f"critical,permitted;DNS:{scope}"
+
+    @classmethod
+    def permitted_names(cls) -> list[str] | None:
+        """The DNS names the existing CA permits.
+
+        Returns:
+            Optional[List[str]]: Them, lowercase, or None when there is no readable CA.
+        """
+        result = cls._run(
+            ["openssl", "x509", "-in", str(cls.ca_certificate()), "-noout", "-ext", "nameConstraints"]
+        )
+        if result.returncode != 0:
+            return None
+        return [
+            line.strip()[4:].lower()
+            for line in result.stdout.splitlines()
+            if line.strip().startswith("DNS:")
+        ]
 
     @classmethod
     def ensure(cls, scope: str) -> bool:
-        """Makes the CA if there is none.
+        """Makes the CA if there is none, or if the one there permits more than `scope`.
 
-        An existing CA is kept, whatever name it was made for: `remote setup` checks that first
-        (`permits`).
+        An older CA, constrained to the box's parent domain and the overlay's domain, is replaced:
+        it could sign an overlay name, which a browser would trust (re-check 3 M1). Clients get the
+        new one at their next join or pin-only rejoin.
 
         Args:
-            scope: The domain a new CA is constrained to.
+            scope: The control plane's host name, the only name a new CA is constrained to.
 
         Returns:
             bool: True when a CA exists afterwards.
         """
         if cls.ca_certificate().is_file() and cls.ca_key().is_file():
-            return True
+            if cls.permitted_names() == [scope.lower()]:
+                return True
+            LOG.warning(f"⚠️  The node's CA permits more than {scope}; making a narrower one.")
+            for old in (cls.ca_certificate(), cls.ca_key()):
+                old.unlink(missing_ok=True)
         folder = cls.ca_key().parent
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)

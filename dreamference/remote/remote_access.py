@@ -29,6 +29,7 @@ from typing import Any
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.remote.remote_web_certificate_authority import RemoteWebCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import RemoteEnrolment
 from dreamference.remote.remote_join_script import RemoteJoinScript
@@ -321,7 +322,9 @@ class RemoteAccess:
             bool: Whether all exist afterwards.
         """
         print("🔐 Certificates…")
-        if not RemoteCertificateAuthority.ensure(run["scope"]):
+        if not RemoteCertificateAuthority.ensure(run["dns_name"]):
+            return False
+        if not RemoteWebCertificateAuthority.ensure(run["node_id"]):
             return False
         run["control"] = RemoteCertificateAuthority.issue("control-plane", [run["dns_name"]])
         run["relay"] = RemoteCertificateAuthority.issue("relay", [run["dns_name"]])
@@ -1164,6 +1167,9 @@ class RemoteAccess:
             "name": socket.gethostname(),
             "ca": RemoteCertificateAuthority.ca_certificate().read_text()
             if options.with_ca
+            else "",
+            "web_ca": RemoteWebCertificateAuthority.certificate().read_text()
+            if options.with_ca and RemoteWebCertificateAuthority.certificate().is_file()
             else "",
             "management_url": RemoteSettings.management_url(record["dns_name"]),
             "relay": RemoteSettings.relay_address(record["dns_name"]),

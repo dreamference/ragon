@@ -204,6 +204,8 @@ CLOSE_BRACE: Final[int] = ord("}")
 # and the CA its certificate is signed by (specs/DREAMFERENCE_AUTH.md §5.1, §6).
 INFO_PATH: Final[str] = "/ragon/v1/info"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
+WEB_CA_PATH: Final[str] = "/ragon/v1/web-ca.pem"
+WEB_CA_FILE: Final[str] = "web-ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
 # 0045 points it here instead of the vendor's): it runs `ragon update`, nothing else (spec Q3, A9).
 INSTALL_PATH: Final[str] = "/ragon/v1/install.sh"
@@ -262,9 +264,12 @@ class ModelGateService:
         self.adapters = GateAdapters(state_dir, upstream)
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
         self.ca_pem: bytes | None = None
+        self.web_ca_pem: bytes | None = None
         if self.tls_context is not None and tls_dir:
             with contextlib.suppress(OSError):
                 self.ca_pem = (Path(tls_dir) / gate_tls.CA_CERT).read_bytes()
+            with contextlib.suppress(OSError):
+                self.web_ca_pem = (Path(tls_dir) / WEB_CA_FILE).read_bytes()
         # Plain-HTTP requests served while TLS is on, per UTC day, and who sent them today.
         self.plain_counts: dict[str, int] = {}
         self.plain_peers: set[str] = set()
@@ -992,7 +997,7 @@ class ModelGateService:
         True when the path was one of them.
         """
         route = path.split("?", 1)[0]
-        if route not in (INFO_PATH, CA_PATH, INSTALL_PATH) or method not in (
+        if route not in (INFO_PATH, CA_PATH, WEB_CA_PATH, INSTALL_PATH) or method not in (
             METHOD_GET,
             METHOD_HEAD,
         ):
@@ -1004,7 +1009,11 @@ class ModelGateService:
             )
         elif route == INFO_PATH:
             await self.respond(writer, 200, "OK", self.node_info(), head_only=head_only)
-        elif self.ca_pem is None:
+        elif route == WEB_CA_PATH and self.web_ca_pem is not None:
+            await self.respond_raw(
+                writer, (200, "OK", PEM_TYPE), self.web_ca_pem, head_only=head_only
+            )
+        elif self.ca_pem is None or route == WEB_CA_PATH:
             await self.respond(
                 writer,
                 NOT_FOUND,

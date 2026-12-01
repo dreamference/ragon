@@ -121,11 +121,8 @@ def test_the_ca_is_name_constrained_and_signs_only_what_it_may():
         capture_output=True,
         text=True,
     ).stdout
-    assert (
-        "Name Constraints: critical" in text
-        and f"DNS:{BOX}" in text
-        and "DNS:netbird.selfhosted" in text
-    )
+    assert "Name Constraints: critical" in text and f"DNS:{BOX}" in text
+    assert "netbird.selfhosted" not in text, "the CA no longer reaches the overlay's names"
     assert "pathlen:0" in text
     assert RemoteCertificateAuthority.permits(BOX)
     assert RemoteCertificateAuthority.permits("mgmt." + BOX), "a name under the box's is permitted"
@@ -205,12 +202,29 @@ def test_an_existing_ca_is_kept(monkeypatch):
     RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
     RemoteCertificateAuthority.ca_key().write_text("key")
     RemoteCertificateAuthority.ca_certificate().write_text("cert")
-    monkeypatch.setattr(
-        RemoteCertificateAuthority,
-        "_run",
-        classmethod(lambda cls, argv, input_text=None: pytest.fail("openssl ran")),
-    )
+    def run(cls, argv, input_text=None):
+        if argv[1] != "x509":
+            pytest.fail("openssl made a CA")
+        return subprocess.CompletedProcess(argv, 0, "Permitted:\n  DNS:another.example.org\n", "")
+
+    monkeypatch.setattr(RemoteCertificateAuthority, "_run", classmethod(run))
     assert RemoteCertificateAuthority.ensure("another.example.org")
+
+
+@needs_openssl
+def test_a_ca_that_permits_the_overlay_or_a_parent_is_replaced_by_the_narrow_one():
+    RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-subj", "/CN=old", "-keyout", str(RemoteCertificateAuthority.ca_key()),
+         "-out", str(RemoteCertificateAuthority.ca_certificate()),
+         "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+         "-addext", "nameConstraints=critical,permitted;DNS:example.org,permitted;DNS:netbird.selfhosted"],
+        capture_output=True, check=True,
+    )  # fmt: skip
+    assert RemoteCertificateAuthority.permitted_names() == ["example.org", "netbird.selfhosted"]
+    assert RemoteCertificateAuthority.ensure(BOX)
+    assert RemoteCertificateAuthority.permitted_names() == [BOX]
 
 
 @needs_openssl
@@ -356,7 +370,7 @@ def test_the_ca_scope_is_the_parent_of_the_box_name_unless_set():
     assert RemoteSettings.in_scope("remote.dreamference.ai", "dreamference.ai")
     assert not RemoteSettings.in_scope("remote.dreamference.ai.evil.org", "dreamference.ai")
     assert RemoteCertificateAuthority.constraints("dreamference.ai") == (
-        "critical,permitted;DNS:dreamference.ai,permitted;DNS:netbird.selfhosted"
+        "critical,permitted;DNS:dreamference.ai"
     )
 
 
@@ -966,7 +980,7 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     assert ("join", "https://relay.example.org:443", "KEY") in seams
     # Started plainly, once more allowing `/api/setup`'s token, then plainly again.
     assert [entry[1] for entry in seams if entry[0] == "start"] == [False, True, False]
-    assert ("ca", "example.org") in seams
+    assert ("ca", "relay.example.org") in seams
     assert len(RemoteSettings.read_private("store-key")) == 44
     record = RemoteSettings.read()
     assert record["ca_scope"] == "example.org"
