@@ -1627,6 +1627,34 @@ pub(crate) fn write_through(path: &Path, contents: &[u8]) -> anyhow::Result<()> 
     written.with_context(|| format!("could not write {}", target.display()))
 }
 
+/// `gate` with an any-address host (`0.0.0.0`, `[::]`) written as the loopback address of the same
+/// family (`127.0.0.1`, `[::1]`), port and path kept; any other URL as it is. A server bound to the
+/// any-address answers on loopback, and loopback is the only plain-`http` origin Codex accepts for
+/// its backend requests (patch 0045).
+pub fn reachable_gate(gate: &str) -> String {
+    let Some((scheme, rest)) = gate.split_once("://") else {
+        return gate.to_string();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if authority.contains('@') {
+        return gate.to_string();
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => match bracketed.split_once(']') {
+            Some((host, port)) => (host, port),
+            None => return gate.to_string(),
+        },
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    };
+    let loopback = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
+        Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]",
+        _ => return gate.to_string(),
+    };
+    format!("{scheme}://{loopback}{port}{tail}")
+}
+
 /// Applies the launcher's settings to the text of a `config.toml`.
 ///
 /// Editing the document rather than appending text matters: TOML scopes a bare key to the most
@@ -1652,7 +1680,11 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // crate's patch 0040 takes the issuer from it, less `/backend-api` (spec AUTH §5.1). The
     // `ragon_issuer` key of 0.9.9-rc.2 is dropped: Codex's schema does not know it and warned on
     // every start.
-    let gate = host.trim_end_matches('/');
+    // A gate bound to the any-address (`0.0.0.0`, `::`) is this machine, but Codex takes only a
+    // loopback `http` origin for the workspace backend (patch 0045): 0.9.9 wrote the any-address
+    // and the next start refused it ("workspace backend must use an HTTPS origin").
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let gate = gate.as_str();
     doc["model_provider"] = value(PROVIDER);
     doc["chatgpt_base_url"] = value(format!("{gate}/backend-api/"));
     doc.remove("ragon_issuer");
@@ -2605,6 +2637,162 @@ args = ["apps", "serve", "gmail"]
                 if !existing.is_empty() {
                     assert!(servers["ragon_gmail"].enabled());
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_any_address_gate_is_written_as_loopback_and_a_099_home_is_repaired_once() {
+        // 0.9.9 wrote the any-address a server is bound to; Codex takes only a loopback http origin
+        // for the workspace backend (patch 0045), so that home failed at the first account.
+        for (host, written) in [
+            ("http://0.0.0.0:8000", "http://127.0.0.1:8000"),
+            ("http://0.0.0.0:8000/", "http://127.0.0.1:8000"),
+            ("http://[::]:8000", "http://[::1]:8000"),
+            ("http://[0:0:0:0:0:0:0:0]:8000", "http://[::1]:8000"),
+            ("HTTP://0.0.0.0", "HTTP://127.0.0.1"),
+        ] {
+            let broken = format!(
+                "chatgpt_base_url = \"{}/backend-api/\"\nmodel_provider = \"ragon\"\n",
+                host.trim_end_matches('/')
+            );
+            for existing in ["", broken.as_str()] {
+                let text = updated_config_for(existing, Path::new("/h/c.json"), host, true).unwrap_or_default();
+                let parsed: toml::Table = toml::from_str(&text).unwrap_or_default();
+                assert_eq!(
+                    parsed.get("chatgpt_base_url").and_then(toml::Value::as_str),
+                    Some(format!("{written}/backend-api/").as_str()),
+                    "{host}"
+                );
+                let provider = &parsed["model_providers"][PROVIDER];
+                assert_eq!(provider.get("base_url").and_then(toml::Value::as_str), Some(format!("{written}/v1").as_str()));
+                assert!(!text.contains("0.0.0.0") && !text.contains("[::]"), "{text}");
+                // A second start changes nothing.
+                assert_eq!(updated_config_for(&text, Path::new("/h/c.json"), host, true).unwrap_or_default(), text);
+            }
+        }
+        // Every other address is kept as it is: loopback, a name, a LAN address, user info.
+        for host in [
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "http://[::1]:8000",
+            "https://node.local:8000",
+            "http://192.168.1.20:8000",
+            "http://u@0.0.0.0:8000",
+            "http://0.0.0.1:8000",
+            "0.0.0.0:8000",
+        ] {
+            assert_eq!(reachable_gate(host), host);
+        }
+    }
+
+    /// The path behind 0.9.9's "worker quit with fatal: Transport channel closed ... HTTP 404 Unknown
+    /// path /backend-api/ps/mcp" lines is the hosted Apps MCP server (`codex_apps`), which Codex asks
+    /// at `{chatgpt_base_url}/ps/mcp` when it lists the apps and when a session starts its MCP
+    /// servers; the gate serves no such endpoint (spec AUTH §5.9). A gate that records every
+    /// request: with the launcher's veto taken out of the file it is asked there (the control, so
+    /// the request path really runs), and with the file as the launcher writes it, starting from a
+    /// 0.9.9 home that had no `codex_apps` table, it is never asked.
+    #[tokio::test]
+    async fn the_apps_listing_never_asks_the_gate_for_its_hosted_mcp_server() -> anyhow::Result<()> {
+        use base64::Engine as _;
+        use codex_core::config::ConfigBuilder;
+        use std::io::{Read as _, Write as _};
+        use std::sync::{Arc, Mutex};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let gate = format!("http://{}", listener.local_addr()?);
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                let _ = stream.read_exact(&mut body);
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let path = line.split(' ').nth(1).unwrap_or_default().to_string();
+                if let Ok(mut log) = log.lock() {
+                    log.push(line);
+                }
+                let answer = format!(
+                    "{{\"error\": {{\"message\": \"Unknown path {path}\", \"type\": \"invalid_request_error\", \"param\": null, \"code\": \"unknown_url\"}}}}"
+                );
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let claims = serde_json::json!({
+            "email": "user@example.com",
+            "https://api.openai.com/auth": {"chatgpt_plan_type": "plus", "chatgpt_account_id": "acc-1"}
+        });
+        let id_token = format!(
+            "{}.{}.{}",
+            b64(br#"{"alg":"none","typ":"JWT"}"#),
+            b64(&serde_json::to_vec(&claims)?),
+            b64(b"sig")
+        );
+        let auth = serde_json::json!({
+            "OPENAI_API_KEY": null,
+            "tokens": {"id_token": id_token, "access_token": "token", "refresh_token": "r", "account_id": "acc-1"},
+            "last_refresh": "2026-01-01T00:00:00Z",
+        });
+        // A 0.9.9 home: the provider and the backend address, no `codex_apps` table.
+        let home_099 = format!("model_provider = \"ragon\"\nchatgpt_base_url = \"{gate}/backend-api/\"\n");
+        for veto in [false, true] {
+            let home = tempfile::tempdir()?;
+            std::fs::write(home.path().join("auth.json"), serde_json::to_string(&auth)?)?;
+            let catalog = home.path().join("model_catalog.json");
+            let model = ServedModel { id: "test".into(), max_model_len: 40_000, owned_by: String::new() };
+            std::fs::write(&catalog, model_catalog(&model, "Test prompt").to_string())?;
+            let mut text = updated_config(&home_099, &catalog, &gate)?;
+            if !veto {
+                let mut doc: DocumentMut = text.parse()?;
+                if let Some(servers) = doc.get_mut("mcp_servers").and_then(|item| item.as_table_like_mut()) {
+                    servers.remove("codex_apps");
+                }
+                text = doc.to_string();
+            }
+            std::fs::write(home.path().join("config.toml"), &text)?;
+            let mut config = ConfigBuilder::default()
+                .codex_home(home.path().to_path_buf())
+                .fallback_cwd(Some(home.path().to_path_buf()))
+                .build()
+                .await?;
+            // As `codex app-server` sets it from its own arg0; the MCP runtime needs it to start.
+            config.codex_self_exe = Some(std::env::current_exe()?);
+            seen.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.clear();
+            let listing = codex_core::connectors::list_accessible_connectors_from_mcp_tools_with_options_and_status(&config, true);
+            let outcome = match tokio::time::timeout(std::time::Duration::from_secs(60), listing).await {
+                Ok(Ok(status)) => format!("{} apps, ready {}", status.connectors.len(), status.codex_apps_ready),
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(_) => "no answer in 60 s".to_string(),
+            };
+            let asked = seen
+                .lock()
+                .map_err(|_| anyhow::anyhow!("poisoned"))?
+                .iter()
+                .filter(|line| line.contains("/backend-api/ps/mcp"))
+                .count();
+            if veto {
+                assert_eq!(asked, 0, "the gate was asked for /backend-api/ps/mcp ({outcome}): {:?}", seen.lock().ok());
+            } else {
+                assert!(asked > 0, "the control never reached the gate, so the test proves nothing ({outcome}): {:?}", seen.lock().ok());
             }
         }
         Ok(())
