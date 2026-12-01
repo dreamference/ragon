@@ -761,6 +761,8 @@ class AccountsOauth:
             "email": f"{user['username']}@{primary}.local",
             "primary_name": primary,
             "must_change": user["must_change"],
+            # Only for an API key: its name, so `ragon web` knows a bridge's binding key (§14.1).
+            **({"key_name": user["key_name"]} if user.get("key_name") else {}),
         }
 
     def session_list(self, user: dict[str, Any], current: int | None) -> list[dict[str, Any]]:

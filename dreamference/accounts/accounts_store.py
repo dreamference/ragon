@@ -503,9 +503,13 @@ class AccountsStore:
         self.audit("revoke", row["username"], client, "ok")
 
     def verify_key(self, key: str) -> dict[str, Any] | None:
-        """Returns the key's user when the key is live and its user exists, else None."""
+        """Returns the key's user when the key is live and its user exists, else None.
+
+        The user carries `key_name`, the key's own name, so a caller can tell a bridge's
+        binding key (`bridge-…`, §14.1) from a person's own key.
+        """
         row = self.db.execute(
-            "SELECT u.* FROM keys k JOIN users u ON u.user_id = k.user_id"
+            "SELECT u.*, k.key_name AS key_name FROM keys k JOIN users u ON u.user_id = k.user_id"
             " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL",
             (self._hash(key),),
         ).fetchone()
@@ -515,7 +519,7 @@ class AccountsStore:
             "UPDATE keys SET last_use = ? WHERE key_hash = ?", (time.time(), self._hash(key))
         )
         self.db.commit()
-        return self._public(row)
+        return {**self._public(row), "key_name": row["key_name"]}
 
     def ensure_service_account(self, node_id: str) -> dict[str, Any]:
         """Creates the node's service account `ragon-node-<8 hex>` if missing.
