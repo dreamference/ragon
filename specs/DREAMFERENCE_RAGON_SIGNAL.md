@@ -315,7 +315,7 @@ When the owner's identity key changes (a new phone, a reinstall, or someone else
 | `ragon signal remove` | Stops and disables the unit, unregisters (dedicated) or unlinks (linked), revokes the `ragon web` device, and deletes `/var/lib/ragon-signal` and the account. Asks for confirmation; the Ask threads stay |
 | `ragon-signal serve --state DIR` | The daemon itself: what the unit runs; nobody types it. `ragon signal` refuses it and the bridge account's other commands |
 
-**Pairing with `ragon web`:** setup runs `ragon web pair` as the user and hands the eight-digit code to the daemon. The daemon `POST`s it to `http://127.0.0.1:3100/pair` with the server's own `Origin`, and keeps the device cookie in its state. `ragon web` must be running; setup starts it (`ragon web start`) if it isn't.
+**Pairing with `ragon web`** (a node without accounts; with accounts on, setup binds the bridge to the signed-in account instead, §20): setup runs `ragon web pair` as the user and hands the eight-digit code to the daemon. The daemon `POST`s it to `http://127.0.0.1:3100/pair` with the server's own `Origin`, and keeps the device cookie in its state. `ragon web` must be running; setup starts it (`ragon web start`) if it isn't.
 
 ---
 
@@ -930,3 +930,52 @@ What changed:
 - **The phone prompt searches only when the answer needs it**: "always first" became current facts, what should be checked and what the user asks to look up; a greeting, a question about the conversation, arithmetic, rewording and what the model knows well are answered at once, and one `ragon-search --read` is usually enough. "The phone shows text, not pictures: never search for images."
 
 Measured with the same question through `ragon exec` and the `chat` prompt in a scratch Ask folder against the node's model server (agent time, user item to answer): before, 19.4–36.8 s (mean 28.8 s over 4), every run through Code Mode's `exec`, two of them with 3–5 tool calls; after, 18.3–33.1 s (mean 23.6 s over 5), every run one `exec_command` (`ragon-search`). "What are you doing?" takes about 2 s either way with a warm cache (the 8.2 s was a cold prefix). What remains is the model writing 300–600 output tokens. With streaming, the first words show seconds after the search returns instead of at the end.
+
+## 20. Bridges bound to accounts (AUTH §14.1; branch `signal-to-account`)
+
+**Why the 0.9.9 upgrade dropped no Signal pairing.** AUTH §14.1 said every pairing, the owner's Signal link included, is dropped at the upgrade and paired again. The lane that was to do it ("phone pairing through the bridges") landed only in the chat crate (`ragon-rs/chat/src/bindings.rs`, kinds telegram, discord and matrix). `ragon-rs/signal` had no accounts code at all, and `ragon web` still accepts device cookies (§14.4's owner path). So nothing dropped the Signal bridges and they kept working with their 0.9.8 device cookies, bound to no account. The owner then chose to move them onto accounts without loss rather than relink them (2026-12-01): the same linked device, the same signal-cli store, each Note to Self on the same thread.
+
+**A new setup with accounts on** is bound, never paired. After the QR link (or the registration), setup runs `ragon pair signal --identity <number> --out <file>` on the terminal. The signed-in user gives the password again (§609). The primary mints a pairing code for that user, and the launcher redeems it at once with the node's service key for the Signal number. The binding goes to a new `0600` file in a `0700` folder, never to the output, and setup hands it to the bridge on stdin (`ragon-signal account-bind`). With no service key, or a refused password or code, setup stops: with accounts on there is no device-cookie way. Exit 3 from `ragon pair signal` means the node has no accounts; only then does setup pair a `ragon web` device as in §6.
+
+**The bridge with a binding** (`signal/src/state.rs`, `serve.rs`, `agent.rs`):
+- `binding.json` (`username`, `key`, `identity`; `0600` in the state folder) wins over `device-cookie`. Every call to `ragon web` carries `Authorization: Bearer <key>` instead of the cookie.
+- If `ragon web` refuses the key (401), the bridge answers with the device cookie while it still has one, and says so in `lastError`. It deletes nothing.
+- `status.json` gains `credential` (`binding` or `device`) and `bindingAnsweredMs`: when the bridge last answered the owner through the binding.
+- New bridge-account commands: `account-bind --state DIR` (the binding on stdin; refused when its identity is not the bridge's number), `account-unbind`, `forget-cookie`, `credential` (the binding's user, never the key; whether a cookie is left; the number; the port), `probe` (the binding opens `/ws`, initializes and lists the current thread's last turn, writing nothing), and `set-port`.
+
+**`ragon web` with binding keys** (`web/src/server.rs`, `web_login.rs`):
+- A binding key (its key name starts `bridge-`, as `users/me` now reports) on `/ws` gets the phone-bridge request limits a `signal-*` device has (policy.rs `bridgeAllowedRequests`).
+- The key also opens the bridge's own routes: `/api/airgapped`, `/api/chat/settings`, `/api/sync/notices` and `/api/night/*`. A person's JWT or own API key does not open them.
+- A `ragon web` serves one account: the `user_id` in `<state>/served-account.json`, else the account of the home's `auth.json`. A token or key of another account opens nothing there, not `/ws` and not `/api/auth/session`.
+- A `ragon web` serving a home other than `~/.ragon` (a person's own root) starts its own app-server on a socket in its state folder. It never joins the user's shared one under `$XDG_RUNTIME_DIR`, which serves `~/.ragon`.
+
+**Moving a running bridge: `ragon signal migrate [--name N] [--account USER] [--port P] [--wait MIN] [--dry-run]`** (`signal/src/migrate.rs`). It is idempotent: each step is printed first and skipped when already done.
+1. Read the bridge's `credential`.
+2. Stop the unit; Signal keeps the messages for the linked device meanwhile.
+3. Back up the whole state folder to a root-only `0700` `/var/backups/ragon-signal/<instance>-<UTC stamp>`, checked with `diff -r` before going on. `ragon web`'s `devices.json` is backed up beside the user's backups.
+4. Bind the number on the primary with `ragon-admin node user bind USER signal <number>`. Its key goes to `account-bind` through a pipe, never a command line. This works for an account whose password nobody knows, which is why migrate does not go through `ragon pair signal`.
+5. Optionally `set-port`, start the unit and probe. The restarted bridge's `status.json` must then say `credential: binding` and `webConnected`.
+6. Any failure in 2-5 copies `bridge.json` and `binding.json` back from the backup, unbinds on the primary and starts the unit. The bridge is then on its cookie as before.
+7. Only after the bridge has answered a message through the binding (`bindingAnsweredMs` after the start) is the old device revoked (`ragon web revoke <device>`) and the cookie deleted. Without an answer within `--wait` minutes, exit 4: the cookie stays, and a second run finishes.
+
+**A second person's bridge on the owner's node.** One of the two bridges on the first node belonged to another person (owner, 2026-12-02). That person gets an account of their own (`ragon-admin node user add NAME --no-password`; `ragon-admin node user reset NAME` gives the one-time password the first sign-in replaces). They also get a root of their own: `~/.local/share/dreamference/users/<user id>/`, `0700`, a Ragon home with the owner's model settings and none of the owner's projects. It is served by its own `ragon web` on its own port (`served-account.json` names their account; the model is reached with a key of theirs). The bridge is switched to that web with `migrate --port`.
+
+**Their threads move with `ragon-admin node user move-threads NAME --home <owner home> --take <their bridge's conversation.json> --keep <the owner's> [--dry-run] [--manifest F] [--backup D] | --restore MANIFEST`** (`dreamference/accounts/accounts_thread_move.py`).
+- Nothing in the owner's home records which bridge started a thread: Ask folder names are random, and neither the state database, the logs nor `chat/threads.json` name a device. So a thread moves only when four things hold: their bridge's `conversation.json` names it (current or recent), its rollout says a Signal bridge started it, the owner's bridge does not name it, and it shares no Ask folder, fork or chat mapping with a thread that stays.
+- Every other Signal thread is listed as uncertain, with its reason and date, and stays with the owner, who decides.
+- The move copies everything of the thread first: the rollout, the Ask folder (whole) and its `ask/<id>` link, the shell snapshots, every row keyed by the thread in every database (the `threads` row's rollout path and Ask folder rewritten to the root), and its lines in `session_index.jsonl` and `history.jsonl`. It compares the copies byte for byte and row for row.
+- It then backs up what changes in the owner's home, removes the threads there, and checks that the owner's home lost exactly those and nothing else changed. Any failure restores the backup.
+- It refuses while any process holds one of the databases open (an app-server). A rerun finds the threads already moved.
+- The manifest holds the sha256 of every file under `ask/`, `sessions/` and `shell_snapshots/` of both homes before and after, every table's row count, and the moved items. `--restore` undoes a move from it; that is sound only while the owner's home was not used since, so the owner script keeps the owner's `ragon web` stopped until the bridge has switched.
+- Limit: both roots belong to the node's one login user, so "readable only by them" holds in Ragon (their web serves only their account; the owner's no longer lists the threads), not against that OS user.
+
+**Not built.** §621's "revoking a Signal binding makes the bridge unlink its device and delete its Signal state" is not built. A revoked key makes the bridge fall back to its cookie, or fail with "ragon web refused the binding key", and the device stays linked until `ragon signal remove`. Unlinking the owner's own Signal account on a revocation is the kind of loss the owner ruled out. "Phone data under the bound user's id" (§628) holds only for a person with their own root.
+
+**Tests.**
+- `signal/src/migrate.rs`: the whole step order, the key only on stdin, the rollback on a failed probe or a fallback to the cookie, a dry run that only reads, an already moved bridge, and a second run that finishes after the wait.
+- `signal/tests/daemon.rs`: a bound bridge answers with its key and falls back to the cookie when it is refused.
+- `setup.rs`: accounts on binds; accounts off pairs; a failed binding stops.
+- `ragon-rs/tests/auth_commands.rs`: `ragon pair signal` asks the password again, needs the service key, writes the 0600 binding and nothing of the key to the output; exit 3 without accounts.
+- `web/tests/auth_login.rs`: binding key limits and bridge-only paths; another account's token refused; the served account read.
+- `tests/test_accounts_thread_move.py`: the four selection rules, a move that loses nothing, a rollback, the open-database refusal, a dry run, the root's settings, `--restore`.
+
