@@ -10,7 +10,7 @@ import pytest
 
 WEBSITE = Path(__file__).resolve().parent.parent / "website"
 BADGE = re.compile(
-    r'<a class="release-badge" href="https://github\.com/dreamference/ragon/releases/tag/(v\d+\.\d+\.\d+)">(v\d+\.\d+\.\d+)</a>'
+    r'<a class="release-badge" href="https://github\.com/dreamference/ragon/releases/tag/(v\d+\.\d+\.\d+(?:\.\d+)?)">(v\d+\.\d+\.\d+(?:\.\d+)?)</a>'
 )
 
 
@@ -28,7 +28,7 @@ BUILDER = _builder()
 
 
 def test_release_file_holds_a_plain_tag() -> None:
-    assert re.fullmatch(r"v\d+\.\d+\.\d+", BUILDER.latest_release())
+    assert re.fullmatch(r"v\d+\.\d+\.\d+(?:\.\d+)?", BUILDER.latest_release())
 
 
 def test_every_language_page_names_the_release_in_the_hero_and_links_it() -> None:
@@ -54,3 +54,10 @@ def test_a_bad_release_file_is_refused(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setitem(BUILDER.latest_release.__func__.__globals__, "RELEASE_FILE", bad)
     with pytest.raises(ValueError):
         BUILDER.latest_release()
+
+
+def test_a_four_part_patch_tag_is_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    good = tmp_path / "release.txt"
+    good.write_text("v0.9.9.1\n", encoding="utf-8")
+    monkeypatch.setitem(BUILDER.latest_release.__func__.__globals__, "RELEASE_FILE", good)
+    assert BUILDER.latest_release() == "v0.9.9.1"

@@ -717,6 +717,26 @@ def pages_of(base: str, chosen: list[str] | None) -> list[str]:
     return [*FRONT_PAGES, *([inner] if inner else [])]
 
 
+def started_chrome(binary: str, no_sandbox: bool, attempts: int = 3) -> Chrome:
+    """Start Chrome and wait for its first answer; a start that stays silent is closed and tried again.
+
+    A hosted runner sometimes starts Chrome without it ever answering on the pipe. Only the start is retried:
+    once Chrome answers, every page is still rendered and judged by the same rules.
+    """
+    for attempt in range(1, attempts + 1):
+        chrome = Chrome(binary, no_sandbox)
+        try:
+            chrome.send("Browser.getVersion", timeout=30)
+            return chrome
+        except RuntimeError as error:
+            chrome.close()
+            sys.stdout.write(f"Chrome start {attempt} of {attempts} failed: {error}\n")
+            if attempt == attempts:
+                raise
+            time.sleep(5)
+    raise AssertionError("unreachable")
+
+
 def check_pages(
     chrome: Chrome, base: str, pages: list[str], out: Path, expect_build: str | None
 ) -> list[str]:
@@ -778,7 +798,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         pages = pages_of(base, args.page)
         no_sandbox = args.no_sandbox or os.environ.get("CI", "").lower() in {"true", "1"}
-        failed = check_pages(Chrome(binary, no_sandbox), base, pages, out, args.expect_build)
+        failed = check_pages(
+            started_chrome(binary, no_sandbox), base, pages, out, args.expect_build
+        )
     for line in failed:
         sys.stdout.write(f"FAIL {line}\n")
     sys.stdout.write(f"{len(pages)} pages x {len(VIEWPORTS)} sizes, {len(failed)} failed rules\n")

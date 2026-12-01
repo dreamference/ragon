@@ -194,3 +194,46 @@ def test_the_rollback_script_parses_and_never_pushes() -> None:
         if not line.lstrip().startswith(("#", "echo"))
     ]
     assert not any("git push" in line for line in commands)
+
+
+def test_a_chrome_that_starts_silent_is_closed_and_started_again(monkeypatch: Any) -> None:
+    starts: list[Any] = []
+
+    class FakeChrome:
+        def __init__(self, binary: str, no_sandbox: bool) -> None:
+            self.closed = False
+            self.silent = len(starts) < 2
+            starts.append(self)
+
+        def send(self, method: str, timeout: float = 30) -> dict[str, Any]:
+            if self.silent:
+                raise RuntimeError(f"Chrome did not answer {method} in {timeout:.0f} s")
+            return {}
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(SQ, "Chrome", FakeChrome)
+    monkeypatch.setattr(SQ.time, "sleep", lambda _s: None)
+    chrome = SQ.started_chrome("chrome", True)
+    assert chrome is starts[2] and [c.closed for c in starts] == [True, True, False]
+
+
+def test_a_chrome_that_never_answers_still_fails_the_check(monkeypatch: Any) -> None:
+    class Mute:
+        def __init__(self, binary: str, no_sandbox: bool) -> None:
+            pass
+
+        def send(self, method: str, timeout: float = 30) -> dict[str, Any]:
+            raise RuntimeError("silent")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(SQ, "Chrome", Mute)
+    monkeypatch.setattr(SQ.time, "sleep", lambda _s: None)
+    try:
+        SQ.started_chrome("chrome", True)
+    except RuntimeError:
+        return
+    raise AssertionError("a silent Chrome must fail the check")
