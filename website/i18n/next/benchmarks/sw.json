@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "Imepimwa kwenye mashine zetu",
+  "benchmarks.lead": "Matokeo ya kasi na ya kazi za uandishi wa programu kwa kila mashine inayotumika, na kiungo cha mbinu kando ya kila kielezo. Kielezo cha kazi za uandishi wa programu kinalinganisha usanidi kwenye mashine zetu; si alama ya jedwali la viwango.",
+  "benchmarks.col.machine": "Mashine",
+  "benchmarks.col.speed": "Kasi (mkondo mmoja, tokeni kwa sekunde)",
+  "benchmarks.col.tasks": "Kazi za uandishi wa programu zilizotatuliwa",
+  "benchmarks.speed.note": "Usimbuaji wa joto kwenye DGX Spark moja, 2026-11-17, toleo 0.9.7, checkpoint ileile na drafter ileile.",
+  "benchmarks.tasks.note": "SWE-bench Verified, kazi 357 katika sehemu nne, toleo 0.9.7, 2026-11-17; kiwango cha tofauti kati ya mikimbio kilikuwa kazi 232 hadi 248. Ni ulinganisho wa usanidi kwenye mashine hii, si alama ya jedwali la viwango.",
+  "benchmarks.method": "Mbinu",
+  "benchmarks.row.windows": "Nodi ya Windows",
+  "benchmarks.row.mac": "Nodi ya Mac",
+  "benchmarks.soon": "Inakuja katika 0.9.10",
+  "benchmarks.more.note": "Jedwali hilohilo pia linaorodhesha safu ambazo SGLang iko mbele: muda hadi tokeni ya kwanza kwa mikondo minne, na zamu zilizohudumiwa kwa joto.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

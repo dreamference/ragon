@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "Đo trên máy của chúng tôi",
+  "benchmarks.lead": "Kết quả về tốc độ và tác vụ lập trình cho từng máy được hỗ trợ, với phương pháp được liên kết bên cạnh mỗi số liệu. Số liệu tác vụ lập trình so sánh các cấu hình trên máy của chúng tôi; đây không phải điểm bảng xếp hạng.",
+  "benchmarks.col.machine": "Máy",
+  "benchmarks.col.speed": "Tốc độ (một luồng, token mỗi giây)",
+  "benchmarks.col.tasks": "Tác vụ lập trình đã giải",
+  "benchmarks.speed.note": "Giải mã khi đã khởi động trên một DGX Spark, 2026-11-17, bản phát hành 0.9.7, cùng checkpoint và cùng mô hình nháp.",
+  "benchmarks.tasks.note": "SWE-bench Verified, 357 tác vụ chia làm bốn phần, bản phát hành 0.9.7, 2026-11-17; khoảng dao động giữa các lần chạy là 232 đến 248 tác vụ. Đây là so sánh các cấu hình trên máy này, không phải điểm bảng xếp hạng.",
+  "benchmarks.method": "Phương pháp",
+  "benchmarks.row.windows": "Nút Windows",
+  "benchmarks.row.mac": "Nút Mac",
+  "benchmarks.soon": "Có trong 0.9.10",
+  "benchmarks.more.note": "Cùng bảng này cũng liệt kê các hàng mà SGLang dẫn trước: thời gian đến token đầu tiên với bốn luồng và số lượt phục vụ khi đã khởi động.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

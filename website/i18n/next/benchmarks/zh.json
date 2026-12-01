@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "在我们的机器上测得",
+  "benchmarks.lead": "每台受支持机器的速度和编程任务结果,每个数值旁都附有方法链接。编程任务数值比较的是我们机器上的各种配置,不是排行榜得分。",
+  "benchmarks.col.machine": "机器",
+  "benchmarks.col.speed": "速度(单流,每秒 token 数)",
+  "benchmarks.col.tasks": "已解决的编程任务",
+  "benchmarks.speed.note": "在一台 DGX Spark 上预热后的解码,2026-11-17,版本 0.9.7,相同的检查点和相同的草稿模型。",
+  "benchmarks.tasks.note": "SWE-bench Verified,分为四部分的 357 项任务,版本 0.9.7,2026-11-17;多次运行之间的范围为 232 至 248 项任务。这是该机器上各配置的比较,不是排行榜得分。",
+  "benchmarks.method": "方法",
+  "benchmarks.row.windows": "Windows 节点",
+  "benchmarks.row.mac": "Mac 节点",
+  "benchmarks.soon": "将在 0.9.10 中推出",
+  "benchmarks.more.note": "同一张表还列出了 SGLang 领先的行:四流时的首个 token 时间,以及预热后服务的轮次。",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

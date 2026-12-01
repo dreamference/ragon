@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "Makinelerimizde ölçüldü",
+  "benchmarks.lead": "Desteklenen her makine için hız ve kodlama görevi sonuçları; her değerin yanında yöntem bağlantısı verilmiştir. Kodlama görevi değeri, yapılandırmaları makinelerimizde karşılaştırır; bir sıralama puanı değildir.",
+  "benchmarks.col.machine": "Makine",
+  "benchmarks.col.speed": "Hız (tek akış, saniyedeki token)",
+  "benchmarks.col.tasks": "Çözülen kodlama görevleri",
+  "benchmarks.speed.note": "Tek bir DGX Spark üzerinde ısınmış kod çözme, 2026-11-17, sürüm 0.9.7, aynı kontrol noktası ve aynı taslak model.",
+  "benchmarks.tasks.note": "SWE-bench Verified, dört dilimde 357 görev, sürüm 0.9.7, 2026-11-17; çalıştırmalar arasındaki aralık 232 ile 248 görevdi. Bu makinedeki yapılandırmaların karşılaştırmasıdır, bir sıralama puanı değildir.",
+  "benchmarks.method": "Yöntem",
+  "benchmarks.row.windows": "Windows düğümü",
+  "benchmarks.row.mac": "Mac düğümü",
+  "benchmarks.soon": "0.9.10 sürümünde gelecek",
+  "benchmarks.more.note": "Aynı tablo, SGLang'ın önde olduğu satırları da listeler: dört akışla ilk token süresi ve ısınmış olarak sunulan turlar.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

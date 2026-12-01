@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "Medido en nuestras máquinas",
+  "benchmarks.lead": "Velocidad y resultados en tareas de programación para cada máquina compatible, con el método enlazado junto a cada cifra. La cifra de tareas de programación compara configuraciones en nuestras máquinas; no es una puntuación de clasificación.",
+  "benchmarks.col.machine": "Máquina",
+  "benchmarks.col.speed": "Velocidad (un flujo, tokens por segundo)",
+  "benchmarks.col.tasks": "Tareas de programación resueltas",
+  "benchmarks.speed.note": "Decodificación en caliente en un DGX Spark, 2026-11-17, versión 0.9.7, mismo checkpoint y mismo drafter.",
+  "benchmarks.tasks.note": "SWE-bench Verified, 357 tareas en cuatro tramos, versión 0.9.7, 2026-11-17; el rango entre ejecuciones fue de 232 a 248 tareas. Una comparación de configuraciones en esta máquina, no una puntuación de clasificación.",
+  "benchmarks.method": "Método",
+  "benchmarks.row.windows": "Nodo Windows",
+  "benchmarks.row.mac": "Nodo Mac",
+  "benchmarks.soon": "Llega en 0.9.10",
+  "benchmarks.more.note": "La misma tabla también incluye las filas en las que SGLang va por delante: el tiempo hasta el primer token con cuatro flujos y los turnos servidos en caliente.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

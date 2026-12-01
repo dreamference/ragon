@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">belirteç başına</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Makinelerimizde ölçüldü</h2><p>Desteklenen her makine için hız ve kodlama görevi sonuçları; her değerin yanında yöntem bağlantısı verilmiştir. Kodlama görevi değeri, yapılandırmaları makinelerimizde karşılaştırır; bir sıralama puanı değildir.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Makine</th><th scope="col">Hız (tek akış, saniyedeki token)</th><th scope="col">Çözülen kodlama görevleri</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Hız (tek akış, saniyedeki token)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Tek bir DGX Spark üzerinde ısınmış kod çözme, 2026-11-17, sürüm 0.9.7, aynı kontrol noktası ve aynı taslak model. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Yöntem</a></p>
+</td>
+<td data-p="Çözülen kodlama görevleri">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, dört dilimde 357 görev, sürüm 0.9.7, 2026-11-17; çalıştırmalar arasındaki aralık 232 ile 248 görevdi. Bu makinedeki yapılandırmaların karşılaştırmasıdır, bir sıralama puanı değildir. <a href="/docs/reference/swe-bench-history/">Yöntem</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Windows düğümü</th>
+<td colspan="2">0.9.10 sürümünde gelecek</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Mac düğümü</th>
+<td colspan="2">0.9.10 sürümünde gelecek</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">Aynı tablo, SGLang'ın önde olduğu satırları da listeler: dört akışla ilk token süresi ve ısınmış olarak sunulan turlar. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Yöntem</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>Diğer kodlama ajanlarıyla karşılaştırma</h2><p>Başka bir ürünle ilgili her hücre, o ürünün kendi herkese açık belgelerinden alıntı yapar; belgeler 2026-12-01 tarihinde okunmuştur. Sayfa bir olguyu netleştirmiyorsa hücre bunu belirtir.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Modelin çalıştığı yer</th><td>Kendi makinenizde, bulut olmadan.</td><td>Uygulama yerel olarak çalışır ve verileri ağ üzerinden modele gönderir. <a href="https://code.claude.com/docs/en/data-usage">Kaynak</a></td><td>CLI bilgisayarınızda yerel olarak çalışır; model için kaynağa bakın. <a href="https://github.com/openai/codex">Kaynak</a></td></tr>
+<tr><th scope="row">Makinenizden çıkan veriler</th><td>Hiçbir şey: denetim 0 giden bağlantı sayar. <a href="/docs/reference/privacy/">Kaynak</a></td><td>Tüm istemler ve model çıktıları, TLS üzerinden; kullanım ölçümleri ve hata raporları kaynakta açıklanmıştır. <a href="https://code.claude.com/docs/en/data-usage">Kaynak</a></td><td>Kaynağa bakın. <a href="https://developers.openai.com/codex/auth">Kaynak</a></td></tr>
+<tr><th scope="row">Hesap gerekli mi</th><td>Hesap yok.</td><td>Pro, Max, Ultra, Team, Enterprise veya Console hesabı. <a href="https://code.claude.com/docs/en/setup">Kaynak</a></td><td>Bir ChatGPT planıyla veya bir API anahtarıyla oturum açma. <a href="https://github.com/openai/codex">Kaynak</a></td></tr>
+<tr><th scope="row">Maliyet modeli</th><td>Token başına ücret yoktur; maliyet makine ve elektriğidir.</td><td>API token tüketimine göre ücretlendirilir; abonelik planları kaynakta listelenmiştir. <a href="https://code.claude.com/docs/en/costs">Kaynak</a></td><td>ChatGPT planlarına dahildir; API anahtarı kullanımı API fiyatıyla yapılır; kaynağa bakın. <a href="https://developers.openai.com/codex/pricing">Kaynak</a></td></tr>
+<tr><th scope="row">Çevrimdışı çalışır</th><td>Evet, tamamen makinenizde çalışır.</td><td>Hayır: internet bağlantısı gereklidir. <a href="https://code.claude.com/docs/en/setup">Kaynak</a></td><td>Kaynağa bakın. <a href="https://developers.openai.com/codex/cli">Kaynak</a></td></tr>
+<tr><th scope="row">Açık kaynak</th><td>Evet, GNU Affero General Public License v3 veya sonrası. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Kaynak</a></td><td>Kaynağa bakın. <a href="https://github.com/anthropics/claude-code">Kaynak</a></td><td>Depo Apache-2.0 ile lisanslanmıştır. <a href="https://github.com/openai/codex">Kaynak</a></td></tr>
+<tr><th scope="row">Platformlar</th><td>DGX Spark ve uyumlu makineler; Linux, Mac ve Windows 11 üzerinde istemciler (önizleme).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Kaynak</a></td><td>macOS, Linux ve Windows için kurulum yönergeleri. <a href="https://developers.openai.com/codex/cli">Kaynak</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>SSS</h2>
 <div class="faq-list">

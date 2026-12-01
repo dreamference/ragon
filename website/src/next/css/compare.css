@@ -1,0 +1,23 @@
+.compare{ padding:0;}
+.compare .section-intro{ padding:var(--section-space) var(--gutter) 24px;}
+.compare-scroll{ overflow-x:auto;margin:0 var(--gutter) var(--section-space);border:1px solid var(--color-line);border-radius:var(--radius-card);}
+.compare-table{ border-collapse:collapse;width:100%;min-width:760px;table-layout:fixed;text-align:start;}
+.compare-table th, .compare-table td{ padding:18px 20px;vertical-align:top;text-align:start;overflow-wrap:anywhere;font-size:14px;border-bottom:1px solid var(--color-line);border-inline-end:1px solid var(--color-line);}
+.compare-table thead th{ background:var(--color-bg-soft);font-weight:600;font-size:16px;}
+.compare-table tbody th{ font-weight:600;width:16%;}
+.compare-table th:last-child, .compare-table td:last-child{ border-inline-end:0;}
+.compare-table tbody tr:last-child > *{ border-bottom:0;}
+.compare-table td a{ white-space:nowrap;}
+@media (max-width:599px){ .compare-table th, .compare-table td{ padding:12px;} }
+@media (max-width:599px){.compare-scroll, .bench-scroll{ overflow:visible;border:0;}
+:is(.compare-table, .bench-table), :is(.compare-table, .bench-table) :is(tbody, tr, th, td){ display:block;min-width:0;width:auto;}
+:is(.compare-table, .bench-table) thead{ display:none;}
+:is(.compare-table, .bench-table) tr{ border:1px solid var(--color-line);border-radius:var(--radius-card);margin-block-end:12px;overflow:hidden;}
+:is(.compare-table, .bench-table) :is(th, td){ border:0;}
+:is(.compare-table, .bench-table) tbody th{ width:auto;background:var(--color-bg-soft);}
+.compare-table td::before, .bench-table td[data-p]::before{ display:block;margin-block-end:6px;font-weight:600;font-size:13px;color:var(--color-ink-soft);}
+.compare-table td:nth-of-type(1)::before{ content:"Ragon";}
+.compare-table td:nth-of-type(2)::before{ content:"Claude Code";}
+.compare-table td:nth-of-type(3)::before{ content:"Codex";}
+.bench-table td[data-p]::before{ content:attr(data-p);}
+}

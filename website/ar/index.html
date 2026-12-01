@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">لكل رمز</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>قياسات على أجهزتنا</h2><p>السرعة ونتائج مهام البرمجة لكل جهاز مدعوم، مع رابط الطريقة بجانب كل رقم. رقم مهام البرمجة يقارن بين إعدادات على أجهزتنا؛ وهو ليس درجة في لوحة ترتيب.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">الجهاز</th><th scope="col">السرعة (تدفق واحد، توكن في الثانية)</th><th scope="col">مهام البرمجة المحلولة</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="السرعة (تدفق واحد، توكن في الثانية)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">فك ترميز دافئ على جهاز DGX Spark واحد، 2026-11-17، الإصدار 0.9.7، بنفس نقطة الحفظ ونفس drafter. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
+</td>
+<td data-p="مهام البرمجة المحلولة">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified، 357 مهمة في أربعة أجزاء، الإصدار 0.9.7، 2026-11-17؛ وكان مدى التباين بين التشغيلات من 232 إلى 248 مهمة. مقارنة بين إعدادات على هذا الجهاز، وليست درجة في لوحة ترتيب. <a href="/docs/reference/swe-bench-history/">الطريقة</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">عقدة Windows</th>
+<td colspan="2">قادم في 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">عقدة Mac</th>
+<td colspan="2">قادم في 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">يسرد الجدول نفسه أيضًا الصفوف التي يتقدم فيها SGLang: الزمن حتى أول توكن مع أربعة تدفقات، والأدوار المخدومة وهي دافئة. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>مقارنة مع وكلاء برمجة آخرين</h2><p>كل خلية عن منتج آخر تقتبس من التوثيق العام لذلك المنتج، كما قُرئ في 2026-12-01. وحيث لا تحسم الصفحة حقيقة ما، تذكر الخلية ذلك.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">أين يعمل النموذج</th><td>على جهازك الخاص، دون سحابة.</td><td>يعمل التطبيق محليًا ويرسل البيانات عبر الشبكة إلى النموذج. <a href="https://code.claude.com/docs/en/data-usage">المصدر</a></td><td>تعمل واجهة CLI محليًا على حاسوبك؛ وللاطلاع على النموذج انظر المصدر. <a href="https://github.com/openai/codex">المصدر</a></td></tr>
+<tr><th scope="row">ما يغادر جهازك</th><td>لا شيء: يحصي التدقيق 0 اتصال صادر. <a href="/docs/reference/privacy/">المصدر</a></td><td>جميع المطالبات ومخرجات النموذج، عبر TLS؛ وتوصف مقاييس الاستخدام وتقارير الأخطاء في المصدر. <a href="https://code.claude.com/docs/en/data-usage">المصدر</a></td><td>انظر المصدر. <a href="https://developers.openai.com/codex/auth">المصدر</a></td></tr>
+<tr><th scope="row">الحاجة إلى حساب</th><td>لا حاجة إلى حساب.</td><td>حساب Pro أو Max أو Ultra أو Team أو Enterprise أو Console. <a href="https://code.claude.com/docs/en/setup">المصدر</a></td><td>تسجيل الدخول بخطة ChatGPT، أو بمفتاح API. <a href="https://github.com/openai/codex">المصدر</a></td></tr>
+<tr><th scope="row">نموذج التكلفة</th><td>لا رسوم لكل توكن؛ التكلفة هي الجهاز وكهرباؤه.</td><td>يُحاسَب بحسب استهلاك توكنات API؛ وخطط الاشتراك مذكورة في المصدر. <a href="https://code.claude.com/docs/en/costs">المصدر</a></td><td>مشمولة في خطط ChatGPT، مع احتساب استخدام مفتاح API بأسعار API؛ انظر المصدر. <a href="https://developers.openai.com/codex/pricing">المصدر</a></td></tr>
+<tr><th scope="row">يعمل دون اتصال</th><td>نعم، يعمل بالكامل على جهازك.</td><td>لا: يلزم اتصال بالإنترنت. <a href="https://code.claude.com/docs/en/setup">المصدر</a></td><td>انظر المصدر. <a href="https://developers.openai.com/codex/cli">المصدر</a></td></tr>
+<tr><th scope="row">مفتوح المصدر</th><td>نعم، GNU Affero General Public License v3 أو أحدث. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">المصدر</a></td><td>انظر المصدر. <a href="https://github.com/anthropics/claude-code">المصدر</a></td><td>المستودع مرخّص بموجب Apache-2.0. <a href="https://github.com/openai/codex">المصدر</a></td></tr>
+<tr><th scope="row">المنصات</th><td>DGX Spark والأجهزة المتوافقة؛ عملاء على Linux وMac وWindows 11 (معاينة).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">المصدر</a></td><td>تعليمات التثبيت لأنظمة macOS وLinux وWindows. <a href="https://developers.openai.com/codex/cli">المصدر</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>الأسئلة الشائعة</h2>
 <div class="faq-list">

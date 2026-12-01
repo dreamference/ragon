@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">setiap token</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Diukur pada mesin kami</h2><p>Kecepatan dan hasil tugas pemrograman untuk setiap mesin yang didukung, dengan metode ditautkan di samping setiap angka. Angka tugas pemrograman membandingkan konfigurasi pada mesin kami; angka ini bukan skor papan peringkat.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Mesin</th><th scope="col">Kecepatan (satu aliran, token per detik)</th><th scope="col">Tugas pemrograman yang diselesaikan</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Kecepatan (satu aliran, token per detik)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Decode hangat pada satu DGX Spark, 2026-11-17, rilis 0.9.7, checkpoint dan drafter yang sama. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Metode</a></p>
+</td>
+<td data-p="Tugas pemrograman yang diselesaikan">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 tugas dalam empat bagian, rilis 0.9.7, 2026-11-17; rentang antarproses adalah 232 sampai 248 tugas. Perbandingan konfigurasi pada mesin ini, bukan skor papan peringkat. <a href="/docs/reference/swe-bench-history/">Metode</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Node Windows</th>
+<td colspan="2">Hadir di 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Node Mac</th>
+<td colspan="2">Hadir di 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">Tabel yang sama juga memuat baris tempat SGLang unggul: waktu hingga token pertama dengan empat aliran, dan giliran yang dilayani dalam keadaan hangat. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Metode</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>Perbandingan dengan agen pemrograman lain</h2><p>Setiap sel tentang produk lain mengutip dokumentasi publik produk tersebut, dibaca pada 2026-12-01. Jika halaman tidak menentukan suatu fakta, sel menyatakannya.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Tempat model berjalan</th><td>Pada mesin Anda sendiri, tanpa cloud.</td><td>Aplikasi berjalan secara lokal dan mengirim data melalui jaringan ke model. <a href="https://code.claude.com/docs/en/data-usage">Sumber</a></td><td>CLI berjalan secara lokal di komputer Anda; untuk model, lihat sumber. <a href="https://github.com/openai/codex">Sumber</a></td></tr>
+<tr><th scope="row">Apa yang keluar dari mesin Anda</th><td>Tidak ada: audit menghitung 0 koneksi keluar. <a href="/docs/reference/privacy/">Sumber</a></td><td>Semua prompt dan keluaran model, melalui TLS; metrik penggunaan dan laporan kesalahan dijelaskan di sumber. <a href="https://code.claude.com/docs/en/data-usage">Sumber</a></td><td>Lihat sumber. <a href="https://developers.openai.com/codex/auth">Sumber</a></td></tr>
+<tr><th scope="row">Akun diperlukan</th><td>Tanpa akun.</td><td>Akun Pro, Max, Ultra, Team, Enterprise, atau Console. <a href="https://code.claude.com/docs/en/setup">Sumber</a></td><td>Masuk dengan paket ChatGPT, atau dengan kunci API. <a href="https://github.com/openai/codex">Sumber</a></td></tr>
+<tr><th scope="row">Model biaya</th><td>Tanpa biaya per token; biayanya adalah mesin dan dayanya.</td><td>Ditagih berdasarkan konsumsi token API; paket langganan tercantum di sumber. <a href="https://code.claude.com/docs/en/costs">Sumber</a></td><td>Termasuk dalam paket ChatGPT, dengan penggunaan kunci API pada harga API; lihat sumber. <a href="https://developers.openai.com/codex/pricing">Sumber</a></td></tr>
+<tr><th scope="row">Berfungsi offline</th><td>Ya, berjalan sepenuhnya di mesin Anda.</td><td>Tidak: koneksi internet diperlukan. <a href="https://code.claude.com/docs/en/setup">Sumber</a></td><td>Lihat sumber. <a href="https://developers.openai.com/codex/cli">Sumber</a></td></tr>
+<tr><th scope="row">Sumber terbuka</th><td>Ya, GNU Affero General Public License v3 atau yang lebih baru. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Sumber</a></td><td>Lihat sumber. <a href="https://github.com/anthropics/claude-code">Sumber</a></td><td>Repositori dilisensikan di bawah Apache-2.0. <a href="https://github.com/openai/codex">Sumber</a></td></tr>
+<tr><th scope="row">Platform</th><td>DGX Spark dan mesin yang kompatibel; klien di Linux, Mac, dan Windows 11 (pratinjau).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Sumber</a></td><td>Petunjuk instalasi untuk macOS, Linux, dan Windows. <a href="https://developers.openai.com/codex/cli">Sumber</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>Tanya jawab</h2>
 <div class="faq-list">

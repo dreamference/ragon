@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">kwa kila tokeni</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Imepimwa kwenye mashine zetu</h2><p>Matokeo ya kasi na ya kazi za uandishi wa programu kwa kila mashine inayotumika, na kiungo cha mbinu kando ya kila kielezo. Kielezo cha kazi za uandishi wa programu kinalinganisha usanidi kwenye mashine zetu; si alama ya jedwali la viwango.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Mashine</th><th scope="col">Kasi (mkondo mmoja, tokeni kwa sekunde)</th><th scope="col">Kazi za uandishi wa programu zilizotatuliwa</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Kasi (mkondo mmoja, tokeni kwa sekunde)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Usimbuaji wa joto kwenye DGX Spark moja, 2026-11-17, toleo 0.9.7, checkpoint ileile na drafter ileile. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Mbinu</a></p>
+</td>
+<td data-p="Kazi za uandishi wa programu zilizotatuliwa">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, kazi 357 katika sehemu nne, toleo 0.9.7, 2026-11-17; kiwango cha tofauti kati ya mikimbio kilikuwa kazi 232 hadi 248. Ni ulinganisho wa usanidi kwenye mashine hii, si alama ya jedwali la viwango. <a href="/docs/reference/swe-bench-history/">Mbinu</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Nodi ya Windows</th>
+<td colspan="2">Inakuja katika 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Nodi ya Mac</th>
+<td colspan="2">Inakuja katika 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">Jedwali hilohilo pia linaorodhesha safu ambazo SGLang iko mbele: muda hadi tokeni ya kwanza kwa mikondo minne, na zamu zilizohudumiwa kwa joto. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Mbinu</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>Ulinganisho na mawakala wengine wa uandishi wa programu</h2><p>Kila seli kuhusu bidhaa nyingine inanukuu nyaraka za umma za bidhaa hiyo yenyewe, zilizosomwa 2026-12-01. Ukurasa usipothibitisha jambo, seli inasema hivyo.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Mahali modeli inapoendeshwa</th><td>Kwenye mashine yako mwenyewe, bila wingu.</td><td>Programu inaendeshwa ndani ya mashine na kutuma data kupitia mtandao kwenda kwenye modeli. <a href="https://code.claude.com/docs/en/data-usage">Chanzo</a></td><td>CLI inaendeshwa ndani ya kompyuta yako; kwa modeli tazama chanzo. <a href="https://github.com/openai/codex">Chanzo</a></td></tr>
+<tr><th scope="row">Kinachotoka kwenye mashine yako</th><td>Hakuna: ukaguzi unahesabu miunganisho 0 ya kutoka. <a href="/docs/reference/privacy/">Chanzo</a></td><td>Maelekezo yote na matokeo yote ya modeli, kupitia TLS; vipimo vya matumizi na ripoti za hitilafu zimeelezwa kwenye chanzo. <a href="https://code.claude.com/docs/en/data-usage">Chanzo</a></td><td>Tazama chanzo. <a href="https://developers.openai.com/codex/auth">Chanzo</a></td></tr>
+<tr><th scope="row">Akaunti inahitajika</th><td>Hakuna akaunti.</td><td>Akaunti ya Pro, Max, Ultra, Team, Enterprise au Console. <a href="https://code.claude.com/docs/en/setup">Chanzo</a></td><td>Kuingia kwa mpango wa ChatGPT, au kwa ufunguo wa API. <a href="https://github.com/openai/codex">Chanzo</a></td></tr>
+<tr><th scope="row">Mfumo wa gharama</th><td>Hakuna malipo kwa tokeni; gharama ni mashine na umeme wake.</td><td>Inatozwa kwa matumizi ya tokeni za API; mipango ya usajili imeorodheshwa kwenye chanzo. <a href="https://code.claude.com/docs/en/costs">Chanzo</a></td><td>Imejumuishwa kwenye mipango ya ChatGPT, na matumizi ya ufunguo wa API kwa bei ya API; tazama chanzo. <a href="https://developers.openai.com/codex/pricing">Chanzo</a></td></tr>
+<tr><th scope="row">Inafanya kazi bila mtandao</th><td>Ndiyo, inaendeshwa kikamilifu kwenye mashine yako.</td><td>Hapana: muunganisho wa intaneti unahitajika. <a href="https://code.claude.com/docs/en/setup">Chanzo</a></td><td>Tazama chanzo. <a href="https://developers.openai.com/codex/cli">Chanzo</a></td></tr>
+<tr><th scope="row">Chanzo huria</th><td>Ndiyo, GNU Affero General Public License v3 au baadaye. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Chanzo</a></td><td>Tazama chanzo. <a href="https://github.com/anthropics/claude-code">Chanzo</a></td><td>Hazina ina leseni ya Apache-2.0. <a href="https://github.com/openai/codex">Chanzo</a></td></tr>
+<tr><th scope="row">Majukwaa</th><td>DGX Spark na mashine zinazooana; wateja kwenye Linux, Mac na Windows 11 (onyesho la awali).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Chanzo</a></td><td>Maelekezo ya usakinishaji kwa macOS, Linux na Windows. <a href="https://developers.openai.com/codex/cli">Chanzo</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>Maswali yanayoulizwa sana</h2>
 <div class="faq-list">

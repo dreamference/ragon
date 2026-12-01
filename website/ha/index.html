@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">kowace alama</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>An auna a kan na'urorinmu</h2><p>Gudun aiki da sakamakon ayyukan shirye-shirye ga kowace na'ura da aka tallafa, tare da hanyar aunawa a haɗe kusa da kowace lamba. Lambar ayyukan shirye-shirye tana kwatanta tsare-tsare a kan na'urorinmu; ba makin jerin matsayi ba ne.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Na'ura</th><th scope="col">Gudu (rafi ɗaya, token a cikin daƙiƙa)</th><th scope="col">Ayyukan shirye-shirye da aka warware</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Gudu (rafi ɗaya, token a cikin daƙiƙa)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Decode mai dumi a kan DGX Spark ɗaya, 2026-11-17, fitowa ta 0.9.7, checkpoint ɗaya da drafter ɗaya. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Hanya</a></p>
+</td>
+<td data-p="Ayyukan shirye-shirye da aka warware">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, ayyuka 357 a sassa huɗu, fitowa ta 0.9.7, 2026-11-17; bambancin tsakanin gwaje-gwajen ya kasance daga ayyuka 232 zuwa 248. Kwatancen tsare-tsare a kan wannan na'ura, ba makin jerin matsayi ba. <a href="/docs/reference/swe-bench-history/">Hanya</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Node na Windows</th>
+<td colspan="2">Zai zo a 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Node na Mac</th>
+<td colspan="2">Zai zo a 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">Teburin ɗaya yana kuma jera layukan da SGLang ke gaba: lokaci zuwa token na farko da rafi huɗu, da turn ɗin da aka yi wa hidima a dumi. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Hanya</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>Kwatanta da sauran wakilan shirye-shirye</h2><p>Kowane akwati game da wani samfuri yana ambaton takardun jama'a na wannan samfurin, waɗanda aka karanta a 2026-12-01. Inda shafin bai tabbatar da wata gaskiya ba, akwatin yana faɗin haka.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Inda samfurin ke aiki</th><td>A kan na'urarka, ba tare da cloud ba.</td><td>Manhajar tana aiki a cikin gida kuma tana aika bayanai ta hanyar sadarwa zuwa samfurin. <a href="https://code.claude.com/docs/en/data-usage">Tushe</a></td><td>CLI yana aiki a cikin gida a kwamfutarka; game da samfurin, duba tushe. <a href="https://github.com/openai/codex">Tushe</a></td></tr>
+<tr><th scope="row">Abin da ke fita daga na'urarka</th><td>Babu komai: binciken yana ƙirga haɗin fita 0. <a href="/docs/reference/privacy/">Tushe</a></td><td>Duk prompts da fitowar samfurin, ta TLS; an bayyana ma'aunin amfani da rahotannin kuskure a cikin tushe. <a href="https://code.claude.com/docs/en/data-usage">Tushe</a></td><td>Duba tushe. <a href="https://developers.openai.com/codex/auth">Tushe</a></td></tr>
+<tr><th scope="row">Ana buƙatar asusu</th><td>Babu asusu.</td><td>Asusun Pro, Max, Ultra, Team, Enterprise ko Console. <a href="https://code.claude.com/docs/en/setup">Tushe</a></td><td>Shiga da tsarin ChatGPT, ko da maɓallin API. <a href="https://github.com/openai/codex">Tushe</a></td></tr>
+<tr><th scope="row">Tsarin kuɗi</th><td>Babu kuɗi ga kowane token; kuɗin shi ne na'urar da wutarta.</td><td>Ana cajin bisa amfani da token na API; an jera tsare-tsaren biyan kuɗi a cikin tushe. <a href="https://code.claude.com/docs/en/costs">Tushe</a></td><td>An haɗa a cikin tsare-tsaren ChatGPT, tare da amfani da maɓallin API a farashin API; duba tushe. <a href="https://developers.openai.com/codex/pricing">Tushe</a></td></tr>
+<tr><th scope="row">Yana aiki ba tare da intanet ba</th><td>Eh, yana aiki gaba ɗaya a kan na'urarka.</td><td>A'a: ana buƙatar haɗin intanet. <a href="https://code.claude.com/docs/en/setup">Tushe</a></td><td>Duba tushe. <a href="https://developers.openai.com/codex/cli">Tushe</a></td></tr>
+<tr><th scope="row">Buɗaɗɗen tushe</th><td>Eh, GNU Affero General Public License v3 ko na baya. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Tushe</a></td><td>Duba tushe. <a href="https://github.com/anthropics/claude-code">Tushe</a></td><td>Ma'ajiyar tana ƙarƙashin lasisin Apache-2.0. <a href="https://github.com/openai/codex">Tushe</a></td></tr>
+<tr><th scope="row">Dandamali</th><td>DGX Spark da na'urori masu dacewa; clients a kan Linux, Mac da Windows 11 (samfoti).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Tushe</a></td><td>Umarnin shigarwa don macOS, Linux da Windows. <a href="https://developers.openai.com/codex/cli">Tushe</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>Tambayoyin da ake yawan yi</h2>
 <div class="faq-list">

@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "Diukur pada mesin kami",
+  "benchmarks.lead": "Kecepatan dan hasil tugas pemrograman untuk setiap mesin yang didukung, dengan metode ditautkan di samping setiap angka. Angka tugas pemrograman membandingkan konfigurasi pada mesin kami; angka ini bukan skor papan peringkat.",
+  "benchmarks.col.machine": "Mesin",
+  "benchmarks.col.speed": "Kecepatan (satu aliran, token per detik)",
+  "benchmarks.col.tasks": "Tugas pemrograman yang diselesaikan",
+  "benchmarks.speed.note": "Decode hangat pada satu DGX Spark, 2026-11-17, rilis 0.9.7, checkpoint dan drafter yang sama.",
+  "benchmarks.tasks.note": "SWE-bench Verified, 357 tugas dalam empat bagian, rilis 0.9.7, 2026-11-17; rentang antarproses adalah 232 sampai 248 tugas. Perbandingan konfigurasi pada mesin ini, bukan skor papan peringkat.",
+  "benchmarks.method": "Metode",
+  "benchmarks.row.windows": "Node Windows",
+  "benchmarks.row.mac": "Node Mac",
+  "benchmarks.soon": "Hadir di 0.9.10",
+  "benchmarks.more.note": "Tabel yang sama juga memuat baris tempat SGLang unggul: waktu hingga token pertama dengan empat aliran, dan giliran yang dilayani dalam keadaan hangat.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

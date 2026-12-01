@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "Wetin we measure for our machines",
+  "benchmarks.lead": "Speed and coding-task results for each machine wey we support, with the method link beside every figure. The coding-task figure dey compare configurations for our machines; e no be leaderboard score.",
+  "benchmarks.col.machine": "Di machine",
+  "benchmarks.col.speed": "Speed (one stream, tokens per second)",
+  "benchmarks.col.tasks": "Coding tasks wey e solve",
+  "benchmarks.speed.note": "Warm decode wey dem do for one DGX Spark, 2026-11-17, release 0.9.7, di same checkpoint and di same drafter.",
+  "benchmarks.tasks.note": "SWE-bench Verified, 357 tasks for four slices, release 0.9.7, 2026-11-17; the spread across runs na 232 to 248 tasks. Na comparison of configurations for this machine, no be leaderboard score.",
+  "benchmarks.method": "Di method",
+  "benchmarks.row.windows": "Di Windows node",
+  "benchmarks.row.mac": "Di Mac node",
+  "benchmarks.soon": "E dey come for 0.9.10",
+  "benchmarks.more.note": "The same table still list the rows wey SGLang dey front: time to first token with four streams, and turns wey dem serve warm.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

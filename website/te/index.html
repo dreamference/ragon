@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">ప్రతి టోకెన్‌కు</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>మా యంత్రాలపై కొలిచినవి</h2><p>మద్దతు ఉన్న ప్రతి యంత్రానికి వేగం మరియు కోడింగ్ పనుల ఫలితాలు, ప్రతి సంఖ్య పక్కన పద్ధతి లింక్‌తో. కోడింగ్ పనుల సంఖ్య మా యంత్రాలపై కాన్ఫిగరేషన్‌లను పోలుస్తుంది; ఇది లీడర్‌బోర్డ్ స్కోరు కాదు.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">యంత్రం</th><th scope="col">వేగం (ఒక స్ట్రీమ్, సెకనుకు టోకెన్లు)</th><th scope="col">పరిష్కరించిన కోడింగ్ పనులు</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="వేగం (ఒక స్ట్రీమ్, సెకనుకు టోకెన్లు)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">ఒక DGX Spark పై వార్మ్ డీకోడ్, 2026-11-17, విడుదల 0.9.7, అదే చెక్‌పాయింట్ మరియు అదే డ్రాఫ్టర్. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">పద్ధతి</a></p>
+</td>
+<td data-p="పరిష్కరించిన కోడింగ్ పనులు">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, నాలుగు భాగాలలో 357 పనులు, విడుదల 0.9.7, 2026-11-17; రన్‌ల మధ్య వ్యత్యాసం 232 నుండి 248 పనులు. ఈ యంత్రంపై కాన్ఫిగరేషన్‌ల పోలిక, లీడర్‌బోర్డ్ స్కోరు కాదు. <a href="/docs/reference/swe-bench-history/">పద్ధతి</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Windows నోడ్</th>
+<td colspan="2">0.9.10 లో వస్తుంది</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Mac నోడ్</th>
+<td colspan="2">0.9.10 లో వస్తుంది</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">అదే పట్టిక SGLang ముందున్న వరుసలను కూడా జాబితా చేస్తుంది: నాలుగు స్ట్రీమ్‌లతో మొదటి టోకెన్‌కు సమయం, మరియు వార్మ్‌గా అందించిన టర్న్‌లు. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">పద్ధతి</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>ఇతర కోడింగ్ ఏజెంట్‌లతో పోలిక</h2><p>మరొక ఉత్పత్తి గురించిన ప్రతి గడి ఆ ఉత్పత్తి స్వంత పబ్లిక్ డాక్యుమెంటేషన్‌ను ఉటంకిస్తుంది, దాన్ని 2026-12-01 న చదివాము. పేజీ ఒక విషయాన్ని నిర్ధారించకపోతే, గడి ఆ విషయాన్ని చెబుతుంది.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">మోడల్ ఎక్కడ నడుస్తుంది</th><td>మీ స్వంత యంత్రంపై, క్లౌడ్ లేకుండా.</td><td>యాప్ స్థానికంగా నడుస్తుంది మరియు నెట్‌వర్క్ ద్వారా మోడల్‌కు డేటాను పంపుతుంది. <a href="https://code.claude.com/docs/en/data-usage">మూలం</a></td><td>CLI మీ కంప్యూటర్‌లో స్థానికంగా నడుస్తుంది; మోడల్ కోసం మూలం చూడండి. <a href="https://github.com/openai/codex">మూలం</a></td></tr>
+<tr><th scope="row">మీ యంత్రం నుండి బయటకు వెళ్లేది</th><td>ఏదీ లేదు: ఆడిట్ 0 బయటకు వెళ్లే కనెక్షన్‌లను లెక్కిస్తుంది. <a href="/docs/reference/privacy/">మూలం</a></td><td>అన్ని ప్రాంప్ట్‌లు మరియు మోడల్ అవుట్‌పుట్‌లు, TLS ద్వారా; వినియోగ మెట్రిక్‌లు మరియు ఎర్రర్ నివేదికలు మూలంలో వివరించబడ్డాయి. <a href="https://code.claude.com/docs/en/data-usage">మూలం</a></td><td>మూలం చూడండి. <a href="https://developers.openai.com/codex/auth">మూలం</a></td></tr>
+<tr><th scope="row">ఖాతా అవసరమా</th><td>ఖాతా లేదు.</td><td>Pro, Max, Ultra, Team, Enterprise లేదా Console ఖాతా. <a href="https://code.claude.com/docs/en/setup">మూలం</a></td><td>ChatGPT ప్లాన్‌తో లేదా API కీతో సైన్ ఇన్. <a href="https://github.com/openai/codex">మూలం</a></td></tr>
+<tr><th scope="row">ఖర్చు విధానం</th><td>టోకెన్‌కు రుసుము లేదు; ఖర్చు యంత్రం మరియు దాని విద్యుత్తు.</td><td>API టోకెన్ వినియోగం ఆధారంగా రుసుము; సబ్‌స్క్రిప్షన్ ప్లాన్‌లు మూలంలో జాబితా చేయబడ్డాయి. <a href="https://code.claude.com/docs/en/costs">మూలం</a></td><td>ChatGPT ప్లాన్‌లలో చేర్చబడింది, API కీ వినియోగం API ధరతో; మూలం చూడండి. <a href="https://developers.openai.com/codex/pricing">మూలం</a></td></tr>
+<tr><th scope="row">ఆఫ్‌లైన్‌లో పనిచేస్తుంది</th><td>అవును, ఇది పూర్తిగా మీ యంత్రంపై నడుస్తుంది.</td><td>కాదు: ఇంటర్నెట్ కనెక్షన్ అవసరం. <a href="https://code.claude.com/docs/en/setup">మూలం</a></td><td>మూలం చూడండి. <a href="https://developers.openai.com/codex/cli">మూలం</a></td></tr>
+<tr><th scope="row">ఓపెన్ సోర్స్</th><td>అవును, GNU Affero General Public License v3 లేదా తరువాతిది. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">మూలం</a></td><td>మూలం చూడండి. <a href="https://github.com/anthropics/claude-code">మూలం</a></td><td>రిపాజిటరీ Apache-2.0 కింద లైసెన్స్ చేయబడింది. <a href="https://github.com/openai/codex">మూలం</a></td></tr>
+<tr><th scope="row">ప్లాట్‌ఫామ్‌లు</th><td>DGX Spark మరియు అనుకూల యంత్రాలు; Linux, Mac మరియు Windows 11 (ప్రివ్యూ) పై క్లయింట్‌లు.</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">మూలం</a></td><td>macOS, Linux మరియు Windows కోసం ఇన్‌స్టాల్ సూచనలు. <a href="https://developers.openai.com/codex/cli">మూలం</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>తరచుగా అడిగే ప్రశ్నలు</h2>
 <div class="faq-list">

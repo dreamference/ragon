@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">por token</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Medido en nuestras máquinas</h2><p>Velocidad y resultados en tareas de programación para cada máquina compatible, con el método enlazado junto a cada cifra. La cifra de tareas de programación compara configuraciones en nuestras máquinas; no es una puntuación de clasificación.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Máquina</th><th scope="col">Velocidad (un flujo, tokens por segundo)</th><th scope="col">Tareas de programación resueltas</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Velocidad (un flujo, tokens por segundo)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Decodificación en caliente en un DGX Spark, 2026-11-17, versión 0.9.7, mismo checkpoint y mismo drafter. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Método</a></p>
+</td>
+<td data-p="Tareas de programación resueltas">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 tareas en cuatro tramos, versión 0.9.7, 2026-11-17; el rango entre ejecuciones fue de 232 a 248 tareas. Una comparación de configuraciones en esta máquina, no una puntuación de clasificación. <a href="/docs/reference/swe-bench-history/">Método</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Nodo Windows</th>
+<td colspan="2">Llega en 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Nodo Mac</th>
+<td colspan="2">Llega en 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">La misma tabla también incluye las filas en las que SGLang va por delante: el tiempo hasta el primer token con cuatro flujos y los turnos servidos en caliente. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Método</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>Comparación con otros agentes de programación</h2><p>Cada celda sobre otro producto cita la documentación pública de ese producto, leída el 2026-12-01. Cuando la página no aclara un dato, la celda lo indica.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Dónde se ejecuta el modelo</th><td>En su propia máquina, sin nube.</td><td>La aplicación se ejecuta en local y envía datos por la red al modelo. <a href="https://code.claude.com/docs/en/data-usage">Fuente</a></td><td>La CLI se ejecuta en local en su ordenador; para el modelo, véase la fuente. <a href="https://github.com/openai/codex">Fuente</a></td></tr>
+<tr><th scope="row">Qué sale de su máquina</th><td>Nada: la auditoría cuenta 0 conexiones salientes. <a href="/docs/reference/privacy/">Fuente</a></td><td>Todos los prompts y salidas del modelo, mediante TLS; las métricas de uso y los informes de errores se describen en la fuente. <a href="https://code.claude.com/docs/en/data-usage">Fuente</a></td><td>Véase la fuente. <a href="https://developers.openai.com/codex/auth">Fuente</a></td></tr>
+<tr><th scope="row">Cuenta necesaria</th><td>Sin cuenta.</td><td>Una cuenta Pro, Max, Ultra, Team, Enterprise o Console. <a href="https://code.claude.com/docs/en/setup">Fuente</a></td><td>Inicio de sesión con un plan de ChatGPT, o con una clave de API. <a href="https://github.com/openai/codex">Fuente</a></td></tr>
+<tr><th scope="row">Modelo de costes</th><td>Sin cargo por token; el coste es la máquina y su consumo eléctrico.</td><td>Se cobra por consumo de tokens de API; los planes de suscripción figuran en la fuente. <a href="https://code.claude.com/docs/en/costs">Fuente</a></td><td>Incluido en los planes de ChatGPT, con el uso de clave de API a precio de API; véase la fuente. <a href="https://developers.openai.com/codex/pricing">Fuente</a></td></tr>
+<tr><th scope="row">Funciona sin conexión</th><td>Sí, se ejecuta por completo en su máquina.</td><td>No: se necesita conexión a Internet. <a href="https://code.claude.com/docs/en/setup">Fuente</a></td><td>Véase la fuente. <a href="https://developers.openai.com/codex/cli">Fuente</a></td></tr>
+<tr><th scope="row">Código abierto</th><td>Sí, GNU Affero General Public License v3 o posterior. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Fuente</a></td><td>Véase la fuente. <a href="https://github.com/anthropics/claude-code">Fuente</a></td><td>El repositorio tiene licencia Apache-2.0. <a href="https://github.com/openai/codex">Fuente</a></td></tr>
+<tr><th scope="row">Plataformas</th><td>DGX Spark y máquinas compatibles; clientes en Linux, Mac y Windows 11 (vista previa).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Fuente</a></td><td>Instrucciones de instalación para macOS, Linux y Windows. <a href="https://developers.openai.com/codex/cli">Fuente</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>Preguntas frecuentes</h2>
 <div class="faq-list">

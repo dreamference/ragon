@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">每个词元</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>在我们的机器上测得</h2><p>每台受支持机器的速度和编程任务结果,每个数值旁都附有方法链接。编程任务数值比较的是我们机器上的各种配置,不是排行榜得分。</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">机器</th><th scope="col">速度(单流,每秒 token 数)</th><th scope="col">已解决的编程任务</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="速度(单流,每秒 token 数)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">在一台 DGX Spark 上预热后的解码,2026-11-17,版本 0.9.7,相同的检查点和相同的草稿模型。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+</td>
+<td data-p="已解决的编程任务">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified,分为四部分的 357 项任务,版本 0.9.7,2026-11-17;多次运行之间的范围为 232 至 248 项任务。这是该机器上各配置的比较,不是排行榜得分。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Windows 节点</th>
+<td colspan="2">将在 0.9.10 中推出</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Mac 节点</th>
+<td colspan="2">将在 0.9.10 中推出</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">同一张表还列出了 SGLang 领先的行:四流时的首个 token 时间,以及预热后服务的轮次。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>与其他编程代理的比较</h2><p>关于其他产品的每个单元格都引用该产品自己的公开文档,阅读日期为 2026-12-01。页面未能确定某项事实时,单元格会注明。</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">模型运行的位置</th><td>在您自己的机器上,不使用云。</td><td>应用在本地运行,并通过网络向模型发送数据。 <a href="https://code.claude.com/docs/en/data-usage">来源</a></td><td>CLI 在您的计算机上本地运行;模型请见来源。 <a href="https://github.com/openai/codex">来源</a></td></tr>
+<tr><th scope="row">离开您机器的内容</th><td>无:审计统计的出站连接数为 0。 <a href="/docs/reference/privacy/">来源</a></td><td>所有提示和模型输出,通过 TLS 传输;使用指标和错误报告在来源中说明。 <a href="https://code.claude.com/docs/en/data-usage">来源</a></td><td>见来源。 <a href="https://developers.openai.com/codex/auth">来源</a></td></tr>
+<tr><th scope="row">是否需要账户</th><td>无需账户。</td><td>Pro、Max、Ultra、Team、Enterprise 或 Console 账户。 <a href="https://code.claude.com/docs/en/setup">来源</a></td><td>使用 ChatGPT 套餐登录,或使用 API 密钥。 <a href="https://github.com/openai/codex">来源</a></td></tr>
+<tr><th scope="row">费用模式</th><td>不按 token 收费;成本是机器及其电力。</td><td>按 API token 用量计费;订阅套餐列于来源中。 <a href="https://code.claude.com/docs/en/costs">来源</a></td><td>包含在 ChatGPT 套餐中,使用 API 密钥时按 API 价格计费;见来源。 <a href="https://developers.openai.com/codex/pricing">来源</a></td></tr>
+<tr><th scope="row">可离线使用</th><td>是,完全在您的机器上运行。</td><td>否:需要互联网连接。 <a href="https://code.claude.com/docs/en/setup">来源</a></td><td>见来源。 <a href="https://developers.openai.com/codex/cli">来源</a></td></tr>
+<tr><th scope="row">开源</th><td>是,GNU Affero General Public License v3 或更高版本。 <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">来源</a></td><td>见来源。 <a href="https://github.com/anthropics/claude-code">来源</a></td><td>该仓库采用 Apache-2.0 许可。 <a href="https://github.com/openai/codex">来源</a></td></tr>
+<tr><th scope="row">平台</th><td>DGX Spark 及兼容机器;客户端支持 Linux、Mac 和 Windows 11(预览版)。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">来源</a></td><td>提供 macOS、Linux 和 Windows 的安装说明。 <a href="https://developers.openai.com/codex/cli">来源</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>常见问题</h2>
 <div class="faq-list">

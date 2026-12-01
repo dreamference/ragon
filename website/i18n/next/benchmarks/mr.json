@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "आमच्या मशीनवर मोजलेले",
+  "benchmarks.lead": "प्रत्येक समर्थित मशीनसाठी गती आणि कोडिंग-कामांचे निकाल, प्रत्येक आकड्याशेजारी मोजमापाच्या पद्धतीच्या दुव्यासह. कोडिंग-कामांचा आकडा आमच्या मशीनवरील संरचनांची तुलना करतो; तो लीडरबोर्ड स्कोअर नाही.",
+  "benchmarks.col.machine": "मशीन",
+  "benchmarks.col.speed": "गती (एक स्ट्रीम, प्रति सेकंद टोकन)",
+  "benchmarks.col.tasks": "सोडवलेली कोडिंग कामे",
+  "benchmarks.speed.note": "एका DGX Spark वर वॉर्म डिकोड, 2026-11-17, रिलीज 0.9.7, तोच चेकपॉइंट आणि तोच ड्राफ्टर.",
+  "benchmarks.tasks.note": "SWE-bench Verified, चार भागांत 357 कामे, रिलीज 0.9.7, 2026-11-17; धावांमधील फरक 232 ते 248 कामांदरम्यान होता. या मशीनवरील संरचनांची तुलना, लीडरबोर्ड स्कोअर नाही.",
+  "benchmarks.method": "पद्धत",
+  "benchmarks.row.windows": "Windows नोड",
+  "benchmarks.row.mac": "Mac नोड",
+  "benchmarks.soon": "0.9.10 मध्ये येत आहे",
+  "benchmarks.more.note": "त्याच तक्त्यात SGLang पुढे असलेल्या ओळीही आहेत: चार स्ट्रीमसह पहिल्या टोकनपर्यंतचा वेळ, आणि वॉर्म स्थितीत दिलेले टर्न.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

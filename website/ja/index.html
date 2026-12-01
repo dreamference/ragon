@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">トークンごと</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>当社のマシンでの測定結果</h2><p>対応する各マシンの速度とコーディングタスクの結果です。各数値の隣に測定方法へのリンクを付けています。コーディングタスクの数値は当社のマシン上で構成を比較したものであり、リーダーボードのスコアではありません。</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">マシン</th><th scope="col">速度(1ストリーム、1秒あたりのトークン数)</th><th scope="col">解決したコーディングタスク</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="速度(1ストリーム、1秒あたりのトークン数)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">1台のDGX Sparkでのウォームデコード、2026-11-17、リリース0.9.7、同一のチェックポイントと同一のドラフターを使用。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+</td>
+<td data-p="解決したコーディングタスク">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified、4つのスライスに分けた357タスク、リリース0.9.7、2026-11-17。実行間のばらつきは232〜248タスクでした。このマシンでの構成の比較であり、リーダーボードのスコアではありません。 <a href="/docs/reference/swe-bench-history/">方法</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Windowsノード</th>
+<td colspan="2">0.9.10で対応予定</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Macノード</th>
+<td colspan="2">0.9.10で対応予定</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">同じ表には、SGLangが上回る行も載せています。4ストリームでの最初のトークンまでの時間と、ウォーム状態で処理したターンです。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>他のコーディングエージェントとの比較</h2><p>他の製品に関する各セルは、その製品自身の公開ドキュメント(2026-12-01に確認)を引用しています。ページで事実が確定しない場合は、セルにその旨を記しています。</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">モデルが動作する場所</th><td>クラウドを使わず、お使いのマシン上で動作します。</td><td>アプリはローカルで動作し、ネットワーク経由でモデルにデータを送信します。 <a href="https://code.claude.com/docs/en/data-usage">出典</a></td><td>CLIはお使いのコンピューター上でローカルに動作します。モデルについては出典を参照してください。 <a href="https://github.com/openai/codex">出典</a></td></tr>
+<tr><th scope="row">マシンの外に出るもの</th><td>なし。監査では外向きの接続は0件です。 <a href="/docs/reference/privacy/">出典</a></td><td>すべてのプロンプトとモデルの出力がTLSで送信されます。利用状況の指標とエラーレポートについては出典に記載があります。 <a href="https://code.claude.com/docs/en/data-usage">出典</a></td><td>出典を参照。 <a href="https://developers.openai.com/codex/auth">出典</a></td></tr>
+<tr><th scope="row">アカウントの要否</th><td>アカウントは不要です。</td><td>Pro、Max、Ultra、Team、Enterprise、またはConsoleのアカウントが必要です。 <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>ChatGPTのプランでサインインするか、APIキーを使用します。 <a href="https://github.com/openai/codex">出典</a></td></tr>
+<tr><th scope="row">費用の形態</th><td>トークンごとの課金はありません。費用はマシンとその電力です。</td><td>APIトークンの消費量に応じて課金されます。サブスクリプションプランは出典に記載があります。 <a href="https://code.claude.com/docs/en/costs">出典</a></td><td>ChatGPTのプランに含まれます。APIキーを使う場合はAPI料金です。出典を参照してください。 <a href="https://developers.openai.com/codex/pricing">出典</a></td></tr>
+<tr><th scope="row">オフラインでの動作</th><td>はい。すべてお使いのマシン上で動作します。</td><td>いいえ。インターネット接続が必要です。 <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>出典を参照。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
+<tr><th scope="row">オープンソース</th><td>はい。GNU Affero General Public License v3 以降です。 <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">出典</a></td><td>出典を参照。 <a href="https://github.com/anthropics/claude-code">出典</a></td><td>リポジトリはApache-2.0でライセンスされています。 <a href="https://github.com/openai/codex">出典</a></td></tr>
+<tr><th scope="row">プラットフォーム</th><td>DGX Sparkおよび互換マシン。クライアントはLinux、Mac、Windows 11(プレビュー)に対応します。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>macOS、Linux、Windows向けのインストール手順があります。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>よくある質問</h2>
 <div class="faq-list">

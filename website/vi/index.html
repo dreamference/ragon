@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">cho mỗi token</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Đo trên máy của chúng tôi</h2><p>Kết quả về tốc độ và tác vụ lập trình cho từng máy được hỗ trợ, với phương pháp được liên kết bên cạnh mỗi số liệu. Số liệu tác vụ lập trình so sánh các cấu hình trên máy của chúng tôi; đây không phải điểm bảng xếp hạng.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Máy</th><th scope="col">Tốc độ (một luồng, token mỗi giây)</th><th scope="col">Tác vụ lập trình đã giải</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Tốc độ (một luồng, token mỗi giây)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Giải mã khi đã khởi động trên một DGX Spark, 2026-11-17, bản phát hành 0.9.7, cùng checkpoint và cùng mô hình nháp. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Phương pháp</a></p>
+</td>
+<td data-p="Tác vụ lập trình đã giải">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 tác vụ chia làm bốn phần, bản phát hành 0.9.7, 2026-11-17; khoảng dao động giữa các lần chạy là 232 đến 248 tác vụ. Đây là so sánh các cấu hình trên máy này, không phải điểm bảng xếp hạng. <a href="/docs/reference/swe-bench-history/">Phương pháp</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Nút Windows</th>
+<td colspan="2">Có trong 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Nút Mac</th>
+<td colspan="2">Có trong 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">Cùng bảng này cũng liệt kê các hàng mà SGLang dẫn trước: thời gian đến token đầu tiên với bốn luồng và số lượt phục vụ khi đã khởi động. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Phương pháp</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>So sánh với các tác tử lập trình khác</h2><p>Mỗi ô về một sản phẩm khác trích dẫn tài liệu công khai của chính sản phẩm đó, đọc ngày 2026-12-01. Khi trang không xác định một thông tin, ô sẽ nêu rõ.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Nơi mô hình chạy</th><td>Trên máy của chính bạn, không dùng đám mây.</td><td>Ứng dụng chạy cục bộ và gửi dữ liệu qua mạng đến mô hình. <a href="https://code.claude.com/docs/en/data-usage">Nguồn</a></td><td>CLI chạy cục bộ trên máy tính của bạn; xem nguồn về mô hình. <a href="https://github.com/openai/codex">Nguồn</a></td></tr>
+<tr><th scope="row">Dữ liệu rời khỏi máy của bạn</th><td>Không có gì: kiểm tra ghi nhận 0 kết nối đi ra. <a href="/docs/reference/privacy/">Nguồn</a></td><td>Mọi lời nhắc và đầu ra của mô hình, qua TLS; số liệu sử dụng và báo cáo lỗi được mô tả trong nguồn. <a href="https://code.claude.com/docs/en/data-usage">Nguồn</a></td><td>Xem nguồn. <a href="https://developers.openai.com/codex/auth">Nguồn</a></td></tr>
+<tr><th scope="row">Có cần tài khoản</th><td>Không cần tài khoản.</td><td>Tài khoản Pro, Max, Ultra, Team, Enterprise hoặc Console. <a href="https://code.claude.com/docs/en/setup">Nguồn</a></td><td>Đăng nhập bằng gói ChatGPT hoặc khóa API. <a href="https://github.com/openai/codex">Nguồn</a></td></tr>
+<tr><th scope="row">Mô hình chi phí</th><td>Không tính phí theo token; chi phí là máy và điện năng của máy.</td><td>Tính phí theo mức tiêu thụ token API; các gói đăng ký được liệt kê trong nguồn. <a href="https://code.claude.com/docs/en/costs">Nguồn</a></td><td>Có trong các gói ChatGPT, còn dùng khóa API thì tính theo giá API; xem nguồn. <a href="https://developers.openai.com/codex/pricing">Nguồn</a></td></tr>
+<tr><th scope="row">Hoạt động ngoại tuyến</th><td>Có, chạy hoàn toàn trên máy của bạn.</td><td>Không: cần có kết nối internet. <a href="https://code.claude.com/docs/en/setup">Nguồn</a></td><td>Xem nguồn. <a href="https://developers.openai.com/codex/cli">Nguồn</a></td></tr>
+<tr><th scope="row">Mã nguồn mở</th><td>Có, GNU Affero General Public License v3 trở lên. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Nguồn</a></td><td>Xem nguồn. <a href="https://github.com/anthropics/claude-code">Nguồn</a></td><td>Kho mã được cấp phép theo Apache-2.0. <a href="https://github.com/openai/codex">Nguồn</a></td></tr>
+<tr><th scope="row">Nền tảng</th><td>DGX Spark và các máy tương thích; máy khách trên Linux, Mac và Windows 11 (bản xem trước).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Nguồn</a></td><td>Hướng dẫn cài đặt cho macOS, Linux và Windows. <a href="https://developers.openai.com/codex/cli">Nguồn</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>Câu hỏi thường gặp</h2>
 <div class="faq-list">

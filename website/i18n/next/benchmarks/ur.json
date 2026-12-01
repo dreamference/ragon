@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "ہماری مشینوں پر ناپا گیا",
+  "benchmarks.lead": "ہر معاون مشین کے لیے رفتار اور کوڈنگ ٹاسک کے نتائج، ہر عدد کے ساتھ طریقۂ کار کا لنک۔ کوڈنگ ٹاسک کا عدد ہماری مشینوں پر کنفیگریشنز کا موازنہ کرتا ہے؛ یہ لیڈر بورڈ اسکور نہیں ہے۔",
+  "benchmarks.col.machine": "مشین",
+  "benchmarks.col.speed": "رفتار (ایک اسٹریم، ٹوکن فی سیکنڈ)",
+  "benchmarks.col.tasks": "حل کیے گئے کوڈنگ ٹاسک",
+  "benchmarks.speed.note": "ایک DGX Spark پر وارم ڈی کوڈ، 2026-11-17، ریلیز 0.9.7، وہی چیک پوائنٹ اور وہی ڈرافٹر۔",
+  "benchmarks.tasks.note": "SWE-bench Verified، چار حصوں میں 357 ٹاسک، ریلیز 0.9.7، 2026-11-17؛ رنز کے درمیان فرق 232 سے 248 ٹاسک تھا۔ اس مشین پر کنفیگریشنز کا موازنہ، لیڈر بورڈ اسکور نہیں۔",
+  "benchmarks.method": "طریقہ",
+  "benchmarks.row.windows": "Windows نوڈ",
+  "benchmarks.row.mac": "Mac نوڈ",
+  "benchmarks.soon": "0.9.10 میں آ رہا ہے",
+  "benchmarks.more.note": "اسی جدول میں وہ صفیں بھی درج ہیں جن میں SGLang آگے ہے: چار اسٹریم کے ساتھ پہلے ٹوکن تک کا وقت، اور وارم حالت میں پیش کیے گئے ٹرن۔",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

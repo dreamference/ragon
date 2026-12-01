@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "An auna a kan na'urorinmu",
+  "benchmarks.lead": "Gudun aiki da sakamakon ayyukan shirye-shirye ga kowace na'ura da aka tallafa, tare da hanyar aunawa a haɗe kusa da kowace lamba. Lambar ayyukan shirye-shirye tana kwatanta tsare-tsare a kan na'urorinmu; ba makin jerin matsayi ba ne.",
+  "benchmarks.col.machine": "Na'ura",
+  "benchmarks.col.speed": "Gudu (rafi ɗaya, token a cikin daƙiƙa)",
+  "benchmarks.col.tasks": "Ayyukan shirye-shirye da aka warware",
+  "benchmarks.speed.note": "Decode mai dumi a kan DGX Spark ɗaya, 2026-11-17, fitowa ta 0.9.7, checkpoint ɗaya da drafter ɗaya.",
+  "benchmarks.tasks.note": "SWE-bench Verified, ayyuka 357 a sassa huɗu, fitowa ta 0.9.7, 2026-11-17; bambancin tsakanin gwaje-gwajen ya kasance daga ayyuka 232 zuwa 248. Kwatancen tsare-tsare a kan wannan na'ura, ba makin jerin matsayi ba.",
+  "benchmarks.method": "Hanya",
+  "benchmarks.row.windows": "Node na Windows",
+  "benchmarks.row.mac": "Node na Mac",
+  "benchmarks.soon": "Zai zo a 0.9.10",
+  "benchmarks.more.note": "Teburin ɗaya yana kuma jera layukan da SGLang ke gaba: lokaci zuwa token na farko da rafi huɗu, da turn ɗin da aka yi wa hidima a dumi.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

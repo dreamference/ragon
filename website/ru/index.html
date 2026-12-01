@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">за токен</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>Измерено на наших машинах</h2><p>Результаты по скорости и по задачам программирования для каждой поддерживаемой машины; рядом с каждым значением дана ссылка на метод. Показатель по задачам программирования сравнивает конфигурации на наших машинах; это не результат рейтинга.</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">Машина</th><th scope="col">Скорость (один поток, токенов в секунду)</th><th scope="col">Решённые задачи программирования</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="Скорость (один поток, токенов в секунду)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">Декодирование с прогретым кэшем на одном DGX Spark, 2026-11-17, выпуск 0.9.7, тот же чекпойнт и тот же черновик-модель. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
+</td>
+<td data-p="Решённые задачи программирования">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, 357 задач в четырёх частях, выпуск 0.9.7, 2026-11-17; разброс между запусками составил от 232 до 248 задач. Сравнение конфигураций на этой машине, а не результат рейтинга. <a href="/docs/reference/swe-bench-history/">Метод</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Узел Windows</th>
+<td colspan="2">Появится в 0.9.10</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Узел Mac</th>
+<td colspan="2">Появится в 0.9.10</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">В той же таблице также указаны строки, где впереди SGLang: время до первого токена при четырёх потоках и ходы, обработанные с прогретым кэшем. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>Сравнение с другими агентами для программирования</h2><p>Каждая ячейка о другом продукте цитирует его собственную публичную документацию, прочитанную 2026-12-01. Если страница не устанавливает факт, ячейка сообщает об этом.</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">Где работает модель</th><td>На вашей собственной машине, без облака.</td><td>Приложение работает локально и отправляет данные модели по сети. <a href="https://code.claude.com/docs/en/data-usage">Источник</a></td><td>CLI работает локально на вашем компьютере; о модели см. источник. <a href="https://github.com/openai/codex">Источник</a></td></tr>
+<tr><th scope="row">Что покидает вашу машину</th><td>Ничего: аудит насчитывает 0 исходящих соединений. <a href="/docs/reference/privacy/">Источник</a></td><td>Все запросы и ответы модели по TLS; метрики использования и отчёты об ошибках описаны в источнике. <a href="https://code.claude.com/docs/en/data-usage">Источник</a></td><td>См. источник. <a href="https://developers.openai.com/codex/auth">Источник</a></td></tr>
+<tr><th scope="row">Нужна ли учётная запись</th><td>Учётная запись не нужна.</td><td>Учётная запись Pro, Max, Ultra, Team, Enterprise или Console. <a href="https://code.claude.com/docs/en/setup">Источник</a></td><td>Вход с тарифом ChatGPT или ключом API. <a href="https://github.com/openai/codex">Источник</a></td></tr>
+<tr><th scope="row">Модель оплаты</th><td>Платы за токены нет; затраты — это машина и её электроэнергия.</td><td>Оплата по потреблению токенов API; тарифы по подписке перечислены в источнике. <a href="https://code.claude.com/docs/en/costs">Источник</a></td><td>Входит в тарифы ChatGPT; при использовании ключа API — по тарифам API; см. источник. <a href="https://developers.openai.com/codex/pricing">Источник</a></td></tr>
+<tr><th scope="row">Работа без сети</th><td>Да, работает целиком на вашей машине.</td><td>Нет: требуется подключение к интернету. <a href="https://code.claude.com/docs/en/setup">Источник</a></td><td>См. источник. <a href="https://developers.openai.com/codex/cli">Источник</a></td></tr>
+<tr><th scope="row">Открытый код</th><td>Да, GNU Affero General Public License v3 или новее. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Источник</a></td><td>См. источник. <a href="https://github.com/anthropics/claude-code">Источник</a></td><td>Репозиторий распространяется по лицензии Apache-2.0. <a href="https://github.com/openai/codex">Источник</a></td></tr>
+<tr><th scope="row">Платформы</th><td>DGX Spark и совместимые машины; клиенты на Linux, Mac и Windows 11 (предварительная версия).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Источник</a></td><td>Инструкции по установке для macOS, Linux и Windows. <a href="https://developers.openai.com/codex/cli">Источник</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>Частые вопросы</h2>
 <div class="faq-list">

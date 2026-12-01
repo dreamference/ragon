@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "قياسات على أجهزتنا",
+  "benchmarks.lead": "السرعة ونتائج مهام البرمجة لكل جهاز مدعوم، مع رابط الطريقة بجانب كل رقم. رقم مهام البرمجة يقارن بين إعدادات على أجهزتنا؛ وهو ليس درجة في لوحة ترتيب.",
+  "benchmarks.col.machine": "الجهاز",
+  "benchmarks.col.speed": "السرعة (تدفق واحد، توكن في الثانية)",
+  "benchmarks.col.tasks": "مهام البرمجة المحلولة",
+  "benchmarks.speed.note": "فك ترميز دافئ على جهاز DGX Spark واحد، 2026-11-17، الإصدار 0.9.7، بنفس نقطة الحفظ ونفس drafter.",
+  "benchmarks.tasks.note": "SWE-bench Verified، 357 مهمة في أربعة أجزاء، الإصدار 0.9.7، 2026-11-17؛ وكان مدى التباين بين التشغيلات من 232 إلى 248 مهمة. مقارنة بين إعدادات على هذا الجهاز، وليست درجة في لوحة ترتيب.",
+  "benchmarks.method": "الطريقة",
+  "benchmarks.row.windows": "عقدة Windows",
+  "benchmarks.row.mac": "عقدة Mac",
+  "benchmarks.soon": "قادم في 0.9.10",
+  "benchmarks.more.note": "يسرد الجدول نفسه أيضًا الصفوف التي يتقدم فيها SGLang: الزمن حتى أول توكن مع أربعة تدفقات، والأدوار المخدومة وهي دافئة.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

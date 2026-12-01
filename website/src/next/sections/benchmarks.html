@@ -1,0 +1,35 @@
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>{{benchmarks.headline}}</h2><p>{{benchmarks.lead}}</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">{{benchmarks.col.machine}}</th><th scope="col">{{benchmarks.col.speed}}</th><th scope="col">{{benchmarks.col.tasks}}</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">{{benchmarks.machine.spark}}</th>
+<td data-p="{{benchmarks.col.speed}}">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">{{benchmarks.name.ragon}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 {{benchmarks.unit}}</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">{{benchmarks.name.sglang}}</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 {{benchmarks.unit}}</span></div>
+</div>
+<p class="bench-note">{{benchmarks.speed.note}} <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">{{benchmarks.method}}</a></p>
+</td>
+<td data-p="{{benchmarks.col.tasks}}">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">{{benchmarks.tasks.note}} <a href="/docs/reference/swe-bench-history/">{{benchmarks.method}}</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">{{benchmarks.row.windows}}</th>
+<td colspan="2">{{benchmarks.soon}}</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">{{benchmarks.row.mac}}</th>
+<td colspan="2">{{benchmarks.soon}}</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">{{benchmarks.more.note}} <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">{{benchmarks.method}}</a></p>
+</section>

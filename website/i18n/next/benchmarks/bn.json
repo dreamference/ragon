@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "আমাদের মেশিনে পরিমাপ করা",
+  "benchmarks.lead": "প্রতিটি সমর্থিত মেশিনের গতি ও কোডিং-কাজের ফলাফল, প্রতিটি সংখ্যার পাশে পদ্ধতির লিঙ্কসহ। কোডিং-কাজের সংখ্যা আমাদের মেশিনে কনফিগারেশনের তুলনা করে; এটি লিডারবোর্ড স্কোর নয়।",
+  "benchmarks.col.machine": "মেশিন",
+  "benchmarks.col.speed": "গতি (একটি স্ট্রিম, প্রতি সেকেন্ডে টোকেন)",
+  "benchmarks.col.tasks": "সমাধান করা কোডিং কাজ",
+  "benchmarks.speed.note": "একটি DGX Spark-এ ওয়ার্ম ডিকোড, 2026-11-17, রিলিজ 0.9.7, একই চেকপয়েন্ট ও একই drafter।",
+  "benchmarks.tasks.note": "SWE-bench Verified, চারটি অংশে 357টি কাজ, রিলিজ 0.9.7, 2026-11-17; রানগুলির মধ্যে পার্থক্য ছিল 232 থেকে 248টি কাজ। এই মেশিনে কনফিগারেশনের তুলনা, লিডারবোর্ড স্কোর নয়।",
+  "benchmarks.method": "পদ্ধতি",
+  "benchmarks.row.windows": "Windows নোড",
+  "benchmarks.row.mac": "Mac নোড",
+  "benchmarks.soon": "0.9.10-এ আসছে",
+  "benchmarks.more.note": "একই টেবিলে সেই সারিগুলোও আছে যেখানে SGLang এগিয়ে: চারটি স্ট্রিমে প্রথম টোকেন পর্যন্ত সময়, এবং ওয়ার্ম অবস্থায় পরিবেশিত টার্ন।",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

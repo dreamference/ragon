@@ -567,6 +567,58 @@ bash install.sh</code></pre>
 <li class="proof-cell"><span class="proof-value">$0</span><span class="proof-label">প্রতি টোকেনে</span></li>
 </ul>
 </section>
+<section id="benchmarks" class="benchmarks">
+<header class="section-intro"><h2>আমাদের মেশিনে পরিমাপ করা</h2><p>প্রতিটি সমর্থিত মেশিনের গতি ও কোডিং-কাজের ফলাফল, প্রতিটি সংখ্যার পাশে পদ্ধতির লিঙ্কসহ। কোডিং-কাজের সংখ্যা আমাদের মেশিনে কনফিগারেশনের তুলনা করে; এটি লিডারবোর্ড স্কোর নয়।</p></header>
+<div class="bench-scroll">
+<table class="bench-table">
+<thead><tr><th scope="col">মেশিন</th><th scope="col">গতি (একটি স্ট্রিম, প্রতি সেকেন্ডে টোকেন)</th><th scope="col">সমাধান করা কোডিং কাজ</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row">DGX Spark</th>
+<td data-p="গতি (একটি স্ট্রিম, প্রতি সেকেন্ডে টোকেন)">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">ragon-serve</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 tok/s</span></div>
+<div class="bb" style="--w:80.8%"><span class="bnm">SGLang</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 tok/s</span></div>
+</div>
+<p class="bench-note">একটি DGX Spark-এ ওয়ার্ম ডিকোড, 2026-11-17, রিলিজ 0.9.7, একই চেকপয়েন্ট ও একই drafter। <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">পদ্ধতি</a></p>
+</td>
+<td data-p="সমাধান করা কোডিং কাজ">
+<div class="bbs">
+<div class="bb" style="--w:67.5%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">241 / 357</span></div>
+</div>
+<p class="bench-note">SWE-bench Verified, চারটি অংশে 357টি কাজ, রিলিজ 0.9.7, 2026-11-17; রানগুলির মধ্যে পার্থক্য ছিল 232 থেকে 248টি কাজ। এই মেশিনে কনফিগারেশনের তুলনা, লিডারবোর্ড স্কোর নয়। <a href="/docs/reference/swe-bench-history/">পদ্ধতি</a></p>
+</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Windows নোড</th>
+<td colspan="2">0.9.10-এ আসছে</td>
+</tr>
+<tr class="bench-soon">
+<th scope="row">Mac নোড</th>
+<td colspan="2">0.9.10-এ আসছে</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="bench-note bench-foot">একই টেবিলে সেই সারিগুলোও আছে যেখানে SGLang এগিয়ে: চারটি স্ট্রিমে প্রথম টোকেন পর্যন্ত সময়, এবং ওয়ার্ম অবস্থায় পরিবেশিত টার্ন। <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">পদ্ধতি</a></p>
+</section>
+<section id="compare" class="compare">
+<header class="section-intro"><h2>অন্যান্য কোডিং এজেন্টের সঙ্গে তুলনা</h2><p>অন্য পণ্য সম্পর্কিত প্রতিটি ঘর সেই পণ্যের নিজস্ব প্রকাশ্য ডকুমেন্টেশন থেকে উদ্ধৃত, যা 2026-12-01 তারিখে পড়া হয়েছে। পৃষ্ঠা কোনো তথ্য নিশ্চিত না করলে ঘরটি তা জানায়।</p></header>
+<div class="compare-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"></th><th scope="col">Ragon</th><th scope="col">Claude Code</th><th scope="col">Codex</th></tr></thead>
+<tbody>
+<tr><th scope="row">মডেল কোথায় চলে</th><td>আপনার নিজের মেশিনে, ক্লাউড ছাড়া।</td><td>অ্যাপটি স্থানীয়ভাবে চলে এবং নেটওয়ার্কের মাধ্যমে মডেলে ডেটা পাঠায়। <a href="https://code.claude.com/docs/en/data-usage">সূত্র</a></td><td>CLI আপনার কম্পিউটারে স্থানীয়ভাবে চলে; মডেলের জন্য সূত্র দেখুন। <a href="https://github.com/openai/codex">সূত্র</a></td></tr>
+<tr><th scope="row">আপনার মেশিন থেকে কী বেরিয়ে যায়</th><td>কিছুই না: অডিটে বাইরে যাওয়া সংযোগ গণনা 0। <a href="/docs/reference/privacy/">সূত্র</a></td><td>সব প্রম্পট ও মডেলের আউটপুট, TLS-এর মাধ্যমে; ব্যবহারের মেট্রিক ও ত্রুটি প্রতিবেদন সূত্রে বর্ণিত আছে। <a href="https://code.claude.com/docs/en/data-usage">সূত্র</a></td><td>সূত্র দেখুন। <a href="https://developers.openai.com/codex/auth">সূত্র</a></td></tr>
+<tr><th scope="row">অ্যাকাউন্ট প্রয়োজন</th><td>অ্যাকাউন্ট নেই।</td><td>Pro, Max, Ultra, Team, Enterprise বা Console অ্যাকাউন্ট। <a href="https://code.claude.com/docs/en/setup">সূত্র</a></td><td>ChatGPT প্ল্যান দিয়ে সাইন-ইন, বা API কী দিয়ে। <a href="https://github.com/openai/codex">সূত্র</a></td></tr>
+<tr><th scope="row">খরচের মডেল</th><td>প্রতি টোকেনে কোনো চার্জ নেই; খরচ হলো মেশিন ও তার বিদ্যুৎ।</td><td>API টোকেন ব্যবহার অনুযায়ী চার্জ; সাবস্ক্রিপশন প্ল্যান সূত্রে তালিকাভুক্ত। <a href="https://code.claude.com/docs/en/costs">সূত্র</a></td><td>ChatGPT প্ল্যানে অন্তর্ভুক্ত, API কী ব্যবহারে API মূল্য প্রযোজ্য; সূত্র দেখুন। <a href="https://developers.openai.com/codex/pricing">সূত্র</a></td></tr>
+<tr><th scope="row">অফলাইনে কাজ করে</th><td>হ্যাঁ, এটি সম্পূর্ণভাবে আপনার মেশিনে চলে।</td><td>না: ইন্টারনেট সংযোগ প্রয়োজন। <a href="https://code.claude.com/docs/en/setup">সূত্র</a></td><td>সূত্র দেখুন। <a href="https://developers.openai.com/codex/cli">সূত্র</a></td></tr>
+<tr><th scope="row">ওপেন সোর্স</th><td>হ্যাঁ, GNU Affero General Public License v3 বা পরবর্তী। <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">সূত্র</a></td><td>সূত্র দেখুন। <a href="https://github.com/anthropics/claude-code">সূত্র</a></td><td>রিপজিটরি Apache-2.0 লাইসেন্সের অধীন। <a href="https://github.com/openai/codex">সূত্র</a></td></tr>
+<tr><th scope="row">প্ল্যাটফর্ম</th><td>DGX Spark ও সামঞ্জস্যপূর্ণ মেশিন; Linux, Mac ও Windows 11 (প্রিভিউ)-এ ক্লায়েন্ট।</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">সূত্র</a></td><td>macOS, Linux ও Windows-এর জন্য ইনস্টল নির্দেশনা। <a href="https://developers.openai.com/codex/cli">সূত্র</a></td></tr>
+</tbody>
+</table>
+</div>
+</section>
 <section id="faq">
 <h2>প্রশ্নোত্তর</h2>
 <div class="faq-list">

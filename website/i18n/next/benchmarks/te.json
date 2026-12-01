@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "మా యంత్రాలపై కొలిచినవి",
+  "benchmarks.lead": "మద్దతు ఉన్న ప్రతి యంత్రానికి వేగం మరియు కోడింగ్ పనుల ఫలితాలు, ప్రతి సంఖ్య పక్కన పద్ధతి లింక్‌తో. కోడింగ్ పనుల సంఖ్య మా యంత్రాలపై కాన్ఫిగరేషన్‌లను పోలుస్తుంది; ఇది లీడర్‌బోర్డ్ స్కోరు కాదు.",
+  "benchmarks.col.machine": "యంత్రం",
+  "benchmarks.col.speed": "వేగం (ఒక స్ట్రీమ్, సెకనుకు టోకెన్లు)",
+  "benchmarks.col.tasks": "పరిష్కరించిన కోడింగ్ పనులు",
+  "benchmarks.speed.note": "ఒక DGX Spark పై వార్మ్ డీకోడ్, 2026-11-17, విడుదల 0.9.7, అదే చెక్‌పాయింట్ మరియు అదే డ్రాఫ్టర్.",
+  "benchmarks.tasks.note": "SWE-bench Verified, నాలుగు భాగాలలో 357 పనులు, విడుదల 0.9.7, 2026-11-17; రన్‌ల మధ్య వ్యత్యాసం 232 నుండి 248 పనులు. ఈ యంత్రంపై కాన్ఫిగరేషన్‌ల పోలిక, లీడర్‌బోర్డ్ స్కోరు కాదు.",
+  "benchmarks.method": "పద్ధతి",
+  "benchmarks.row.windows": "Windows నోడ్",
+  "benchmarks.row.mac": "Mac నోడ్",
+  "benchmarks.soon": "0.9.10 లో వస్తుంది",
+  "benchmarks.more.note": "అదే పట్టిక SGLang ముందున్న వరుసలను కూడా జాబితా చేస్తుంది: నాలుగు స్ట్రీమ్‌లతో మొదటి టోకెన్‌కు సమయం, మరియు వార్మ్‌గా అందించిన టర్న్‌లు.",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}

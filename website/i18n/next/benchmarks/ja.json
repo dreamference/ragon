@@ -1,0 +1,18 @@
+{
+  "benchmarks.headline": "当社のマシンでの測定結果",
+  "benchmarks.lead": "対応する各マシンの速度とコーディングタスクの結果です。各数値の隣に測定方法へのリンクを付けています。コーディングタスクの数値は当社のマシン上で構成を比較したものであり、リーダーボードのスコアではありません。",
+  "benchmarks.col.machine": "マシン",
+  "benchmarks.col.speed": "速度(1ストリーム、1秒あたりのトークン数)",
+  "benchmarks.col.tasks": "解決したコーディングタスク",
+  "benchmarks.speed.note": "1台のDGX Sparkでのウォームデコード、2026-11-17、リリース0.9.7、同一のチェックポイントと同一のドラフターを使用。",
+  "benchmarks.tasks.note": "SWE-bench Verified、4つのスライスに分けた357タスク、リリース0.9.7、2026-11-17。実行間のばらつきは232〜248タスクでした。このマシンでの構成の比較であり、リーダーボードのスコアではありません。",
+  "benchmarks.method": "方法",
+  "benchmarks.row.windows": "Windowsノード",
+  "benchmarks.row.mac": "Macノード",
+  "benchmarks.soon": "0.9.10で対応予定",
+  "benchmarks.more.note": "同じ表には、SGLangが上回る行も載せています。4ストリームでの最初のトークンまでの時間と、ウォーム状態で処理したターンです。",
+  "benchmarks.machine.spark": "DGX Spark",
+  "benchmarks.name.ragon": "ragon-serve",
+  "benchmarks.name.sglang": "SGLang",
+  "benchmarks.unit": "tok/s"
+}
