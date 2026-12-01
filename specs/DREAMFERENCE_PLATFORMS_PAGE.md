@@ -1144,3 +1144,156 @@ The following inventory has 987 source rows, including 389 current website strin
 | `docs/dev/release-notes.md:35` | ### What you get |
 | `docs/dev/release-notes.md:40` | ### Known issues |
 | `docs/dev/release-notes.md:42` | - **{{TBD what does not work or got worse}}.** {{TBD what to do about it}} |
+
+## The install box
+
+Status: proposal (2026-12-01). Research behind it: `scratch/reports/research-install-box.md` (23 front pages, 6 mock-ups) and `scratch/reports/research-install-box-viral.md` (the install moment of 16 tools, evidence, measurement). Nothing on the live page changes with this section.
+
+### Why this box decides the page
+
+The install command is the one part of the page a visitor uses, and it is the product's only conversion. Developers copy code blocks more than ten times as often as the text around them (Stack Overflow, 2021). So the box has four jobs: be readable, say what happens next, earn trust for a script piped into a shell, and give the visitor something worth passing on.
+
+### Faults in the box today, each with its fix
+
+| # | Fault (seen in the live page's markup and headless renders, 2026-11-30/12-01) | Fix |
+|---|---|---|
+| 1 | The command is cut off ("curl -fsSL https://github.com/dream…") in a one-line scroller at 1440 and 390 px. A visitor cannot read what they will pipe to a shell. 19 of the other 20 command pages we swept show it whole at 1440. | The command wraps (`white-space: pre-wrap`, break after `/`), never scrolls, on every width. A shorter address (below) cuts the length too. |
+| 2 | "Runs on every GB10" is wrong as a headline: the client installs on Linux (arm64, x86-64), macOS (Apple silicon, Intel) and Windows (arm64, x64); only the node needs a GB10. It sits beside a placeholder icon. | A system strip with the real logos of Linux, macOS, Windows and NVIDIA GB10, taken from the platforms table of this spec (owner rule: real logos, never placeholders). A platform without a release is labelled "coming in <release>", never shown as available. |
+| 3 | Nothing says what happens after the command: size, sudo, time, the first thing to run. | A three-step "what happens" row under the button; the time appears only once it has been measured on a reference machine. |
+| 4 | No trust line for `curl … \| bash`. | One line of facts that are true today (list below), each linked. |
+| 5 | The button says "Copy" and nothing follows it. | "Copy install command"; after the write succeeds: "Copied. Paste it into a terminal and press Enter." If the clipboard is refused, the command is selected and the text says "Press Ctrl+C". |
+| 6 | "No account" meets a sign-in step at first start (the first account on a node is its admin). | Say "No cloud account" in the box; the local sign-in is explained in the what-happens row. (Owner question 3.) |
+
+### What others do at the install moment (16 tools)
+
+Front-page facts are from our 2026-11-30 sweep; script facts are from the install scripts fetched on 2026-12-01 (read-only). Patterns only; no text or artwork copied.
+
+| Tool | Box pattern | After install: the script's last words | Time to first result stated |
+|---|---|---|---|
+| bun | tabs macOS+Linux / Windows; "Copied — now paste it in a terminal"; "View install script" link | "To get started, run: bun --help" | no |
+| deno | install page per system | "Deno was installed successfully … Run 'deno --help' to get started" | no |
+| uv | tabs macOS+Linux / Windows; wget variant; version pinning | the script verifies a sha256 of what it downloads | no |
+| rustup | auto-detected system ("You appear to be running Unix"); flags `--proto '=https' --tlsv1.2` in the command | interactive menu that pauses before it changes anything | no |
+| Homebrew | one command, says where it runs (macOS, Linux, WSL) | "explains what it will do and then pauses" | no |
+| mise | Copy with a Ctrl/Cmd+C fallback; example output "installed 2 tools in 6.2s" beside it; a 1:22 demo | "run `mise doctor` to verify" | yes, in the example |
+| atuin | the product's live search view beside the command | asks about sync at the end | no |
+| k3s | one command, then the next command | comment "takes ~30 seconds" | yes |
+| Tailscale | one command | "Installation complete! Log in … by running: tailscale up" | no |
+| Claude Code | install page per system | checks a manifest checksum; "✅ Installation complete!" | no |
+| OpenCode | tabs curl / brew / npm / bun / pnpm | an ASCII banner, then "cd <project>" and "opencode" with a comment on each | no |
+| Ollama | tabs macOS / Linux / Windows; "Copy prompt" to have your coding agent install it | "Install complete. Run "ollama"…"; names the API address | no |
+| pnpm | tabs Windows / Docker / curl / wget; "No Node.js required" | checksum logic in the script | no |
+| chezmoi | per-distro list; a "Verify your download" section | "installed <path>" | no |
+| Zed | one command | "To run Zed now, '~/.local/bin/zed'" | no |
+| Node.js | auto-detected ("for Linux using nvm"); a verify link | n/a | no |
+
+What it shows:
+- Only two of 16 state a time (k3s, mise). Nobody states "N seconds to your first answer". That is open ground, but only if we measure it.
+- Tabs or auto-detection appear on 8 of the 16 (bun, uv, rustup, pnpm, Ollama, OpenCode, Node.js, Homebrew's text). Ours has none.
+- A visible "view script" or "verify" link: bun, chezmoi, Node.js. Ours has none, though SHA256SUMS and its signature ship with every release.
+- The closing words are one line that names the first command. OpenCode adds a banner that works as a screenshot. Starship ends with "follow the steps for your shell": an extra step, which we avoid.
+- Ours is the only one of the 23 command pages whose address is a github.com release path. All others use a short host of their own (bun.sh/install, mise.run, get.k3s.io, sh.rustup.rs …).
+
+### What makes an install box shared: evidence and its strength
+
+| Claim | Evidence | Strength |
+|---|---|---|
+| People share a self-measured number | llama.cpp threads on M-series (98 comments) and on DGX Spark (32 comments, 119 replies) are full of posted tok/s | Medium: activity, not conversion |
+| A launch post lifts stars | Hacker News: median 74 to 138 stars in 3 days (arXiv 1908.04219); AI tools +121 in 24 h (arXiv 2511.04453) | Medium-strong, for HN, not for the box |
+| The command block is the used part | 10x copy rate (Stack Overflow, 2021) | Strong, but about Q&A pages |
+| A short command is easier to pass on | Project authors say so (a short-install-router project states it was built out of frustration with long commands); all other pages use short hosts | Weak: anecdote and convention |
+| A stated "N seconds" is shared | None found. Two pages state a time, none tested it | None; treat as a hypothesis |
+| A one-screen recording beside the box lifts installs | None found for developer tools (our earlier sweep found no demo-first versus install-first test) | None |
+| A screenshot-able end-of-install screen is shared | Neofetch's stated purpose was screenshots; OpenCode prints a banner; no measured effect | Weak |
+| A share line after success | No developer-tool test found | None |
+
+Honest summary: no source we found measures "the install line was the shared thing". The recommendation therefore rests on removing observed faults (strong) and on making a shareable moment cheap to build (weak evidence, low cost). Every "viral" element is measured after launch, not assumed.
+
+### Trust line: each claim checked against the repository (2026-12-01)
+
+- "Signed releases": install.sh checks an Ed25519 signature on SHA256SUMS (install.sh lines 66-67, 420-460) and refuses an unsigned release; the v0.9.9 release carries SHA256SUMS and SHA256SUMS.sig. True.
+- "Every download checked": binaries, the desktop installers and the wheel are checked against SHA256SUMS (install.sh header, lines 441-446, 491, 501; one exception prints a warning when a release has no SUMS, line 732). True for signed releases.
+- "Read the script": install.sh and install.ps1 are release assets, so the link points at the release asset. True.
+- "No account to install": true; the local sign-in at first start is separate (fault 6).
+- "No telemetry": README says none; the privacy page and `audit egress` back it. True. The wording on the page must match the privacy page.
+- "Prints each sudo command before running it": README states it. Verify with a run on a clean GB10 before the page says it.
+- "Undo": `ragon uninstall` removes the client only; node removal is not documented. Do not write "easy to undo" until it is.
+
+### Design
+
+Parts, top to bottom:
+1. Lede, one line: "Ragon runs AI on your own machine. No cloud account, no bill per use."
+2. System tabs with real logos: Linux, macOS, Windows, preselected from the visitor's system (navigator.userAgentData, then userAgent; Linux when unknown; without script, all three show stacked). Where node and client differ, a second switch: "On a GB10 (node)" / "On this computer (client)". A node on macOS or Windows reads "coming in <release>".
+3. The command for that tab (Linux and macOS: the curl line; Windows: the `irm … | iex` line), in a wrapping block, never cut off.
+4. Button "Copy install command" and the line that follows the copy.
+5. What happens, three steps: "1 Asks for your sudo password once (GB10). 2 Downloads the model, about 20 GB. 3 Run `ragon` in a project." The time is added after measurement.
+6. Trust line with links (Signed releases · Read the script · Checksums · No cloud account · No telemetry).
+7. "Live demo" link, and "No GB10? Follow releases" (the releases Atom feed, no account).
+
+**A shorter address.** We own dreamference.ai and the site is served by GitHub Pages. `ragon.dreamference.ai/install` returns 404 today. Pages can serve a static file named `install` and one named `install.ps1`, giving `curl -fsSL ragon.dreamference.ai/install | bash` (49 characters against 83) and `irm ragon.dreamference.ai/install.ps1 | iex`. The file would be a small stub that fetches the release's install.sh (the real script keeps verifying the signature), so it cannot drift. The owner decides (question 1): it adds our own domain to the trust path, and a hijacked domain would then serve the script. Until decided the box keeps the github.com path, wrapped.
+
+**The terminal's last line.** Today install.sh ends "🎉 Done. `ragon` is the terminal agent here, and `ragon` on your other computers finds this node." Proposed: one closing line that names the first command and repeats the promise, for example "Ragon is ready. No account, no telemetry. First run:  cd your-project && ragon". A speed-card line ("ragon card") is added only when that command ships (decision 1643, planned for 0.9.11: "coming in 0.9.11").
+
+**Three variants, ranked**
+1. Recommended: detected tabs + wrapped command + what-happens row + trust line. Fixes faults 1-6, uses only facts that are true today, about a day of work.
+2. Variant 1 plus a short recorded terminal session beside the box (about 20 s, real, from a GB10), shown with the measured time. Build after variant 1 once the time is measured.
+3. Variant 1 plus a "does it fit my machine" check and a "Copy prompt" for a coding agent. Needs fit.sh from 0.9.11; the prompt route needs its own trust review.
+
+**Recommended box as live markup** (the site's tokens; no image; logos are the real ones from the platforms table, inlined as SVG where that table allows):
+
+```html
+<section class="install" aria-labelledby="install-h">
+  <h2 id="install-h">Ragon runs AI on your own machine. <span>No cloud account, no bill per use.</span></h2>
+  <div class="install-tabs" role="tablist" aria-label="Your system">
+    <button role="tab" aria-selected="true"  data-os="linux">  <svg aria-hidden="true"><!-- Linux logo --></svg>Linux</button>
+    <button role="tab" aria-selected="false" data-os="macos">  <svg aria-hidden="true"><!-- Apple logo --></svg>macOS</button>
+    <button role="tab" aria-selected="false" data-os="windows"><svg aria-hidden="true"><!-- Windows logo --></svg>Windows</button>
+  </div>
+  <p class="install-role">On a GB10 this installs the node: model and server, about 20 GB. On any other computer it installs the client, which finds your node.</p>
+  <pre class="install-cmd" id="cmd-linux"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</code></pre>
+  <button class="install-copy" data-copy-target="#cmd-linux">Copy install command</button>
+  <p class="install-after" role="status" aria-live="polite" hidden>Copied. Paste it into a terminal and press Enter.</p>
+  <ol class="install-steps">
+    <li>Asks for your sudo password once.</li>
+    <li>Downloads the model, about 20 GB.</li>
+    <li>Run <code>ragon</code> in a project.</li>
+  </ol>
+  <p class="install-trust">
+    <a href="https://github.com/dreamference/ragon/releases/latest/download/SHA256SUMS.sig">Signed releases</a> ·
+    <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Read the script</a> ·
+    <a href="https://github.com/dreamference/ragon/releases/latest">Checksums</a> ·
+    No cloud account · <a href="/docs/reference/privacy/">No telemetry</a>
+  </p>
+</section>
+<style>
+.install { max-width: 40rem; color: var(--color-ink); }
+.install-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--color-line); }
+.install-tabs button { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; padding: 0 14px;
+  background: none; border: 0; color: var(--color-ink-soft); font: inherit; }
+.install-tabs button svg { width: 18px; height: 18px; fill: currentColor; }
+.install-tabs button[aria-selected="true"] { color: var(--color-ink); box-shadow: inset 0 -2px 0 var(--color-accent); }
+.install-cmd { margin: 12px 0; padding: 14px 16px; background: var(--color-code-bg); color: var(--color-code-ink);
+  border: 1px solid var(--color-line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.install-copy { min-height: 44px; padding: 0 23px; border: 0; border-radius: 8px; font-weight: 600;
+  background: var(--color-accent); color: #141414; }
+.install-steps, .install-trust, .install-role, .install-after { color: var(--color-ink-soft); }
+@media (max-width: 480px) { .install-copy { width: 100%; } }
+</style>
+```
+(The tabs' script, the system detection and the copy handler extend `copy.js`; they are build work, not part of this proposal.)
+
+### Measuring with no telemetry, ever
+
+- Release download counts by asset (`gh api repos/dreamference/ragon/releases`, field `download_count`). The `install.sh` and `install.ps1` counts are installs started from the box; the dmg, exe and deb counts show the desktop route. Compare per release.
+- The repository's traffic page (clones, views, referrers and popular paths; the API works with push access today, e.g. 8,961 clones in the last 14 days). GitHub keeps 14 days only, so a daily job stores the numbers in a file in the repository.
+- Stars over time (a daily count), read together with the 6M-fake-star caveat.
+- Issues opened by people on their first day: an "install" label and a field in the issue form for the installer version. First-hour timing is not observable without telemetry, so the form asks "how long did the install take".
+- Before/after, not split: change the box once, compare the two weeks either side. The Pages site has no analytics and gets none.
+
+### Questions for the owner (default in brackets)
+
+1. Serve a short install address from our own domain (`ragon.dreamference.ai/install`)? [Yes: a stub that fetches the release's install.sh; the script still verifies the signature]
+2. May the box state "about 20 GB" and, later, a measured time? [Yes for the size now; time only after a measured run on a reference GB10 and client]
+3. Say "No cloud account" in place of "No account", given the local sign-in at first start? [Yes]
+4. Change install.sh's last line to name the first command? [Yes; one line, no new claim]
+5. Add node-removal documentation before the page says "easy to undo"? [Yes: the page leaves "undo" out until it exists]
