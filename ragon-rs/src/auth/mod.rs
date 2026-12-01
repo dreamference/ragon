@@ -188,6 +188,16 @@ pub fn wants_pin(gate: &str) -> bool {
     gate.starts_with("https://")
 }
 
+/// The client that asks a gate its public questions: bound to the proven overlay node (pin only, its
+/// addresses) when the gate is at the overlay name, else lenient about the certificate when the gate is
+/// HTTPS, as the first contact needs.
+fn gate_client(gate: &str) -> reqwest::Result<reqwest::Client> {
+    if crate::proxy::overlay_binding().is_some_and(|bound| bound.covers(gate)) {
+        return crate::proxy::direct_client(Duration::from_secs(5));
+    }
+    reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build()
+}
+
 async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
     let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
@@ -198,7 +208,7 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
 
 /// The node's setup document, or `None` when it has none or gave no answer.
 async fn fetch_setup(gate: &str) -> Option<Setup> {
-    let client = reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).timeout(Duration::from_secs(5)).build().ok()?;
+    let client = gate_client(gate).ok()?;
     fetch(&client, &format!("{gate}/ragon/v1/setup")).await.as_deref().and_then(parse_setup)
 }
 
@@ -213,7 +223,7 @@ pub fn no_accounts_line(gate: &str) -> String {
 /// out, a 5xx). The chat bridge acts on a definite answer only (AUTH §14.1).
 pub async fn gate_accounts(gate: &str) -> Option<bool> {
     let gate = gate.trim_end_matches('/');
-    let client = reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).timeout(Duration::from_secs(5)).build().ok()?;
+    let client = gate_client(gate).ok()?;
     let response = client.get(format!("{gate}/ragon/v1/info")).send().await.ok()?;
     let status = response.status();
     if status.is_server_error() {
@@ -257,7 +267,7 @@ pub fn plain_answer(status: u16, body: &str) -> PlainAnswer {
 
 async fn plain_accounts(gate: &str) -> PlainAnswer {
     let gate = gate.trim_end_matches('/');
-    let Ok(client) = reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).timeout(Duration::from_secs(5)).build() else {
+    let Ok(client) = gate_client(gate) else {
         return PlainAnswer::NoAccounts;
     };
     let Ok(response) = client.get(format!("{gate}/ragon/v1/info")).send().await else {
@@ -361,6 +371,15 @@ pub enum Secured {
 /// A pinned node that answers but not by name, or whose CA changed.
 pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name: &str) -> anyhow::Result<Secured> {
     let host = host.trim().trim_end_matches('/');
+    if crate::proxy::is_overlay_host(host) {
+        // The destination rule (§16.4.1): a host on the overlay is reached under the pin, which
+        // `node::overlay_session` has proved and bound, or not at all. Before any connection, any
+        // first-use pin and any plain request.
+        return match crate::proxy::overlay_binding() {
+            Some(bound) if bound.covers(host) => Ok(Secured::Https(format!("https://{}", host.split_once("://").map_or(host, |(_, rest)| rest)))),
+            _ => bail!("{NO_PIN_OVERLAY}"),
+        };
+    }
     let Some(tls) = same_authority_https(host).filter(|_| !crate::host_is_local(host)) else {
         return Ok(Secured::AsIs);
     };
@@ -368,6 +387,7 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
     let lenient = reqwest::Client::builder()
         .no_proxy()
         .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .context("could not build the HTTP client")?;
@@ -423,73 +443,94 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
     Ok(Secured::Https(gate))
 }
 
+/// §16.4.3: what a client says when it would reach its node over the VPN without the node's pin.
+pub const NO_PIN_OVERLAY: &str = "This computer cannot check your node's identity over the VPN yet. Start Ragon once on your node's home \
+    network, or ask the node's owner for a new join file (ragon node remote join --bundle-file <file>).";
+
 /// What [`prove_overlay_node`] found out about the machine behind an overlay name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayProof {
-    /// It answered by the node's own name under the CA pinned for the id, and says that id: it holds
-    /// the node's key. Carries the node's name.
+    /// It answered at the overlay name itself under the CA pinned for the id, and says that id: it
+    /// holds the node's key and its certificate names the overlay name. Carries the node's name.
     Proven(String),
-    /// No CA is pinned for the id (the node has no accounts, or this machine never signed in to it):
-    /// the overlay path carries nothing that can be checked, so only the user can vouch for it.
+    /// No CA is pinned for the id (the node has no accounts, or this machine never met its gate on the
+    /// LAN): nothing is sent to the overlay name, whatever its source (REMOTE_ACCESS §16.4.3).
     NoPin,
+    /// A CA is pinned, the machine holds its key and says the id, but the certificate does not name
+    /// the overlay name: a node that was not updated for 0.9.10 (§16.4.1, version skew).
+    Outdated,
+    /// The overlay name has no address: the node is off, or its peer was removed.
+    Unresolved,
     /// A CA is pinned and the machine did not prove it holds it; the text says what happened.
     Failed(String),
 }
 
+/// Where an overlay name's addresses come from: the system's resolver, which is NetBird's DNS while
+/// the overlay is up. Tests replace it with a fixed answer, and one that fails the test when it is
+/// asked proves that nothing was resolved (REMOTE_ACCESS §16.6, T9).
+pub type Resolver<'a> = &'a (dyn Fn(&str, u16) -> Vec<std::net::SocketAddr> + Sync);
+
+/// The system resolver as a [`Resolver`].
+pub fn system_resolver(name: &str, port: u16) -> Vec<std::net::SocketAddr> {
+    std::net::ToSocketAddrs::to_socket_addrs(&(name, port)).map(Iterator::collect).unwrap_or_default()
+}
+
+/// An overlay node that passed the proof, with what the session needs to talk to it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenOverlay {
+    /// The node's own name, as its info document gives it.
+    pub node_name: String,
+    /// What the session holds to reach and check the node: the overlay name, the addresses it was
+    /// proven at and the pinned CA.
+    pub binding: crate::proxy::OverlayBinding,
+}
+
 /// Checks that the machine at `overlay`:`port` is the node `node_id` before the launcher sends it
-/// anything else (`ragon node use <overlay name>`, REMOTE_ACCESS §5). Possible only where this
-/// machine pinned the node's CA before: the public info document is read over TLS without
-/// verification (it names the node, nothing secret is sent), then read again as
-/// `https://<node name>.local:<port>`, connecting to the overlay name's addresses and trusting
-/// only the pinned CA. Without a pin nothing is sent at all.
-pub async fn prove_overlay_node(overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> OverlayProof {
-    let Ok(pem) = std::fs::read(pin::path(codex_home, node_id)) else {
-        return OverlayProof::NoPin;
+/// anything (REMOTE_ACCESS §16.4.1). Possible only where this machine holds the node's pin, taken on
+/// the LAN or from the join bundle, never over the overlay: without a pin nothing is resolved or
+/// sent. The overlay name goes to the addresses `resolver` gave, the pin is the only root (built-in
+/// roots off), redirects are off, and the node's info is read at `https://<overlay>:<port>`: the
+/// certificate must chain to the pin and name the overlay name, and the id it reports must be
+/// `node_id`. Nothing from the answer is trusted before that, and nothing is cached: every start
+/// proves again.
+pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> Result<ProvenOverlay, OverlayProof> {
+    let ca_path = pin::path(codex_home, node_id);
+    let Ok(pem) = std::fs::read(&ca_path) else {
+        return Err(OverlayProof::NoPin);
     };
     let failed = |why: String| OverlayProof::Failed(format!("{overlay} {why}"));
-    let addresses: Vec<std::net::SocketAddr> = match std::net::ToSocketAddrs::to_socket_addrs(&(overlay, port)) {
-        Ok(found) => found.collect(),
-        Err(_) => Vec::new(),
-    };
+    let addresses = resolver(overlay, port);
     if addresses.is_empty() {
-        return failed("does not resolve (is the overlay up? netbird status)".to_string());
+        return Err(OverlayProof::Unresolved);
     }
-    let Ok(cert) = reqwest::Certificate::from_pem(&pem) else {
-        return failed(format!("cannot be checked: the CA pinned for node {node_id} cannot be read"));
-    };
-    let Ok(lenient) = reqwest::Client::builder()
-        .no_proxy()
-        .danger_accept_invalid_certs(true)
-        .resolve_to_addrs(overlay, &addresses)
-        .timeout(Duration::from_secs(3))
-        .build()
-    else {
-        return failed("cannot be checked: no HTTP client".to_string());
-    };
-    let Some(info) = fetch(&lenient, &format!("https://{overlay}:{port}/ragon/v1/info")).await.as_deref().and_then(parse_info) else {
-        return failed("does not answer over https with a node's info".to_string());
-    };
-    if info.node_id != node_id {
-        return failed(format!("answers as node {}, not {node_id}", info.node_id));
+    let binding = crate::proxy::OverlayBinding { name: overlay.to_string(), addresses, ca_pem: pem, ca_path };
+    if reqwest::Certificate::from_pem(&binding.ca_pem).is_err() {
+        return Err(failed(format!("cannot be checked: the CA pinned for node {node_id} cannot be read")));
     }
-    if !is_host_label(&info.node_name) {
-        return failed(format!("names itself {:?}, which no certificate can name", info.node_name));
-    }
-    let gate = format!("{}.local", info.node_name);
-    let Ok(pinned_only) = reqwest::Client::builder()
-        .no_proxy()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(cert)
-        .resolve_to_addrs(&gate, &addresses)
-        .timeout(Duration::from_secs(3))
-        .build()
-    else {
-        return failed("cannot be checked: no HTTP client".to_string());
+    let build = |lenient_name: bool| binding.apply(reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).danger_accept_invalid_hostnames(lenient_name)).build();
+    let (Ok(strict), Ok(by_label)) = (build(false), build(true)) else {
+        return Err(failed("cannot be checked: no HTTP client".to_string()));
     };
-    match fetch(&pinned_only, &format!("https://{gate}:{port}/ragon/v1/info")).await.as_deref().and_then(parse_info) {
-        Some(verified) if verified.node_id == node_id => OverlayProof::Proven(info.node_name),
-        Some(verified) => failed(format!("answers as node {} under the pinned CA", verified.node_id)),
-        None => failed(format!("does not present a certificate of the CA pinned for node {node_id}")),
+    let url = format!("https://{overlay}:{port}/ragon/v1/info");
+    if let Some(info) = fetch(&strict, &url).await.as_deref().and_then(parse_info) {
+        return if info.node_id == node_id {
+            Ok(ProvenOverlay { node_name: info.node_name, binding })
+        } else {
+            Err(failed(format!("answers as node {}, not {node_id}", info.node_id)))
+        };
+    }
+    // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
+    if fetch(&by_label, &url).await.as_deref().and_then(parse_info).is_some_and(|info| info.node_id == node_id) {
+        return Err(OverlayProof::Outdated);
+    }
+    Err(failed(format!("does not present a certificate of the CA pinned for node {node_id}")))
+}
+
+/// [`prove_overlay`] with the system's resolver, as the proof of `ragon node use <overlay name>`.
+pub async fn prove_overlay_node(overlay: &str, port: u16, codex_home: &Path, node_id: &str) -> OverlayProof {
+    match prove_overlay(&system_resolver, overlay, port, codex_home, node_id).await {
+        Ok(proven) => OverlayProof::Proven(proven.node_name),
+        Err(other) => other,
     }
 }
 
@@ -567,12 +608,24 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
     let gate = gate.trim_end_matches('/');
     let mut ca: Option<PathBuf> = None;
     let mut known: Option<Info> = None;
-    if wants_pin(gate) {
+    if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(gate)) {
+        // Over the overlay the pin was held before this start and the launcher proved the node under
+        // it (`prove_overlay`): the info is read under that pin at the proven addresses, no CA is
+        // fetched and none is pinned (REMOTE_ACCESS §16.4.2), and Codex trusts the pin file.
+        let client = crate::proxy::direct_client(Duration::from_secs(5)).context("could not build the HTTP client")?;
+        known = fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info);
+        if known.as_ref().is_some_and(|info| info.accounts) {
+            switcher::set_active(codex_home, known.as_ref().map_or("", |info| info.primary_id.as_str()))?;
+        }
+        ca = Some(bound.ca_path);
+    } else if wants_pin(gate) {
         // First contact has no CA to trust yet: the info and the CA are public documents, and what
         // they say is checked against the pin below and by Codex, which trusts only the pin.
         let client = reqwest::Client::builder()
             .no_proxy()
             .danger_accept_invalid_certs(true)
+            .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
             .context("could not build the HTTP client")?;

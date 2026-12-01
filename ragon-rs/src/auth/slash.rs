@@ -190,7 +190,7 @@ fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, Str
             if let Some(cert) = ca.and_then(|pem| reqwest::Certificate::from_pem(&pem).ok()) {
                 client = client.add_root_certificate(cert);
             }
-            let mut call = client.build().map_err(|e| e.to_string())?.request(method, url);
+            let mut call = crate::proxy::bound_for(&url, client).build().map_err(|e| e.to_string())?.request(method, url);
             if let Some(bearer) = bearer {
                 call = call.bearer_auth(bearer);
             }
