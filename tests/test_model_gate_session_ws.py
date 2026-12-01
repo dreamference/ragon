@@ -512,7 +512,8 @@ def test_the_bearer_never_appears_in_the_gate_log(tmp_path, quiet, signed_in, ca
 
     asyncio.run(with_gate(tmp_path, body_))
     assert any("session attached" in line for line in quiet)
-    seen = "\n".join(quiet) + capsys.readouterr().out + capsys.readouterr().err
+    captured = capsys.readouterr()
+    seen = "\n".join(quiet) + captured.out + captured.err
     assert GOOD not in seen and wrong not in seen
 
 
