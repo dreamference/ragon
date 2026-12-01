@@ -858,6 +858,54 @@ def cmd_web(run: Run) -> None:
     check(status == 401, f"the Account API refuses a tampered token ({status})")
 
 
+PLAIN_GATE = "http://localhost:8000"
+
+
+def account_read_answer(output: str) -> dict[str, Any] | None:
+    """The `result` of the `account/read` reply (id 2) in an app-server's JSON lines; None if it has none."""
+    for line in output.splitlines():
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(reply, dict) and reply.get("id") == 2 and isinstance(reply.get("result"), dict):  # noqa: PLR2004
+            return reply["result"]
+    return None
+
+
+def cmd_local_read(run: Run) -> None:
+    """E15, the node's own machine with its first account: `account/read` over the plain-http gate.
+
+    A throw-away copy of the run's home (the signed-in session) whose `chatgpt_base_url` is the plain
+    http loopback gate, as the launcher writes it on the node's own machine; the app server must
+    answer the account, not "workspace backend must use an HTTPS origin".
+    """
+    home = run.dir / "local-read-home"
+    home.mkdir(mode=0o700, exist_ok=True)
+    check((run.dir / "home" / "auth.json").exists(), "the run's session exists to copy")
+    (home / "auth.json").write_bytes((run.dir / "home" / "auth.json").read_bytes())
+    (home / "auth.json").chmod(0o600)
+    (home / "config.toml").write_text(f'chatgpt_base_url = "{PLAIN_GATE}/backend-api/"\n')
+    requests = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "auth-e2e", "version": "1"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "account/read", "params": {"refreshToken": False}},
+    ]
+    proc = subprocess.run(
+        ["ragon", "app-server"],
+        input="".join(json.dumps(request) + "\n" for request in requests),
+        capture_output=True,
+        text=True,
+        env={**run.env("local-read-home"), "RAGON_API_KEY": ""},
+        timeout=60,
+        check=False,
+    )
+    say(proc.stdout + proc.stderr)
+    result = account_read_answer(proc.stdout)
+    check(result is not None, "account/read answers with a result, not an error")
+    check(bool((result or {}).get("account")), "account/read names the signed-in account")
+
+
 COMMANDS = {
     "ca": cmd_ca,
     "signin": cmd_signin,
@@ -876,6 +924,7 @@ COMMANDS = {
     "refusals": cmd_refusals,
     "pty": cmd_pty,
     "web": cmd_web,
+    "local-read": cmd_local_read,
 }
 
 

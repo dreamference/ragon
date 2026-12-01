@@ -418,8 +418,9 @@ def test_the_patches_stay_small():
     # Raised to 119,700 for 0045 (the daemon's updater fetches the primary's install script, 1,396
     # bytes); 119,636 after.
     # Raised to 122,900 for 0045's https-or-loopback rule and its unit test (3,149 bytes more);
-    # 122,785 after.
-    assert sum(Path(p).stat().st_size for p in CodexBrandedBuilder.patches()) < 122_900
+    # 122,785 after. Raised to 125,300 for 0046 (a loopback http address is a valid backend origin
+    # for the account read and the request routing, 2,416 bytes); 125,201 after.
+    assert sum(Path(p).stat().st_size for p in CodexBrandedBuilder.patches()) < 125_300
 
 
 def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
@@ -2136,3 +2137,42 @@ def test_a_windows_build_adds_the_sandbox_helpers_and_the_sqlite_flag_on_x86_64(
     for helper in builder_module.WINDOWS_SANDBOX_HELPERS:
         assert command[command.index(helper) - 1] == "--bin"
     assert (env.get("LIBSQLITE3_FLAGS") == "SQLITE_DISABLE_INTRINSIC") is sets_flag
+
+
+def test_a_loopback_http_base_address_is_a_valid_backend_origin_and_nothing_else_is():
+    # A node's own machine uses `http://localhost:8000` (the launcher writes it as
+    # `chatgpt_base_url`); once the first account exists Codex's account read takes the workspace
+    # routing path and refused every http origin (0.9.9: "workspace backend must use an HTTPS
+    # origin"). Patch 0045 lets loopback through in the two places that check the scheme, and the
+    # account read accepts it only for the configured base address, never for an origin a server
+    # names.
+    patch = next(
+        Path(p) for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0045-")
+    ).read_text()
+    added = [
+        line[1:]
+        for line in patch.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    ]
+    removed = [
+        line[1:]
+        for line in patch.splitlines()
+        if line.startswith("-") and not line.startswith("---")
+    ]
+    assert "        (None, None) => effective_origin(effective_base_url)?," in added
+    assert "        (None, None) => parse_backend_url(effective_base_url)?.origin()," in removed
+    # Loopback only: the name `localhost`, 127.0.0.0/8 and ::1 through std's own check.
+    assert sum("is_loopback()" in line for line in added) == 4
+    assert sum('eq_ignore_ascii_case("localhost")' in line for line in added) == 2
+    # The check every other address meets is not loosened: parse_backend_url keeps its https test
+    # (the patch does not touch it), and no line accepts a host by any other rule.
+    assert not any('url.scheme() != "https"' in line for line in removed + added)
+    assert not any(" is_unspecified" in line or "private" in line for line in added)
+    assert not any('starts_with("http' in line for line in added)
+    # The Codex test of the same behaviour rides along (`ragon-admin codex test`).
+    tests = Path(
+        builder_module.REPO_ROOT, "codex-tests", "patches", "0008-tests-loopback-http-origin.patch"
+    )
+    text = tests.read_text()
+    assert "a_non_loopback_http_effective_base_url_is_still_refused" in text
+    assert "a_discovered_or_required_http_origin_is_refused_even_on_loopback" in text

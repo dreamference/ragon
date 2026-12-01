@@ -1,0 +1,46 @@
+diff --git a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing.rs
+@@ -460,3 +460,3 @@ fn resolve_routing(
+         (Some(url), None) | (None, Some(url)) => url.origin(),
+-        (None, None) => parse_backend_url(effective_base_url)?.origin(),
++        (None, None) => effective_origin(effective_base_url)?,
+     };
+@@ -469,2 +469,22 @@ fn resolve_routing(
+ 
++/// The origin of the configured base address. Ragon's launcher writes plain http on loopback
++/// for a node's own machine; any other address must pass `parse_backend_url`.
++fn effective_origin(value: &str) -> Result<url::Origin, AccountReadError> {
++    match Url::parse(value) {
++        Ok(url) if url.scheme() == "http" && is_loopback_origin(&url) && value.trim() == value => Ok(url.origin()),
++        _ => Ok(parse_backend_url(value)?.origin()),
++    }
++}
++
++fn is_loopback_origin(url: &Url) -> bool {
++    url.username().is_empty()
++        && url.password().is_none()
++        && match url.host() {
++            Some(url::Host::Ipv4(address)) => address.is_loopback(),
++            Some(url::Host::Ipv6(address)) => address.is_loopback(),
++            Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
++            None => false,
++        }
++}
++
+ fn parse_backend_url(value: &str) -> Result<Url, AccountReadError> {
+diff --git a/codex-rs/model-provider/src/workspace_routing.rs b/codex-rs/model-provider/src/workspace_routing.rs
+--- a/codex-rs/model-provider/src/workspace_routing.rs
++++ b/codex-rs/model-provider/src/workspace_routing.rs
+@@ -48,3 +48,10 @@ pub(crate) fn apply_workspace_routing(
+     let backend = parse(&routing.backend_origin)?;
+-    if backend.scheme() != "https"
++    let loopback_http = backend.scheme() == "http"
++        && match backend.host() {
++            Some(url::Host::Ipv4(address)) => address.is_loopback(),
++            Some(url::Host::Ipv6(address)) => address.is_loopback(),
++            Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
++            None => false,
++        };
++    if (backend.scheme() != "https" && !loopback_http)
+         || backend.host_str().is_none()
