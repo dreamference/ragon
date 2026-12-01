@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI terdepan di perangkat milik Anda sendiri</title>
-<meta name="description" content="Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di GB10 milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.">
+<meta name="description" content="Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di DGX Spark (atau mesin yang kompatibel) milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/id/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI terdepan di perangkat milik Anda sendiri.">
-<meta property="og:description" content="Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di GB10 milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.">
+<meta property="og:description" content="Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di DGX Spark (atau mesin yang kompatibel) milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.">
 <meta property="og:url" content="https://ragon.dreamference.ai/id/">
 <meta property="og:locale" content="id_ID">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI terdepan di perangkat milik Anda sendiri.</h1>
-<p class="lede">Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di GB10 milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.</p>
+<p class="lede">Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di DGX Spark (atau mesin yang kompatibel) milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">Instal</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Dokumentasi</a>
@@ -101,7 +101,7 @@
 <li>Jelaskan arsitektur repositori</li>
 <li>Tutup soket host di bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">Pengujian pendaftaran gagal pada alamat email kosong. Cari tahu penyebabnya dan perbaiki.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Mesin ragon-serve, drafter ScaleSearch, dan Forgejo di tiap node</h3>
-<p><code>ragon-serve</code> melayani Qwen3.8-27B di GB10 pada konteks 262K, setiap node mendapat Forgejo privat, dan Mini App Telegram bekerja langsung di repositori Anda.</p>
+<p><code>ragon-serve</code> melayani Qwen3.8-27B di DGX Spark pada konteks 262K, setiap node mendapat Forgejo privat, dan Mini App Telegram bekerja langsung di repositori Anda.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># mengunduh model sekali (~20 GB), lalu menjalankannya</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># selesai, itu saja</span></pre></div>
-<p class="note">Berjalan di NVIDIA DGX Spark dan semua mesin GB10. Skrip memverifikasi setiap unduhan dengan checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum menjalankannya. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Baca dulu</a> kalau Anda mau.</p>
+<p class="note">Berfungsi di NVIDIA DGX Spark dan mesin yang kompatibel. Skrip memverifikasi setiap unduhan dengan checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum menjalankannya. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Baca dulu</a> kalau Anda mau.</p>
 <div class="clients">
 <div class="client">
 <h3>Klien Mac dan Linux</h3>
-<p>Komputer Anda yang lain memakai model di GB10 lewat jaringan lokal. Di Mac atau mesin Linux lain, perintah yang sama di atas memasang klien <code>ragon</code>; klien ini menemukan GB10 secara otomatis.</p>
+<p>Komputer Anda yang lain memakai model di DGX Spark lewat jaringan lokal. Di Mac atau mesin Linux lain, perintah yang sama di atas memasang klien <code>ragon</code>; klien ini menemukan DGX Spark secara otomatis.</p>
 </div>
 <div class="client">
 <h3>Klien Windows <span class="tag">pratinjau</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Berjalan di setiap GB10</h3>
+<h3>Berjalan di DGX Spark dan mesin yang kompatibel</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Yang Anda dapatkan</h2>
-<p class="sub">Aplikasi desktop Ragon menyatukan Ask dan Work dalam satu jendela. Work adalah meja kerja lengkap untuk sesi agen: composer dengan file, skill, dan perintah, panel review untuk stage, revert, dan commit, worktree, tab terminal, serta pohon file dan tab file di samping thread. Di komputer Anda yang lain, aplikasi ini menjadi klien GB10 Anda, yang ditemukannya di jaringan lokal.</p>
+<p class="sub">Aplikasi desktop Ragon menyatukan Ask dan Work dalam satu jendela. Work adalah meja kerja lengkap untuk sesi agen: composer dengan file, skill, dan perintah, panel review untuk stage, revert, dan commit, worktree, tab terminal, serta pohon file dan tab file di samping thread. Di komputer Anda yang lain, aplikasi ini menjadi klien DGX Spark Anda, yang ditemukannya di jaringan lokal.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Aplikasi desktop <span class="tag">pratinjau</span></h3>
-<p>Ask dan Work dalam satu jendela, di GB10, Mac, Linux, atau Windows: sesi agen dengan persetujuan, panel review, worktree, dan undo.</p>
+<p>Ask dan Work dalam satu jendela, di DGX Spark, Mac, Linux, atau Windows: sesi agen dengan persetujuan, panel review, worktree, dan undo.</p>
 <p>Pertanyaan dengan pencarian web, pencarian gambar, dan dikte, serta sesi agen Anda, dari mesin ini atau ponsel yang dipasangkan, dengan model lokal yang sama.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Dokumentasi →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>Di GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> memasang aplikasi, entri peluncurnya, dan perintah <code>ragon-app</code>, beserta profil sandbox yang dibutuhkan:</p>
+<p>Di DGX Spark, <code>ragon_&lt;version&gt;_arm64.deb</code> memasang aplikasi, entri peluncurnya, dan perintah <code>ragon-app</code>, beserta profil sandbox yang dibutuhkan:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Lalu buka dari menu aplikasi, atau dengan <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">Selengkapnya</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code, dan ponsel Anda</h3>
-<p>Hubungkan JetBrains atau VS Code melalui stdio MCP (<code>ragon-admin mcp</code>), atau kirim pesan ke GB10 Anda dari Signal (Catatan untuk Diri Sendiri), Telegram (dengan meja kerja repositori Mini App), dan Matrix lewat Tailscale. Setiap jembatan ponsel tetap mati sampai Anda menyalakannya.</p>
+<p>Hubungkan JetBrains atau VS Code melalui stdio MCP (<code>ragon-admin mcp</code>), atau kirim pesan ke DGX Spark Anda dari Signal (Catatan untuk Diri Sendiri), Telegram (dengan meja kerja repositori Mini App), dan Matrix lewat Tailscale. Setiap jembatan ponsel tetap mati sampai Anda menyalakannya.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Dokumentasi →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>Kode Anda tidak pernah meninggalkan meja Anda — dan Anda bisa membuktikannya</h2>
-<p class="sub">Agen coding cloud mengirim kode sumber Anda ke server milik pihak lain. Ragon tidak mengirimnya ke mana pun: model berjalan di GB10 Anda, dan tidak ada bagian Ragon yang menghubungi pihak luar. Tanpa analitik penggunaan, tanpa metrik, tanpa sign-in, tanpa laporan crash "anonim". Itu membuatnya bisa dipakai untuk kode yang tidak boleh Anda unggah: pekerjaan klien, data yang diatur regulasi, produk yang belum dirilis.</p>
+<p class="sub">Agen coding cloud mengirim kode sumber Anda ke server milik pihak lain. Ragon tidak mengirimnya ke mana pun: model berjalan di DGX Spark Anda, dan tidak ada bagian Ragon yang menghubungi pihak luar. Tanpa analitik penggunaan, tanpa metrik, tanpa sign-in, tanpa laporan crash "anonim". Itu membuatnya bisa dipakai untuk kode yang tidak boleh Anda unggah: pekerjaan klien, data yang diatur regulasi, produk yang belum dirilis.</p>
 <div class="proof">
 <div>
 <p>Satu perintah menjalankan sesi Ragon sungguhan di bawah <code>strace</code> dan mendaftar setiap koneksi jaringan yang dibuatnya:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ Tanpa konfigurasi</h3>
 <ul>
-<li><b>Tanpa tuning:</b> model, konteks, kernel, dan speculative decoding dipilih untuk GB10.</li>
+<li><b>Tanpa tuning:</b> model, konteks, kernel, dan speculative decoding dipilih untuk DGX Spark.</li>
 <li><b>Tidak akan membuat mesin Anda macet (freeze):</b> host diperiksa dan tekanan memori diawasi selama pemuatan.</li>
 <li><b>Mesin Anda yang lain menemukannya</b> di jaringan lokal.</li>
 <li><b>Pembaruan cukup satu perintah:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>FAQ</h2>
-<details><summary>Apakah saya butuh GB10?</summary>
-<p>Ya, untuk menjalankan modelnya. Komputer Anda yang lain memakainya sebagai klien: Linux (Arm atau x86) dan macOS dengan perintah instalasi yang sama, Windows (Arm atau x86, pratinjau) dengan <a href="#install">baris PowerShell</a>.</p></details>
+<details><summary>Apakah saya butuh DGX Spark?</summary>
+<p>Ya, untuk menjalankan modelnya. Komputer Anda yang lain memakainya sebagai klien: Linux (Arm atau x86) dan macOS dengan perintah instalasi yang sama, Windows (Arm atau x86, pratinjau) dengan <a href="#install">baris PowerShell</a>. Node Mac dan Windows: hadir di 0.9.10.</p></details>
 <details><summary>Benarkah gratis?</summary>
 <p>Ya. Ragon bersumber terbuka di bawah AGPL, dan bobot modelnya gratis. Satu-satunya biaya operasional Anda adalah listrik.</p></details>
 <details><summary>Apa yang saya butuhkan selain mesinnya?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>Apakah ada yang pernah menjangkau internet?</summary>
 <p>Hanya yang Anda atau agen minta, seperti pencarian web lewat SearXNG di mesin Anda sendiri, dan unduhan pertama kali. <code>/airgapped on</code> mematikan semuanya.</p></details>
 <details><summary>Model apa yang dijalankannya?</summary>
-<p>Qwen3.8-27B dalam format NVFP4 4-bit NVIDIA, dilayani oleh mesin kami ragon-serve dengan drafter DFlash2 (SGLang tetap menjadi cadangan sepanjang 0.9.x), dipilih dan disetel untuk GB10. Bobot sekitar 20 GB; sekitar 38 GB memori mesin tetap bebas selama melayani.</p></details>
+<p>Qwen3.8-27B dalam format NVFP4 4-bit NVIDIA, dilayani oleh mesin kami ragon-serve dengan drafter DFlash2 (SGLang tetap menjadi cadangan sepanjang 0.9.x), dipilih dan disetel untuk DGX Spark. Bobot sekitar 20 GB; sekitar 38 GB memori mesin tetap bebas selama melayani.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>Simpan kode Anda di meja Anda</h2>
-<p class="sub centered">Jika Anda percaya kode seharusnya tetap berada di meja tempat ia ditulis, beri bintang pada repositori: begitulah pemilik GB10 lain menemukan Ragon.</p>
+<p class="sub centered">Jika Anda percaya kode seharusnya tetap berada di meja tempat ia ditulis, beri bintang pada repositori: begitulah pemilik DGX Spark lain menemukan Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="Tersalin" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Salin</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Aplikasi desktop</a></li>
 <li><a href="#workflows">Coba ini dulu</a></li>
 <li><a href="#surfaces">Yang Anda dapatkan</a></li>
-<li><a href="#machines">Berjalan di setiap GB10</a></li>
+<li><a href="#machines">Berjalan di DGX Spark dan mesin yang kompatibel</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>Sumber terbuka di bawah GNU AGPL v3. NVIDIA, GB10, DGX, dan DGX Spark adalah merek dagang NVIDIA Corporation; nama lain adalah merek dagang pemiliknya. Ragon dan Dreamference tidak berafiliasi dengan mereka.</p>
+<p>Sumber terbuka di bawah GNU AGPL v3. NVIDIA, DGX, dan DGX Spark adalah merek dagang NVIDIA Corporation; nama lain adalah merek dagang pemiliknya. Ragon dan Dreamference tidak berafiliasi dengan mereka.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Lisensi</a></p>

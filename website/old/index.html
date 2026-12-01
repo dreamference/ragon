@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — Frontier AI on hardware you own</title>
-<meta name="description" content="Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own GB10. Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.">
+<meta name="description" content="Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own DGX Spark (or a compatible machine). Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — Frontier AI on hardware you own.">
-<meta property="og:description" content="Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own GB10. Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.">
+<meta property="og:description" content="Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own DGX Spark (or a compatible machine). Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.">
 <meta property="og:url" content="https://ragon.dreamference.ai/">
 <meta property="og:locale" content="en_US">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>Frontier AI on hardware you own.</h1>
-<p class="lede">Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own GB10. Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.</p>
+<p class="lede">Ragon is a coding helper, a chat assistant and a desktop app, and all of it runs on your own DGX Spark (or a compatible machine). Nothing is sent to a cloud. There is no account, no bill for each use, and no tracking.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">Install</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Docs</a>
@@ -101,7 +101,7 @@
 <li>Explain repository architecture</li>
 <li>Mask host sockets in bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">The signup tests fail when the email is blank. Find out why, and fix it.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>The ragon-serve engine, the ScaleSearch drafter, and a Forgejo on each node</h3>
-<p><code>ragon-serve</code> runs Qwen3.8-27B on the GB10 with a 262K-token memory. Every node gets its own private Forgejo (a place to keep git repositories), and the Telegram Mini App works directly on your repositories.</p>
+<p><code>ragon-serve</code> runs Qwen3.8-27B on the DGX Spark with a 262K-token memory. Every node gets its own private Forgejo (a place to keep git repositories), and the Telegram Mini App works directly on your repositories.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># downloads the model once (~20 GB), then starts it</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># that's all</span></pre></div>
-<p class="note">This works on the NVIDIA DGX Spark and on every other GB10 machine. The script checks each download against the release's checksums, and shows you each <code>sudo</code> command before it runs it. You can <a href="https://github.com/dreamference/ragon/blob/main/install.sh">read the script first</a>.</p>
+<p class="note">This works on the NVIDIA DGX Spark and on compatible machines. The script checks each download against the release's checksums, and shows you each <code>sudo</code> command before it runs it. You can <a href="https://github.com/dreamference/ragon/blob/main/install.sh">read the script first</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac and Linux clients</h3>
-<p>Your other computers borrow the GB10's model over your home or office network. On a Mac or another Linux machine, the same command installs <code>ragon</code>, the part you type into. It finds the GB10 by itself.</p>
+<p>Your other computers borrow the DGX Spark's model over your home or office network. On a Mac or another Linux machine, the same command installs <code>ragon</code>, the part you type into. It finds the DGX Spark by itself.</p>
 </div>
 <div class="client">
 <h3>Windows client <span class="tag">preview</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Runs on every GB10</h3>
+<h3>Runs on DGX Spark and compatible machines</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>What you get</h2>
-<p class="sub">The desktop app puts both ways of using Ragon in one window: Ask, where you put questions, and Work, where the helper edits your code. Work has a box to type tasks in (you can attach files, skills and commands), a pane to look over changes before you keep or undo them, separate working copies of your code (worktrees), terminal tabs, and a file tree beside the conversation. On your other computers the app talks to your GB10, which it finds on your network.</p>
+<p class="sub">The desktop app puts both ways of using Ragon in one window: Ask, where you put questions, and Work, where the helper edits your code. Work has a box to type tasks in (you can attach files, skills and commands), a pane to look over changes before you keep or undo them, separate working copies of your code (worktrees), terminal tabs, and a file tree beside the conversation. On your other computers the app talks to your DGX Spark, which it finds on your network.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Desktop app <span class="tag">preview</span></h3>
-<p>Ask and Work in one window, on the GB10, a Mac, Linux or Windows. The helper's sessions ask your approval, and there is a pane for reviewing changes, separate working copies, and undo.</p>
+<p>Ask and Work in one window, on the DGX Spark, a Mac, Linux or Windows. The helper's sessions ask your approval, and there is a pane for reviewing changes, separate working copies, and undo.</p>
 <p>Questions with web search, image search and speaking instead of typing, and your helper sessions too, from this machine or from a phone you have paired with it. It all uses the same model on your machine.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Docs →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>On the GB10, the file <code>ragon_&lt;version&gt;_arm64.deb</code> installs the app, its menu entry and the <code>ragon-app</code> command, along with the sandbox profile it needs. (A sandbox is a closed room for running commands, so they can't touch the rest of the machine.)</p>
+<p>On the DGX Spark, the file <code>ragon_&lt;version&gt;_arm64.deb</code> installs the app, its menu entry and the <code>ragon-app</code> command, along with the sandbox profile it needs. (A sandbox is a closed room for running commands, so they can't touch the rest of the machine.)</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Then open it from the application menu, or type <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">More</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code, and your phone</h3>
-<p>You can connect JetBrains or VS Code through stdio MCP (<code>ragon-admin mcp</code>). You can also send messages to your GB10 from Signal (to yourself, in Note to Self), from Telegram (with the Mini App for working on repositories), and from Matrix over Tailscale. Every phone link is off until you turn it on. Signal is end-to-end encrypted, and Matrix runs on a server of your own. Telegram messages pass through Telegram's servers unencrypted, so use it only for things you would not mind sharing that way.</p>
+<p>You can connect JetBrains or VS Code through stdio MCP (<code>ragon-admin mcp</code>). You can also send messages to your DGX Spark from Signal (to yourself, in Note to Self), from Telegram (with the Mini App for working on repositories), and from Matrix over Tailscale. Every phone link is off until you turn it on. Signal is end-to-end encrypted, and Matrix runs on a server of your own. Telegram messages pass through Telegram's servers unencrypted, so use it only for things you would not mind sharing that way.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Docs →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>Your code stays on your desk, and you can check that it does</h2>
-<p class="sub">A cloud coding helper sends your source code to computers that belong to someone else. Ragon sends it nowhere. The model runs on your GB10, and nothing in Ragon calls home: no usage counts, no measurements, no sign-in, not even "anonymous" crash reports. So you can use it on code you are not allowed to upload, such as a client's work, protected data or a product not yet released.</p>
+<p class="sub">A cloud coding helper sends your source code to computers that belong to someone else. Ragon sends it nowhere. The model runs on your DGX Spark, and nothing in Ragon calls home: no usage counts, no measurements, no sign-in, not even "anonymous" crash reports. So you can use it on code you are not allowed to upload, such as a client's work, protected data or a product not yet released.</p>
 <div class="proof">
 <div>
 <p>One command runs a real Ragon session under <code>strace</code>, a tool that watches every call a program makes, and then lists each network connection the session opened:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ Little to set up</h3>
 <ul>
-<li><b>No tuning:</b> we chose the model, the memory size, the low-level code and the speculative decoding for the GB10.</li>
+<li><b>No tuning:</b> we chose the model, the memory size, the low-level code and the speculative decoding for the DGX Spark.</li>
 <li><b>It should not freeze your machine:</b> it checks the machine before loading the model, and watches memory while it loads.</li>
 <li><b>Your other computers find it</b> on your network.</li>
 <li><b>An update is one command:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>FAQ</h2>
-<details><summary>Do I need a GB10?</summary>
-<p>Yes, to run the model. Your other computers are clients that borrow it: Linux (Arm or x86) and macOS with the same install command, and Windows (Arm or x86, preview) with <a href="#install">the PowerShell line</a>.</p></details>
+<details><summary>Do I need a DGX Spark?</summary>
+<p>Yes, to run the model. Your other computers are clients that borrow it: Linux (Arm or x86) and macOS with the same install command, and Windows (Arm or x86, preview) with <a href="#install">the PowerShell line</a>. Mac and Windows nodes: Coming in 0.9.10.</p></details>
 <details><summary>Does it really cost nothing?</summary>
 <p>Nothing for the program or for the model. Ragon is open source under the AGPL, and the model's weights are free to use. You pay for the machine and the electricity it uses.</p></details>
 <details><summary>What do I need besides the machine?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>Does anything ever go out to the internet?</summary>
 <p>Only what you or the helper ask for, such as a web search (through a SearXNG that runs on your own machine) and the downloads on first use. With <code>/airgapped on</code>, all of it is off.</p></details>
 <details><summary>Which model does it run?</summary>
-<p>Qwen3.8-27B, in NVIDIA's 4-bit format called NVFP4, served by our own engine, ragon-serve, with a small guessing helper called a DFlash2 drafter; SGLang stays as the fallback through 0.9.x. We chose and tuned all of it for the GB10. The weights take about 20 GB, and while it runs, about 38 GB of the machine's memory stays free.</p></details>
+<p>Qwen3.8-27B, in NVIDIA's 4-bit format called NVFP4, served by our own engine, ragon-serve, with a small guessing helper called a DFlash2 drafter; SGLang stays as the fallback through 0.9.x. We chose and tuned all of it for the DGX Spark. The weights take about 20 GB, and while it runs, about 38 GB of the machine's memory stays free.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>Keep your code on your desk</h2>
-<p class="sub centered">If you think code should stay on the desk where it was written, star the repository on GitHub. That is how other GB10 owners find Ragon.</p>
+<p class="sub centered">If you think code should stay on the desk where it was written, star the repository on GitHub. That is how other DGX Spark owners find Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="Copied" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Copy</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Desktop app</a></li>
 <li><a href="#workflows">Try these first</a></li>
 <li><a href="#surfaces">What you get</a></li>
-<li><a href="#machines">Runs on every GB10</a></li>
+<li><a href="#machines">Runs on DGX Spark and compatible machines</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>Open source under the GNU AGPL v3. NVIDIA, GB10, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them.</p>
+<p>Open source under the GNU AGPL v3. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">License</a></p>

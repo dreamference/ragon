@@ -2,7 +2,7 @@
 
 !!! tip "The quickest way: install a release"
     Every [release](https://github.com/dreamference/ragon/releases) carries `install.sh`, which
-    installs the prebuilt binaries and, on a GB10, everything else, unattended: `ragon-admin`, the
+    installs the prebuilt binaries and, on a DGX Spark, everything else, unattended: `ragon-admin`, the
     host settings, advertising on your network, and the model, downloaded and started. It asks for
     your sudo password once, at the start, and whether to install pending system updates:
 
@@ -15,11 +15,11 @@
     from a checkout, which is what you want for changing Ragon itself.
 
 ## Prerequisites
-- **Any NVIDIA GB10 machine**: the DGX Spark, or the Acer Veriton GN100, ASUS Ascent GX10, Dell
+- **A DGX Spark or a compatible machine**: the NVIDIA DGX Spark, or the Acer Veriton GN100, ASUS Ascent GX10, Dell
   Pro Max with GB10, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node.
+  cannot be a Ragon node. Mac and Windows nodes: Coming in 0.9.10.
 - **Docker with the NVIDIA Container Toolkit.** The model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
   with bubblewrap and Avahi, among what to install.
@@ -130,15 +130,15 @@ After that, `ragon app` also opens it. See [Desktop app](../apps/desktop/use.md)
 
 ## 6. Optional: your laptop as a client
 
-Your other computers can use the GB10's model. On the GB10, let them find it:
+Your other computers can use the DGX Spark's model. On the DGX Spark, let them find it:
 
 ```bash
 ragon-admin node enable          # publishes this machine to your local network (asks for sudo once)
 ```
 
-!!! warning "A GB10 on Wi-Fi: turn power saving off"
+!!! warning "A DGX Spark on Wi-Fi: turn power saving off"
     Clients find the node by multicast DNS, and Wi-Fi power saving, which NetworkManager turns on
-    by default, loses most of it: with it on, up to ~80% of the queries to a GB10 went unanswered
+    by default, loses most of it: with it on, up to ~80% of the queries to a DGX Spark went unanswered
     and laptops could not find it. `node enable` and `ragon-admin host check` warn when it is on,
     with the commands that fix it; `ragon-admin host setup` (or `sudo ragon-admin node prepare`) turns
     it off for good, with no reconnect. A Linux laptop on Wi-Fi loses the answers the same way: when
@@ -160,7 +160,7 @@ out). On Windows 11, the same in PowerShell (a preview; Smart App Control must b
 irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
 ```
 
-A Mac is never installed as a node. `ragon` finds the GB10 on the network by itself and asks before
+A Mac is never installed as a node. `ragon` finds the DGX Spark on the network by itself and asks before
 it uses a node it has not used before; `ragon node list` shows what it found. To name one yourself:
 `RAGON_NODE=<host> ragon`.
 

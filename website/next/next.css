@@ -1403,6 +1403,13 @@ main > section {
 
 .top-star { gap: 5px; }
 
+.star-count {
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--color-line);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 .top-star svg {
   color: var(--color-accent);
 }
@@ -1442,8 +1449,8 @@ main > section {
   .top-logo { position: absolute; inset-inline-start: var(--gutter); }
   .top-nav { margin-inline: auto; }
   .top-theme, .top-star, .top-langmenu { position: absolute; }
-  .top-langmenu { inset-inline-end: calc(var(--gutter) + 4.7rem + 60px); }
-  .top-theme { inset-inline-end: calc(var(--gutter) + 4.7rem); }
+  .top-langmenu { inset-inline-end: calc(var(--gutter) + 6.6rem + 60px); }
+  .top-theme { inset-inline-end: calc(var(--gutter) + 6.6rem); }
   .top-star { inset-inline-end: var(--gutter); }
 }
 

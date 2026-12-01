@@ -1,7 +1,7 @@
 {
   "faq.title": "SSS",
-  "faq.q1": "GB10 gerekli mi?",
-  "faq.a1": "Evet, modeli çalıştırmak için. Diğer bilgisayarlarınız modeli ödünç alan istemcilerdir: aynı kurulum komutuyla Linux (Arm veya x86) ve macOS, ve Windows (Arm veya x86, önizleme) <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell kurulum betiğiyle</a>.",
+  "faq.q1": "DGX Spark gerekli mi?",
+  "faq.a1": "Evet, modeli çalıştırmak için. Diğer bilgisayarlarınız modeli ödünç alan istemcilerdir: aynı kurulum komutuyla Linux (Arm veya x86) ve macOS, ve Windows (Arm veya x86, önizleme) <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell kurulum betiğiyle</a>. Mac ve Windows düğümleri: 0.9.10'da geliyor.",
   "faq.q2": "Gerçekten hiçbir maliyeti yok mu?",
   "faq.a2": "Program için de model için de hiçbir ücret yok. Ragon, AGPL altında açık kaynaktır (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">LICENSE dosyasını GitHub'da okuyun</a>), modelin ağırlıkları ise kullanım için ücretsizdir. Makineyi ve onun kullandığı elektriği ödersiniz.",
   "faq.q3": "Makineden başka neye ihtiyacım var?",
@@ -9,5 +9,5 @@
   "faq.q4": "Hiçbir şey internete çıkar mı?",
   "faq.a4": "Yalnızca siz veya yardımcı istediği şeyler: kendi makinenizde çalışan bir arama hizmeti üzerinden web araması ve ilk kullanımdaki indirmeler. <code>/airgapped on</code> ile bunların hepsi kapanır.",
   "faq.q5": "Hangi modeli çalıştırır?",
-  "faq.a5": "Qwen3.8-27B, NVIDIA'nın 4-bit biçimi NVFP4'te, kendi motorumuz ragon-serve tarafından sunulur; drafter adı verilen küçük bir tahmin yardımcısıyla birlikte. Hepsini GB10 için seçtik ve ayarladık. Ağırlıklar yaklaşık 20 GB yer kaplar ve çalışırken makinenin belleğinin yaklaşık 38 GB'ı boş kalır."
+  "faq.a5": "Qwen3.8-27B, NVIDIA'nın 4-bit biçimi NVFP4'te, kendi motorumuz ragon-serve tarafından sunulur; drafter adı verilen küçük bir tahmin yardımcısıyla birlikte. Hepsini DGX Spark için seçtik ve ayarladık. Ağırlıklar yaklaşık 20 GB yer kaplar ve çalışırken makinenin belleğinin yaklaşık 38 GB'ı boş kalır."
 }

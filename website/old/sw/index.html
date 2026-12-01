@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki</title>
-<meta name="description" content="Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye GB10 yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.">
+<meta name="description" content="Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye DGX Spark (au kompyuta inayooana) yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/sw/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki.">
-<meta property="og:description" content="Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye GB10 yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.">
+<meta property="og:description" content="Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye DGX Spark (au kompyuta inayooana) yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.">
 <meta property="og:url" content="https://ragon.dreamference.ai/sw/">
 <meta property="og:locale" content="sw_KE">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI ya kisasa zaidi kwenye vifaa unavyomiliki.</h1>
-<p class="lede">Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye GB10 yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.</p>
+<p class="lede">Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye DGX Spark (au kompyuta inayooana) yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">Sakinisha</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Nyaraka</a>
@@ -101,7 +101,7 @@
 <li>Eleza muundo wa hazina ya msimbo</li>
 <li>Funga soketi za mwenyeji ndani ya bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">Majaribio ya kujisajili yanashindwa kwenye anwani tupu za barua pepe. Tafuta sababu na urekebishe.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Injini ya ragon-serve, ScaleSearch drafter, na Forgejo kwenye kila nodi</h3>
-<p><code>ragon-serve</code> inaendesha Qwen3.8-27B kwenye GB10 kwa muktadha wa 262K, kila nodi inapata Forgejo ya faragha, na Telegram Mini App inafanya kazi moja kwa moja kwenye hazina zako.</p>
+<p><code>ragon-serve</code> inaendesha Qwen3.8-27B kwenye DGX Spark kwa muktadha wa 262K, kila nodi inapata Forgejo ya faragha, na Telegram Mini App inafanya kazi moja kwa moja kwenye hazina zako.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># inapakua modeli mara moja (~20 GB), kisha inaihudumia</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># ndiyo yote</span></pre></div>
-<p class="note">Inafanya kazi kwenye NVIDIA DGX Spark na kila mashine ya GB10. Hati hii inakagua kila upakuaji kwa checksum za toleo na inaonyesha kila amri ya <code>sudo</code> kabla ya kuiendesha. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Isome kwanza</a> ukipenda.</p>
+<p class="note">Inafanya kazi kwenye NVIDIA DGX Spark na kompyuta zinazooana. Hati hii inakagua kila upakuaji kwa checksum za toleo na inaonyesha kila amri ya <code>sudo</code> kabla ya kuiendesha. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Isome kwanza</a> ukipenda.</p>
 <div class="clients">
 <div class="client">
 <h3>Clients za Mac na Linux</h3>
-<p>Kompyuta zako nyingine zinatumia modeli ya GB10 kupitia mtandao wa ndani. Kwenye Mac au mashine nyingine ya Linux, amri ile ile hapo juu inasakinisha client ya <code>ragon</code>; inaipata GB10 yenyewe.</p>
+<p>Kompyuta zako nyingine zinatumia modeli ya DGX Spark kupitia mtandao wa ndani. Kwenye Mac au mashine nyingine ya Linux, amri ile ile hapo juu inasakinisha client ya <code>ragon</code>; inaipata DGX Spark yenyewe.</p>
 </div>
 <div class="client">
 <h3>Client ya Windows <span class="tag">onyesho</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Inafanya kazi kwenye kila GB10</h3>
+<h3>Inafanya kazi kwenye DGX Spark na kompyuta zinazooana</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Unachopata</h2>
-<p class="sub">Programu ya desktop ya Ragon inaweka Ask na Work katika dirisha moja. Work ni meza kamili ya kazi kwa vikao vya wakala: composer yenye faili, skill na amri, kidirisha cha review cha kuweka stage, kurudisha nyuma na kufanya commit, worktree, tabo za terminal, na mti wa faili na tabo za faili kando ya thread. Kwenye kompyuta zako nyingine ni client ya GB10 yako, ambayo inaipata kwenye mtandao wa ndani.</p>
+<p class="sub">Programu ya desktop ya Ragon inaweka Ask na Work katika dirisha moja. Work ni meza kamili ya kazi kwa vikao vya wakala: composer yenye faili, skill na amri, kidirisha cha review cha kuweka stage, kurudisha nyuma na kufanya commit, worktree, tabo za terminal, na mti wa faili na tabo za faili kando ya thread. Kwenye kompyuta zako nyingine ni client ya DGX Spark yako, ambayo inaipata kwenye mtandao wa ndani.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Programu ya desktop <span class="tag">onyesho</span></h3>
-<p>Ask na Work katika dirisha moja, kwenye GB10, Mac, Linux au Windows: vikao vya wakala vyenye idhini, kidirisha cha review, worktree na kutendua.</p>
+<p>Ask na Work katika dirisha moja, kwenye DGX Spark, Mac, Linux au Windows: vikao vya wakala vyenye idhini, kidirisha cha review, worktree na kutendua.</p>
 <p>Maswali yenye utafutaji wa wavuti, utafutaji wa picha na kuandika kwa sauti, pamoja na vikao vya wakala wako, kutoka mashine hii au simu iliyooanishwa, kwenye modeli ileile ya ndani.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Nyaraka →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>Kwenye GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> inasakinisha programu, kiingilio chake cha kuzindua na amri ya <code>ragon-app</code>, pamoja na wasifu wa sandbox unaohitajika:</p>
+<p>Kwenye DGX Spark, <code>ragon_&lt;version&gt;_arm64.deb</code> inasakinisha programu, kiingilio chake cha kuzindua na amri ya <code>ragon-app</code>, pamoja na wasifu wa sandbox unaohitajika:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Kisha ifungue kutoka menyu ya programu, au kwa <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">Zaidi</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code, na simu yako</h3>
-<p>Unganisha JetBrains au VS Code kupitia stdio MCP (<code>ragon-admin mcp</code>), au tuma ujumbe kwa GB10 yako kutoka Signal (Ujumbe Kwangu), Telegram (pamoja na Mini App) na Matrix kupitia Tailscale. Kila daraja la simu hubaki limezimwa hadi ulianzishe.</p>
+<p>Unganisha JetBrains au VS Code kupitia stdio MCP (<code>ragon-admin mcp</code>), au tuma ujumbe kwa DGX Spark yako kutoka Signal (Ujumbe Kwangu), Telegram (pamoja na Mini App) na Matrix kupitia Tailscale. Kila daraja la simu hubaki limezimwa hadi ulianzishe.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Nyaraka →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>Msimbo wako haondoki mezani kwako — na unaweza kuthibitisha</h2>
-<p class="sub">Mawakala wa uandishi wa msimbo wa cloud hutuma msimbo wako wa chanzo kwenye seva za mtu mwingine. Ragon haupeleki popote: modeli inaendeshwa kwenye GB10 yako, na hakuna kitu ndani ya Ragon kinachowasiliana na seva za nje. Hakuna uchanganuzi wa matumizi, hakuna metriki, hakuna kuingia, hakuna ripoti za hitilafu za "bila jina". Hivyo inaweza kutumika kwa msimbo usioruhusiwa kuupakia: kazi za wateja, data iliyodhibitiwa, bidhaa ambazo hazijatolewa.</p>
+<p class="sub">Mawakala wa uandishi wa msimbo wa cloud hutuma msimbo wako wa chanzo kwenye seva za mtu mwingine. Ragon haupeleki popote: modeli inaendeshwa kwenye DGX Spark yako, na hakuna kitu ndani ya Ragon kinachowasiliana na seva za nje. Hakuna uchanganuzi wa matumizi, hakuna metriki, hakuna kuingia, hakuna ripoti za hitilafu za "bila jina". Hivyo inaweza kutumika kwa msimbo usioruhusiwa kuupakia: kazi za wateja, data iliyodhibitiwa, bidhaa ambazo hazijatolewa.</p>
 <div class="proof">
 <div>
 <p>Amri moja inaendesha kikao halisi cha Ragon chini ya <code>strace</code> na kuorodhesha kila muunganisho wa mtandao uliofanywa:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ Hakuna cha kusanidi</h3>
 <ul>
-<li><b>Bila tuning:</b> modeli, muktadha, kernel na speculative decoding vimechaguliwa kwa ajili ya GB10.</li>
+<li><b>Bila tuning:</b> modeli, muktadha, kernel na speculative decoding vimechaguliwa kwa ajili ya DGX Spark.</li>
 <li><b>Haitagandisha mashine yako:</b> mashine mwenyeji (host) inakaguliwa na shinikizo la kumbukumbu linatazamwa wakati wa kupakia.</li>
 <li><b>Mashine zako nyingine zinaipata</b> kwenye mtandao wa ndani.</li>
 <li><b>Masasisho ni amri moja:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>Maswali yanayoulizwa mara kwa mara</h2>
-<details><summary>Je, ninahitaji GB10?</summary>
-<p>Ndiyo, ili kuendesha modeli. Kompyuta zako nyingine zinaitumia kama clients: Linux (Arm au x86) na macOS kwa amri ileile ya usakinishaji, Windows (Arm au x86, onyesho) kwa <a href="#install">mstari wa PowerShell</a>.</p></details>
+<details><summary>Je, ninahitaji DGX Spark?</summary>
+<p>Ndiyo, ili kuendesha modeli. Kompyuta zako nyingine zinaitumia kama clients: Linux (Arm au x86) na macOS kwa amri ileile ya usakinishaji, Windows (Arm au x86, onyesho) kwa <a href="#install">mstari wa PowerShell</a>. Nodi za Mac na Windows: zinakuja katika 0.9.10.</p></details>
 <details><summary>Je, ni bure kweli?</summary>
 <p>Ndiyo. Ragon ni chanzo huria chini ya AGPL, na weights za modeli ni bure. Gharama yako pekee ya kuendelea ni umeme.</p></details>
 <details><summary>Ninahitaji nini mbali na mashine?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>Je, kuna kitu kinafika mtandaoni?</summary>
 <p>Ni kile tu unachoomba wewe au wakala, kama utafutaji wa wavuti kupitia SearXNG kwenye mashine yako mwenyewe, na upakuaji wa mara ya kwanza. <code>/airgapped on</code> inazima yote.</p></details>
 <details><summary>Inaendesha modeli gani?</summary>
-<p>Qwen3.8-27B katika umbizo la NVFP4 la biti 4 la NVIDIA, inayohudumiwa na injini yetu ragon-serve pamoja na drafter ya DFlash2 (SGLang inabaki kuwa njia mbadala katika 0.9.x yote), iliyochaguliwa na kuboreshwa kwa GB10. Weights za takriban 20 GB; karibu 38 GB za kumbukumbu ya mashine zinabaki huru inapohudumia.</p></details>
+<p>Qwen3.8-27B katika umbizo la NVFP4 la biti 4 la NVIDIA, inayohudumiwa na injini yetu ragon-serve pamoja na drafter ya DFlash2 (SGLang inabaki kuwa njia mbadala katika 0.9.x yote), iliyochaguliwa na kuboreshwa kwa DGX Spark. Weights za takriban 20 GB; karibu 38 GB za kumbukumbu ya mashine zinabaki huru inapohudumia.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>Weka msimbo wako mezani kwako</h2>
-<p class="sub centered">Ukiamini msimbo unapaswa kubaki kwenye meza ulikoandikwa, weka nyota kwenye repositori: ndivyo wamiliki wengine wa GB10 wanavyoigundua Ragon.</p>
+<p class="sub centered">Ukiamini msimbo unapaswa kubaki kwenye meza ulikoandikwa, weka nyota kwenye repositori: ndivyo wamiliki wengine wa DGX Spark wanavyoigundua Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="Imenakiliwa" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Nakili</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Programu ya desktop</a></li>
 <li><a href="#workflows">Jaribu hizi kwanza</a></li>
 <li><a href="#surfaces">Unachopata</a></li>
-<li><a href="#machines">Inafanya kazi kwenye kila GB10</a></li>
+<li><a href="#machines">Inafanya kazi kwenye DGX Spark na kompyuta zinazooana</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>Chanzo huria chini ya GNU AGPL v3. NVIDIA, GB10, DGX na DGX Spark ni alama za biashara za NVIDIA Corporation; majina mengine ni alama za biashara za wamiliki wake. Ragon na Dreamference hazihusiani nao.</p>
+<p>Chanzo huria chini ya GNU AGPL v3. NVIDIA, DGX na DGX Spark ni alama za biashara za NVIDIA Corporation; majina mengine ni alama za biashara za wamiliki wake. Ragon na Dreamference hazihusiani nao.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Leseni</a></p>

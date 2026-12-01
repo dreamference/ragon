@@ -23,4 +23,4 @@ def test_definition_languages_match_supported_languages() -> None:
     assert definitions["en"] == DEFINITION
     for code, sentence in definitions.items():
         assert isinstance(sentence, str) and sentence.strip(), code
-        assert "Ragon" in sentence and "GB10" in sentence, code
+        assert "Ragon" in sentence and "DGX Spark" in sentence, code

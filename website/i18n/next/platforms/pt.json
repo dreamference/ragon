@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Instale na sua plataforma",
   "platforms.lead": "Cada plataforma tem um comando de instalação. É o mesmo comando do guia de primeiros passos.",
-  "platforms.tile_node": "Nó NVIDIA GB10",
+  "platforms.tile_node": "Nó NVIDIA DGX Spark",
   "platforms.tile_linux": "Cliente para notebook Linux",
   "platforms.tile_mac": "Cliente para Mac",
   "platforms.tile_windows": "Cliente para Windows 11 (prévia)",

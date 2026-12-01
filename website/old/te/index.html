@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — మీ సొంత హార్డ్‌వేర్‌పై అత్యాధునిక AI</title>
-<meta name="description" content="కోడింగ్ ఏజెంట్, చాట్ అసిస్టెంట్, డెస్క్‌టాప్ యాప్, అన్నీ పూర్తిగా మీ సొంత GB10 మీదే నడుస్తాయి. క్లౌడ్ లేదు. ఖాతా లేదు. API బిల్లు లేదు. టెలిమెట్రీ లేదు.">
+<meta name="description" content="కోడింగ్ ఏజెంట్, చాట్ అసిస్టెంట్, డెస్క్‌టాప్ యాప్, అన్నీ పూర్తిగా మీ సొంత DGX Spark (లేదా అనుకూలమైన యంత్రం) మీదే నడుస్తాయి. క్లౌడ్ లేదు. ఖాతా లేదు. API బిల్లు లేదు. టెలిమెట్రీ లేదు.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/te/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — మీ సొంత హార్డ్‌వేర్‌పై అత్యాధునిక AI.">
-<meta property="og:description" content="కోడింగ్ ఏజెంట్, చాట్ అసిస్టెంట్, డెస్క్‌టాప్ యాప్, అన్నీ పూర్తిగా మీ సొంత GB10 మీదే నడుస్తాయి. క్లౌడ్ లేదు. ఖాతా లేదు. API బిల్లు లేదు. టెలిమెట్రీ లేదు.">
+<meta property="og:description" content="కోడింగ్ ఏజెంట్, చాట్ అసిస్టెంట్, డెస్క్‌టాప్ యాప్, అన్నీ పూర్తిగా మీ సొంత DGX Spark (లేదా అనుకూలమైన యంత్రం) మీదే నడుస్తాయి. క్లౌడ్ లేదు. ఖాతా లేదు. API బిల్లు లేదు. టెలిమెట్రీ లేదు.">
 <meta property="og:url" content="https://ragon.dreamference.ai/te/">
 <meta property="og:locale" content="te_IN">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>మీ సొంత హార్డ్‌వేర్‌పై అత్యాధునిక AI.</h1>
-<p class="lede">కోడింగ్ ఏజెంట్, చాట్ అసిస్టెంట్, డెస్క్‌టాప్ యాప్, అన్నీ పూర్తిగా మీ సొంత GB10 మీదే నడుస్తాయి. క్లౌడ్ లేదు. ఖాతా లేదు. API బిల్లు లేదు. టెలిమెట్రీ లేదు.</p>
+<p class="lede">కోడింగ్ ఏజెంట్, చాట్ అసిస్టెంట్, డెస్క్‌టాప్ యాప్, అన్నీ పూర్తిగా మీ సొంత DGX Spark (లేదా అనుకూలమైన యంత్రం) మీదే నడుస్తాయి. క్లౌడ్ లేదు. ఖాతా లేదు. API బిల్లు లేదు. టెలిమెట్రీ లేదు.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">ఇన్‌స్టాల్</a>
 <a class="btn ghost" href="/docs/get-started/installation/">డాక్స్</a>
@@ -101,7 +101,7 @@
 <li>రిపోజిటరీ ఆర్కిటెక్చర్‌ను వివరించు</li>
 <li>bwrap లో హోస్ట్ సాకెట్లను మూసివేయి</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">ఖాళీ ఈమెయిల్ చిరునామాల వద్ద సైన్అప్ పరీక్షలు విఫలమవుతున్నాయి. కారణం కనుగొని సరిచేయండి.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>ragon-serve ఇంజిన్, ScaleSearch డ్రాఫ్టర్ మరియు నోడ్ Forgejo</h3>
-<p><code>ragon-serve</code> GB10 పై 262K కాంటెక్స్ట్‌తో Qwen3.8-27B ని అందిస్తుంది, ప్రతి నోడ్‌కు ప్రైవేట్ Forgejo లభిస్తుంది మరియు Telegram Mini App నేరుగా మీ రిపోజిటరీలపై పనిచేస్తుంది.</p>
+<p><code>ragon-serve</code> DGX Spark పై 262K కాంటెక్స్ట్‌తో Qwen3.8-27B ని అందిస్తుంది, ప్రతి నోడ్‌కు ప్రైవేట్ Forgejo లభిస్తుంది మరియు Telegram Mini App నేరుగా మీ రిపోజిటరీలపై పనిచేస్తుంది.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># మోడల్‌ను ఒక్కసారి డౌన్‌లోడ్ చేస్తుంది (~20 GB), తర్వాత సర్వ్ చేస్తుంది</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># అంతే</span></pre></div>
-<p class="note">NVIDIA DGX Spark మీద, అన్ని GB10 మెషీన్ల మీద పనిచేస్తుంది. స్క్రిప్ట్ ప్రతి డౌన్‌లోడ్‌ను రిలీజ్ చెక్‌సమ్‌లతో సరిచూస్తుంది, ప్రతి <code>sudo</code> కమాండ్‌ను నడిపే ముందు చూపిస్తుంది. కావాలంటే <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ముందు దాన్ని చదవండి</a>.</p>
+<p class="note">NVIDIA DGX Spark మరియు అనుకూల యంత్రాలపై పనిచేస్తుంది. స్క్రిప్ట్ ప్రతి డౌన్‌లోడ్‌ను రిలీజ్ చెక్‌సమ్‌లతో సరిచూస్తుంది, ప్రతి <code>sudo</code> కమాండ్‌ను నడిపే ముందు చూపిస్తుంది. కావాలంటే <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ముందు దాన్ని చదవండి</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac, Linux క్లయింట్లు</h3>
-<p>మీ ఇతర కంప్యూటర్లు లోకల్ నెట్‌వర్క్ ద్వారా GB10 మోడల్‌ను వాడుకుంటాయి. Mac లేదా మరో Linux మెషీన్‌లో పైన ఉన్న అదే కమాండ్ <code>ragon</code> క్లయింట్‌ను ఇన్‌స్టాల్ చేస్తుంది; అది GB10 ను తనంతట తానే కనుగొంటుంది.</p>
+<p>మీ ఇతర కంప్యూటర్లు లోకల్ నెట్‌వర్క్ ద్వారా DGX Spark మోడల్‌ను వాడుకుంటాయి. Mac లేదా మరో Linux మెషీన్‌లో పైన ఉన్న అదే కమాండ్ <code>ragon</code> క్లయింట్‌ను ఇన్‌స్టాల్ చేస్తుంది; అది DGX Spark ను తనంతట తానే కనుగొంటుంది.</p>
 </div>
 <div class="client">
 <h3>Windows క్లయింట్ <span class="tag">ప్రివ్యూ</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>ప్రతి GB10 మీద నడుస్తుంది</h3>
+<h3>DGX Spark మరియు అనుకూల యంత్రాలపై పనిచేస్తుంది</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>మీకు ఏమి లభిస్తుంది</h2>
-<p class="sub">Ragon డెస్క్‌టాప్ యాప్ Ask, Work లను ఒకే విండోలో ఉంచుతుంది. Work అనేది ఏజెంట్ సెషన్ల కోసం పూర్తి వర్క్‌బెంచ్: ఫైళ్లు, స్కిల్స్, కమాండ్లతో కంపోజర్, స్టేజ్ చేయడానికి, వెనక్కి తీసుకోవడానికి, కమిట్ చేయడానికి రివ్యూ పేన్, వర్క్‌ట్రీలు, టెర్మినల్ ట్యాబ్‌లు, థ్రెడ్ పక్కనే ఫైల్ ట్రీ, ఫైల్ ట్యాబ్‌లు. మీ ఇతర కంప్యూటర్లలో ఇది మీ GB10 కు క్లయింట్; లోకల్ నెట్‌వర్క్‌లో దాన్ని కనుగొంటుంది.</p>
+<p class="sub">Ragon డెస్క్‌టాప్ యాప్ Ask, Work లను ఒకే విండోలో ఉంచుతుంది. Work అనేది ఏజెంట్ సెషన్ల కోసం పూర్తి వర్క్‌బెంచ్: ఫైళ్లు, స్కిల్స్, కమాండ్లతో కంపోజర్, స్టేజ్ చేయడానికి, వెనక్కి తీసుకోవడానికి, కమిట్ చేయడానికి రివ్యూ పేన్, వర్క్‌ట్రీలు, టెర్మినల్ ట్యాబ్‌లు, థ్రెడ్ పక్కనే ఫైల్ ట్రీ, ఫైల్ ట్యాబ్‌లు. మీ ఇతర కంప్యూటర్లలో ఇది మీ DGX Spark కు క్లయింట్; లోకల్ నెట్‌వర్క్‌లో దాన్ని కనుగొంటుంది.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 డెస్క్‌టాప్ యాప్ <span class="tag">ప్రివ్యూ</span></h3>
-<p>Ask, Work ఒకే విండోలో, GB10, Mac, Linux లేదా Windows లో: ఆమోదాలు, రివ్యూ పేన్, వర్క్‌ట్రీలు, అన్‌డూతో ఏజెంట్ సెషన్లు.</p>
+<p>Ask, Work ఒకే విండోలో, DGX Spark, Mac, Linux లేదా Windows లో: ఆమోదాలు, రివ్యూ పేన్, వర్క్‌ట్రీలు, అన్‌డూతో ఏజెంట్ సెషన్లు.</p>
 <p>వెబ్ సెర్చ్, ఇమేజ్ సెర్చ్, డిక్టేషన్‌తో ప్రశ్నలు, మీ ఏజెంట్ సెషన్లు, ఈ మెషీన్ నుండి లేదా జత చేసిన ఫోన్ నుండి, అదే లోకల్ మోడల్‌పై.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">డాక్స్ →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>GB10 మీద <code>ragon_&lt;version&gt;_arm64.deb</code> యాప్‌ను, దాని లాంచర్ ఎంట్రీని, <code>ragon-app</code> కమాండ్‌ను, అవసరమైన శాండ్‌బాక్స్ ప్రొఫైల్‌తో సహా ఇన్‌స్టాల్ చేస్తుంది:</p>
+<p>DGX Spark మీద <code>ragon_&lt;version&gt;_arm64.deb</code> యాప్‌ను, దాని లాంచర్ ఎంట్రీని, <code>ragon-app</code> కమాండ్‌ను, అవసరమైన శాండ్‌బాక్స్ ప్రొఫైల్‌తో సహా ఇన్‌స్టాల్ చేస్తుంది:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>తర్వాత అప్లికేషన్ మెనూ నుండి లేదా <code>ragon app</code> తో తెరవండి. <a href="/docs/apps/desktop/install/#install-and-run">మరింత</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code మరియు మీ ఫోన్</h3>
-<p>stdio MCP (<code>ragon-admin mcp</code>) ద్వారా JetBrains లేదా VS Code ని కనెక్ట్ చేయండి, లేదా Signal (Note to Self), Telegram (Mini App రిపోజిటరీ వర్క్‌బెంచ్‌తో) మరియు Tailscale పై Matrix నుండి మీ GB10 కి సందేశం పంపండి. మీరు ఆన్ చేసే వరకు ప్రతి ఫోన్ బ్రిడ్జ్ ఆఫ్‌లోనే ఉంటుంది.</p>
+<p>stdio MCP (<code>ragon-admin mcp</code>) ద్వారా JetBrains లేదా VS Code ని కనెక్ట్ చేయండి, లేదా Signal (Note to Self), Telegram (Mini App రిపోజిటరీ వర్క్‌బెంచ్‌తో) మరియు Tailscale పై Matrix నుండి మీ DGX Spark కి సందేశం పంపండి. మీరు ఆన్ చేసే వరకు ప్రతి ఫోన్ బ్రిడ్జ్ ఆఫ్‌లోనే ఉంటుంది.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">డాక్స్ →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>మీ కోడ్ మీ డెస్క్ దాటదు, అది మీరు నిరూపించవచ్చు</h2>
-<p class="sub">క్లౌడ్ కోడింగ్ ఏజెంట్లు మీ సోర్స్ కోడ్‌ను ఇతరుల సర్వర్లకు పంపుతాయి. Ragon దాన్ని ఎక్కడికీ పంపదు: మోడల్ మీ GB10 మీదే నడుస్తుంది, Ragon లో ఏదీ బయటికి సంప్రదించదు. వినియోగ విశ్లేషణలు, మెట్రిక్స్, సైన్-ఇన్, “అనామక” క్రాష్ రిపోర్టులు ఏవీ లేవు. అందువల్ల అప్‌లోడ్ చేయడానికి అనుమతి లేని కోడ్‌కు ఇది వాడదగినది: క్లయింట్ పని, నియంత్రిత డేటా, విడుదల కాని ఉత్పత్తులు.</p>
+<p class="sub">క్లౌడ్ కోడింగ్ ఏజెంట్లు మీ సోర్స్ కోడ్‌ను ఇతరుల సర్వర్లకు పంపుతాయి. Ragon దాన్ని ఎక్కడికీ పంపదు: మోడల్ మీ DGX Spark మీదే నడుస్తుంది, Ragon లో ఏదీ బయటికి సంప్రదించదు. వినియోగ విశ్లేషణలు, మెట్రిక్స్, సైన్-ఇన్, “అనామక” క్రాష్ రిపోర్టులు ఏవీ లేవు. అందువల్ల అప్‌లోడ్ చేయడానికి అనుమతి లేని కోడ్‌కు ఇది వాడదగినది: క్లయింట్ పని, నియంత్రిత డేటా, విడుదల కాని ఉత్పత్తులు.</p>
 <div class="proof">
 <div>
 <p>ఒక కమాండ్ నిజమైన Ragon సెషన్‌ను <code>strace</code> కింద నడిపి, అది చేసిన ప్రతి నెట్‌వర్క్ కనెక్షన్‌ను జాబితా చేస్తుంది:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ కాన్ఫిగర్ చేయాల్సింది ఏమీ లేదు</h3>
 <ul>
-<li><b>ట్యూనింగ్ లేదు:</b> మోడల్, కాంటెక్స్ట్, కెర్నెల్స్, స్పెక్యులేటివ్ డీకోడింగ్ GB10 కోసం ఎంచుకున్నవి.</li>
+<li><b>ట్యూనింగ్ లేదు:</b> మోడల్, కాంటెక్స్ట్, కెర్నెల్స్, స్పెక్యులేటివ్ డీకోడింగ్ DGX Spark కోసం ఎంచుకున్నవి.</li>
 <li><b>ఇది మీ మెషీన్‌ను ఫ్రీజ్ చేయదు:</b> లోడ్ సమయంలో హోస్ట్‌ను తనిఖీ చేసి, మెమరీ ఒత్తిడిని గమనిస్తుంది.</li>
 <li><b>మీ ఇతర మెషీన్లు దీన్ని కనుగొంటాయి</b>, లోకల్ నెట్‌వర్క్‌లో.</li>
 <li><b>అప్‌డేట్ ఒక్క కమాండ్:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>ప్రశ్నలు</h2>
-<details><summary>నాకు GB10 కావాలా?</summary>
-<p>అవును, మోడల్ నడపడానికి. మీ ఇతర కంప్యూటర్లు దాన్ని క్లయింట్లుగా వాడుతాయి: Linux (Arm లేదా x86), macOS అదే ఇన్‌స్టాల్ కమాండ్‌తో, Windows (Arm లేదా x86, ప్రివ్యూ) <a href="#install">PowerShell లైన్</a> తో.</p></details>
+<details><summary>నాకు DGX Spark కావాలా?</summary>
+<p>అవును, మోడల్ నడపడానికి. మీ ఇతర కంప్యూటర్లు దాన్ని క్లయింట్లుగా వాడుతాయి: Linux (Arm లేదా x86), macOS అదే ఇన్‌స్టాల్ కమాండ్‌తో, Windows (Arm లేదా x86, ప్రివ్యూ) <a href="#install">PowerShell లైన్</a> తో. Mac మరియు Windows నోడ్‌లు: 0.9.10లో వస్తున్నాయి.</p></details>
 <details><summary>ఇది నిజంగా ఉచితమేనా?</summary>
 <p>అవును. Ragon AGPL కింద ఓపెన్ సోర్స్, మోడల్ వెయిట్‌లు ఉచితం. మీకు అయ్యే నిర్వహణ ఖర్చు కరెంటు మాత్రమే.</p></details>
 <details><summary>మెషీన్ కాకుండా నాకు ఇంకా ఏమి కావాలి?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>ఏదైనా ఎప్పుడైనా ఇంటర్నెట్‌కు చేరుతుందా?</summary>
 <p>మీరు లేదా ఏజెంట్ అడిగినదే, ఉదాహరణకు మీ సొంత మెషీన్‌లోని SearXNG ద్వారా వెబ్ సెర్చ్, మొదటిసారి డౌన్‌లోడ్‌లు. <code>/airgapped on</code> వాటన్నిటినీ ఆపేస్తుంది.</p></details>
 <details><summary>ఇది ఏ మోడల్ నడుపుతుంది?</summary>
-<p>NVIDIA 4-బిట్ NVFP4 ఫార్మాట్‌లో Qwen3.8-27B, DFlash2 డ్రాఫ్టర్‌తో మా ఇంజిన్ ragon-serve ద్వారా సర్వ్ అవుతుంది (0.9.x అంతటా SGLang ఫాల్‌బ్యాక్‌గా ఉంటుంది), GB10 కోసం ఎంచుకుని ట్యూన్ చేసినది. వెయిట్‌లు సుమారు 20 GB; సర్వ్ చేస్తున్నప్పుడు మెషీన్ మెమరీలో సుమారు 38 GB ఖాళీగా ఉంటుంది.</p></details>
+<p>NVIDIA 4-బిట్ NVFP4 ఫార్మాట్‌లో Qwen3.8-27B, DFlash2 డ్రాఫ్టర్‌తో మా ఇంజిన్ ragon-serve ద్వారా సర్వ్ అవుతుంది (0.9.x అంతటా SGLang ఫాల్‌బ్యాక్‌గా ఉంటుంది), DGX Spark కోసం ఎంచుకుని ట్యూన్ చేసినది. వెయిట్‌లు సుమారు 20 GB; సర్వ్ చేస్తున్నప్పుడు మెషీన్ మెమరీలో సుమారు 38 GB ఖాళీగా ఉంటుంది.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>మీ కోడ్‌ను మీ డెస్క్ మీదే ఉంచండి</h2>
-<p class="sub centered">కోడ్ రాసిన డెస్క్ మీదే ఉండాలని మీరు నమ్మితే, రిపాజిటరీకి స్టార్ ఇవ్వండి: అలా ఇతర GB10 యజమానులు Ragon ను కనుగొంటారు.</p>
+<p class="sub centered">కోడ్ రాసిన డెస్క్ మీదే ఉండాలని మీరు నమ్మితే, రిపాజిటరీకి స్టార్ ఇవ్వండి: అలా ఇతర DGX Spark యజమానులు Ragon ను కనుగొంటారు.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="కాపీ అయింది" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">కాపీ</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">డెస్క్‌టాప్ యాప్</a></li>
 <li><a href="#workflows">ముందు వీటిని ప్రయత్నించండి</a></li>
 <li><a href="#surfaces">మీకు ఏమి లభిస్తుంది</a></li>
-<li><a href="#machines">ప్రతి GB10 మీద నడుస్తుంది</a></li>
+<li><a href="#machines">DGX Spark మరియు అనుకూల యంత్రాలపై పనిచేస్తుంది</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>GNU AGPL v3 కింద ఓపెన్ సోర్స్. NVIDIA, GB10, DGX, DGX Spark NVIDIA Corporation యొక్క ట్రేడ్‌మార్క్‌లు; ఇతర పేర్లు వాటి యజమానుల ట్రేడ్‌మార్క్‌లు. Ragon, Dreamference లకు వీటితో సంబంధం లేదు.</p>
+<p>GNU AGPL v3 కింద ఓపెన్ సోర్స్. NVIDIA, DGX, DGX Spark NVIDIA Corporation యొక్క ట్రేడ్‌మార్క్‌లు; ఇతర పేర్లు వాటి యజమానుల ట్రేడ్‌మార్క్‌లు. Ragon, Dreamference లకు వీటితో సంబంధం లేదు.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">ఇష్యూలు</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">లైసెన్స్</a></p>

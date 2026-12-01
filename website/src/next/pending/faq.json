@@ -1,6 +1,6 @@
 {
   "faq.q6": "Can I use a laptop as a client?",
-  "faq.a6": "Yes. Enable the node on your GB10, install the client on your laptop and pair the two on your local network. The GB10 runs the model.",
+  "faq.a6": "Yes. Enable the node on your DGX Spark, install the client on your laptop and pair the two on your local network. The DGX Spark runs the model.",
   "faq.q7": "Can I use Ragon from a browser?",
   "faq.a7": "Run <code>ragon web start</code> and <code>ragon web open</code> on your machine to open Ask and Work in your browser.",
   "faq.q8": "How do Ask and Work differ?",

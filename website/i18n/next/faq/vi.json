@@ -1,7 +1,7 @@
 {
   "faq.title": "Câu hỏi thường gặp",
-  "faq.q1": "Tôi có cần GB10 không?",
-  "faq.a1": "Có, để chạy mô hình. Các máy tính khác của bạn là máy khách mượn nó: Linux (Arm hoặc x86) và macOS dùng cùng lệnh cài đặt, và Windows (Arm hoặc x86, bản xem trước) với <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">script cài đặt PowerShell</a>.",
+  "faq.q1": "Tôi có cần DGX Spark không?",
+  "faq.a1": "Có, để chạy mô hình. Các máy tính khác của bạn là máy khách mượn nó: Linux (Arm hoặc x86) và macOS dùng cùng lệnh cài đặt, và Windows (Arm hoặc x86, bản xem trước) với <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">script cài đặt PowerShell</a>. Nút Mac và Windows: sắp có trong 0.9.10.",
   "faq.q2": "Thật sự không tốn gì sao?",
   "faq.a2": "Không tốn gì cho chương trình hay mô hình. Ragon là mã nguồn mở theo AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">đọc LICENSE trên GitHub</a>), và trọng số mô hình được dùng miễn phí. Bạn trả tiền cho máy và điện mà nó tiêu thụ.",
   "faq.q3": "Ngoài máy ra tôi cần gì?",
@@ -9,5 +9,5 @@
   "faq.q4": "Có gì được gửi ra internet không?",
   "faq.a4": "Chỉ những gì bạn hoặc trợ lý yêu cầu: tìm kiếm web qua một dịch vụ tìm kiếm chạy trên máy của bạn, và các tệp tải về lần đầu sử dụng. Với <code>/airgapped on</code>, tất cả đều tắt.",
   "faq.q5": "Nó chạy mô hình nào?",
-  "faq.a5": "Qwen3.8-27B, ở định dạng 4-bit NVFP4 của NVIDIA, được phục vụ bởi động cơ riêng của chúng tôi, ragon-serve, cùng một bộ dự đoán nhỏ gọi là drafter. Chúng tôi chọn và tinh chỉnh tất cả cho GB10. Trọng số chiếm khoảng 20 GB, và khi chạy, khoảng 38 GB bộ nhớ của máy vẫn trống."
+  "faq.a5": "Qwen3.8-27B, ở định dạng 4-bit NVFP4 của NVIDIA, được phục vụ bởi động cơ riêng của chúng tôi, ragon-serve, cùng một bộ dự đoán nhỏ gọi là drafter. Chúng tôi chọn và tinh chỉnh tất cả cho DGX Spark. Trọng số chiếm khoảng 20 GB, và khi chạy, khoảng 38 GB bộ nhớ của máy vẫn trống."
 }

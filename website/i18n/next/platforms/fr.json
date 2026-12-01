@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Installer sur votre plateforme",
   "platforms.lead": "Chaque plateforme a une seule commande d'installation. C'est la même que dans le guide de démarrage.",
-  "platforms.tile_node": "Nœud NVIDIA GB10",
+  "platforms.tile_node": "Nœud NVIDIA DGX Spark",
   "platforms.tile_linux": "Portable Linux en client",
   "platforms.tile_mac": "Mac en client",
   "platforms.tile_windows": "Client Windows 11 (préversion)",

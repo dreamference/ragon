@@ -1,7 +1,7 @@
 {
   "platforms.heading": "ثبّت على منصتك",
   "platforms.lead": "لكل منصة أمر تثبيت واحد، وهو الأمر نفسه المذكور في دليل البداية.",
-  "platforms.tile_node": "عقدة NVIDIA GB10",
+  "platforms.tile_node": "عقدة NVIDIA DGX Spark",
   "platforms.tile_linux": "حاسوب محمول بنظام Linux (عميل)",
   "platforms.tile_mac": "عميل macOS",
   "platforms.tile_windows": "عميل Windows 11 (معاينة)",

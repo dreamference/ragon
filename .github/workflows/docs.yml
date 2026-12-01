@@ -21,6 +21,10 @@ on:
       - ".github/workflows/docs.yml"
   release:
     types: [published]
+  # The star count on the front page is written at build time (website/src/stars.txt), so a daily run
+  # keeps it fresh between releases and pushes.
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -59,6 +63,18 @@ jobs:
           tag="$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq .tagName || true)"
           if printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             printf '%s\n' "$tag" > website/src/release.txt
+            python website/src/website_builder.py > /dev/null
+          fi
+
+      # The star count in the GitHub button and the menu bar's Star button is written into the pages here, at
+      # build time, so the visitor's browser asks no other party for it. A failed lookup keeps the committed count.
+      - name: Star count on the front page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stars="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .stargazers_count || true)"
+          if printf '%s' "$stars" | grep -Eq '^[0-9]+$'; then
+            printf '%s\n' "$stars" > website/src/stars.txt
             python website/src/website_builder.py > /dev/null
           fi
 

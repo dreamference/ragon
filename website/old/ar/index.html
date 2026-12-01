@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — أحدث ذكاء اصطناعي على أجهزة تملكها</title>
-<meta name="description" content="وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز GB10 الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.">
+<meta name="description" content="وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز DGX Spark (أو جهاز متوافق) الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ar/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — أحدث ذكاء اصطناعي على أجهزة تملكها.">
-<meta property="og:description" content="وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز GB10 الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.">
+<meta property="og:description" content="وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز DGX Spark (أو جهاز متوافق) الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.">
 <meta property="og:url" content="https://ragon.dreamference.ai/ar/">
 <meta property="og:locale" content="ar_AR">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>أحدث ذكاء اصطناعي على أجهزة تملكها.</h1>
-<p class="lede">وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز GB10 الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.</p>
+<p class="lede">وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز DGX Spark (أو جهاز متوافق) الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">التثبيت</a>
 <a class="btn ghost" href="/docs/get-started/installation/">التوثيق</a>
@@ -101,7 +101,7 @@
 <li>شرح بنية المستودع</li>
 <li>عزل مقابس المضيف في bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">اختبارات التسجيل تفشل عند إدخال بريد إلكتروني فارغ. اكتشف السبب وأصلحه.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>محرك ragon-serve ومسودة ScaleSearch وForgejo على العقدة</h3>
-<p>يقدّم <code>ragon-serve</code> نموذج Qwen3.8-27B على GB10 بسياق 262K، وتحصل كل عقدة على Forgejo خاص، ويعمل تطبيق Telegram المصغّر مباشرة على مستودعاتك.</p>
+<p>يقدّم <code>ragon-serve</code> نموذج Qwen3.8-27B على DGX Spark بسياق 262K، وتحصل كل عقدة على Forgejo خاص، ويعمل تطبيق Telegram المصغّر مباشرة على مستودعاتك.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># ينزّل النموذج مرة واحدة (نحو 20 GB) ثم يشغّله</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># هذا كل شيء</span></pre></div>
-<p class="note">يعمل على NVIDIA DGX Spark وعلى كل جهاز GB10. يتحقق السكربت من كل تنزيل بمقارنته بمجاميع التحقق الخاصة بالإصدار، ويعرض كل أمر <code>sudo</code> قبل تنفيذه. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">اقرأه أولًا</a> إن شئت.</p>
+<p class="note">يعمل على NVIDIA DGX Spark وعلى الأجهزة المتوافقة. يتحقق السكربت من كل تنزيل بمقارنته بمجاميع التحقق الخاصة بالإصدار، ويعرض كل أمر <code>sudo</code> قبل تنفيذه. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">اقرأه أولًا</a> إن شئت.</p>
 <div class="clients">
 <div class="client">
 <h3>عملاء Mac وLinux</h3>
-<p>تستخدم أجهزتك الأخرى نموذج GB10 عبر الشبكة المحلية. على Mac أو جهاز Linux آخر، يثبّت الأمر نفسه أعلاه عميل <code>ragon</code>، ويعثر على GB10 من تلقاء نفسه.</p>
+<p>تستخدم أجهزتك الأخرى نموذج DGX Spark عبر الشبكة المحلية. على Mac أو جهاز Linux آخر، يثبّت الأمر نفسه أعلاه عميل <code>ragon</code>، ويعثر على DGX Spark من تلقاء نفسه.</p>
 </div>
 <div class="client">
 <h3>عميل Windows <span class="tag">معاينة</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>يعمل على كل جهاز GB10</h3>
+<h3>يعمل على DGX Spark والأجهزة المتوافقة</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>ماذا ستحصل عليه</h2>
-<p class="sub">يجمع تطبيق سطح المكتب في Ragon بين Ask وWork في نافذة واحدة. Work منصة عمل كاملة لجلسات الوكيل: مربع كتابة يدعم الملفات والمهارات والأوامر، ولوحة مراجعة للتجهيز والتراجع والإيداع، وworktrees، وتبويبات طرفية، وشجرة ملفات وتبويبات ملفات بجانب المحادثة. على أجهزتك الأخرى يعمل عميلًا لجهاز GB10 الذي يجده على الشبكة المحلية.</p>
+<p class="sub">يجمع تطبيق سطح المكتب في Ragon بين Ask وWork في نافذة واحدة. Work منصة عمل كاملة لجلسات الوكيل: مربع كتابة يدعم الملفات والمهارات والأوامر، ولوحة مراجعة للتجهيز والتراجع والإيداع، وworktrees، وتبويبات طرفية، وشجرة ملفات وتبويبات ملفات بجانب المحادثة. على أجهزتك الأخرى يعمل عميلًا لجهاز DGX Spark الذي يجده على الشبكة المحلية.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 تطبيق سطح المكتب <span class="tag">معاينة</span></h3>
-<p>Ask وWork في نافذة واحدة، على GB10 أو Mac أو Linux أو Windows: جلسات وكيل مع موافقات ولوحة مراجعة وworktrees وتراجع.</p>
+<p>Ask وWork في نافذة واحدة، على DGX Spark أو Mac أو Linux أو Windows: جلسات وكيل مع موافقات ولوحة مراجعة وworktrees وتراجع.</p>
 <p>أسئلة مع بحث في الويب وبحث عن الصور وإملاء صوتي، وجلسات الوكيل، من هذا الجهاز أو من هاتف مقترن، على النموذج المحلي نفسه.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">التوثيق →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>على GB10، تثبّت الحزمة <code>ragon_&lt;version&gt;_arm64.deb</code> التطبيق ومدخل المشغّل والأمر <code>ragon-app</code>، مع ملف العزل الذي يحتاجه:</p>
+<p>على DGX Spark، تثبّت الحزمة <code>ragon_&lt;version&gt;_arm64.deb</code> التطبيق ومدخل المشغّل والأمر <code>ragon-app</code>، مع ملف العزل الذي يحتاجه:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>ثم افتحه من قائمة التطبيقات أو بالأمر <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">المزيد</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains وVS Code وهاتفك</h3>
-<p>اربط JetBrains أو VS Code عبر MCP القياسي (<code>ragon-admin mcp</code>)، أو راسل جهاز GB10 من Signal (رسالة إلى نفسي) وTelegram (مع مساحة عمل المستودعات) وMatrix عبر Tailscale. كل جسر هاتف يبقى متوقفًا حتى تفعّله.</p>
+<p>اربط JetBrains أو VS Code عبر MCP القياسي (<code>ragon-admin mcp</code>)، أو راسل جهاز DGX Spark من Signal (رسالة إلى نفسي) وTelegram (مع مساحة عمل المستودعات) وMatrix عبر Tailscale. كل جسر هاتف يبقى متوقفًا حتى تفعّله.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">التوثيق →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>شيفرتك لا تغادر مكتبك، ويمكنك إثبات ذلك</h2>
-<p class="sub">ترسل وكلاء البرمجة السحابية شيفرتك المصدرية إلى خوادم غيرك. أما Ragon فلا يرسلها إلى أي مكان: النموذج يعمل على جهاز GB10 الخاص بك، ولا شيء في Ragon يتصل بجهة خارجية. لا تحليلات استخدام ولا مقاييس ولا تسجيل دخول ولا تقارير أعطال «مجهولة». لذا يصلح للشيفرة التي لا يُسمح لك برفعها: أعمال العملاء، والبيانات الخاضعة للتنظيم، والمنتجات غير المطروحة بعد.</p>
+<p class="sub">ترسل وكلاء البرمجة السحابية شيفرتك المصدرية إلى خوادم غيرك. أما Ragon فلا يرسلها إلى أي مكان: النموذج يعمل على جهاز DGX Spark الخاص بك، ولا شيء في Ragon يتصل بجهة خارجية. لا تحليلات استخدام ولا مقاييس ولا تسجيل دخول ولا تقارير أعطال «مجهولة». لذا يصلح للشيفرة التي لا يُسمح لك برفعها: أعمال العملاء، والبيانات الخاضعة للتنظيم، والمنتجات غير المطروحة بعد.</p>
 <div class="proof">
 <div>
 <p>أمر واحد يشغّل جلسة Ragon حقيقية تحت <code>strace</code> ويسرد كل اتصال شبكي أجرته:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ لا شيء لضبطه</h3>
 <ul>
-<li><b>بلا ضبط:</b> النموذج والسياق والنوى وفك الترميز التخميني مختارة لـ GB10.</li>
+<li><b>بلا ضبط:</b> النموذج والسياق والنوى وفك الترميز التخميني مختارة لـ DGX Spark.</li>
 <li><b>لن يجمّد جهازك:</b> يُفحص المضيف ويُراقَب ضغط الذاكرة أثناء التحميل.</li>
 <li><b>تجده أجهزتك الأخرى</b> على الشبكة المحلية.</li>
 <li><b>التحديث بأمر واحد:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>الأسئلة الشائعة</h2>
-<details><summary>هل أحتاج إلى GB10؟</summary>
-<p>نعم، لتشغيل النموذج. أما أجهزتك الأخرى فتستخدمه عملاءً: Linux (Arm أو x86) وmacOS بأمر التثبيت نفسه، وWindows (Arm أو x86، معاينة) عبر <a href="#install">سطر PowerShell</a>.</p></details>
+<details><summary>هل أحتاج إلى DGX Spark؟</summary>
+<p>نعم، لتشغيل النموذج. أما أجهزتك الأخرى فتستخدمه عملاءً: Linux (Arm أو x86) وmacOS بأمر التثبيت نفسه، وWindows (Arm أو x86، معاينة) عبر <a href="#install">سطر PowerShell</a>. عقد Mac وWindows: قادمة في 0.9.10.</p></details>
 <details><summary>هل هو مجاني فعلًا؟</summary>
 <p>نعم. Ragon مفتوح المصدر برخصة AGPL، وأوزان النموذج مجانية. تكلفتك الجارية الوحيدة هي الكهرباء.</p></details>
 <details><summary>ماذا أحتاج غير الجهاز؟</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>هل يصل أي شيء إلى الإنترنت؟</summary>
 <p>فقط ما تطلبه أنت أو الوكيل، مثل بحث على الويب عبر SearXNG على جهازك، وتنزيلات المرة الأولى. و<code>/airgapped on</code> يوقف ذلك كله.</p></details>
 <details><summary>أي نموذج يشغّل؟</summary>
-<p>Qwen3.8-27B بصيغة NVFP4 ذات 4 بت من NVIDIA، يقدّمه محرّكنا ragon-serve مع مسوّدة DFlash2 (ويبقى SGLang بديلًا احتياطيًا طوال إصدارات 0.9.x)، مختار ومضبوط لـ GB10. نحو 20 GB من الأوزان؛ ويبقى نحو 38 GB من ذاكرة الجهاز حرة أثناء التشغيل.</p></details>
+<p>Qwen3.8-27B بصيغة NVFP4 ذات 4 بت من NVIDIA، يقدّمه محرّكنا ragon-serve مع مسوّدة DFlash2 (ويبقى SGLang بديلًا احتياطيًا طوال إصدارات 0.9.x)، مختار ومضبوط لـ DGX Spark. نحو 20 GB من الأوزان؛ ويبقى نحو 38 GB من ذاكرة الجهاز حرة أثناء التشغيل.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>أبقِ شيفرتك على مكتبك</h2>
-<p class="sub centered">إن كنت ترى أن الشيفرة يجب أن تبقى على المكتب الذي كُتبت عليه، فضع نجمة للمستودع: بهذا يجد أصحاب أجهزة GB10 الآخرون Ragon.</p>
+<p class="sub centered">إن كنت ترى أن الشيفرة يجب أن تبقى على المكتب الذي كُتبت عليه، فضع نجمة للمستودع: بهذا يجد أصحاب أجهزة DGX Spark الآخرون Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="تم النسخ" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">نسخ</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">تطبيق سطح المكتب</a></li>
 <li><a href="#workflows">جرّب هذه أولًا</a></li>
 <li><a href="#surfaces">ماذا ستحصل عليه</a></li>
-<li><a href="#machines">يعمل على كل جهاز GB10</a></li>
+<li><a href="#machines">يعمل على DGX Spark والأجهزة المتوافقة</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>مفتوح المصدر برخصة GNU AGPL v3. NVIDIA وGB10 وDGX وDGX Spark علامات تجارية لشركة NVIDIA Corporation؛ والأسماء الأخرى علامات تجارية لأصحابها. لا ترتبط Ragon ولا Dreamference بها.</p>
+<p>مفتوح المصدر برخصة GNU AGPL v3. NVIDIA وDGX وDGX Spark علامات تجارية لشركة NVIDIA Corporation؛ والأسماء الأخرى علامات تجارية لأصحابها. لا ترتبط Ragon ولا Dreamference بها.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">الرخصة</a></p>

@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Instal di platform Anda",
   "platforms.lead": "Setiap platform punya satu perintah instal. Perintahnya sama dengan yang ada di panduan memulai.",
-  "platforms.tile_node": "Node NVIDIA GB10",
+  "platforms.tile_node": "Node NVIDIA DGX Spark",
   "platforms.tile_linux": "Klien laptop Linux",
   "platforms.tile_mac": "Klien Mac",
   "platforms.tile_windows": "Klien Windows 11 (pratinjau)",

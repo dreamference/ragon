@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Cài đặt trên nền tảng của bạn",
   "platforms.lead": "Mỗi nền tảng có một lệnh cài đặt. Đó là cùng lệnh như trong hướng dẫn bắt đầu.",
-  "platforms.tile_node": "Nút NVIDIA GB10",
+  "platforms.tile_node": "Nút NVIDIA DGX Spark",
   "platforms.tile_linux": "Máy tính xách tay Linux",
   "platforms.tile_mac": "Máy Mac",
   "platforms.tile_windows": "Máy Windows 11 (bản xem trước)",

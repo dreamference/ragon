@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI tiên phong trên phần cứng của chính bạn</title>
-<meta name="description" content="Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên GB10 của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.">
+<meta name="description" content="Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên DGX Spark (hoặc máy tương thích) của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/vi/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI tiên phong trên phần cứng của chính bạn.">
-<meta property="og:description" content="Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên GB10 của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.">
+<meta property="og:description" content="Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên DGX Spark (hoặc máy tương thích) của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.">
 <meta property="og:url" content="https://ragon.dreamference.ai/vi/">
 <meta property="og:locale" content="vi_VN">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI tiên phong trên phần cứng của chính bạn.</h1>
-<p class="lede">Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên GB10 của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.</p>
+<p class="lede">Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên DGX Spark (hoặc máy tương thích) của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">Cài đặt</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Tài liệu</a>
@@ -101,7 +101,7 @@
 <li>Giải thích kiến trúc kho mã</li>
 <li>Chặn socket máy chủ trong bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">Các bài kiểm thử đăng ký bị lỗi khi địa chỉ email để trống. Hãy tìm nguyên nhân và sửa chúng.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Engine ragon-serve, bộ nháp ScaleSearch và Forgejo trên mỗi node</h3>
-<p><code>ragon-serve</code> phục vụ Qwen3.8-27B trên GB10 ở ngữ cảnh 262K, mỗi node có Forgejo riêng và Telegram Mini App làm việc trực tiếp trên kho mã của bạn.</p>
+<p><code>ragon-serve</code> phục vụ Qwen3.8-27B trên DGX Spark ở ngữ cảnh 262K, mỗi node có Forgejo riêng và Telegram Mini App làm việc trực tiếp trên kho mã của bạn.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># tải mô hình một lần (~20 GB), rồi bắt đầu phục vụ</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># xong rồi đấy</span></pre></div>
-<p class="note">Chạy trên NVIDIA DGX Spark và mọi máy GB10. Script xác minh từng tệp tải về theo checksum của bản phát hành và in ra từng lệnh <code>sudo</code> trước khi chạy. Nếu muốn, bạn có thể <a href="https://github.com/dreamference/ragon/blob/main/install.sh">đọc script trước</a>.</p>
+<p class="note">Chạy trên NVIDIA DGX Spark và các máy tương thích. Script xác minh từng tệp tải về theo checksum của bản phát hành và in ra từng lệnh <code>sudo</code> trước khi chạy. Nếu muốn, bạn có thể <a href="https://github.com/dreamference/ragon/blob/main/install.sh">đọc script trước</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Máy khách Mac và Linux</h3>
-<p>Các máy tính khác của bạn dùng mô hình trên GB10 qua mạng cục bộ. Trên Mac hoặc một máy Linux khác, cũng chính lệnh ở trên sẽ cài máy khách <code>ragon</code>; nó tự tìm thấy GB10.</p>
+<p>Các máy tính khác của bạn dùng mô hình trên DGX Spark qua mạng cục bộ. Trên Mac hoặc một máy Linux khác, cũng chính lệnh ở trên sẽ cài máy khách <code>ragon</code>; nó tự tìm thấy DGX Spark.</p>
 </div>
 <div class="client">
 <h3>Máy khách Windows <span class="tag">bản xem trước</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Chạy trên mọi máy GB10</h3>
+<h3>Chạy trên DGX Spark và các máy tương thích</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Bạn nhận được gì</h2>
-<p class="sub">Ứng dụng desktop của Ragon gộp Ask và Work trong một cửa sổ. Work là bàn làm việc đầy đủ cho các phiên tác tử: ô soạn với tệp, kỹ năng và lệnh, khung xem xét để stage, hoàn tác và commit, worktree, các tab terminal, cùng cây tệp và tab tệp bên cạnh luồng hội thoại. Trên các máy khác của bạn, nó là máy khách của GB10 và tự tìm thấy GB10 trên mạng cục bộ.</p>
+<p class="sub">Ứng dụng desktop của Ragon gộp Ask và Work trong một cửa sổ. Work là bàn làm việc đầy đủ cho các phiên tác tử: ô soạn với tệp, kỹ năng và lệnh, khung xem xét để stage, hoàn tác và commit, worktree, các tab terminal, cùng cây tệp và tab tệp bên cạnh luồng hội thoại. Trên các máy khác của bạn, nó là máy khách của DGX Spark và tự tìm thấy DGX Spark trên mạng cục bộ.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Ứng dụng desktop <span class="tag">bản xem trước</span></h3>
-<p>Ask và Work trong một cửa sổ, trên GB10, Mac, Linux hoặc Windows: phiên tác tử có phê duyệt, khung xem xét, worktree và hoàn tác.</p>
+<p>Ask và Work trong một cửa sổ, trên DGX Spark, Mac, Linux hoặc Windows: phiên tác tử có phê duyệt, khung xem xét, worktree và hoàn tác.</p>
 <p>Hỏi đáp với tìm kiếm web, tìm kiếm hình ảnh và đọc chính tả, cùng các phiên tác tử của bạn, từ máy này hoặc điện thoại đã ghép đôi, trên cùng một mô hình cục bộ.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Tài liệu →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>Trên GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> cài ứng dụng, mục khởi chạy của nó và lệnh <code>ragon-app</code>, cùng hồ sơ sandbox cần thiết:</p>
+<p>Trên DGX Spark, <code>ragon_&lt;version&gt;_arm64.deb</code> cài ứng dụng, mục khởi chạy của nó và lệnh <code>ragon-app</code>, cùng hồ sơ sandbox cần thiết:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Sau đó mở từ menu ứng dụng, hoặc bằng <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">Xem thêm</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code và điện thoại của bạn</h3>
-<p>Kết nối JetBrains hoặc VS Code qua stdio MCP (<code>ragon-admin mcp</code>), hoặc nhắn cho GB10 từ Signal (Ghi chú cho chính mình), Telegram (với bàn làm việc kho mã Mini App) và Matrix qua Tailscale. Mọi cầu nối điện thoại đều tắt cho đến khi bạn bật lên.</p>
+<p>Kết nối JetBrains hoặc VS Code qua stdio MCP (<code>ragon-admin mcp</code>), hoặc nhắn cho DGX Spark từ Signal (Ghi chú cho chính mình), Telegram (với bàn làm việc kho mã Mini App) và Matrix qua Tailscale. Mọi cầu nối điện thoại đều tắt cho đến khi bạn bật lên.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Tài liệu →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>Mã nguồn không rời khỏi bàn làm việc của bạn, và bạn có thể tự chứng minh điều đó</h2>
-<p class="sub">Các tác tử lập trình trên đám mây gửi mã nguồn của bạn lên máy chủ của người khác. Ragon không gửi đi đâu cả: mô hình chạy trên GB10 của bạn, và không có gì trong Ragon tự kết nối về máy chủ bên ngoài. Không phân tích sử dụng, không số liệu đo đạc, không đăng nhập, không báo cáo lỗi "ẩn danh". Nhờ vậy bạn dùng được cho mã không được phép tải lên: việc của khách hàng, dữ liệu chịu quản lý, sản phẩm chưa phát hành.</p>
+<p class="sub">Các tác tử lập trình trên đám mây gửi mã nguồn của bạn lên máy chủ của người khác. Ragon không gửi đi đâu cả: mô hình chạy trên DGX Spark của bạn, và không có gì trong Ragon tự kết nối về máy chủ bên ngoài. Không phân tích sử dụng, không số liệu đo đạc, không đăng nhập, không báo cáo lỗi "ẩn danh". Nhờ vậy bạn dùng được cho mã không được phép tải lên: việc của khách hàng, dữ liệu chịu quản lý, sản phẩm chưa phát hành.</p>
 <div class="proof">
 <div>
 <p>Một lệnh chạy một phiên Ragon thật dưới <code>strace</code> và liệt kê mọi kết nối mạng mà nó đã tạo:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ Không cần cấu hình</h3>
 <ul>
-<li><b>Không cần tinh chỉnh:</b> mô hình, ngữ cảnh, kernel và giải mã suy đoán đều đã được chọn cho GB10.</li>
+<li><b>Không cần tinh chỉnh:</b> mô hình, ngữ cảnh, kernel và giải mã suy đoán đều đã được chọn cho DGX Spark.</li>
 <li><b>Không làm treo máy của bạn:</b> máy host được kiểm tra, và áp lực bộ nhớ được theo dõi trong lúc nạp mô hình.</li>
 <li><b>Các máy khác của bạn tự tìm thấy nó</b> trên mạng cục bộ.</li>
 <li><b>Cập nhật chỉ một lệnh:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>Hỏi đáp</h2>
-<details><summary>Tôi có cần GB10 không?</summary>
-<p>Có, để chạy mô hình. Các máy tính khác của bạn dùng nó như máy khách: Linux (Arm hoặc x86) và macOS với cùng lệnh cài đặt, Windows (Arm hoặc x86, bản xem trước) với <a href="#install">dòng PowerShell</a>.</p></details>
+<details><summary>Tôi có cần DGX Spark không?</summary>
+<p>Có, để chạy mô hình. Các máy tính khác của bạn dùng nó như máy khách: Linux (Arm hoặc x86) và macOS với cùng lệnh cài đặt, Windows (Arm hoặc x86, bản xem trước) với <a href="#install">dòng PowerShell</a>. Nút Mac và Windows: sắp có trong 0.9.10.</p></details>
 <details><summary>Có thật sự miễn phí không?</summary>
 <p>Có. Ragon là mã nguồn mở theo AGPL, và trọng số của mô hình cũng miễn phí. Chi phí vận hành duy nhất của bạn là tiền điện.</p></details>
 <details><summary>Ngoài máy này tôi cần gì nữa?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>Có thứ gì đi ra internet không?</summary>
 <p>Chỉ những gì bạn hoặc tác tử yêu cầu, chẳng hạn một lần tìm kiếm web qua SearXNG trên chính máy của bạn, và các lần tải xuống lần đầu. <code>/airgapped on</code> tắt toàn bộ những thứ đó.</p></details>
 <details><summary>Nó chạy mô hình nào?</summary>
-<p>Qwen3.8-27B ở định dạng NVFP4 4-bit của NVIDIA, phục vụ bởi công cụ ragon-serve của chúng tôi với bộ nháp DFlash2 (SGLang vẫn là phương án dự phòng trong suốt 0.9.x), được chọn và tinh chỉnh cho GB10. Trọng số khoảng 20 GB; còn khoảng 38 GB bộ nhớ của máy vẫn trống trong lúc nó phục vụ.</p></details>
+<p>Qwen3.8-27B ở định dạng NVFP4 4-bit của NVIDIA, phục vụ bởi công cụ ragon-serve của chúng tôi với bộ nháp DFlash2 (SGLang vẫn là phương án dự phòng trong suốt 0.9.x), được chọn và tinh chỉnh cho DGX Spark. Trọng số khoảng 20 GB; còn khoảng 38 GB bộ nhớ của máy vẫn trống trong lúc nó phục vụ.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>Giữ mã của bạn trên bàn làm việc của bạn</h2>
-<p class="sub centered">Nếu bạn tin rằng mã nên ở lại trên chiếc bàn nơi nó được viết ra, hãy gắn sao cho kho mã: đó là cách những người dùng GB10 khác tìm thấy Ragon.</p>
+<p class="sub centered">Nếu bạn tin rằng mã nên ở lại trên chiếc bàn nơi nó được viết ra, hãy gắn sao cho kho mã: đó là cách những người dùng DGX Spark khác tìm thấy Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="Đã sao chép" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Sao chép</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Ứng dụng desktop</a></li>
 <li><a href="#workflows">Hãy thử những việc này trước</a></li>
 <li><a href="#surfaces">Bạn nhận được gì</a></li>
-<li><a href="#machines">Chạy trên mọi máy GB10</a></li>
+<li><a href="#machines">Chạy trên DGX Spark và các máy tương thích</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>Mã nguồn mở theo GNU AGPL v3. NVIDIA, GB10, DGX và DGX Spark là nhãn hiệu của NVIDIA Corporation; các tên khác là nhãn hiệu của chủ sở hữu tương ứng. Ragon và Dreamference không liên kết với họ.</p>
+<p>Mã nguồn mở theo GNU AGPL v3. NVIDIA, DGX và DGX Spark là nhãn hiệu của NVIDIA Corporation; các tên khác là nhãn hiệu của chủ sở hữu tương ứng. Ragon và Dreamference không liên kết với họ.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Giấy phép</a></p>

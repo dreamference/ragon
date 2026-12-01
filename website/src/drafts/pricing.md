@@ -4,7 +4,7 @@
 
 Ragon is open source under the AGPL-3.0-or-later and free to use. The commercial licence is for organisations that cannot or will not meet the AGPL's terms: hosting Ragon for others, embedding it in a closed product, or a company policy that forbids AGPL software. It is sold by Dreamference.
 
-Prices are per node per year in US dollars, excluding tax. EUR amounts shown are indicative. A node is one machine serving one model: a GB10-class machine, a Mac or a Windows PC alike. As many people as you like can use a node.
+Prices are per node per year in US dollars, excluding tax. EUR amounts shown are indicative. A node is one machine serving one model: a DGX Spark or compatible machine, a Mac or a Windows PC alike. As many people as you like can use a node.
 
 | | Free | Small | Mid | Large |
 | --- | --- | --- | --- | --- |

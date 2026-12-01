@@ -1,7 +1,7 @@
 {
   "faq.title": "Maswali yanayoulizwa sana",
-  "faq.q1": "Je, ninahitaji GB10?",
-  "faq.a1": "Ndiyo, kuendesha modeli. Kompyuta zako nyingine ni wateja wanaoikopa: Linux (Arm au x86) na macOS kwa amri ileile ya kusakinisha, na Windows (Arm au x86, onyesho la awali) kwa <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">hati ya kusakinisha ya PowerShell</a>.",
+  "faq.q1": "Je, ninahitaji DGX Spark?",
+  "faq.a1": "Ndiyo, kuendesha modeli. Kompyuta zako nyingine ni wateja wanaoikopa: Linux (Arm au x86) na macOS kwa amri ileile ya kusakinisha, na Windows (Arm au x86, onyesho la awali) kwa <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">hati ya kusakinisha ya PowerShell</a>. Nodi za Mac na Windows: zinakuja katika 0.9.10.",
   "faq.q2": "Je, kweli haigharimu chochote?",
   "faq.a2": "Hakuna kwa programu wala modeli. Ragon ni chanzo huria chini ya AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">soma LICENSE kwenye GitHub</a>), na uzito wa modeli ni bure kutumia. Unalipa mashine na umeme inaotumia.",
   "faq.q3": "Nahitaji nini mbali na mashine?",
@@ -9,5 +9,5 @@
   "faq.q4": "Je, chochote kinaenda mtandaoni?",
   "faq.a4": "Ni kile tu wewe au msaidizi mnachoomba: utafutaji wa wavuti kupitia huduma ya utafutaji inayoendeshwa kwenye mashine yako, na upakuaji wa matumizi ya kwanza. Kwa <code>/airgapped on</code>, yote hayo yanazimwa.",
   "faq.q5": "Modeli gani inaendesha?",
-  "faq.a5": "Qwen3.8-27B, katika muundo wa biti 4 wa NVIDIA NVFP4, inahudumiwa na injini yetu wenyewe, ragon-serve, pamoja na msaidizi mdogo wa kubahatisha aitwaye drafter. Tulichagua na kuirekebisha yote kwa GB10. Uzito unachukua takriban GB 20, na wakati inaendesha, takriban GB 38 ya kumbukumbu ya mashine inabaki huru."
+  "faq.a5": "Qwen3.8-27B, katika muundo wa biti 4 wa NVIDIA NVFP4, inahudumiwa na injini yetu wenyewe, ragon-serve, pamoja na msaidizi mdogo wa kubahatisha aitwaye drafter. Tulichagua na kuirekebisha yote kwa DGX Spark. Uzito unachukua takriban GB 20, na wakati inaendesha, takriban GB 38 ya kumbukumbu ya mashine inabaki huru."
 }

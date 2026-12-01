@@ -1,4 +1,4 @@
-Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB10 machine, with no cloud.
+Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
 
 <div align="center">
 
@@ -10,13 +10,13 @@ Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA GB
 ## Frontier AI on hardware you own.
 
 **A fully local alternative to cloud coding agents.** A coding agent, a chat assistant and a desktop
-app, running entirely on your own GB10. No cloud. No account. No API bill. No telemetry.
+app, running entirely on your own DGX Spark. No cloud. No account. No API bill. No telemetry.
 
 [**Install**](#install) · [**Try it**](#try-these-first) · [**Proof**](#-your-code-never-leaves-your-desk) · [**Docs**](https://ragon.dreamference.ai/docs/get-started/installation/) · [**Releases**](https://github.com/dreamference/ragon/releases)
 
 [![Latest release](https://img.shields.io/github/v/release/dreamference/ragon?label=release&color=FF6B35)](https://github.com/dreamference/ragon/releases/latest)
 [![Telemetry: none](https://img.shields.io/badge/telemetry-none-242A32)](https://ragon.dreamference.ai/docs/reference/privacy/)
-[![Runs on any GB10](https://img.shields.io/badge/runs%20on-any%20GB10%20%C2%B7%20128%20GB-555555)](#runs-on-every-gb10)
+[![Runs on DGX Spark and compatible machines](https://img.shields.io/badge/runs%20on-DGX%20Spark%20and%20compatible%20machines-555555)](#runs-on-dgx-spark-and-compatible-machines)
 [![GitHub stars](https://img.shields.io/github/stars/dreamference/ragon?style=flat&color=FFB400)](https://github.com/dreamference/ragon/stargazers)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL%20v3-blue)](LICENSE)
 
@@ -46,7 +46,7 @@ Latest value: **10.15 %** (2026-W47, closed); **31.17 %** so far in 2026-W49 (th
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
 ```
 
-On a GB10 you can start it and leave: it asks for your sudo password once, at the start (and
+On a DGX Spark you can start it and leave: it asks for your sudo password once, at the start (and
 whether to install pending NVIDIA system updates), then sets up the host, offers the machine to your
 local network, downloads the model (~20 GB) and starts serving it, and ends with a summary of every
 step. Then point Ragon at a project:
@@ -55,12 +55,12 @@ step. Then point Ragon at a project:
 cd ~/your-project && ragon    # that's it
 ```
 
-Works on the **NVIDIA DGX Spark** and every GB10 machine from Acer, ASUS, Dell, Gigabyte, HP, Lenovo
+Works on the **NVIDIA DGX Spark** and compatible machines from Acer, ASUS, Dell, Gigabyte, HP, Lenovo
 and MSI. The script verifies every download against the release's checksums and prints each `sudo`
 command before running it. [Read it first](install.sh) if you like.
 
 **On your laptop:** run the same one-liner on a Linux laptop (Intel/AMD or Arm) or a Mac (Apple
-silicon or Intel). It installs the client, which uses the model on your GB10 over your network.
+silicon or Intel). It installs the client, which uses the model on your DGX Spark over your network.
 It also puts the desktop app in Applications on a Mac (`--no-app` leaves it out). On
 Windows 11, in PowerShell (a preview; it installs the desktop app too):
 
@@ -75,7 +75,7 @@ macOS and Windows stop the first time ([first-launch steps](https://ragon.dreamf
 Already using a coding agent? Paste this into it:
 
 ```text
-Install Ragon on this GB10 from https://github.com/dreamference/ragon (one-line installer in the README), then run ragon-admin server start.
+Install Ragon on this DGX Spark from https://github.com/dreamference/ragon (one-line installer in the README), then run ragon-admin server start.
 ```
 
 Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
@@ -115,7 +115,7 @@ branches over coffee.
 ### 🔒 Your code never leaves your desk
 
 Cloud coding agents send your source code to someone else's servers. Ragon sends it nowhere: the
-model runs on your GB10, and nothing in Ragon phones home. No usage analytics, no metrics, no
+model runs on your DGX Spark, and nothing in Ragon phones home. No usage analytics, no metrics, no
 sign-in, no "anonymous" crash reports. That makes it usable for code you're not allowed to upload:
 client work, regulated data, unreleased products.
 
@@ -147,12 +147,12 @@ nothing to pay per token, ever.
 ### ✨ Nothing to configure
 
 - **No tuning.** The model, its context length, memory share, kernels and speculative decoding are
-  chosen for the GB10 already.
-- **It won't freeze your machine.** On a GB10 the GPU and the system share one pool of memory, and an
+  chosen for the DGX Spark already.
+- **It won't freeze your machine.** On a DGX Spark the GPU and the system share one pool of memory, and an
   oversized model load can lock up the whole box. Ragon checks the host first and watches memory
   pressure during the load, stopping it before the machine stalls.
-- **Your other machines find it.** Run `ragon-admin node enable` on the GB10, install the same
-  script on a Linux laptop or a Mac on your network, and `ragon` there finds the GB10 by itself.
+- **Your other machines find it.** Run `ragon-admin node enable` on the DGX Spark, install the same
+  script on a Linux laptop or a Mac on your network, and `ragon` there finds the DGX Spark by itself.
 - **Updates are one command:** `ragon update`.
 
 ## What you get
@@ -168,17 +168,17 @@ nothing to pay per token, ever.
 | 🪟 **Desktop app** | Ask and Work in a window of its own, with approvals, diffs and undo for agent sessions. [More →](https://ragon.dreamference.ai/docs/apps/desktop/use/) |
 | 📬 **Gmail, Drive, Calendar** (preview) | Read-only, through a sign-in that stays on your machine. Switched off entirely at `/airgapped on`. |
 
-## Runs on every GB10
+## Runs on DGX Spark and compatible machines
 
 NVIDIA DGX Spark · Acer Veriton GN100 · ASUS Ascent GX10 · Dell Pro Max with GB10 · Gigabyte AI TOP
 ATOM · HP ZGX Nano · Lenovo ThinkStation PGX · MSI EdgeXpert
 
-They share the chip, the 128 GB of unified memory and DGX OS 7, so one installer covers them all.
+The compatible machines share the chip, the 128 GB of unified memory and DGX OS 7, so one installer covers them all.
 Ragon is developed and tested daily on the ASUS Ascent GX10; the others are covered by tests.
 
 ## FAQ
 
-**Do I need a GB10?** Yes, to run the model. Your other computers use it as clients: Linux
+**Is a DGX Spark needed?** A DGX Spark or a compatible machine, to run the model (Mac and Windows nodes: Coming in 0.9.10). Your other computers use it as clients: Linux
 (Intel/AMD or Arm) and macOS (Apple silicon or Intel), set up by the same install command. A
 Windows client (Windows 11 on Arm, such as the RTX Spark laptops, and x86-64) is available
 as an unsigned preview, installed with the PowerShell line above, and needs Smart App Control off.
@@ -222,7 +222,7 @@ A search query is written by the model and can contain fragments of your context
 <details>
 <summary><b>The model</b></summary>
 
-Ragon serves one model, chosen and tuned for the GB10: **Qwen3.8-27B** in NVIDIA's 4-bit NVFP4
+Ragon serves one model, chosen and tuned for the DGX Spark: **Qwen3.8-27B** in NVIDIA's 4-bit NVFP4
 format (`qwen3.8-27b-nvfp4-dflash2`), served by ragon-serve (SGLang with `--engine sglang`) with the DFlash2 drafter, a 262K-token
 context and about 20 GB of weights. While it serves, roughly 38 GB of the machine's memory stays
 free. [More about the model →](https://ragon.dreamference.ai/docs/models/overview/)
@@ -280,7 +280,7 @@ and [How it works](https://ragon.dreamference.ai/docs/reference/architecture/) e
 
 Know someone with a DGX Spark? Send them this page. If you believe code should stay on the desk
 it was written on, **[star the repo](https://github.com/dreamference/ragon/stargazers)**: it's how
-other GB10 owners find Ragon.
+other DGX Spark owners find Ragon.
 [Share on X](https://x.com/intent/post?text=Private%20AI%20coding%20agent%20that%20runs%20entirely%20on%20my%20DGX%20Spark.%20No%20cloud%2C%20no%20account%2C%20no%20telemetry.&url=https%3A%2F%2Fgithub.com%2Fdreamference%2Fragon)
 · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fdreamference%2Fragon)
 
@@ -305,7 +305,7 @@ Ragon and let people use it **over a network**, you must offer them its source.
 This covers Ragon's own code. The components it deploys keep their own licences: Codex (Apache
 2.0), SGLang and vLLM (Apache 2.0), and the model under its own weights licence.
 
-NVIDIA, GB10, DGX and DGX Spark are trademarks of NVIDIA Corporation. Qwen is a trademark of
+NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. Qwen is a trademark of
 Alibaba Cloud. Other names are trademarks of their owners. Ragon and Dreamference are not
 affiliated with, sponsored by or endorsed by any of them; the names say only what Ragon runs on and
 is built from.

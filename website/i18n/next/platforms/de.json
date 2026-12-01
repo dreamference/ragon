@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Auf Ihrer Plattform installieren",
   "platforms.lead": "Jede Plattform hat einen einzigen Installationsbefehl. Es ist derselbe Befehl wie im Einstiegsleitfaden.",
-  "platforms.tile_node": "NVIDIA-GB10-Knoten",
+  "platforms.tile_node": "NVIDIA-DGX Spark-Knoten",
   "platforms.tile_linux": "Linux-Laptop als Client",
   "platforms.tile_mac": "Mac als Client",
   "platforms.tile_windows": "Windows-11-Client (Vorschau)",

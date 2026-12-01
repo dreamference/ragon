@@ -1,7 +1,7 @@
 # Models
 
 Every model Ragon can serve is listed in its model registry, together with the exact server
-settings it runs with on a GB10. Choosing a model chooses all of its settings, so there is nothing
+settings it runs with on a DGX Spark. Choosing a model chooses all of its settings, so there is nothing
 to tune by hand.
 
 How well the default model solves real coding tasks, release by release, is on the
@@ -28,12 +28,12 @@ ragon-admin model list
 speculative decoding: a small drafter proposes 12 tokens at a time and the model checks them in one
 pass. Its output is exactly what the model alone would write; the drafter changes the speed, never
 the answer. The recipe follows
-[hasso5703/dgx-spark-qwen38](https://github.com/hasso5703/dgx-spark-qwen38), measured on a GB10.
+[hasso5703/dgx-spark-qwen38](https://github.com/hasso5703/dgx-spark-qwen38), measured on a DGX Spark.
 
 ### ragon-serve, the default engine
 
 The default model is served by **ragon-serve**, the server of
-[ragon-engine](https://github.com/dreamference/ragon-engine), written for this one model on the GB10.
+[ragon-engine](https://github.com/dreamference/ragon-engine), written for this one model on the DGX Spark.
 SGLang is one flag away (see [Going back to SGLang](#going-back-to-sglang)); `--engine ragon` names
 ragon-serve explicitly.
 
@@ -145,7 +145,7 @@ SGLang keeps its own limits and settings, below.
 SGLang serves the default model with `--engine sglang`. It reads images and serves LoRA
 adapters, and its speed comes from the same DFlash2 drafter.
 
-Measured on a GB10, single-stream, with 12 draft tokens (`scripts/decode_speed.py`):
+Measured on a DGX Spark, single-stream, with 12 draft tokens (`scripts/decode_speed.py`):
 
 | Output | Tokens per second |
 |---|---|

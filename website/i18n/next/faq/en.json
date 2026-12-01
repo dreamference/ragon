@@ -1,7 +1,7 @@
 {
   "faq.title": "FAQ",
-  "faq.q1": "Do I need a GB10?",
-  "faq.a1": "Yes, to run the model. Your other computers are clients that borrow it: Linux (Arm or x86) and macOS with the same install command, and Windows (Arm or x86, preview) with <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">the PowerShell install script</a>.",
+  "faq.q1": "Do I need a DGX Spark?",
+  "faq.a1": "Yes, to run the model. Your other computers are clients that borrow it: Linux (Arm or x86) and macOS with the same install command, and Windows (Arm or x86, preview) with <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">the PowerShell install script</a>. Mac and Windows nodes: Coming in 0.9.10.",
   "faq.q2": "Does it really cost nothing?",
   "faq.a2": "Nothing for the program or for the model. Ragon is open source under the AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">read the LICENSE on GitHub</a>), and the model's weights are free to use. You pay for the machine and the electricity it uses.",
   "faq.q3": "What do I need besides the machine?",
@@ -9,5 +9,5 @@
   "faq.q4": "Does anything ever go out to the internet?",
   "faq.a4": "Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With <code>/airgapped on</code>, all of it is off.",
   "faq.q5": "Which model does it run?",
-  "faq.a5": "Qwen3.8-27B, in NVIDIA's 4-bit format NVFP4, served by our own engine, ragon-serve, with a small guessing helper called a drafter. We chose and tuned all of it for the GB10. The weights take about 20 GB, and while it runs, about 38 GB of the machine's memory stays free."
+  "faq.a5": "Qwen3.8-27B, in NVIDIA's 4-bit format NVFP4, served by our own engine, ragon-serve, with a small guessing helper called a drafter. We chose and tuned all of it for the DGX Spark. The weights take about 20 GB, and while it runs, about 38 GB of the machine's memory stays free."
 }

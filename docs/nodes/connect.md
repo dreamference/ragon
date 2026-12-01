@@ -1,10 +1,10 @@
-# Using a GB10 from another computer
+# Using a DGX Spark from another computer {#using-a-gb10-from-another-computer}
 
-`ragon` on a laptop can use the model on a GB10 in the same network. The GB10 is the *node*; the
+`ragon` on a laptop can use the model on a DGX Spark in the same network. The DGX Spark is the *node*; the
 laptop is a *client*, and only the agent's prompts and answers cross the network: your code, the
 commands the agent runs and the code index stay on the laptop.
 
-On the GB10, once:
+On the DGX Spark, once:
 
 ```bash
 ragon-admin node enable        # asks for your password once; `--no-web` keeps the web UI private
@@ -36,9 +36,9 @@ run on the node), and anything `ragon-admin` does. The desktop app, `ragon-app`,
 bundled `ragon` against the node's model. See
 `specs/DREAMFERENCE_RAGON_NODE.md` §18 for what was measured.
 
-## A second GB10
+## A second DGX Spark
 
-Every GB10 is installed the same way and announces itself the same way; none is "primary". The one
+Every DGX Spark is installed the same way and announces itself the same way; none is "primary". The one
 you are sitting at manages the others, with `ragon-admin`:
 
 | Command | What it does |
@@ -55,12 +55,12 @@ you are sitting at manages the others, with `ragon-admin`:
 Using a node (asking its model, searching) needs no pairing. Changing one, or running something
 on it, always does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
 say otherwise), cannot use the GPU, and sees nothing of the other node's home folder. Uncommitted
-changes are not sent. All of this was built and tested on a single GB10 playing both sides; it has
+changes are not sent. All of this was built and tested on a single DGX Spark playing both sides; it has
 not yet run between two machines.
 
 ## Setting up a node from far away
 
-A new GB10 can be set up from the one you sit at, over the network or over the
+A new DGX Spark can be set up from the one you sit at, over the network or over the
 [overlay](remote.md) when it is at another site:
 
 ```bash
@@ -69,20 +69,20 @@ ragon-admin node provision <name> --user <the account on that machine>
 
 It installs Ragon there, gives the node its model, pairs it and starts it; run on nodes that are
 already paired, `ragon-admin node provision --all` updates them all. With no name it lists the
-unprovisioned GB10s it finds on the network. `--dry-run` connects and reads only, then says what
+unprovisioned DGX Spark machines it finds on the network. `--dry-run` connects and reads only, then says what
 would change. It asks for the new machine's password once (`--per-host-password` asks for each).
 
-By default the model's files (about 22 GiB for the default model) are copied from the GB10 you run
+By default the model's files (about 22 GiB for the default model) are copied from the DGX Spark you run
 it on. For a node on a slow connection to you, let the node download them itself:
 
 ```bash
 ragon-admin node provision <name> --user <account> --model-source hf
 ```
 
-The node fetches the public weights from Hugging Face, at the exact revision your own GB10 holds,
+The node fetches the public weights from Hugging Face, at the exact revision your own DGX Spark holds,
 and resumes a download that is cut off. Every file is then checked against your copy by its
 SHA-256 checksum; only a file that Hugging Face does not carry, or whose checksum differs, is sent
-from your GB10. If two machines are provisioned in one command and the download keeps failing on
+from your DGX Spark. If two machines are provisioned in one command and the download keeps failing on
 the second, it takes the files from the first over their own network. The default, `--model-source
 copy`, stays as it was.
 

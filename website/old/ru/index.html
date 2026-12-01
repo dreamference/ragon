@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — передовой ИИ на вашем собственном оборудовании</title>
-<meta name="description" content="Кодинг-агент, чат-ассистент и десктопное приложение, которые целиком работают на вашем собственном GB10. Без облака. Без аккаунта. Без счетов за API. Без телеметрии.">
+<meta name="description" content="Кодинг-агент, чат-ассистент и десктопное приложение, которые целиком работают на вашем собственном DGX Spark (или совместимая машина). Без облака. Без аккаунта. Без счетов за API. Без телеметрии.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ru/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — передовой ИИ на вашем собственном оборудовании.">
-<meta property="og:description" content="Кодинг-агент, чат-ассистент и десктопное приложение, которые целиком работают на вашем собственном GB10. Без облака. Без аккаунта. Без счетов за API. Без телеметрии.">
+<meta property="og:description" content="Кодинг-агент, чат-ассистент и десктопное приложение, которые целиком работают на вашем собственном DGX Spark (или совместимая машина). Без облака. Без аккаунта. Без счетов за API. Без телеметрии.">
 <meta property="og:url" content="https://ragon.dreamference.ai/ru/">
 <meta property="og:locale" content="ru_RU">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>Передовой ИИ на вашем собственном оборудовании.</h1>
-<p class="lede">Кодинг-агент, чат-ассистент и десктопное приложение, которые целиком работают на вашем собственном GB10. Без облака. Без аккаунта. Без счетов за API. Без телеметрии.</p>
+<p class="lede">Кодинг-агент, чат-ассистент и десктопное приложение, которые целиком работают на вашем собственном DGX Spark (или совместимая машина). Без облака. Без аккаунта. Без счетов за API. Без телеметрии.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">Установка</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Документация</a>
@@ -101,7 +101,7 @@
 <li>Объяснить архитектуру репозитория</li>
 <li>Скрыть сокеты хоста в bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">Тесты регистрации падают на пустых адресах электронной почты. Выясни почему и исправь.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Движок ragon-serve, драфтер ScaleSearch и Forgejo на каждом узле</h3>
-<p><code>ragon-serve</code> обслуживает Qwen3.8-27B на GB10 с контекстом 262K, каждый узел получает приватный Forgejo, а мини-приложение Telegram работает прямо с вашими репозиториями.</p>
+<p><code>ragon-serve</code> обслуживает Qwen3.8-27B на DGX Spark с контекстом 262K, каждый узел получает приватный Forgejo, а мини-приложение Telegram работает прямо с вашими репозиториями.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># один раз скачивает модель (~20 ГБ), затем запускает её</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># вот и всё</span></pre></div>
-<p class="note">Работает на NVIDIA DGX Spark и на любой машине с GB10. Скрипт проверяет каждую загрузку по контрольным суммам релиза и показывает каждую команду <code>sudo</code> перед запуском. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Сначала прочитайте его</a>, если хотите.</p>
+<p class="note">Работает на NVIDIA DGX Spark и совместимых машинах. Скрипт проверяет каждую загрузку по контрольным суммам релиза и показывает каждую команду <code>sudo</code> перед запуском. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Сначала прочитайте его</a>, если хотите.</p>
 <div class="clients">
 <div class="client">
 <h3>Клиенты для Mac и Linux</h3>
-<p>Ваши остальные компьютеры используют модель GB10 по локальной сети. На Mac или другой Linux-машине та же команда выше ставит клиент <code>ragon</code>; он сам находит GB10.</p>
+<p>Ваши остальные компьютеры используют модель DGX Spark по локальной сети. На Mac или другой Linux-машине та же команда выше ставит клиент <code>ragon</code>; он сам находит DGX Spark.</p>
 </div>
 <div class="client">
 <h3>Клиент для Windows <span class="tag">превью</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Работает на любом GB10</h3>
+<h3>Работает на DGX Spark и совместимых машинах</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Что вы получаете</h2>
-<p class="sub">Десктопное приложение Ragon объединяет Ask и Work в одном окне. Work — полноценный верстак для агентских сессий: поле ввода с файлами, навыками и командами, панель ревью, где можно добавлять в индекс, откатывать и коммитить, worktree, вкладки терминала, а также дерево файлов и вкладки файлов рядом с потоком. На ваших остальных компьютерах оно служит клиентом вашего GB10, который находит в локальной сети.</p>
+<p class="sub">Десктопное приложение Ragon объединяет Ask и Work в одном окне. Work — полноценный верстак для агентских сессий: поле ввода с файлами, навыками и командами, панель ревью, где можно добавлять в индекс, откатывать и коммитить, worktree, вкладки терминала, а также дерево файлов и вкладки файлов рядом с потоком. На ваших остальных компьютерах оно служит клиентом вашего DGX Spark, который находит в локальной сети.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Десктопное приложение <span class="tag">превью</span></h3>
-<p>Ask и Work в одном окне: на GB10, Mac, Linux или Windows. Агентские сессии с подтверждениями, панель ревью, worktree и отмена.</p>
+<p>Ask и Work в одном окне: на DGX Spark, Mac, Linux или Windows. Агентские сессии с подтверждениями, панель ревью, worktree и отмена.</p>
 <p>Вопросы с веб-поиском, поиском изображений и диктовкой, а также ваши агентские сессии: с этой машины или с подключённого телефона, на той же локальной модели.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Документация →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>На GB10 пакет <code>ragon_&lt;version&gt;_arm64.deb</code> ставит приложение, его запись в меню и команду <code>ragon-app</code> вместе с нужным профилем песочницы:</p>
+<p>На DGX Spark пакет <code>ragon_&lt;version&gt;_arm64.deb</code> ставит приложение, его запись в меню и команду <code>ragon-app</code> вместе с нужным профилем песочницы:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Затем откройте его из меню приложений или командой <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">Подробнее</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code и ваш телефон</h3>
-<p>Подключите JetBrains или VS Code по stdio MCP (<code>ragon-admin mcp</code>) или пишите своему GB10 из Signal (Заметки для себя), Telegram (с рабочей средой репозиториев в Mini App) и Matrix через Tailscale. Каждый телефонный мост выключен, пока вы сами его не включите.</p>
+<p>Подключите JetBrains или VS Code по stdio MCP (<code>ragon-admin mcp</code>) или пишите своему DGX Spark из Signal (Заметки для себя), Telegram (с рабочей средой репозиториев в Mini App) и Matrix через Tailscale. Каждый телефонный мост выключен, пока вы сами его не включите.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Документация →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>Ваш код никогда не покидает ваш стол — и это можно доказать</h2>
-<p class="sub">Облачные кодинг-агенты отправляют ваш исходный код на чужие серверы. Ragon не отправляет его никуда: модель работает на вашем GB10, и ничто в Ragon не отправляет данные «домой». Ни аналитики использования, ни метрик, ни входа в аккаунт, ни «анонимных» отчётов о сбоях. Поэтому его можно использовать для кода, который нельзя выгружать: клиентских проектов, регулируемых данных, неизданных продуктов.</p>
+<p class="sub">Облачные кодинг-агенты отправляют ваш исходный код на чужие серверы. Ragon не отправляет его никуда: модель работает на вашем DGX Spark, и ничто в Ragon не отправляет данные «домой». Ни аналитики использования, ни метрик, ни входа в аккаунт, ни «анонимных» отчётов о сбоях. Поэтому его можно использовать для кода, который нельзя выгружать: клиентских проектов, регулируемых данных, неизданных продуктов.</p>
 <div class="proof">
 <div>
 <p>Одна команда запускает настоящую сессию Ragon под <code>strace</code> и перечисляет все сетевые соединения, которые она открыла:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ Ничего не нужно настраивать</h3>
 <ul>
-<li><b>Без тюнинга:</b> модель, контекст, ядра и спекулятивное декодирование подобраны под GB10.</li>
+<li><b>Без тюнинга:</b> модель, контекст, ядра и спекулятивное декодирование подобраны под DGX Spark.</li>
 <li><b>Машина не зависнет:</b> хост проверяется, а давление на память отслеживается во время загрузки.</li>
 <li><b>Ваши остальные машины находят его</b> в локальной сети.</li>
 <li><b>Обновление — одна команда:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>FAQ</h2>
-<details><summary>Нужен ли мне GB10?</summary>
-<p>Да, чтобы запускать модель. Остальные ваши компьютеры используют его как клиенты: Linux (Arm или x86) и macOS с той же командой установки, Windows (Arm или x86, превью) со <a href="#install">строкой PowerShell</a>.</p></details>
+<details><summary>Нужен ли мне DGX Spark?</summary>
+<p>Да, чтобы запускать модель. Остальные ваши компьютеры используют его как клиенты: Linux (Arm или x86) и macOS с той же командой установки, Windows (Arm или x86, превью) со <a href="#install">строкой PowerShell</a>. Узлы на Mac и Windows: появятся в 0.9.10.</p></details>
 <details><summary>Это правда бесплатно?</summary>
 <p>Да. Ragon — открытый исходный код под AGPL, а веса модели бесплатны. Единственные текущие расходы — электричество.</p></details>
 <details><summary>Что нужно, кроме самой машины?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>Уходит ли что-нибудь в интернет?</summary>
 <p>Только то, что запрашиваете вы или агент, например веб-поиск через SearXNG на вашей машине, и загрузки при первом запуске. <code>/airgapped on</code> отключает всё это.</p></details>
 <details><summary>Какую модель он запускает?</summary>
-<p>Qwen3.8-27B в 4-битном формате NVIDIA NVFP4, обслуживается нашим движком ragon-serve с драфтером DFlash2 (SGLang остаётся запасным вариантом на протяжении всей 0.9.x), выбрана и настроена под GB10. Около 20 ГБ весов; пока она работает, около 38 ГБ памяти машины остаются свободными.</p></details>
+<p>Qwen3.8-27B в 4-битном формате NVIDIA NVFP4, обслуживается нашим движком ragon-serve с драфтером DFlash2 (SGLang остаётся запасным вариантом на протяжении всей 0.9.x), выбрана и настроена под DGX Spark. Около 20 ГБ весов; пока она работает, около 38 ГБ памяти машины остаются свободными.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>Храните свой код у себя на столе</h2>
-<p class="sub centered">Если вы считаете, что код должен оставаться на столе, за которым его написали, поставьте репозиторию звезду: так другие владельцы GB10 находят Ragon.</p>
+<p class="sub centered">Если вы считаете, что код должен оставаться на столе, за которым его написали, поставьте репозиторию звезду: так другие владельцы DGX Spark находят Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="Скопировано" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Копировать</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Десктопное приложение</a></li>
 <li><a href="#workflows">Попробуйте сначала это</a></li>
 <li><a href="#surfaces">Что вы получаете</a></li>
-<li><a href="#machines">Работает на любом GB10</a></li>
+<li><a href="#machines">Работает на DGX Spark и совместимых машинах</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>Открытый исходный код под GNU AGPL v3. NVIDIA, GB10, DGX и DGX Spark — товарные знаки NVIDIA Corporation; прочие названия — товарные знаки их владельцев. Ragon и Dreamference не связаны с ними.</p>
+<p>Открытый исходный код под GNU AGPL v3. NVIDIA, DGX и DGX Spark — товарные знаки NVIDIA Corporation; прочие названия — товарные знаки их владельцев. Ragon и Dreamference не связаны с ними.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Лицензия</a></p>

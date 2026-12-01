@@ -1,7 +1,7 @@
 {
   "platforms.heading": "మీ ప్లాట్‌ఫారమ్‌పై ఇన్‌స్టాల్ చేయండి",
   "platforms.lead": "ప్రతి ప్లాట్‌ఫారమ్‌కు ఒక ఇన్‌స్టాల్ ఆదేశం ఉంది. ఇది ప్రారంభించే గైడ్‌లోని అదే ఆదేశం.",
-  "platforms.tile_node": "NVIDIA GB10 నోడ్",
+  "platforms.tile_node": "NVIDIA DGX Spark నోడ్",
   "platforms.tile_linux": "Linux ల్యాప్‌టాప్ క్లయింట్",
   "platforms.tile_mac": "Mac క్లయింట్",
   "platforms.tile_windows": "Windows 11 క్లయింట్ (ప్రివ్యూ)",

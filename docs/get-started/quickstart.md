@@ -1,10 +1,10 @@
 # Quick start
 
-Pick the path that matches what you have. Each one starts from a GB10 with Ragon installed, or shows you how to get there.
+Pick the path that matches what you have. Each one starts from a DGX Spark with Ragon installed, or shows you how to get there.
 
 <div class="grid cards" markdown>
 
--   **[Install Ragon on a GB10](installation.md)**
+-   **[Install Ragon on a DGX Spark](installation.md)**
 
     ---
 
@@ -22,7 +22,7 @@ Pick the path that matches what you have. Each one starts from a GB10 with Ragon
 
     Ask and Work with `ragon web` or the desktop app, or ask from your phone.
 
--   **[Use the GB10 from your laptop](../nodes/connect.md)**
+-   **[Use the DGX Spark from your laptop](../nodes/connect.md)**
 
     ---
 

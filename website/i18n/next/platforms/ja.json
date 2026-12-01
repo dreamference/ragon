@@ -1,7 +1,7 @@
 {
   "platforms.heading": "お使いのプラットフォームにインストール",
   "platforms.lead": "各プラットフォームにはインストールコマンドが 1 つあります。はじめにガイドにあるものと同じコマンドです。",
-  "platforms.tile_node": "NVIDIA GB10 ノード",
+  "platforms.tile_node": "NVIDIA DGX Spark ノード",
   "platforms.tile_linux": "Linux ノートパソコンのクライアント",
   "platforms.tile_mac": "Mac クライアント",
   "platforms.tile_windows": "Windows 11 クライアント（プレビュー）",

@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Platformunuza kurun",
   "platforms.lead": "Her platformun tek bir kurulum komutu var. Bu, başlangıç kılavuzundaki komutla aynıdır.",
-  "platforms.tile_node": "NVIDIA GB10 düğümü",
+  "platforms.tile_node": "NVIDIA DGX Spark düğümü",
   "platforms.tile_linux": "Linux dizüstü istemcisi",
   "platforms.tile_mac": "Mac istemcisi",
   "platforms.tile_windows": "Windows 11 istemcisi (önizleme)",

@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Install for your platform",
   "platforms.lead": "Each platform get one install command. E be di same command as for di getting-started guide.",
-  "platforms.tile_node": "Node NVIDIA GB10",
+  "platforms.tile_node": "Node NVIDIA DGX Spark",
   "platforms.tile_linux": "Client for Linux laptop",
   "platforms.tile_mac": "Client for Mac",
   "platforms.tile_windows": "Client for Windows 11 (preview)",

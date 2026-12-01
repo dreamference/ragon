@@ -10,7 +10,7 @@ Work that is planned or designed but **not built yet**. Nothing here is a commit
 Already shipped and so no longer listed here: the code index (`ragon-code`, offered to the agent
 as tools), the local document index (`ragon-docs`, [Your documents](../extend/documents.md)), Gmail, Google
 Drive and Calendar in `/apps`, the desktop app's Work window (including review, git worktrees and
-settings pages), setting up more GB10s (`ragon-admin node provision`), and observation masking with
+settings pages), setting up more DGX Spark machines (`ragon-admin node provision`), and observation masking with
 a per-output cap (built, off by default).
 
 ## The Work window, continued

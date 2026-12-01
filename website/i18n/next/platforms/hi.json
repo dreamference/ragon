@@ -1,7 +1,7 @@
 {
   "platforms.heading": "अपने प्लेटफ़ॉर्म पर इंस्टॉल करें",
   "platforms.lead": "हर प्लेटफ़ॉर्म का एक इंस्टॉल कमांड है। यह वही कमांड है जो शुरुआती गाइड में है।",
-  "platforms.tile_node": "NVIDIA GB10 नोड",
+  "platforms.tile_node": "NVIDIA DGX Spark नोड",
   "platforms.tile_linux": "Linux लैपटॉप क्लाइंट",
   "platforms.tile_mac": "Mac क्लाइंट",
   "platforms.tile_windows": "Windows 11 क्लाइंट (प्रिव्यू)",

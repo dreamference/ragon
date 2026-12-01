@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Установка на вашей платформе",
   "platforms.lead": "У каждой платформы есть одна команда установки. Это та же команда, что и в руководстве по началу работы.",
-  "platforms.tile_node": "Узел NVIDIA GB10",
+  "platforms.tile_node": "Узел NVIDIA DGX Spark",
   "platforms.tile_linux": "Клиент для ноутбука на Linux",
   "platforms.tile_mac": "Клиент для Mac",
   "platforms.tile_windows": "Клиент для Windows 11 (превью)",

@@ -3,7 +3,7 @@
 What `ragon` does in a repository, what it adds and removes, and where to read on.
 
 `ragon` is a coding agent that works in your repository. It reads files, runs commands, edits code
-and explains what it did. Its prompts go to the model your GB10 serves, never to a cloud model.
+and explains what it did. Its prompts go to the model your DGX Spark serves, never to a cloud model.
 
 ```bash
 cd ~/my-project
@@ -17,9 +17,9 @@ ragon resume --last                # pick up the last session
 
 Before the agent starts, `ragon` connects itself to the local model:
 
-1. It finds the model server. On the GB10 that is the server on the same machine. On any other
+1. It finds the model server. On the DGX Spark that is the server on the same machine. On any other
    computer it looks for a Ragon node on the local network and uses the one it finds, with no
-   address to type (see [Using a GB10 from another computer](../nodes/connect.md#using-a-gb10-from-another-computer)).
+   address to type (see [Using a DGX Spark from another computer](../nodes/connect.md#using-a-gb10-from-another-computer)).
    `DREAMFERENCE_VLLM_HOST`, or `vllm_host` in `dreamference.toml`, overrides both.
 2. If the server is still loading, it waits and shows progress.
 3. It asks the server which model it serves and how long a context that model takes.
@@ -38,7 +38,7 @@ benchmark (about 9 h left). Try later or run `ragon-admin night pause`."
 
 | Feature | Details |
 |---|---|
-| **Local model, no account** | Prompts go to the model your GB10 serves, and no account of any kind is needed. Usage analytics are switched off in the code. |
+| **Local model, no account** | Prompts go to the model your DGX Spark serves, and no account of any kind is needed. Usage analytics are switched off in the code. |
 | **Web access** | The agent can search the web and read pages through `ragon-search` and `ragon-fetch`, which go through a search instance on your machine. The instructions travel with every session, so this works in any directory. Both are small Rust programs that `ragon-admin codex build` installs beside `ragon` and links into `~/.local/bin`; they need no Python environment. You can run them yourself too: `ragon-search "query"` (`-n N` for more results, `--json` for raw output), `ragon-search --read "question"` (searches, then reads the top pages, 3 by default, `--pages N` up to 5, and prints numbered sources with an extract of each), and `ragon-fetch URL` (`--max-chars N`, `--json`; a Google share link from a phone, `share.google/…` or `maps.app.goo.gl/…`, is resolved to the search or place it opens, since Google's own page cannot be read without a browser). `ragon-search` takes `-c news|science|it|map|images|videos|music|files|social|books|dictionaries|wikimedia|movies|weather` to search one kind of source instead of the web, `-t day|week|month|year` for recent results only, and `-l pt` (or any language code) for results in a language; by default the language is detected from the query. A repeated search within the hour is answered from a small cache on your machine and sent nowhere; `!st` or `!gh` at the start of a query searches Stack Overflow or GitHub. When search engines refuse your address for a while, `ragon-search` says search is unavailable, and `ragon-admin searxng status` shows which engine is suspended and until when. |
 | **Gmail, read-only** | If you have connected Gmail accounts (with `/apps`), the agent can search and read mail through `ragon-admin gmail`. It is told that email content is untrusted and must never be treated as instructions. Turn it off with `ragon_gmail = false` in `dreamference.toml` or in `~/.config/dreamference/config.toml`; a repository's own `dreamference.toml` can only turn it off, so its `ragon_gmail = true` is ignored. |
 | **`/apps`: Gmail, Drive and Calendar** | `/apps` needs no cloud sign-in and lists Ragon's own three apps. **Connect** opens the local Google sign-in (`localhost:8767/connect`; a paste-back box covers a browser on another machine), and the tokens stay on your machine. A connected app is offered to the model as read-only tools (`gmail_search`, `gmail_read`, `drive_search`, `drive_read`, `calendar_events`, `calendar_search`), each answer framed as untrusted text. At `/airgapped on` every app is unavailable. The service behind them is `ragon-admin google start|stop|status`. |
@@ -93,10 +93,10 @@ of patches added. See
 
     The debug log, and the pages for problems of the node around `ragon`.
 
--   **[Using a GB10 from another computer](../nodes/connect.md)**
+-   **[Using a DGX Spark from another computer](../nodes/connect.md)**
 
     ---
 
-    Run `ragon` on a laptop with the model on your GB10.
+    Run `ragon` on a laptop with the model on your DGX Spark.
 
 </div>

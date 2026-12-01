@@ -1,6 +1,6 @@
 {
-  "platforms.hardware": "GB10 machines",
-  "platforms.hardware_note": "These models share the GB10 chip and 128 GB of unified memory.",
+  "platforms.hardware": "DGX Spark and compatible machines",
+  "platforms.hardware_note": "These machines share the DGX Spark design: the same chip and 128 GB of unified memory.",
   "platforms.node0": "NVIDIA DGX Spark",
   "platforms.node1": "Acer Veriton GN100",
   "platforms.node2": "ASUS Ascent GX10",

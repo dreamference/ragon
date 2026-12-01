@@ -65,6 +65,11 @@ SWITCH_ON: Final[str] = "1"
 NEXT_SRC_DIR: Final[Path] = WEBSITE_DIR / "src" / "next"
 RELEASE_FILE: Final[Path] = WEBSITE_DIR / "src" / "release.txt"
 RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v\d+\.\d+\.\d+")
+# The repository's star count, one integer on one line. The docs workflow rewrites it from the GitHub API before
+# it builds (every run, release and daily), so the visitor's browser never asks anyone for it.
+STARS_FILE: Final[Path] = WEBSITE_DIR / "src" / "stars.txt"
+# Up to this many stars the count is written in full; above it, as 1.2k.
+STARS_WRITTEN_IN_FULL: Final[int] = 999
 NEXT_I18N_DIR: Final[Path] = WEBSITE_DIR / "i18n" / "next"
 # The privacy page: its template is ``next/privacy.html``; it is built at ``next/<code>/privacy/index.html``.
 PRIVACY_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "privacy.html"
@@ -634,6 +639,7 @@ class WebsiteBuilder:
             ),
         }
         values["[[release]]"] = cls.latest_release()
+        values["[[stars]]"] = cls.star_badge()
         values.update(cls.rbrb_values())
         for token, value in values.items():
             text = text.replace(token, value)
@@ -656,6 +662,47 @@ class WebsiteBuilder:
         if not RELEASE_TAG.fullmatch(tag):
             raise ValueError(f"{RELEASE_FILE} must hold a tag like v0.9.9, not {tag!r}")
         return tag
+
+    @classmethod
+    def star_count(cls) -> int:
+        """Return the repository's star count from ``website/src/stars.txt``.
+
+        Returns:
+            The count; 0 when the file is missing.
+
+        Raises:
+            ValueError: When the file does not hold one non-negative integer.
+        """
+        if not STARS_FILE.is_file():
+            return 0
+        text = STARS_FILE.read_text(encoding="utf-8").strip()
+        if not text.isascii() or not text.isdigit():
+            raise ValueError(f"{STARS_FILE} must hold one whole number, not {text!r}")
+        return int(text)
+
+    @staticmethod
+    def format_stars(count: int) -> str:
+        """Write a star count the short way: ``41``, ``999``, ``1k``, ``1.2k``, ``12.3k``.
+
+        Args:
+            count: The star count.
+
+        Returns:
+            The count as shown; thousands are cut, not rounded, to one decimal (1999 is ``1.9k``).
+        """
+        if count <= STARS_WRITTEN_IN_FULL:
+            return str(count)
+        tenths = count // 100
+        whole, tenth = divmod(tenths, 10)
+        return f"{whole}k" if tenth == 0 else f"{whole}.{tenth}k"
+
+    @classmethod
+    def star_badge(cls) -> str:
+        """Return the count as the element the GitHub button and the Star button carry, empty before the first star."""
+        count = cls.star_count()
+        if count < 1:
+            return ""
+        return f'<span class="star-count">{cls.format_stars(count)}</span>'
 
     @classmethod
     def og_image_path(cls) -> str:

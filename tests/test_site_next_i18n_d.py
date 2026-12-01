@@ -39,6 +39,7 @@ BRANDS = (
     "Ragon",
     "Dreamference",
     "GB10",
+    "DGX Spark",
     "NVIDIA",
     "Night Shift",
     "Ask and Work",

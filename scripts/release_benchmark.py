@@ -42,7 +42,7 @@ FIELDS: Final[tuple] = (
     "wall_hours",
 )
 CAVEAT: Final[str] = (
-    "Measured on our own GB10 with our harness; it compares configurations, it is not a leaderboard score."
+    "Measured on a DGX Spark with the project's harness; it compares configurations, it is not a leaderboard score."
 )
 # What must never reach a published page: a path, an address, an account or a host name.
 FORBIDDEN: Final[re.Pattern] = re.compile(

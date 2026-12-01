@@ -17,7 +17,7 @@
       "unit": "unified memory",
       "date": "2026-11-29",
       "release": "0.9.9",
-      "method": "The memory every GB10 machine listed in the README shares; one installer covers them all.",
+      "method": "The memory every DGX Spark machine listed in the README shares; one installer covers them all.",
       "evidence": "README.md"
     },
     {
@@ -27,7 +27,7 @@
       "unit": "machine tested daily",
       "date": "2026-11-29",
       "release": "0.9.9",
-      "method": "Ragon is developed and tested daily on this machine; the other GB10 machines are covered by tests.",
+      "method": "Ragon is developed and tested daily on this machine; the other DGX Spark machines are covered by tests.",
       "evidence": "README.md"
     },
     {
@@ -37,7 +37,7 @@
       "unit": "tokens per second",
       "date": "2026-11-17",
       "release": "0.9.7",
-      "method": "One stream, warm decode on one GB10, the 0.9.7 engine image against production's SGLang image with the same checkpoint and drafter, two runs per cell in the order A-B-B-A.",
+      "method": "One stream, warm decode on one DGX Spark, the 0.9.7 engine image against production's SGLang image with the same checkpoint and drafter, two runs per cell in the order A-B-B-A.",
       "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md"
     },
     {
@@ -47,7 +47,7 @@
       "unit": "tokens per second",
       "date": "2026-11-17",
       "release": "0.9.7",
-      "method": "One stream, warm decode on one GB10, production's SGLang image against the 0.9.7 engine image with the same checkpoint and drafter, two runs per cell in the order A-B-B-A.",
+      "method": "One stream, warm decode on one DGX Spark, production's SGLang image against the 0.9.7 engine image with the same checkpoint and drafter, two runs per cell in the order A-B-B-A.",
       "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md"
     },
     {

@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Sakinisha kwenye jukwaa lako",
   "platforms.lead": "Kila jukwaa lina amri moja ya kusakinisha. Ni amri ileile iliyo kwenye mwongozo wa kuanza.",
-  "platforms.tile_node": "Nodi ya NVIDIA GB10",
+  "platforms.tile_node": "Nodi ya NVIDIA DGX Spark",
   "platforms.tile_linux": "Mteja wa kompyuta ndogo ya Linux",
   "platforms.tile_mac": "Mteja wa Mac",
   "platforms.tile_windows": "Mteja wa Windows 11 (onyesho la awali)",

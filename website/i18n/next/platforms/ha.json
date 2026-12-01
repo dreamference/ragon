@@ -1,7 +1,7 @@
 {
   "platforms.heading": "Shigar a dandalinka",
   "platforms.lead": "Kowane dandali yana da umarnin shigarwa guda ɗaya. Iri ɗaya ne da wanda ke cikin jagorar farawa.",
-  "platforms.tile_node": "Nodin NVIDIA GB10",
+  "platforms.tile_node": "Nodin NVIDIA DGX Spark",
   "platforms.tile_linux": "Kwamfutar tafi-da-gidanka ta Linux",
   "platforms.tile_mac": "Abokin ciniki na Mac",
   "platforms.tile_windows": "Abokin ciniki na Windows 11 (samfoti)",

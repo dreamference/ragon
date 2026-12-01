@@ -1,6 +1,6 @@
 # Architecture
 
-Ragon is a set of local services around one model server. Everything below runs on the GB10.
+Ragon is a set of local services around one model server. Everything below runs on the DGX Spark.
 
 Ragon is made by **Dreamference**, and its Python side is the `dreamference` package. That is why
 settings and paths are named `dreamference.toml`, `DREAMFERENCE_VLLM_HOST` and
@@ -43,7 +43,7 @@ server through the host's bridge address, because the model server shares the ho
 
 ## Keeping the host alive
 
-On the GB10 the GPU and the operating system share one pool of memory. A model load that
+On the DGX Spark the GPU and the operating system share one pool of memory. A model load that
 overshoots doesn't just fail: it can push the whole machine into a stall. Ragon guards against
 that in two layers:
 

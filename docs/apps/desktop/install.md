@@ -48,7 +48,7 @@ prints one command, to run once at a terminal where sudo can ask:
 Until then `ragon app` falls back to a setuid sandbox helper where the build has one;
 otherwise the app dies at start with `No usable sandbox!`.
 
-The release job builds the `.deb` for arm64 (a GB10) only. On a release without one for your
+The release job builds the `.deb` for arm64 (a DGX Spark) only. On a release without one for your
 machine, the installer installs the client and says the release has no app for it. The `.deb`
 installed system-wide (`sudo apt install ./ragon_<version>_arm64.deb`) still works and is the
 way to get the app in every user's launcher.
@@ -114,8 +114,8 @@ shows.
 ## On a Mac (preview)
 
 The app runs on Apple silicon and Intel Macs, macOS 12 or later. On a Mac it is a client: Ask and
-Work run the `ragon` bundled in the app against the model of the GB10 on your network. It finds the
-GB10 the way `ragon` does (the node must have run `ragon-admin node enable`); with several on the
+Work run the `ragon` bundled in the app against the model of the DGX Spark on your network. It finds the
+DGX Spark the way `ragon` does (the node must have run `ragon-admin node enable`); with several on the
 network, choose one with `ragon node use <name>`.
 
 `install.sh` (above) installs it from the release's `Ragon-<version>-arm64-preview.dmg` or
@@ -126,7 +126,7 @@ nothing without one). Installed by the script, it carries no quarantine mark, so
 without asking; a dmg downloaded in a browser is stopped the first time ([other ways to
 install](#other-ways-to-install)).
 
-The first time the app looks for your GB10, macOS asks whether Ragon may find devices on your
+The first time the app looks for your DGX Spark, macOS asks whether Ragon may find devices on your
 local network: allow it, or the app cannot reach the node (System Settings → Privacy & Security →
 Local Network turns it back on). Because the signature is ad hoc, macOS may ask again after each
 update.

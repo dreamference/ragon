@@ -98,14 +98,14 @@ def _built_platforms_section(tmp_path: Path) -> str:
 def test_platform_tiles_are_the_getting_started_platforms(tmp_path: Path) -> None:
     getting_started = GETTING_STARTED.read_text(encoding="utf-8")
     # Each platform the guide installs on has its own tile; the guide names them in these words.
-    for name in ("GB10", "Linux", "Mac", "Windows 11"):
+    for name in ("DGX Spark", "Linux", "Mac", "Windows 11"):
         assert name in getting_started, name
     tiles = PLATFORM_TILE.findall(_built_platforms_section(tmp_path))
     assert len(tiles) == 4
     strings = json.loads(PLATFORM_STRINGS.read_text(encoding="utf-8"))
     labels = [strings[key] for key in strings if key.startswith("platforms.tile_")]
     assert labels == [
-        "NVIDIA GB10 node",
+        "NVIDIA DGX Spark node",
         "Linux laptop client",
         "Mac client",
         "Windows 11 client (preview)",
@@ -121,7 +121,7 @@ def test_platform_tiles_commands_are_copied_from_the_docs(tmp_path: Path) -> Non
     for command in commands:
         for line in command.splitlines():
             assert line.strip() in doc_lines, line
-    # The quickest-install block of the docs is the GB10 tile, verbatim.
+    # The quickest-install block of the docs is the DGX Spark tile, verbatim.
     assert commands[0] == (
         "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\n"
         "bash install.sh"

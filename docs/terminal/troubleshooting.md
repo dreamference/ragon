@@ -5,7 +5,7 @@ pages:
 
 - The model server: [Models](../models/overview.md) and its troubleshooting notes.
 - Night Shift: [Manage Night Shift](../night-shift/manage.md#troubleshooting).
-- Reaching a GB10 from elsewhere: [Away from home](../nodes/remote.md#what-if-it-does-not-work).
+- Reaching a DGX Spark from elsewhere: [Away from home](../nodes/remote.md#what-if-it-does-not-work).
 - The node's own checks: [Node monitoring](../nodes/monitoring.md#where-to-look-when-a-check-is-not-ok).
 
 ## Debug logs

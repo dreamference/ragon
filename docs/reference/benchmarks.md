@@ -5,7 +5,7 @@ tasks solved out of the tasks run, the p-value of the paired comparison where th
 wall time of the run. Only numbers tied to a release are published.
 
 !!! note "How to read these numbers"
-    Measured on our own GB10 with our harness; it compares configurations, it is not a leaderboard score.
+    Measured on a DGX Spark with the project's harness; it compares configurations, it is not a leaderboard score.
 
 No release has a published result yet.
 

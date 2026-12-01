@@ -129,8 +129,10 @@ def test_machines_strip_names_the_eight_makers_as_plain_text_in_order() -> None:
     assert "<img" not in html and "<svg" not in html
 
 
-def test_machines_strip_caption_is_runs_on_every_gb10() -> None:
-    assert _machines_strings()["hero-machines.caption"] == "Runs on every GB10"
+def test_machines_strip_caption_is_runs_on_dgx_spark_and_compatible_machines() -> None:
+    assert (
+        _machines_strings()["hero-machines.caption"] == "Runs on DGX Spark and compatible machines"
+    )
     assert "{{hero-machines.caption}}" in MACHINES_HTML.read_text(encoding="utf-8")
 
 
@@ -154,7 +156,7 @@ def test_machines_built_page_carries_the_strip(tmp_path: Path) -> None:
     builder = _load_builder().WebsiteBuilder
     builder.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
-    assert "Runs on every GB10" in page
+    assert "Runs on DGX Spark and compatible machines" in page
     assert "<li>NVIDIA</li>" in page and "<li>MSI</li>" in page
 
 

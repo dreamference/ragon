@@ -1,7 +1,7 @@
 {
   "platforms.heading": "在您的平台上安装",
   "platforms.lead": "每个平台只有一条安装命令，与快速开始指南中的命令相同。",
-  "platforms.tile_node": "NVIDIA GB10 节点",
+  "platforms.tile_node": "NVIDIA DGX Spark 节点",
   "platforms.tile_linux": "Linux 笔记本客户端",
   "platforms.tile_mac": "Mac 客户端",
   "platforms.tile_windows": "Windows 11 客户端（预览版）",

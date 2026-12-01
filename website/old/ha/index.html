@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI mafi ci gaba a kan na&#x27;urorin da ka mallaka</title>
-<meta name="description" content="Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan GB10 ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.">
+<meta name="description" content="Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan DGX Spark (ko kwamfuta mai dacewa) ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ha/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI mafi ci gaba a kan na&#x27;urorin da ka mallaka.">
-<meta property="og:description" content="Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan GB10 ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.">
+<meta property="og:description" content="Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan DGX Spark (ko kwamfuta mai dacewa) ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.">
 <meta property="og:url" content="https://ragon.dreamference.ai/ha/">
 <meta property="og:locale" content="ha_NG">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI mafi ci gaba a kan na'urorin da ka mallaka.</h1>
-<p class="lede">Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan GB10 ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.</p>
+<p class="lede">Wakilin rubuta lamba, mataimakin tattaunawa da manhajar desktop, duk suna aiki gaba ɗaya a kan DGX Spark (ko kwamfuta mai dacewa) ɗinka. Babu cloud. Babu asusu. Babu kuɗin API. Babu telemetry.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="#install">Shigar</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Takardu</a>
@@ -101,7 +101,7 @@
 <li>Bayyana tsarin ma'adanar lamba</li>
 <li>Rufe hanyoyin host a cikin bwrap</li>
 </ul>
-<div class="mock-node">GB10 · 0 egress</div>
+<div class="mock-node">DGX Spark · 0 egress</div>
 </aside>
 <div class="mock-main">
 <div class="mock-msg user">Gwaje-gwajen rajista suna kasa idan aka bar adireshin imel fanko. Nemo dalilin kuma ka gyara.</div>
@@ -140,7 +140,7 @@
 <article class="news-card">
 <div class="news-meta"><span class="tag">v0.9.0</span></div>
 <h3>Injin ragon-serve, ScaleSearch drafter, da Forgejo a kowane node</h3>
-<p><code>ragon-serve</code> yana gudanar da Qwen3.8-27B a kan GB10 da mahallin 262K, kowane node yana samun Forgejo mai zaman kansa, kuma Telegram Mini App yana aiki kai tsaye a kan ma'adananka.</p>
+<p><code>ragon-serve</code> yana gudanar da Qwen3.8-27B a kan DGX Spark da mahallin 262K, kowane node yana samun Forgejo mai zaman kansa, kuma Telegram Mini App yana aiki kai tsaye a kan ma'adananka.</p>
 <a class="card-cta" href="https://github.com/dreamference/ragon/releases/tag/v0.9.0">v0.9.0 →</a>
 </article>
 <article class="news-card">
@@ -160,11 +160,11 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># yana sauke samfurin sau ɗaya (~20 GB), sannan ya fara bayar da shi</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># shi ke nan</span></pre></div>
-<p class="note">Yana aiki a kan NVIDIA DGX Spark da kowace na'urar GB10. Script ɗin yana tabbatar da kowane saukewa da checksums na fitowar, kuma yana nuna kowane umarnin <code>sudo</code> kafin ya gudanar da shi. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Karanta shi tukuna</a> idan kana so.</p>
+<p class="note">Yana aiki a kan NVIDIA DGX Spark da kwamfutoci masu dacewa. Script ɗin yana tabbatar da kowane saukewa da checksums na fitowar, kuma yana nuna kowane umarnin <code>sudo</code> kafin ya gudanar da shi. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Karanta shi tukuna</a> idan kana so.</p>
 <div class="clients">
 <div class="client">
 <h3>Clients na Mac da Linux</h3>
-<p>Sauran kwamfutocinka suna amfani da samfurin GB10 ta hanyar cibiyar sadarwa ta gida. A kan Mac ko wata na'urar Linux, umarnin da ke sama iri ɗaya yana shigar da client ɗin <code>ragon</code>; yana gano GB10 da kansa.</p>
+<p>Sauran kwamfutocinka suna amfani da samfurin DGX Spark ta hanyar cibiyar sadarwa ta gida. A kan Mac ko wata na'urar Linux, umarnin da ke sama iri ɗaya yana shigar da client ɗin <code>ragon</code>; yana gano DGX Spark da kansa.</p>
 </div>
 <div class="client">
 <h3>Client na Windows <span class="tag">samfoti</span></h3>
@@ -182,7 +182,7 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Yana aiki a kowane GB10</h3>
+<h3>Yana aiki a kan DGX Spark da kwamfutoci masu dacewa</h3>
 <ul class="machines">
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
@@ -232,7 +232,7 @@
 <section id="surfaces">
 <div class="wrap">
 <h2>Abin da za ka samu</h2>
-<p class="sub">Manhajar desktop ta Ragon tana haɗa Ask da Work a taga ɗaya. Work cikakken wurin aiki ne na zaman wakili: composer mai fayiloli, skills da umarni, allon review don stage, mayarwa da commit, worktrees, shafukan terminal, da itacen fayiloli da shafukan fayiloli kusa da thread. A sauran kwamfutocinka client ne na GB10 ɗinka, wanda yake ganowa a cibiyar sadarwa ta gida.</p>
+<p class="sub">Manhajar desktop ta Ragon tana haɗa Ask da Work a taga ɗaya. Work cikakken wurin aiki ne na zaman wakili: composer mai fayiloli, skills da umarni, allon review don stage, mayarwa da commit, worktrees, shafukan terminal, da itacen fayiloli da shafukan fayiloli kusa da thread. A sauran kwamfutocinka client ne na DGX Spark ɗinka, wanda yake ganowa a cibiyar sadarwa ta gida.</p>
 <div class="surface-rows">
 <div class="surface-row" id="surface-terminal">
 <div class="surf-copy">
@@ -254,7 +254,7 @@
 <span id="surface-web"></span>
 <div class="eyebrow"><code>ragon app</code> · <code>ragon web</code></div>
 <h3>🪟 Manhajar desktop <span class="tag">samfoti</span></h3>
-<p>Ask da Work a taga ɗaya, a kan GB10, Mac, Linux ko Windows: zaman wakili da amincewa, allon review, worktrees da soke aiki.</p>
+<p>Ask da Work a taga ɗaya, a kan DGX Spark, Mac, Linux ko Windows: zaman wakili da amincewa, allon review, worktrees da soke aiki.</p>
 <p>Tambayoyi tare da binciken yanar gizo, binciken hotuna da yin rubutu da murya, da zaman wakilanka, daga wannan na'ura ko wayar da aka haɗa, a kan samfurin gida iri ɗaya.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/apps/desktop/install/#install-and-run">Takardu →</a></div>
 </div>
@@ -266,7 +266,7 @@
 </div>
 <div class="pillar">
 <h3>Linux</h3>
-<p>A kan GB10, <code>ragon_&lt;version&gt;_arm64.deb</code> yana shigar da manhajar, mazauninta a menu na farawa da umarnin <code>ragon-app</code>, tare da tsarin sandbox profile da take buƙata:</p>
+<p>A kan DGX Spark, <code>ragon_&lt;version&gt;_arm64.deb</code> yana shigar da manhajar, mazauninta a menu na farawa da umarnin <code>ragon-app</code>, tare da tsarin sandbox profile da take buƙata:</p>
 <div class="cmd"><pre><span class="p">$ </span>sudo apt install ./ragon_0.9.9_arm64.deb</pre></div>
 <p>Sannan ka buɗe ta daga menu na manhajoji, ko da <code>ragon app</code>. <a href="/docs/apps/desktop/install/#install-and-run">Ƙari</a>.</p>
 </div>
@@ -282,7 +282,7 @@
 <span id="surface-phone"></span>
 <div class="eyebrow"><code>ragon-admin mcp</code> · <code>ragon signal</code> · <code>ragon chat</code></div>
 <h3>JetBrains, VS Code, da wayarka</h3>
-<p>Haɗa JetBrains ko VS Code ta stdio MCP (<code>ragon-admin mcp</code>), ko aika saƙo zuwa GB10 ɗinka daga Signal (Note to Self), Telegram (tare da Mini App) da Matrix ta Tailscale. Kowace hanyar waya tana kashe har sai ka kunna ta.</p>
+<p>Haɗa JetBrains ko VS Code ta stdio MCP (<code>ragon-admin mcp</code>), ko aika saƙo zuwa DGX Spark ɗinka daga Signal (Note to Self), Telegram (tare da Mini App) da Matrix ta Tailscale. Kowace hanyar waya tana kashe har sai ka kunna ta.</p>
 <div class="surf-actions"><a class="btn ghost sm" href="/docs/get-started/installation/">Takardu →</a></div>
 </div>
 <div class="surf-media">
@@ -298,7 +298,7 @@
 <section class="band-full" id="proof">
 <div class="wrap">
 <h2>Lambarka ba ta barin teburinka — kuma za ka iya tabbatarwa</h2>
-<p class="sub">Wakilan rubuta lamba na cloud suna aika lambar tushenka zuwa sabar wasu. Ragon ba ya aika ta ko'ina: samfurin yana aiki a GB10 ɗinka, kuma babu abin da ke cikin Ragon da ke tuntuɓar waje. Babu nazarin amfani, babu metrics, babu shiga da asusu, babu rahotannin tsayawar manhaja (crash reports) na "ɓoyayyen suna". Wannan yana sa a iya amfani da shi ga lambar da ba a yarda ka ɗora ba: aikin abokin ciniki, bayanan da doka ke sarrafawa, kayayyakin da ba a fitar ba.</p>
+<p class="sub">Wakilan rubuta lamba na cloud suna aika lambar tushenka zuwa sabar wasu. Ragon ba ya aika ta ko'ina: samfurin yana aiki a DGX Spark ɗinka, kuma babu abin da ke cikin Ragon da ke tuntuɓar waje. Babu nazarin amfani, babu metrics, babu shiga da asusu, babu rahotannin tsayawar manhaja (crash reports) na "ɓoyayyen suna". Wannan yana sa a iya amfani da shi ga lambar da ba a yarda ka ɗora ba: aikin abokin ciniki, bayanan da doka ke sarrafawa, kayayyakin da ba a fitar ba.</p>
 <div class="proof">
 <div>
 <p>Umarni ɗaya yana gudanar da zaman Ragon na gaske a ƙarƙashin <code>strace</code> yana jera kowane haɗin cibiyar sadarwa da ya yi:</p>
@@ -342,7 +342,7 @@ Networked git commands: none</pre></div>
 <div class="pillar">
 <h3>✨ Babu abin saitawa</h3>
 <ul>
-<li><b>Babu tuning:</b> an zaɓi samfuri, mahallin rubutu, kernels da speculative decoding don GB10.</li>
+<li><b>Babu tuning:</b> an zaɓi samfuri, mahallin rubutu, kernels da speculative decoding don DGX Spark.</li>
 <li><b>Ba zai tsayar da na'urarka cak ba:</b> ana duba na'urar (host) kuma ana sa ido kan matsin memory yayin lodawa.</li>
 <li><b>Sauran na'urorinka suna samunsa</b> a cibiyar sadarwa ta gida.</li>
 <li><b>Sabuntawa umarni ɗaya ne:</b> <code>ragon update</code>.</li>
@@ -368,8 +368,8 @@ Networked git commands: none</pre></div>
 <section id="faq">
 <div class="wrap">
 <h2>Tambayoyi</h2>
-<details><summary>Shin ina buƙatar GB10?</summary>
-<p>Eh, don gudanar da samfurin. Sauran kwamfutocinka suna amfani da shi a matsayin clients: Linux (Arm ko x86) da macOS da umarnin shigarwa iri ɗaya, Windows (Arm ko x86, samfoti) da <a href="#install">layin PowerShell</a>.</p></details>
+<details><summary>Shin ina buƙatar DGX Spark?</summary>
+<p>Eh, don gudanar da samfurin. Sauran kwamfutocinka suna amfani da shi a matsayin clients: Linux (Arm ko x86) da macOS da umarnin shigarwa iri ɗaya, Windows (Arm ko x86, samfoti) da <a href="#install">layin PowerShell</a>. Nodes na Mac da Windows: suna zuwa a 0.9.10.</p></details>
 <details><summary>Da gaske kyauta ne?</summary>
 <p>Eh. Ragon buɗaɗɗen tushe ne a ƙarƙashin AGPL, kuma weights ɗin samfurin kyauta ne. Abin da kake kashewa kawai shi ne wutar lantarki.</p></details>
 <details><summary>Me nake buƙata baya ga na'urar?</summary>
@@ -377,13 +377,13 @@ Networked git commands: none</pre></div>
 <details><summary>Shin wani abu yana kai intanet?</summary>
 <p>Abin da kai ko wakili kuka nema kawai, kamar binciken yanar gizo ta SearXNG a na'urarka, da saukewa na farko. <code>/airgapped on</code> yana kashe duka.</p></details>
 <details><summary>Wane samfuri yake gudanarwa?</summary>
-<p>Qwen3.8-27B a tsarin NVFP4 na 4-bit na NVIDIA, injinmu ragon-serve ke bayarwa tare da drafter na DFlash2 (SGLang ya kasance madadin a duk tsawon 0.9.x), an zaɓa kuma an daidaita shi don GB10. Weights kusan 20 GB; kusan 38 GB na memory ɗin na'urar yana ragewa a fili yayin da yake aiki.</p></details>
+<p>Qwen3.8-27B a tsarin NVFP4 na 4-bit na NVIDIA, injinmu ragon-serve ke bayarwa tare da drafter na DFlash2 (SGLang ya kasance madadin a duk tsawon 0.9.x), an zaɓa kuma an daidaita shi don DGX Spark. Weights kusan 20 GB; kusan 38 GB na memory ɗin na'urar yana ragewa a fili yayin da yake aiki.</p></details>
 </div>
 </section>
 <section class="cta">
 <div class="wrap">
 <h2>Ka riƙe lambarka a kan teburinka</h2>
-<p class="sub centered">Idan ka yi imanin lamba ya kamata ta zauna a teburin da aka rubuta ta, ka yi wa repository tauraro: haka sauran masu GB10 ke gano Ragon.</p>
+<p class="sub centered">Idan ka yi imanin lamba ya kamata ta zauna a teburin da aka rubuta ta, ka yi wa repository tauraro: haka sauran masu DGX Spark ke gano Ragon.</p>
 <div class="cmd has-copy cta-cmd"><button class="copy" data-done="An kwafa" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash">Kwafa</button>
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="buttons">
@@ -409,7 +409,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Manhajar desktop</a></li>
 <li><a href="#workflows">Gwada waɗannan tukuna</a></li>
 <li><a href="#surfaces">Abin da za ka samu</a></li>
-<li><a href="#machines">Yana aiki a kowane GB10</a></li>
+<li><a href="#machines">Yana aiki a kan DGX Spark da kwamfutoci masu dacewa</a></li>
 </ul>
 </div>
 <div class="footer-col">
@@ -432,7 +432,7 @@ Networked git commands: none</pre></div>
 </div>
 <div class="footer-bottom">
 <div>
-<p>Buɗaɗɗen tushe a ƙarƙashin GNU AGPL v3. NVIDIA, GB10, DGX da DGX Spark alamun kasuwanci ne na NVIDIA Corporation; sauran sunaye alamun kasuwanci ne na masu su. Ragon da Dreamference ba su da alaƙa da su.</p>
+<p>Buɗaɗɗen tushe a ƙarƙashin GNU AGPL v3. NVIDIA, DGX da DGX Spark alamun kasuwanci ne na NVIDIA Corporation; sauran sunaye alamun kasuwanci ne na masu su. Ragon da Dreamference ba su da alaƙa da su.</p>
 </div>
 <div>
 <p><a href="https://github.com/dreamference/ragon">GitHub</a> · <a href="https://github.com/dreamference/ragon/issues">Issues</a> · <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Lasisi</a></p>

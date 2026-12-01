@@ -4,13 +4,13 @@ Choose the situation that matches yours; each link goes to the section that answ
 
 <div class="grid cards" markdown>
 
--   **[A laptop does not find the GB10](../get-started/installation.md#6-optional-your-laptop-as-a-client)**
+-   **[A laptop does not find the DGX Spark](../get-started/installation.md#6-optional-your-laptop-as-a-client)**
 
     ---
 
     On Wi-Fi, power saving loses most of the network answers. `ragon-admin host check` warns about it.
 
--   **[A device does not reach the GB10 from away](remote.md#what-if-it-does-not-work)**
+-   **[A device does not reach the DGX Spark from away](remote.md#what-if-it-does-not-work)**
 
     ---
 
@@ -22,7 +22,7 @@ Choose the situation that matches yours; each link goes to the section that answ
 
     What each failing check of the node monitor means and what to look at.
 
--   **[The GB10 hangs](remote.md#how-do-i-restart-a-hung-gb10-from-a-distance)**
+-   **[The DGX Spark hangs](remote.md#how-do-i-restart-a-hung-gb10-from-a-distance)**
 
     ---
 

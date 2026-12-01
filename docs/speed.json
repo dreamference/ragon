@@ -6,7 +6,7 @@
       "date_basis": "release cut",
       "release": "0.9.7",
       "evidence": "specs/DREAMFERENCE_RELEASE_0.9.7.md",
-      "method": "One GB10 and one GPU, same checkpoint and drafter, sparse head confirmed for ragon-serve, two runs per cell in A-B-B-A order. Spread is the difference between the two runs over their mean.",
+      "method": "One DGX Spark and one GPU, same checkpoint and drafter, sparse head confirmed for ragon-serve, two runs per cell in A-B-B-A order. Spread is the difference between the two runs over their mean.",
       "columns": ["ragon-serve", "SGLang"],
       "rows": [
         {"label": "One stream, warm decode tok/s", "unit": "tok/s", "values": [54.6, 44.1], "spreads_pct": [0.2, 1.8], "comparison": "1.24x"},
@@ -42,7 +42,7 @@
       "date_basis": "first recorded in repository",
       "release": "0.9.0",
       "evidence": "docs/models/overview.md",
-      "method": "Measured on a GB10, single-stream, with 12 draft tokens (scripts/decode_speed.py).",
+      "method": "Measured on a DGX Spark, single-stream, with 12 draft tokens (scripts/decode_speed.py).",
       "columns": ["SGLang"],
       "rows": [
         {"label": "Prose", "unit": "tok/s", "values": [32.0]},
