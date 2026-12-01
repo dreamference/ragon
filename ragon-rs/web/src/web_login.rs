@@ -40,9 +40,22 @@ pub struct Identity {
     pub user_id: String,
     pub username: String,
     pub role: String,
+    /// The API key's name when the credential is a key (the accounts service says it); None for a
+    /// signed-in session's JWT.
+    pub key_name: Option<String>,
 }
 
+/// The name prefix of the key the primary mints for a chat or phone binding (AUTH §14.1;
+/// `dreamference/accounts/accounts_bindings.py` `KEY_PREFIX`).
+pub const BINDING_KEY_PREFIX: &str = "bridge-";
+
 impl Identity {
+    /// Whether the credential is a bridge's binding key: the caller is a phone bridge, held to the
+    /// phone-bridge limits, never a person's browser or terminal.
+    pub fn is_binding(&self) -> bool {
+        self.key_name.as_deref().is_some_and(|name| name.starts_with(BINDING_KEY_PREFIX))
+    }
+
     fn from_profile(profile: &Value) -> Option<Identity> {
         let username = profile.get("username")?.as_str()?.to_string();
         let user_id = match profile.get("user_id").or_else(|| profile.get("id")) {
@@ -51,7 +64,8 @@ impl Identity {
             _ => username.clone(),
         };
         let role = profile.get("role").and_then(Value::as_str).unwrap_or("user").to_string();
-        Some(Identity { user_id, username, role })
+        let key_name = profile.get("key_name").and_then(Value::as_str).map(str::to_string);
+        Some(Identity { user_id, username, role, key_name })
     }
 }
 
