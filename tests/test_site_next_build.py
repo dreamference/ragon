@@ -353,7 +353,7 @@ def test_privacy_page_names_no_legal_entity_until_one_is_set(tmp_path: Path) -> 
 def test_privacy_page_states_the_cookie_facts_of_the_spec(tmp_path: Path) -> None:
     BUILDER.build_next(tmp_path)
     page = (tmp_path / "next" / "en" / "privacy" / "index.html").read_text(encoding="utf-8")
-    for key in ("cookies", "no_banner", "gpc", "optout"):
+    for key in ("set_reddit", "set_google", "no_banner", "gpc", "optout"):
         assert PRIVACY_STRINGS[f"privacy.{key}"] in page, key
     assert "Global Privacy Control" in PRIVACY_STRINGS["privacy.gpc"]
     assert "Do Not Track" in PRIVACY_STRINGS["privacy.gpc"]

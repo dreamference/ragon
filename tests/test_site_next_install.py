@@ -75,18 +75,19 @@ def test_install_page_trust_line_links_resolve_to_real_targets() -> None:
     assert (WEBSITE.parent / "install.sh").is_file() and (WEBSITE.parent / "install.ps1").is_file()
 
 
-def test_every_page_carries_the_no_telemetry_no_cookies_line(tmp_path: Path) -> None:
+def test_every_page_carries_the_ragon_sends_nothing_line(tmp_path: Path) -> None:
     _builder().build_next(tmp_path)
     pages = list((tmp_path).rglob("index.html"))
     assert pages
     for page in pages:
-        assert 'href="/docs/reference/privacy/#this-website"' in page.read_text(encoding="utf-8"), (
-            page
-        )
+        assert re.search(
+            r'class="footer-trust"><a href="/(?:next/)?en/privacy/">',
+            page.read_text(encoding="utf-8"),
+        ), page
     assert "{#this-website}" in (WEBSITE.parent / "docs" / "reference" / "privacy.md").read_text(
         encoding="utf-8"
     )
-    assert "#this-website" in (WEBSITE.parent / "mkdocs.yml").read_text(encoding="utf-8")
+    assert "Ragon sends nothing" in (WEBSITE.parent / "mkdocs.yml").read_text(encoding="utf-8")
 
 
 def test_the_docs_menu_and_the_front_menu_have_benchmarks_and_community(tmp_path: Path) -> None:

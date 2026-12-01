@@ -15,6 +15,7 @@
 
 # Docs & Specs
 /docs/                                          @dreamference/docs
+/docs/javascripts/copy-markdown.js              @dreamference/docs
 /docs/javascripts/navigation.js                 @dreamference/docs
 /docs/assets/build-route.svg                    @dreamference/docs
 /docs/assets/service-routes.svg                 @dreamference/docs
