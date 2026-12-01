@@ -125,6 +125,7 @@ This directory holds the specification, split into focused documents. This page 
 - 🐦 **Use the terminal agent (`ragon`)** → [RAGON_CODEX](./DREAMFERENCE_RAGON_CODEX.md)
 - 💬 **Run the web UI** → [RAGON_ASK](./DREAMFERENCE_RAGON_ASK.md) (`ragon web`)
 - 📱 **Talk to it from a phone** → [RAGON_SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md), [RAGON_CHAT](./DREAMFERENCE_RAGON_CHAT.md), [RAGON_CHAT_REPOS](./DREAMFERENCE_RAGON_CHAT_REPOS.md), [RAGON_TELEGRAM_MOONSHOT](./DREAMFERENCE_RAGON_TELEGRAM_MOONSHOT.md), [RAGON_DISCORD](./DREAMFERENCE_RAGON_DISCORD.md), [RAGON_SYNC](./DREAMFERENCE_RAGON_SYNC.md)
+| [DREAMFERENCE_RAGON_USER_WORDS.md](./DREAMFERENCE_RAGON_USER_WORDS.md) | *Design, nothing built:* the user's own typed words (phones, terminal, desktop, web, voice transcripts) kept verbatim per account without a time limit, masked before writing, forgettable for real, backed up and back-filled from sessions; and forced recall: on each new message the closest earlier snippets are put at the end of the request (after the latest user message, dropped on the second request, cached prefix untouched), measured by a planted-facts trial against Codex memories alone, recall alone and both; off for scored and unattended runs |
 - 🛠️ **Administer (`ragon-admin`)** → [CLI](./DREAMFERENCE_CLI.md)
 - 📦 **Pick or tune a model** → [MODELS](./DREAMFERENCE_MODELS.md), [INFERENCE](./DREAMFERENCE_INFERENCE.md)
 - 🐳 **Manage images and caches** → [DOCKER](./DREAMFERENCE_DOCKER.md)
