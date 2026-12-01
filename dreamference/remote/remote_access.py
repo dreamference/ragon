@@ -697,7 +697,7 @@ class RemoteAccess:
             print(
                 f"Peers:      {len(peers)} enrolled, {connected} connected (ragon-admin remote peers)"
             )
-            for line in cls.squatter_lines(peers):
+            for line in cls.squatter_lines(peers, record):
                 healthy = False
                 print(line)
         return 0 if healthy else 1
@@ -987,45 +987,63 @@ class RemoteAccess:
         return lines
 
     @classmethod
-    def squatters(cls, peers: list[dict[str, Any]]) -> list[str]:
+    def squatters(
+        cls, peers: list[dict[str, Any]], record: dict[str, Any]
+    ) -> list[tuple[str, str]]:
         """The other peers holding either of this node's overlay names (spec §16.2).
 
-        The node's own peer is the one whose peer name is `ragon-<id>` (or the legacy
-        `mightling-<id>`); another peer holding `ragon-<id>.<domain>` or `mightling-<id>.<domain>`
-        claims the node's name.
+        The node's own peer is found by the label `setup` checked with management (`overlay_name`
+        in `remote.json`), never by a peer name: a peer's name is its own choice. Every other peer
+        whose label is `ragon-<id>.<domain>` or the legacy `mightling-<id>.<domain>` claims the
+        node's name.
 
         Args:
             peers: Management's peers.
+            record: `remote.json`.
 
         Returns:
-            List[str]: The names of the claimants, sorted; empty when none or the node id is unknown.
+            List[Tuple[str, str]]: For each claimant its name (may be empty) and its lower-case
+                label, which `revoke` accepts; sorted by label.
         """
         node_id = cls._node_id()
-        if not node_id:
+        own = str(record.get("overlay_name") or "").strip().lower().rstrip(DOT)
+        domain = str(record.get("overlay_domain") or "").strip().lower().strip(DOT)
+        if not node_id or not own or not domain:
             return []
-        node_id = node_id.strip().lower()
-        names = {f"{prefix}{node_id}" for prefix in ("ragon-", "mightling-")}
-        labels = {f"{name}.{OVERLAY_DOMAIN}" for name in names}
+        labels = {
+            f"{prefix}{node_id.strip().lower()}.{domain}" for prefix in ("ragon-", "mightling-")
+        }
         claimants = []
+        own_seen = False
         for peer in peers:
-            label = str(peer.get("dns_label", "")).strip().lower().rstrip(DOT)
-            if label in labels and str(peer.get("name", "")).strip().lower() not in names:
-                claimants.append(str(peer.get("name") or peer.get("id") or label))
-        return sorted(claimants)
+            raw = str(peer.get("dns_label", "")).strip().lower()
+            label = raw.rstrip(DOT)
+            if label not in labels:
+                continue
+            if label == own and not own_seen:
+                own_seen = True
+                continue
+            claimants.append((str(peer.get("name") or ""), raw))
+        return sorted(claimants, key=lambda item: item[1])
 
     @classmethod
-    def squatter_lines(cls, peers: list[dict[str, Any]]) -> list[str]:
+    def squatter_lines(cls, peers: list[dict[str, Any]], record: dict[str, Any]) -> list[str]:
         """One warning line per peer that claims this node's name.
+
+        The command names the peer by its label (DNS characters only, as `revoke` matches it); a
+        peer's name is shown only with control characters escaped.
 
         Args:
             peers: Management's peers.
+            record: `remote.json`.
 
         Returns:
             List[str]: The warnings.
         """
         return [
-            f"{name} claims this node's name; revoke it: ragon-admin remote revoke {name}"
-            for name in cls.squatters(peers)
+            f"{ascii(name)[1:-1] if name else label} claims this node's name; "
+            f"revoke it: ragon-admin remote revoke {label}"
+            for name, label in cls.squatters(peers, record)
         ]
 
     @classmethod
@@ -1046,7 +1064,7 @@ class RemoteAccess:
             return 1
         for line in cls.peer_lines(peers):
             print(line)
-        for line in cls.squatter_lines(peers):
+        for line in cls.squatter_lines(peers, record):
             print(line)
         return 0
 
