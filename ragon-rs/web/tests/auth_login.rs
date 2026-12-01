@@ -97,7 +97,16 @@ async fn accounts() -> String {
     addr
 }
 
+/// A `ragon web` that serves `ann` (user 7).
 async fn server_for(tag: &str) -> (Arc<Server>, Scratch) {
+    let (server, dir) = server_without_account(tag).await;
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+    (server, dir)
+}
+
+/// A `ragon web` whose home names no account yet.
+async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
     let dir = PathBuf::from("/tmp").join(format!("al-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -245,12 +254,7 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
 
 #[tokio::test]
 async fn a_server_that_serves_one_account_refuses_every_other_account() {
-    let (server, dir) = server_for("served").await;
-    // No account known: the 0.9.9 rule, any account the service accepts.
-    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
-    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    std::fs::create_dir_all(&server.config.state_dir).unwrap();
-    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+    let (server, _dir) = server_for("served").await;
     for path in ["/ws", "/api/transcribe"] {
         let method = if path == "/ws" { "GET" } else { "POST" };
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
@@ -260,9 +264,71 @@ async fn a_server_that_serves_one_account_refuses_every_other_account() {
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "the served account");
     // Another account's session is never handed to this server's app-server.
     let (status, _) = call(&server, post_json("/api/auth/session", Some("bt1"), json!({ "refresh_token": "x" }))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
     assert_eq!(status, StatusCode::OK);
+    // Nor can another account sign this server's tabs out.
+    let (status, _) = call(&server, req("DELETE", "/api/auth/session").header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(server.login.has_session());
+}
+
+#[tokio::test]
+async fn a_home_with_no_account_takes_the_first_sign_in_from_this_machine_only() {
+    let (server, _dir) = server_without_account("claim").await;
+    // A valid token opens nothing while the home names no account.
+    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer at1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A sign-in from elsewhere (no session of this machine, no paired device) does not claim it.
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("bt1"), json!({ "refresh_token": "x" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(server.served_account(), None);
+    // From this machine's own session (`ragon web open`), the first sign-in names the account.
+    let code = ragon_web_server::auth::issue_login_code(&server.config.state_dir).unwrap();
+    let response = server::router(server.clone())
+        .oneshot(Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    let request = req("POST", "/api/auth/session")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer at1")
+        .header(header::COOKIE, cookie)
+        .body(Body::from(json!({ "refresh_token": "rt1" }).to_string()))
+        .unwrap();
+    let (status, body) = call(&server, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(server.served_account().as_deref(), Some("7"));
+    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer at1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "the named account opens it");
+    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the next account is refused");
+}
+
+fn pair_form(code: &str, name: &str) -> Request<Body> {
+    req("POST", "/pair")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("code={code}&name={name}")))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_signal_bridge_does_not_pair_as_a_device_on_a_home_with_an_account() {
+    let (server, _dir) = server_for("pairbridge").await;
+    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    for name in ["signal-bridge", "signal-work"] {
+        let (status, body) = call(&server, pair_form(&code, name)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {body}");
+        assert_eq!(body, ragon_web_server::server::BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT);
+    }
+    // The code was not used up: a browser still pairs with it.
+    let (status, _) = call(&server, pair_form(&code, "phone")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    // A home with no account (accounts off) pairs a bridge as before.
+    let (server, _dir) = server_without_account("pairbridge-off").await;
+    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let (status, _) = call(&server, pair_form(&code, "signal-bridge")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[test]
@@ -277,4 +343,33 @@ fn the_served_account_is_the_file_s_else_the_signed_in_entry_s() {
     assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-1"));
     std::fs::write(state.join("served-account.json"), r#"{"user_id":"u-2","username":"x"}"#).unwrap();
     assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-2"));
+}
+
+#[tokio::test]
+async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
+    let (server, _dir) = server_for("bridgeconv").await;
+    let get = |token: &str| req("GET", "/api/bridge/conversation").header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap();
+    let (status, body) = call(&server, get("sk-ragon-bk1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["conversation"], Value::Null, "nothing stored yet");
+    let stored = json!({ "current": "t-1", "recent": [{ "id": "t-0" }], "seen": [5, 6] });
+    let (status, body) = call(&server, post_json("/api/bridge/conversation", Some("sk-ragon-bk1"), stored.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = call(&server, get("sk-ragon-bk1")).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["conversation"], stored);
+    let file = server.config.codex_home.join("chat").join("bridges").join("bridge-0123456789abcdef.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // A person's credential (JWT or own key) and another account's open nothing of it.
+    for other in ["at1", "sk-ragon-own", "bt1"] {
+        let (status, _) = call(&server, get(other)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{other}");
+        let (status, _) = call(&server, post_json("/api/bridge/conversation", Some(other), json!({}))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{other}");
+    }
+    let (status, _) = call(&server, post_json("/api/bridge/conversation", Some("sk-ragon-bk1"), json!([1, 2]))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "only an object");
 }
