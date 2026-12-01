@@ -519,6 +519,28 @@ Create a user; the password is read without echo.
 | Option | Description |
 |---|---|
 | `name` |  |
+| `--no-password` | Set no known password: nobody sees one; `reset` later gives a one-time password. |
+| `--exist-ok` | An existing user of that name is not an error. |
+
+#### `ragon-admin node user bind`
+
+Bind a chat identity to a user and print the bridge key as JSON (for a pipe).
+
+| Option | Description |
+|---|---|
+| `name` |  |
+| `kind` |  |
+| `identity` |  |
+
+#### `ragon-admin node user unbind`
+
+Remove a user's binding of a chat identity and revoke its key.
+
+| Option | Description |
+|---|---|
+| `name` |  |
+| `kind` |  |
+| `identity` |  |
 
 #### `ragon-admin node user reset`
 
@@ -561,6 +583,23 @@ Mint an API key (shown once) or revoke one by name.
 | `name` |  |
 | `--name` | The key's name. |
 | `--revoke` | Revoke the key of this name. |
+| `--json` | Print the new key as one JSON line (for a pipe) |
+
+#### `ragon-admin node user move-threads`
+
+Move the threads a person's Signal bridge started out of the owner's Ragon home into the person's own root (copied, verified, then removed; prints one JSON line).
+
+| Option | Description |
+|---|---|
+| `name` | The person's account. |
+| `--home` | The owner's Ragon home. |
+| `--take` | A copy of the person's bridge conversation.json. |
+| `--keep` | A copy of the owner's bridge conversation.json (repeatable) |
+| `--root` | Default: users/<id> in the data dir. |
+| `--backup` | A new folder for the backup. |
+| `--manifest` | Where the manifest goes. |
+| `--dry-run` | Plan and measure; change nothing. |
+| `--restore` | Undo the move this manifest records (only while the owner's home was not used since) |
 
 #### `ragon-admin node user log`
 
