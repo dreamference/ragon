@@ -302,6 +302,8 @@ async fn serve(environment: &Environment) -> i32 {
     let events_for_users = events_tx.clone();
     let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
     if accounts {
+        let codex_home = environment.codex_home.clone();
+        hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
             let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()) };
