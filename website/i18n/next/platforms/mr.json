@@ -1,11 +1,8 @@
 {
   "platforms.heading": "तुमच्या प्लॅटफॉर्मवर इंस्टॉल करा",
-  "platforms.lead": "प्रत्येक प्लॅटफॉर्मसाठी एक इंस्टॉल कमांड आहे. ती सुरुवात मार्गदर्शकातील कमांडच आहे.",
+  "platforms.lead": "प्रत्येक प्लॅटफॉर्मसाठी इन्स्टॉल पानावर स्वतंत्र विभाग आहे, ज्यात कमांड, पुढे काय होते आणि सुरुवातीला काय चालवायचे ते दिले आहे.",
   "platforms.tile_node": "NVIDIA DGX Spark नोड",
   "platforms.tile_linux": "Linux लॅपटॉप क्लायंट",
   "platforms.tile_mac": "Mac क्लायंट",
-  "platforms.tile_windows": "Windows 11 क्लायंट (पूर्वावलोकन)",
-  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
-  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
-  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+  "platforms.tile_windows": "Windows 11 क्लायंट (पूर्वावलोकन)"
 }

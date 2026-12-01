@@ -139,5 +139,6 @@
  "workflows.t2": "Başarısız testleri düzelt",
  "workflows.t3": "Night Shift'e ekle",
  "surfaces.r3_h3": "JetBrains, VS Code ve telefonunuz",
- "surfaces.r3_p": "JetBrains veya VS Code'u stdio MCP (<code>ragon-admin mcp</code>) üzerinden bağlayın ya da DGX Spark'unuza Signal (Kendime Not), Telegram (Mini App depo çalışma alanıyla) ve Tailscale üzerinden Matrix ile mesaj gönderin. Her telefon köprüsü siz açana kadar kapalı kalır."
+ "surfaces.r3_p": "JetBrains veya VS Code'u stdio MCP (<code>ragon-admin mcp</code>) üzerinden bağlayın ya da DGX Spark'unuza Signal (Kendime Not), Telegram (Mini App depo çalışma alanıyla) ve Tailscale üzerinden Matrix ile mesaj gönderin. Her telefon köprüsü siz açana kadar kapalı kalır.",
+"footer.trust_old": "Telemetri yok, çerez yok"
 }

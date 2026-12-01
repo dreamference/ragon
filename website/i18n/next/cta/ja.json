@@ -1,6 +1,5 @@
 {
   "cta.proof": "コードはお手元に残り、ご自身で確認できます",
   "cta.install": "インストール",
-  "cta.docs": "ドキュメント",
-  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "cta.docs": "ドキュメント"
 }

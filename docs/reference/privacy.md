@@ -115,3 +115,14 @@ other untrusted input.
 
 Ragon has no accounts: one person owns each machine. `ragon web` signs in this machine's browser
 with a link that works once (`ragon web open`) and other devices by pairing (see [Web UI](../apps/web.md)).
+
+## This website {#this-website}
+
+The product site and these docs set no cookie and send no telemetry. A page loads nothing from another
+host: no analytics, no fonts, no scripts, no embedded content. Your choice of theme and language is
+kept in your browser's own storage on your device and is never sent anywhere. The language is picked
+from your browser's language setting in the page itself, with no request to any other party.
+
+You can check it yourself: open the page with the browser's developer tools on the Network and
+Storage tabs. The same check for Ragon itself is `ragon-admin audit egress`
+(see [the administration reference](admin.md)).

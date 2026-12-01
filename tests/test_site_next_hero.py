@@ -47,9 +47,12 @@ def test_hero_headline_h1_uses_the_title_key_and_is_the_only_h1() -> None:
     assert "<h1>{{hero.title}}</h1>" in html
 
 
-def test_hero_lede_describes_local_use_and_cost() -> None:
+def test_hero_lede_describes_local_use_and_names_no_cost() -> None:
     intro = _load_builder().WebsiteBuilder.next_strings("en")["hero.intro"]
-    assert "own machine" in intro and "No account, no bill per use" in intro
+    assert "own machine" in intro and "no cloud account" in intro
+    assert (
+        "bill" not in intro.lower() and "cost" not in intro.lower()
+    )  # cost is only in the FAQ (ruling 24)
     assert "{{hero.intro}}" in HERO_HTML.read_text(encoding="utf-8")
 
 
@@ -80,7 +83,7 @@ def test_hero_headline_built_page_carries_the_h1(tmp_path: Path) -> None:
     builder.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     assert f"<h1>{HEADLINE}</h1>" in page
-    assert "No account, no bill per use." in page
+    assert "with no cloud account." in page
 
 
 def test_hero_star_precedes_title_and_demo_follows_install() -> None:
@@ -88,7 +91,7 @@ def test_hero_star_precedes_title_and_demo_follows_install() -> None:
     assert html.index('class="pill" href="https://github.com/dreamference/ragon"') < html.index(
         "<h1>"
     )
-    assert html.index("hero.install_cmd") < html.index('href="#hero-demo"')
+    assert html.index("hero.install") < html.index('href="#hero-demo"')
 
 
 def test_demo_pill_label_is_live_demo_under_the_section_prefix() -> None:

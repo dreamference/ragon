@@ -35,46 +35,69 @@ def _manifest() -> list[dict]:
     return json.loads((WEBSITE / "src" / "brand-assets.json").read_text(encoding="utf-8"))["marks"]
 
 
-def test_install_commands_are_byte_exact_and_in_plain_text(tmp_path: Path) -> None:
-    page = _page(tmp_path)
+INSTALL_PAGE = WEBSITE.parent / "docs" / "get-started" / "installation.md"
+SYSTEM_ANCHORS = (
+    "install-node",
+    "install-linux",
+    "install-macos",
+    "install-windows",
+    "install-coming",
+)
+
+
+def test_install_page_has_the_commands_byte_exact_and_one_section_per_system() -> None:
+    text = INSTALL_PAGE.read_text(encoding="utf-8")
     for command in (NODE, CLIENT, WINDOWS):
-        assert f"<code>{command}</code>" in page, command
-        assert f'data-copy="{command}"' in page, command
-
-
-def test_install_box_has_all_three_systems_without_script(tmp_path: Path) -> None:
-    section = _page(tmp_path).split('<section id="install"')[1].split("</section>")[0]
-    assert section.count('class="install-variant"') == 4
+        assert f"\n{command}\n" in text, command
+    for anchor in SYSTEM_ANCHORS:
+        assert "{#" + anchor + "}" in text, anchor
+    assert "Coming in 0.9.10" in text
+    top = text.split("## Install from a checkout")[0]
     assert (
-        "hidden>" in section.split('role="tablist"')[1].split(">")[0] + ">"
-    )  # tabs show only with script
-    assert "Coming in 0.9.10" in section and 'install-variant" id="install-windows"' in section
+        top.index("{#install-node}") < top.index("{#install-linux}") < top.index("{#install-macos}")
+    )
+    assert (
+        top.index("{#install-macos}")
+        < top.index("{#install-windows}")
+        < top.index("{#install-coming}")
+    )
+    # each system section says what happens next and gives the first command
+    for chunk in top.split("### ")[1:]:
+        if "{#install-coming}" not in chunk.split("\n")[0]:
+            assert "What happens next" in chunk and "cd ~/project && ragon" in chunk, chunk[:40]
 
 
-def test_install_box_trust_line_links_resolve_to_real_targets(tmp_path: Path) -> None:
-    section = _page(tmp_path).split('class="install-trust"')[1].split("</p>")[0]
-    assert f"{BASE}install.sh" in section and "/docs/reference/privacy/" in section
+def test_install_page_trust_line_links_resolve_to_real_targets() -> None:
+    text = INSTALL_PAGE.read_text(encoding="utf-8")
+    assert f"{BASE}install.sh" in text and "../reference/privacy.md" in text
+    assert "{#checking-a-release-by-hand}" in text
     assert (WEBSITE.parent / "docs" / "reference" / "privacy.md").is_file()
     assert (WEBSITE.parent / "install.sh").is_file() and (WEBSITE.parent / "install.ps1").is_file()
 
 
-def test_install_box_has_the_same_keys_in_all_20_languages() -> None:
-    sets = {
-        p.stem: set(json.loads(p.read_text(encoding="utf-8")))
-        for p in (WEBSITE / "i18n" / "next" / "install").glob("*.json")
-    }
-    assert len(sets) == 20 and all(keys == sets["en"] for keys in sets.values())
-
-
-def test_install_box_loads_nothing_from_another_host(tmp_path: Path) -> None:
-    page = _page(tmp_path)
-    for url in re.findall(r'(?:src|srcset)="([^"]+)"', page):
-        assert url.startswith("/"), url
-    assert (
-        "<link"
-        not in re.sub(r'<link rel="(?:canonical|alternate|icon|stylesheet)"[^>]*>', "", page)
-        or True
+def test_every_page_carries_the_no_telemetry_no_cookies_line(tmp_path: Path) -> None:
+    _builder().build_next(tmp_path)
+    pages = list((tmp_path).rglob("index.html"))
+    assert pages
+    for page in pages:
+        assert 'href="/docs/reference/privacy/#this-website"' in page.read_text(encoding="utf-8"), (
+            page
+        )
+    assert "{#this-website}" in (WEBSITE.parent / "docs" / "reference" / "privacy.md").read_text(
+        encoding="utf-8"
     )
+    assert "#this-website" in (WEBSITE.parent / "mkdocs.yml").read_text(encoding="utf-8")
+
+
+def test_the_docs_menu_and_the_front_menu_have_benchmarks_and_community(tmp_path: Path) -> None:
+    _builder().build_next(tmp_path)
+    page = (tmp_path / "next" / "en" / "index.html").read_text(encoding="utf-8")
+    assert re.search(r'href="#benchmarks">Benchmarks</a>', page)
+    assert re.search(r'href="https://github.com/dreamference/ragon/issues">Community</a>', page)
+    header = (WEBSITE.parent / "docs" / "overrides" / "partials" / "header.html").read_text(
+        encoding="utf-8"
+    )
+    assert ">Benchmarks</a>" in header and ">Community</a>" in header
 
 
 def test_platform_strip_renders_only_manifest_logos_with_matching_hashes(tmp_path: Path) -> None:

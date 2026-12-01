@@ -17,14 +17,16 @@
 #footer .footer-col a:hover, #footer .footer-guides a:hover { color: var(--color-ink); text-decoration: underline; }
 #footer .footer-guides { padding: 32px 24px; grid-column: 1/-1; border-block-start: 1px solid var(--color-line); }
 #footer .footer-guides ul { display: flex; flex-wrap: wrap; gap: 12px 24px; }
-#footer .footer-trademark { margin: 0; padding: 20px 32px; color: var(--color-ink-soft); font-size: 12px; border-block-start: 1px solid var(--color-line); }
+#footer .footer-trust { margin: 0; padding: 20px 32px 0; font-size: 12px; border-block-start: 1px solid var(--color-line); }
+#footer .footer-trust a { color: var(--color-ink-soft); }
+#footer .footer-trademark { margin: 0; padding: 8px 32px 20px; color: var(--color-ink-soft); font-size: 12px; }
 @media (max-width: 1023px) {
   #footer .footer-top { display: block; }
   #footer .footer-brand { border-inline: 0; border-block-end: 1px solid var(--color-line); padding-inline: var(--gutter); }
 }
 @media (max-width: 599px) {
   #footer .footer-cols { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  #footer .footer-col, #footer .footer-guides, #footer .footer-trademark { padding-inline: var(--gutter); }
+  #footer .footer-col, #footer .footer-guides, #footer .footer-trust, #footer .footer-trademark { padding-inline: var(--gutter); }
   #footer .footer-col { padding-block: 36px; border-block-end: 1px solid var(--color-line); }
   #footer .footer-col:nth-child(odd) { border-inline-end: 1px solid var(--color-line); }
   #footer .footer-col a:not([hidden]) { display: inline-flex; align-items: center; min-height: 40px; }

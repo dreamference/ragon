@@ -1,18 +1,80 @@
 # Installation
 
-!!! tip "The quickest way: install a release"
-    Every [release](https://github.com/dreamference/ragon/releases) carries `install.sh`, which
-    installs the prebuilt binaries and, on a DGX Spark, everything else, unattended: `ragon-admin`, the
-    host settings, advertising on your network, and the model, downloaded and started. It asks for
-    your sudo password once, at the start, and whether to install pending system updates:
+Ragon runs AI on your own machine: no cloud account is needed. Pick your system below. Each section has
+one command, what happens next, and the first command to run.
 
-    ```bash
-    curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh
-    bash install.sh
-    ```
+!!! info "Before you paste a command"
+    - **Signed checksums.** `install.sh` and `install.ps1` verify an Ed25519 signature on the release's
+      `SHA256SUMS` and refuse a release that is not signed.
+    - **Read the script first.** Open [install.sh](https://github.com/dreamference/ragon/releases/latest/download/install.sh) or [install.ps1](https://github.com/dreamference/ragon/releases/latest/download/install.ps1)
+      in your browser. To check a release by hand, see [Checking a release by hand](#checking-a-release-by-hand).
+    - **No cloud account, no telemetry.** See [what reaches the network](../reference/privacy.md).
 
-    When its summary says every step is done, the model server is running. The steps below install
-    from a checkout, which is what you want for changing Ragon itself.
+## Install a release {#install-a-release}
+
+### The node: DGX Spark and compatible machines {#install-node}
+
+The node serves the model: Ragon's server and the model, about 20 GB. Run this on the DGX Spark or a
+compatible machine (the Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with GB10, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert).
+
+``` { .bash .install-cmd }
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
+```
+
+What happens next:
+
+1. The installer may ask for your sudo password once, before anything is downloaded.
+2. It downloads the model, about 20 GB, and starts serving it.
+3. Then run this in a project: `cd ~/project && ragon`
+
+### Linux: the client and desktop app {#install-linux}
+
+The client is the terminal app, with the desktop app beside it. It finds your node on the network.
+
+``` { .bash .install-cmd }
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client
+```
+
+What happens next:
+
+1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out.)
+2. Then run this in a project: `cd ~/project && ragon`
+
+### macOS: the client and desktop app {#install-macos}
+
+The client is the terminal app, with the desktop app beside it. It finds your node on the network.
+
+``` { .bash .install-cmd }
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client
+```
+
+What happens next:
+
+1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out.)
+2. Then run this in a project: `cd ~/project && ragon`
+
+### Windows: the client and desktop app {#install-windows}
+
+!!! warning "Preview"
+    Windows builds are not code-signed yet, so Smart App Control must be off.
+
+``` { .powershell .install-cmd }
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
+```
+
+What happens next:
+
+1. The installer installs the client and the desktop app for you alone, with no administrator rights. (`-NoApp` leaves the desktop app out.)
+2. Then run this in a project: `cd ~/project && ragon`
+
+### Windows and Mac nodes: Coming in 0.9.10 {#install-coming}
+
+Coming in 0.9.10: serving the model from a Mac or a Windows machine. Today, install the client on
+that system and point it at a node on a DGX Spark.
+
+## Install from a checkout
+
+The steps below install from a checkout, which is what you want for changing Ragon itself.
 
 ## Prerequisites
 - **A DGX Spark or a compatible machine**: the NVIDIA DGX Spark, or the Acer Veriton GN100, ASUS Ascent GX10, Dell
@@ -177,7 +239,9 @@ to pick one, `ragon node use <name or address>`; to check that the model answers
 command could not be verified" without it. Install it with `sudo apt install ripgrep` (Debian, Ubuntu),
 `brew install ripgrep` (macOS) or `winget install BurntSushi.ripgrep.MSVC` (Windows).
 
-**Checking a release by hand.** The installers verify every download; there is no separate key file
+#### Checking a release by hand {#checking-a-release-by-hand}
+
+The installers verify every download; there is no separate key file
 among the release assets. The release key is embedded in `install.sh` and `install.ps1` and kept in
 the repository as `ragon-rs/release-signing.pub` (the line below is its key). To verify `SHA256SUMS.sig` yourself, download
 `SHA256SUMS` and `SHA256SUMS.sig` from the release, then:

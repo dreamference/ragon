@@ -1,11 +1,8 @@
 {
   "platforms.heading": "Instale na sua plataforma",
-  "platforms.lead": "Cada plataforma tem um comando de instalação. É o mesmo comando do guia de primeiros passos.",
+  "platforms.lead": "Cada plataforma tem a sua própria seção na página de instalação, com o comando, o que acontece depois e o primeiro comando a executar.",
   "platforms.tile_node": "Nó NVIDIA DGX Spark",
   "platforms.tile_linux": "Cliente para notebook Linux",
   "platforms.tile_mac": "Cliente para Mac",
-  "platforms.tile_windows": "Cliente para Windows 11 (prévia)",
-  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
-  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
-  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+  "platforms.tile_windows": "Cliente para Windows 11 (prévia)"
 }

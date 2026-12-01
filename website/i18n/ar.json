@@ -139,5 +139,6 @@
  "workflows.t2": "إصلاح الاختبارات الفاشلة",
  "workflows.t3": "جدولة Night Shift",
  "surfaces.r3_h3": "JetBrains وVS Code وهاتفك",
- "surfaces.r3_p": "اربط JetBrains أو VS Code عبر MCP القياسي (<code>ragon-admin mcp</code>)، أو راسل جهاز DGX Spark من Signal (رسالة إلى نفسي) وTelegram (مع مساحة عمل المستودعات) وMatrix عبر Tailscale. كل جسر هاتف يبقى متوقفًا حتى تفعّله."
+ "surfaces.r3_p": "اربط JetBrains أو VS Code عبر MCP القياسي (<code>ragon-admin mcp</code>)، أو راسل جهاز DGX Spark من Signal (رسالة إلى نفسي) وTelegram (مع مساحة عمل المستودعات) وMatrix عبر Tailscale. كل جسر هاتف يبقى متوقفًا حتى تفعّله.",
+"footer.trust_old": "لا تتبّع ولا ملفات تعريف ارتباط"
 }

@@ -139,5 +139,6 @@
  "workflows.t2": "失敗したテストを直す",
  "workflows.t3": "Night Shift に登録する",
  "surfaces.r3_h3": "JetBrains、VS Code、そしてスマートフォン",
- "surfaces.r3_p": "stdio MCP（<code>ragon-admin mcp</code>）で JetBrains や VS Code を接続したり、Signal（自分へのメモ）、Telegram（ミニアプリのリポジトリ作業台付き）、Tailscale 経由の Matrix から DGX Spark にメッセージを送れます。各ブリッジは有効化するまでオフのままです。"
+ "surfaces.r3_p": "stdio MCP（<code>ragon-admin mcp</code>）で JetBrains や VS Code を接続したり、Signal（自分へのメモ）、Telegram（ミニアプリのリポジトリ作業台付き）、Tailscale 経由の Matrix から DGX Spark にメッセージを送れます。各ブリッジは有効化するまでオフのままです。",
+"footer.trust_old": "テレメトリなし、Cookieなし"
 }

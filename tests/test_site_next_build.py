@@ -18,7 +18,6 @@ SECTION_IDS = [
     "top",
     "hero",
     "hero-machines",
-    "install",
     "hero-demo",
     "features",
     "docs-map",

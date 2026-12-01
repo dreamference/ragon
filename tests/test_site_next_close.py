@@ -138,8 +138,7 @@ def test_cta_strings_are_prefixed_and_resolve() -> None:
     strings = json.loads(NEXT_CTA_STRINGS.read_text(encoding="utf-8"))
     assert strings and all(key.startswith("cta.") for key in strings)
     used = set(PLACEHOLDER.findall(NEXT_CTA_SECTION.read_text(encoding="utf-8")))
-    assert used - {"ui.copied"} == set(strings)
-    assert "ui.copied" in used
+    assert used == set(strings)
 
 
 def test_cta_strings_do_not_collide_with_old_page() -> None:
@@ -156,30 +155,17 @@ def test_cta_repeats_proof_line(tmp_path: Path) -> None:
     assert "{{" not in section
 
 
-def test_cta_has_install_and_docs_buttons(tmp_path: Path) -> None:
+def test_cta_has_install_and_docs_links_and_no_command(tmp_path: Path) -> None:
     BUILDER.build_next(tmp_path)
     page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
     section = _cta_section(page)
-    match = re.search(r'<button class="btn primary copy"([^>]*)>Install</button>', section)
-    assert match is not None
-    copied = BUILDER.next_strings("en")["ui.copied"]
-    assert f'data-done="{copied}"' in match.group(1)
-    assert f'data-copy="{INSTALL_COMMAND}"' in match.group(1)
+    assert re.search(
+        r'<a class="btn primary" href="/docs/get-started/installation/">Install</a>', section
+    )
     assert re.search(
         r'<a class="btn ghost" href="/docs/get-started/installation/">Docs</a>', section
     )
-
-
-def test_cta_repeats_install_command(tmp_path: Path) -> None:
-    BUILDER.build_next(tmp_path)
-    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
-    section = _cta_section(page)
-    assert INSTALL_COMMAND in section
-    assert "{{cta.install_cmd}}" in NEXT_CTA_SECTION.read_text(encoding="utf-8")
-    assert (
-        json.loads(NEXT_CTA_STRINGS.read_text(encoding="utf-8"))["cta.install_cmd"]
-        == INSTALL_COMMAND
-    )
+    assert "curl" not in section and "data-copy" not in section and "<button" not in section
 
 
 def test_cta_names_no_other_product(tmp_path: Path) -> None:

@@ -1,6 +1,5 @@
 {
   "cta.proof": "您的代码始终留在您身边，您可以自行验证这一点",
   "cta.install": "安装",
-  "cta.docs": "文档",
-  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "cta.docs": "文档"
 }

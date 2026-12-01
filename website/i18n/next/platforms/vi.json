@@ -1,11 +1,8 @@
 {
   "platforms.heading": "Cài đặt trên nền tảng của bạn",
-  "platforms.lead": "Mỗi nền tảng có một lệnh cài đặt. Đó là cùng lệnh như trong hướng dẫn bắt đầu.",
+  "platforms.lead": "Mỗi nền tảng có một phần riêng trên trang cài đặt, gồm lệnh, điều xảy ra tiếp theo và lệnh đầu tiên cần chạy.",
   "platforms.tile_node": "Nút NVIDIA DGX Spark",
   "platforms.tile_linux": "Máy tính xách tay Linux",
   "platforms.tile_mac": "Máy Mac",
-  "platforms.tile_windows": "Máy Windows 11 (bản xem trước)",
-  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
-  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
-  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+  "platforms.tile_windows": "Máy Windows 11 (bản xem trước)"
 }

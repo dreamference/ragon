@@ -17,5 +17,6 @@
   "footer.legal_license": "లైసెన్స్",
   "footer.legal_privacy": "గోప్యత",
   "footer.legal_cookies": "కుకీ సెట్టింగ్‌లు",
-  "footer.trademark": "GNU AGPL v3 కింద ఓపెన్ సోర్స్. NVIDIA, DGX మరియు DGX Spark NVIDIA Corporation యొక్క ట్రేడ్‌మార్క్‌లు; ఇతర పేర్లు వాటి యజమానుల ట్రేడ్‌మార్క్‌లు. Ragon మరియు Dreamference వాటితో సంబంధం కలిగి లేవు."
+  "footer.trademark": "GNU AGPL v3 కింద ఓపెన్ సోర్స్. NVIDIA, DGX మరియు DGX Spark NVIDIA Corporation యొక్క ట్రేడ్‌మార్క్‌లు; ఇతర పేర్లు వాటి యజమానుల ట్రేడ్‌మార్క్‌లు. Ragon మరియు Dreamference వాటితో సంబంధం కలిగి లేవు.",
+  "footer.trust": "టెలిమెట్రీ లేదు, కుకీలు లేవు"
 }

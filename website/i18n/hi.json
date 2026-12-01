@@ -139,5 +139,6 @@
  "workflows.t2": "विफल टेस्ट ठीक करें",
  "workflows.t3": "Night Shift कतार में लगाएँ",
  "surfaces.r3_h3": "JetBrains, VS Code और आपका फ़ोन",
- "surfaces.r3_p": "stdio MCP (<code>ragon-admin mcp</code>) के ज़रिए JetBrains या VS Code जोड़ें, या Signal (Note to Self), Telegram (Mini App रिपॉज़िटरी वर्कबेंच सहित) और Tailscale पर Matrix से अपने DGX Spark को संदेश भेजें। हर फ़ोन ब्रिज तब तक बंद रहता है जब तक आप उसे चालू नहीं करते।"
+ "surfaces.r3_p": "stdio MCP (<code>ragon-admin mcp</code>) के ज़रिए JetBrains या VS Code जोड़ें, या Signal (Note to Self), Telegram (Mini App रिपॉज़िटरी वर्कबेंच सहित) और Tailscale पर Matrix से अपने DGX Spark को संदेश भेजें। हर फ़ोन ब्रिज तब तक बंद रहता है जब तक आप उसे चालू नहीं करते।",
+"footer.trust_old": "कोई टेलीमेट्री नहीं, कोई कुकी नहीं"
 }

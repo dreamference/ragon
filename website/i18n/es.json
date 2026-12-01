@@ -139,5 +139,6 @@
  "workflows.t2": "Corregir pruebas fallidas",
  "workflows.t3": "Programar Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code y tu teléfono",
- "surfaces.r3_p": "Conecta JetBrains o VS Code por stdio MCP (<code>ragon-admin mcp</code>), o envía mensajes a tu DGX Spark desde Signal (Nota personal), Telegram (con el banco de trabajo de repositorios en la Mini App) y Matrix sobre Tailscale. Cada puente móvil permanece apagado hasta que lo activas."
+ "surfaces.r3_p": "Conecta JetBrains o VS Code por stdio MCP (<code>ragon-admin mcp</code>), o envía mensajes a tu DGX Spark desde Signal (Nota personal), Telegram (con el banco de trabajo de repositorios en la Mini App) y Matrix sobre Tailscale. Cada puente móvil permanece apagado hasta que lo activas.",
+"footer.trust_old": "Sin telemetría, sin cookies"
 }

@@ -1,7 +1,7 @@
 site_name: Ragon
 site_url: https://ragon.dreamference.ai/docs/
 site_description: Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
-copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later.
+copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/docs/reference/privacy/#this-website">No telemetry, no cookies</a>
 
 theme:
   name: material
@@ -10,21 +10,20 @@ theme:
   favicon: assets/ragon.svg
   # System fonts: a privacy-first product should not send every visitor to a font CDN.
   font: false
+  # Dark by default, with the switch; the choice is kept on the device (no cookie).
   palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      primary: custom
-      accent: custom
-      toggle:
-        icon: material/weather-night
-        name: Switch to dark mode
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
+    - scheme: slate
       primary: custom
       accent: custom
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
   features:
     - navigation.tabs
     - navigation.tabs.sticky

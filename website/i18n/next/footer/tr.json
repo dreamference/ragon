@@ -17,5 +17,6 @@
   "footer.legal_license": "Lisans",
   "footer.legal_privacy": "Gizlilik",
   "footer.legal_cookies": "Çerez ayarları",
-  "footer.trademark": "GNU AGPL v3 altında açık kaynak. NVIDIA, DGX ve DGX Spark, NVIDIA Corporation'ın ticari markalarıdır; diğer adlar sahiplerinin ticari markalarıdır. Ragon ve Dreamference bunlarla bağlantılı değildir."
+  "footer.trademark": "GNU AGPL v3 altında açık kaynak. NVIDIA, DGX ve DGX Spark, NVIDIA Corporation'ın ticari markalarıdır; diğer adlar sahiplerinin ticari markalarıdır. Ragon ve Dreamference bunlarla bağlantılı değildir.",
+  "footer.trust": "Telemetri yok, çerez yok"
 }

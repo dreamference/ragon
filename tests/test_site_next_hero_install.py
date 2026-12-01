@@ -12,9 +12,8 @@ WEBSITE = Path(__file__).resolve().parent.parent / "website"
 INSTALL_COMMAND = (
     "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
 )
-INSTALL_BUTTON = re.compile(
-    r'<button class="copy hero-btn-solid" data-done="([^"]*)" data-copy="([^"]*)">Copy</button>'
-)
+INSTALL_BUTTON = re.compile(r'<a class="hero-install-btn" id="install" href="([^"]*)">Install</a>')
+DOCS_INSTALL_PAGE = "/docs/get-started/installation/"
 
 
 def _load_builder() -> ModuleType:
@@ -40,33 +39,46 @@ def _english_strings() -> dict[str, str]:
     return json.loads((WEBSITE / "i18n" / "en.json").read_text(encoding="utf-8"))
 
 
-def test_install_button_is_solid_and_copies_the_old_pages_install_command() -> None:
-    old_page = (WEBSITE / "src" / "index.template.html").read_text(encoding="utf-8")
-    assert f'data-copy="{INSTALL_COMMAND}"' in old_page
-    match = INSTALL_BUTTON.search(_english_page())
-    assert match is not None
-    done_label, command = match.groups()
-    assert command == INSTALL_COMMAND
-    assert done_label == _english_strings()["ui.copied"]
-
-
-def test_install_button_loads_copy_js_once_from_the_site_root() -> None:
-    page = _english_page()
-    assert page.count('<script src="/copy.js"></script>') == 1
-    assert "/style.css" not in page and "/init.js" not in page
-
-
-def test_install_button_install_line_sits_beside_the_button() -> None:
-    joined = re.search(r'<div class="hero-cmd">(.*?)</div>', _english_page(), re.S)
-    assert joined and INSTALL_BUTTON.search(joined.group(1))
-    assert f">{INSTALL_COMMAND}</code>" in joined.group(1)
-    assert joined.group(1).index("<code") < joined.group(1).index("<button")
-
-
-def test_hero_has_one_accent_button_and_one_demo_link() -> None:
+def test_install_button_is_one_link_to_the_docs_install_page() -> None:
     hero = _english_page().split('<section id="hero">', 1)[1].split("</section>", 1)[0]
-    assert hero.count("hero-btn-solid") == 1
+    match = INSTALL_BUTTON.search(hero)
+    assert match is not None
+    assert match.group(1) == DOCS_INSTALL_PAGE
+    assert hero.count("<button") == 0 and hero.count("<a ") == hero.count("</a>")
+
+
+def test_front_page_has_no_install_command_and_no_copy_button() -> None:
+    page = _english_page()
+    assert "curl -fsSL" not in page and "irm https" not in page
+    assert "data-copy" not in page and "/copy.js" not in page
+    assert 'id="install"' in page and 'id="install-' not in page.replace('id="install"', "")
+
+
+def test_install_button_is_the_only_button_beside_the_demo_link() -> None:
+    hero = _english_page().split('<section id="hero">', 1)[1].split("</section>", 1)[0]
+    assert hero.count("hero-install-btn") == 1
     assert hero.count('href="#hero-demo"') == 1
+    assert hero.index("hero-install-btn") < hero.index('href="#hero-demo"')
+
+
+def test_every_install_link_on_the_front_page_lands_on_the_install_page() -> None:
+    page = _english_page()
+    for match in re.finditer(r'<a [^>]*href="([^"]*)"[^>]*>Install</a>', page):
+        assert match.group(1).startswith(DOCS_INSTALL_PAGE), match.group(1)
+    assert page.count(">Install</a>") >= 3
+
+
+def test_old_install_anchors_are_forwarded_to_the_install_page() -> None:
+    script = (WEBSITE / "src" / "next" / "js" / "legacy-anchors.js").read_text(encoding="utf-8")
+    for old in (
+        "#install",
+        "#install-linux-node",
+        "#install-linux-client",
+        "#install-macos",
+        "#install-windows",
+    ):
+        assert f'"{old}"' in script, old
+    assert DOCS_INSTALL_PAGE in script
 
 
 def test_install_button_strings_are_under_hero_keys_only() -> None:

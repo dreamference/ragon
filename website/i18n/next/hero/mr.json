@@ -3,6 +3,5 @@
   "hero.lede": "काहीही मशीनबाहेर जात नाही.",
   "hero.install": "इंस्टॉल करा",
   "hero.docs": "दस्तऐवज",
-  "hero.demo_pill": "थेट डेमो",
-  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "hero.demo_pill": "थेट डेमो"
 }

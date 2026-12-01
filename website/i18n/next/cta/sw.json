@@ -1,6 +1,5 @@
 {
   "cta.proof": "Msimbo wako unabaki mezani pako, na unaweza kuthibitisha",
   "cta.install": "Sakinisha",
-  "cta.docs": "Nyaraka",
-  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "cta.docs": "Nyaraka"
 }

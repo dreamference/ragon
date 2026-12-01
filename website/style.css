@@ -453,6 +453,8 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 44px; color: var(--i
   border-bottom: 1px solid var(--line);
 }
 .footer-brand p { margin: 10px 0 0; max-width: 380px; }
+.footer-brand .footer-trust { font-size: 13.5px; }
+.footer-brand .footer-trust a { color: var(--ink-soft); }
 .footer-col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .footer-col a { color: var(--ink-soft); text-decoration: none; }
 .footer-col a:hover { color: var(--ink); text-decoration: underline; }

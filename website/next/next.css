@@ -551,14 +551,16 @@ main > section {
 #footer .footer-col a:hover, #footer .footer-guides a:hover { color: var(--color-ink); text-decoration: underline; }
 #footer .footer-guides { padding: 32px 24px; grid-column: 1/-1; border-block-start: 1px solid var(--color-line); }
 #footer .footer-guides ul { display: flex; flex-wrap: wrap; gap: 12px 24px; }
-#footer .footer-trademark { margin: 0; padding: 20px 32px; color: var(--color-ink-soft); font-size: 12px; border-block-start: 1px solid var(--color-line); }
+#footer .footer-trust { margin: 0; padding: 20px 32px 0; font-size: 12px; border-block-start: 1px solid var(--color-line); }
+#footer .footer-trust a { color: var(--color-ink-soft); }
+#footer .footer-trademark { margin: 0; padding: 8px 32px 20px; color: var(--color-ink-soft); font-size: 12px; }
 @media (max-width: 1023px) {
   #footer .footer-top { display: block; }
   #footer .footer-brand { border-inline: 0; border-block-end: 1px solid var(--color-line); padding-inline: var(--gutter); }
 }
 @media (max-width: 599px) {
   #footer .footer-cols { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  #footer .footer-col, #footer .footer-guides, #footer .footer-trademark { padding-inline: var(--gutter); }
+  #footer .footer-col, #footer .footer-guides, #footer .footer-trust, #footer .footer-trademark { padding-inline: var(--gutter); }
   #footer .footer-col { padding-block: 36px; border-block-end: 1px solid var(--color-line); }
   #footer .footer-col:nth-child(odd) { border-inline-end: 1px solid var(--color-line); }
   #footer .footer-col a:not([hidden]) { display: inline-flex; align-items: center; min-height: 40px; }
@@ -827,44 +829,22 @@ main > section {
   margin-inline: 3px;
 }
 
-.hero-cmd {
-  display: flex;
-  width: min(100%, 28rem);
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  align-items: stretch;
-  overflow: hidden;
-}
-
-.hero-install-line {
-  flex: 1;
-  min-width: 0;
-  display: block;
-  padding: 13px 14px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--color-ink-soft);
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.hero-install-line:focus-visible { outline-offset: -2px; }
-
-.hero-btn-solid {
-  padding: 0 23px;
-  min-height: 44px;
-  min-width: 32%;
-  border: 0;
+.hero-install-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  min-width: 12rem;
+  padding: 0 32px;
+  border-radius: var(--radius-button, 8px);
   background: var(--color-accent);
   color: #141414;
-  font: inherit;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
-  cursor: pointer;
+  text-decoration: none;
 }
 
-.copy:focus-visible { outline-offset: -3px; }
-.copy:hover { filter: brightness(1.09); }
+.hero-install-btn:hover { filter: brightness(1.09); }
 
 .hero-demo-link {
   margin-top: 12px;
@@ -891,32 +871,8 @@ main > section {
   .hero-heading { min-height: 327px; }
   #hero h1 { max-width: 12ch; }
   .lede { font-size: 16px; line-height: 28px; }
-  .hero-cmd { flex-direction: column; }
-  .hero-install-line { flex: auto; }
+  .hero-install-btn { width: 100%; }
 }
-#install { padding-block: 56px; }
-#install .install-lede { margin: 0 0 24px; color: var(--color-ink-soft); max-width: 40rem; }
-#install .install-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--color-line); max-width: 44rem; }
-#install [hidden] { display: none; }
-#install .install-tabs button { min-height: 44px; padding: 0 16px; background: none; border: 0; color: var(--color-ink-soft); font: inherit; font-weight: 600; cursor: pointer; }
-#install .install-tabs button[aria-selected="true"] { color: var(--color-ink); box-shadow: inset 0 -2px 0 var(--color-accent); }
-#install .install-roles { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
-#install .install-role { min-height: 40px; padding: 0 14px; background: none; border: 1px solid var(--color-line); border-radius: var(--radius-button); color: var(--color-ink-soft); font: inherit; font-size: 14px; cursor: pointer; }
-#install .install-role[aria-pressed="true"] { color: var(--color-ink); border-color: var(--color-accent); }
-#install .install-variant { max-width: 44rem; margin-top: 20px; min-width: 0; }
-#install .install-variant h3 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
-#install .install-variant h4 { margin: 20px 0 6px; font-size: 14px; font-weight: 600; color: var(--color-ink-soft); }
-#install .install-note, #install .install-soon, #install .install-steps, #install .install-trust, #install .install-more { color: var(--color-ink-soft); font-size: 14px; }
-#install .install-note { margin: 0 0 12px; }
-#install .install-soon { margin: 0 0 12px; padding: 8px 12px; border: 1px dashed var(--color-line); border-radius: var(--radius-button); }
-#install .install-cmd { margin: 0 0 12px; padding: 14px 16px; background: var(--color-code-bg); color: var(--color-code-ink); border: 1px solid var(--color-line); border-radius: 8px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; direction: ltr; text-align: left; }
-#install .install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-#install .install-copy { min-height: 44px; padding: 0 23px; border: 0; border-radius: var(--radius-button); background: var(--color-accent-solid); color: var(--color-on-accent); font: inherit; font-weight: 600; cursor: pointer; }
-#install .install-status { flex: 1 1 14rem; margin: 0; min-height: 1.5em; font-size: 14px; color: var(--color-ink-soft); }
-#install .install-steps { margin: 0; padding-inline-start: 22px; }
-#install .install-trust { margin: 28px 0 8px; max-width: 44rem; }
-@media (max-width: 599px) { #install .install-copy { width: 100%; } #install { padding-block: 40px; } }
-#install-linux-client { scroll-margin-top: calc(var(--header-height) + 16px); }
 @media (prefers-reduced-motion: no-preference) {
   html {
     scroll-behavior: smooth;
@@ -960,18 +916,18 @@ main > section {
 .platform-tile:nth-child(odd) { border-inline-end: 1px solid var(--color-line); }
 .platform-tile h3 { margin: 0 0 16px; font-size: 18px; font-weight: 600; }
 .platform-install {
-  margin: 0;
-  padding: 16px;
-  background: var(--color-bg-soft);
-  border: 1px solid var(--color-line);
-  border-radius: 6px;
-  color: var(--color-ink-soft);
-  font-size: 12px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  direction: ltr;
-  text-align: left;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: start;
+  min-height: 44px;
+  padding: 0 24px;
+  border-radius: var(--radius-button, 8px);
+  background: var(--color-accent);
+  color: #141414;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
 }
 @media (max-width: 1023px) {
   #platforms { border-inline: 0; border-block-start: 1px solid var(--color-line); }

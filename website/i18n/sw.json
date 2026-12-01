@@ -139,5 +139,6 @@
  "workflows.t2": "Rekebisha majaribio yanayofeli",
  "workflows.t3": "Panga foleni ya Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code, na simu yako",
- "surfaces.r3_p": "Unganisha JetBrains au VS Code kupitia stdio MCP (<code>ragon-admin mcp</code>), au tuma ujumbe kwa DGX Spark yako kutoka Signal (Ujumbe Kwangu), Telegram (pamoja na Mini App) na Matrix kupitia Tailscale. Kila daraja la simu hubaki limezimwa hadi ulianzishe."
+ "surfaces.r3_p": "Unganisha JetBrains au VS Code kupitia stdio MCP (<code>ragon-admin mcp</code>), au tuma ujumbe kwa DGX Spark yako kutoka Signal (Ujumbe Kwangu), Telegram (pamoja na Mini App) na Matrix kupitia Tailscale. Kila daraja la simu hubaki limezimwa hadi ulianzishe.",
+"footer.trust_old": "Hakuna telemetri, hakuna vidakuzi"
 }

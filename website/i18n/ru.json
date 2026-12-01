@@ -139,5 +139,6 @@
  "workflows.t2": "Исправить падающие тесты",
  "workflows.t3": "Поставить задачу в Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code и ваш телефон",
- "surfaces.r3_p": "Подключите JetBrains или VS Code по stdio MCP (<code>ragon-admin mcp</code>) или пишите своему DGX Spark из Signal (Заметки для себя), Telegram (с рабочей средой репозиториев в Mini App) и Matrix через Tailscale. Каждый телефонный мост выключен, пока вы сами его не включите."
+ "surfaces.r3_p": "Подключите JetBrains или VS Code по stdio MCP (<code>ragon-admin mcp</code>) или пишите своему DGX Spark из Signal (Заметки для себя), Telegram (с рабочей средой репозиториев в Mini App) и Matrix через Tailscale. Каждый телефонный мост выключен, пока вы сами его не включите.",
+"footer.trust_old": "Без телеметрии, без cookie"
 }

@@ -139,5 +139,6 @@
  "workflows.t2": "Sửa bài kiểm thử lỗi",
  "workflows.t3": "Xếp hàng Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code và điện thoại của bạn",
- "surfaces.r3_p": "Kết nối JetBrains hoặc VS Code qua stdio MCP (<code>ragon-admin mcp</code>), hoặc nhắn cho DGX Spark từ Signal (Ghi chú cho chính mình), Telegram (với bàn làm việc kho mã Mini App) và Matrix qua Tailscale. Mọi cầu nối điện thoại đều tắt cho đến khi bạn bật lên."
+ "surfaces.r3_p": "Kết nối JetBrains hoặc VS Code qua stdio MCP (<code>ragon-admin mcp</code>), hoặc nhắn cho DGX Spark từ Signal (Ghi chú cho chính mình), Telegram (với bàn làm việc kho mã Mini App) và Matrix qua Tailscale. Mọi cầu nối điện thoại đều tắt cho đến khi bạn bật lên.",
+"footer.trust_old": "Không telemetry, không cookie"
 }

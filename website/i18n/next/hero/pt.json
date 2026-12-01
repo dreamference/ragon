@@ -3,6 +3,5 @@
   "hero.lede": "Nada sai da máquina.",
   "hero.install": "Instalar",
   "hero.docs": "Documentação",
-  "hero.demo_pill": "Demo ao vivo",
-  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "hero.demo_pill": "Demo ao vivo"
 }

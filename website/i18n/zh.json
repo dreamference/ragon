@@ -139,5 +139,6 @@
  "workflows.t2": "修复失败的测试",
  "workflows.t3": "加入 Night Shift 队列",
  "surfaces.r3_h3": "JetBrains、VS Code 与你的手机",
- "surfaces.r3_p": "通过 stdio MCP（<code>ragon-admin mcp</code>）连接 JetBrains 或 VS Code，或从 Signal（备忘录）、Telegram（含小程序仓库工作台）与 Tailscale 上的 Matrix 向 DGX Spark 发送消息。所有手机桥接默认关闭，直至你主动开启。"
+ "surfaces.r3_p": "通过 stdio MCP（<code>ragon-admin mcp</code>）连接 JetBrains 或 VS Code，或从 Signal（备忘录）、Telegram（含小程序仓库工作台）与 Tailscale 上的 Matrix 向 DGX Spark 发送消息。所有手机桥接默认关闭，直至你主动开启。",
+"footer.trust_old": "无遥测，无 Cookie"
 }

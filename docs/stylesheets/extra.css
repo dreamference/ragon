@@ -67,7 +67,7 @@
 .product-header details { position: relative; }
 .product-header summary { cursor: pointer; list-style: none; }
 .product-header summary::-webkit-details-marker { display: none; }
-.product-links summary, .docs-link, .repo-link, .compact-product > summary {
+.product-links summary, .docs-link, .plain-link, .repo-link, .compact-product > summary {
   border-radius: var(--radius-button); padding: 7px 10px; font-size: 14px; font-weight: 500; line-height: 20px;
 }
 .product-links summary::after { content: "⌄"; margin-left: 5px; color: var(--color-ink-soft); }
@@ -224,3 +224,6 @@
   .compact-context:not(:has(.compact-toc)) { display: none; }
   .md-typeset .grid.start-cards { grid-template-columns: 1fr; }
 }
+
+/* The install commands wrap instead of scrolling, so each is fully readable beside its Copy button. */
+.md-typeset .install-cmd pre > code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; padding-inline-end: 3rem; }

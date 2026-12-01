@@ -3,6 +3,5 @@
   "hero.lede": "لا شيء يغادر الجهاز.",
   "hero.install": "تثبيت",
   "hero.docs": "التوثيق",
-  "hero.demo_pill": "عرض مباشر",
-  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "hero.demo_pill": "عرض مباشر"
 }

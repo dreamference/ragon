@@ -112,20 +112,19 @@ def test_platform_tiles_are_the_getting_started_platforms(tmp_path: Path) -> Non
     ]
 
 
-def test_platform_tiles_commands_are_copied_from_the_docs(tmp_path: Path) -> None:
-    getting_started = GETTING_STARTED.read_text(encoding="utf-8")
-    # The docs indent their code blocks inside admonitions, so compare stripped lines.
-    doc_lines = {line.strip() for line in getting_started.splitlines()}
-    commands = PLATFORM_INSTALL.findall(_built_platforms_section(tmp_path))
-    assert len(commands) == 4
-    for command in commands:
-        for line in command.splitlines():
-            assert line.strip() in doc_lines, line
-    # The quickest-install block of the docs is the DGX Spark tile, verbatim.
-    assert commands[0] == (
-        "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\n"
-        "bash install.sh"
-    )
+def test_platform_tiles_link_to_their_sections_of_the_install_page(tmp_path: Path) -> None:
+    section = _built_platforms_section(tmp_path)
+    assert "<pre" not in section and "curl" not in section
+    links = re.findall(r'<a class="platform-install" href="([^"]*)">Install</a>', section)
+    assert links == [
+        "/docs/get-started/installation/#install-node",
+        "/docs/get-started/installation/#install-linux",
+        "/docs/get-started/installation/#install-macos",
+        "/docs/get-started/installation/#install-windows",
+    ]
+    install_page = GETTING_STARTED.read_text(encoding="utf-8")
+    for link in links:
+        assert "{#" + link.split("#")[1] + "}" in install_page, link
 
 
 def test_platform_tiles_strings_carry_the_section_prefix() -> None:

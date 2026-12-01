@@ -3,6 +3,5 @@
   "hero.lede": "Babu abin da ke fita daga na'urar.",
   "hero.install": "Shigar",
   "hero.docs": "Takardu",
-  "hero.demo_pill": "Demo kai tsaye",
-  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "hero.demo_pill": "Demo kai tsaye"
 }

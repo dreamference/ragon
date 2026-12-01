@@ -1,6 +1,5 @@
 {
   "cta.proof": "మీ కోడ్ మీ డెస్క్‌పైనే ఉంటుంది, మరియు మీరు దాన్ని తనిఖీ చేయవచ్చు",
   "cta.install": "ఇన్‌స్టాల్ చేయండి",
-  "cta.docs": "డాక్యుమెంట్లు",
-  "cta.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "cta.docs": "డాక్యుమెంట్లు"
 }

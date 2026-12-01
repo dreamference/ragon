@@ -139,5 +139,6 @@
  "workflows.t2": "Fix failing tests",
  "workflows.t3": "Queue work for Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code, and your phone",
- "surfaces.r3_p": "You can connect JetBrains or VS Code through stdio MCP (<code>ragon-admin mcp</code>). You can also send messages to your DGX Spark from Signal (to yourself, in Note to Self), from Telegram (with the Mini App for working on repositories), and from Matrix over Tailscale. Every phone link is off until you turn it on. Signal is end-to-end encrypted, and Matrix runs on a server of your own. Telegram messages pass through Telegram's servers unencrypted, so use it only for things you would not mind sharing that way."
+ "surfaces.r3_p": "You can connect JetBrains or VS Code through stdio MCP (<code>ragon-admin mcp</code>). You can also send messages to your DGX Spark from Signal (to yourself, in Note to Self), from Telegram (with the Mini App for working on repositories), and from Matrix over Tailscale. Every phone link is off until you turn it on. Signal is end-to-end encrypted, and Matrix runs on a server of your own. Telegram messages pass through Telegram's servers unencrypted, so use it only for things you would not mind sharing that way.",
+"footer.trust_old": "No telemetry, no cookies"
 }

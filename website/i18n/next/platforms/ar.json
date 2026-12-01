@@ -1,11 +1,8 @@
 {
   "platforms.heading": "ثبّت على منصتك",
-  "platforms.lead": "لكل منصة أمر تثبيت واحد، وهو الأمر نفسه المذكور في دليل البداية.",
+  "platforms.lead": "لكل منصة قسمها في صفحة التثبيت، مع الأمر وما يحدث بعده وأول أمر للتشغيل.",
   "platforms.tile_node": "عقدة NVIDIA DGX Spark",
   "platforms.tile_linux": "حاسوب محمول بنظام Linux (عميل)",
   "platforms.tile_mac": "عميل macOS",
-  "platforms.tile_windows": "عميل Windows 11 (معاينة)",
-  "platforms.install_sh": "curl -fsSLO https://github.com/dreamference/ragon/releases/latest/download/install.sh\nbash install.sh",
-  "platforms.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash",
-  "platforms.install_ps1": "irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex"
+  "platforms.tile_windows": "عميل Windows 11 (معاينة)"
 }

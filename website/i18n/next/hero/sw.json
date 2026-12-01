@@ -3,6 +3,5 @@
   "hero.lede": "Hakuna kinachotoka kwenye mashine.",
   "hero.install": "Sakinisha",
   "hero.docs": "Nyaraka",
-  "hero.demo_pill": "Onyesho la moja kwa moja",
-  "hero.install_cmd": "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash"
+  "hero.demo_pill": "Onyesho la moja kwa moja"
 }

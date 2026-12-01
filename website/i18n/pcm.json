@@ -139,5 +139,6 @@
  "workflows.t2": "Fix test wey fail",
  "workflows.t3": "Line up Night Shift",
  "surfaces.r3_h3": "JetBrains, VS Code, and your phone",
- "surfaces.r3_p": "Join JetBrains or VS Code with stdio MCP (<code>ragon-admin mcp</code>), or message your DGX Spark from Signal (Note to Self), Telegram (with Mini App repo workbench) and Matrix on top Tailscale. Every phone bridge dey off until you turn am on."
+ "surfaces.r3_p": "Join JetBrains or VS Code with stdio MCP (<code>ragon-admin mcp</code>), or message your DGX Spark from Signal (Note to Self), Telegram (with Mini App repo workbench) and Matrix on top Tailscale. Every phone bridge dey off until you turn am on.",
+"footer.trust_old": "No telemetry, no cookies"
 }
