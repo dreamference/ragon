@@ -614,6 +614,9 @@ pub enum OverlayProof {
     Outdated,
     /// The overlay name has no address: the node is off, or its peer was removed.
     Unresolved,
+    /// The name resolves but the node did not give its info under the pin (nothing answered, or a status such
+    /// as 503): not an accusation, and never a reason to try another way.
+    NoAnswer(String),
     /// A CA is pinned and the machine did not prove it holds it; the text says what happened.
     Failed(String),
 }
@@ -665,18 +668,62 @@ pub async fn prove_overlay(resolver: Resolver<'_>, overlay: &str, port: u16, cod
         return Err(failed("cannot be checked: no HTTP client".to_string()));
     };
     let url = format!("https://{overlay}:{port}/ragon/v1/info");
-    if let Some(info) = fetch(&strict, &url).await.as_deref().and_then(parse_info) {
-        return if info.node_id == node_id {
-            Ok(ProvenOverlay { node_name: info.node_name, binding })
-        } else {
-            Err(failed(format!("answers as node {}, not {node_id}", info.node_id)))
-        };
+    match probe(&strict, &url).await {
+        Probe::Body(text) => match parse_info(&text) {
+            Some(info) if info.node_id == node_id => Ok(ProvenOverlay { node_name: info.node_name, binding }),
+            Some(info) => Err(failed(format!("answers as node {}, not {node_id}", info.node_id))),
+            None => Err(failed("answers, but not with a node's info".to_string())),
+        },
+        // A gate that answered under the pin but not with its info: busy (503 and the like) or an
+        // older gate; the proof is not made, and that is not an accusation.
+        Probe::Status(status) if (300..400).contains(&status) => Err(failed("answers with a redirect, which is not followed".to_string())),
+        Probe::Status(status) => Err(OverlayProof::NoAnswer(format!("answered {status}"))),
+        Probe::Silent => Err(OverlayProof::NoAnswer("did not answer".to_string())),
+        Probe::Certificate => {
+            // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
+            let named = matches!(probe(&by_label, &url).await, Probe::Body(text) if parse_info(&text).is_some_and(|info| info.node_id == node_id));
+            Err(if named { OverlayProof::Outdated } else { failed(format!("does not present a certificate of the CA pinned for node {node_id}")) })
+        }
     }
-    // Held the node's key but not the overlay name in its certificate: not updated yet (T17).
-    if fetch(&by_label, &url).await.as_deref().and_then(parse_info).is_some_and(|info| info.node_id == node_id) {
-        return Err(OverlayProof::Outdated);
+}
+
+/// What asking for a document at the overlay name came to.
+enum Probe {
+    /// Answered 200 with this body.
+    Body(String),
+    /// Answered, with this status (busy, not found).
+    Status(u16),
+    /// The connection or the TLS handshake failed on the certificate or the protocol: another CA, a
+    /// name the certificate does not carry, or a listener that does not speak TLS.
+    Certificate,
+    /// Nothing answered in time, or the connection was refused.
+    Silent,
+}
+
+async fn probe(client: &reqwest::Client, url: &str) -> Probe {
+    match client.get(url).send().await {
+        Ok(response) if response.status().is_success() => match response.text().await {
+            Ok(text) => Probe::Body(text),
+            Err(_) => Probe::Silent,
+        },
+        Ok(response) => Probe::Status(response.status().as_u16()),
+        Err(error) if error.is_timeout() => Probe::Silent,
+        Err(error) => {
+            let mut text = error.to_string().to_ascii_lowercase();
+            let mut source = std::error::Error::source(&error);
+            while let Some(inner) = source {
+                text.push(' ');
+                text.push_str(&inner.to_string().to_ascii_lowercase());
+                source = inner.source();
+            }
+            let refused = text.contains("connection refused") || text.contains("unreachable") || text.contains("connection reset");
+            if !refused && ["certificate", "tls", "handshake", "invalid peer", "unknownissuer", "corrupt", "alert", "eof"].iter().any(|word| text.contains(word)) {
+                Probe::Certificate
+            } else {
+                Probe::Silent
+            }
+        }
     }
-    Err(failed(format!("does not present a certificate of the CA pinned for node {node_id}")))
 }
 
 /// [`prove_overlay`] with the system's resolver, as the proof of `ragon node use <overlay name>`.
@@ -759,6 +806,11 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
     // effort and offline; a file that cannot be repaired is Codex's to report.
     let _ = switcher::fill_account_ids(codex_home);
     let gate = gate.trim_end_matches('/');
+    if crate::proxy::is_overlay_host(gate) && !crate::proxy::overlay_binding().is_some_and(|bound| bound.covers(gate)) {
+        // A gate at an overlay name is used only after the launcher proved the node under its pin
+        // (REMOTE_ACCESS §16.4.1): no CA is fetched, no pin taken, nothing sent.
+        bail!("{NO_PIN_OVERLAY}");
+    }
     let mut ca: Option<PathBuf> = None;
     let mut known: Option<Info> = None;
     if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(gate)) {
