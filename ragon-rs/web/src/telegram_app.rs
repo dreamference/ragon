@@ -145,16 +145,85 @@ pub fn check_launch(init_data: &str, bot_token: &str, paired: &[i64], now: u64) 
     if paired.contains(&id) { Ok(id) } else { Err(Refusal::NotPaired) }
 }
 
-/// The bot token and paired users `ragon chat` keeps in `<codex home>/chat/telegram.json`.
+/// The bot token and the Telegram users allowed to pair the Mini App's device.
+///
+/// On a node without accounts these are the paired users `ragon chat` keeps in
+/// `<codex home>/chat/telegram.json`. With accounts on ([`accounts_on`]) a Telegram user counts
+/// only when `bindings.json` binds that Telegram id to the account that owns this home
+/// ([`home_account`]): the legacy list is not read, and a home whose account is unknown admits
+/// no one (AUTH §14.1).
 pub fn bot(codex_home: &Path) -> Option<(String, Vec<i64>)> {
-    let text = std::fs::read_to_string(codex_home.join("chat").join("telegram.json")).ok()?;
+    let chat = codex_home.join("chat");
+    let text = std::fs::read_to_string(chat.join("telegram.json")).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let token = value.get("token")?.as_str()?.to_string();
     if token.is_empty() {
         return None;
     }
+    if accounts_on(&chat) {
+        return Some((token, home_account(codex_home).map(|owner| bound_telegram_users(&chat, &owner)).unwrap_or_default()));
+    }
     let users = value.get("users").and_then(Value::as_array).map(|users| users.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
     Some((token, users))
+}
+
+fn bindings_of(chat: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(chat.join("bindings.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("bindings").and_then(Value::as_object).cloned())
+        .unwrap_or_default()
+}
+
+/// Whether the chat folder (`<codex home>/chat`) pairs through accounts: the accounts drop ran
+/// (`bindings.v2` says `accounts`) or a chat is bound. The same test as the bridge's
+/// `accounts_mode` without a gate answer.
+pub fn accounts_on(chat: &Path) -> bool {
+    std::fs::read_to_string(chat.join("bindings.v2")).is_ok_and(|text| text.trim() == "accounts") || !bindings_of(chat).is_empty()
+}
+
+/// The Telegram user ids `bindings.json` binds to `username`.
+pub fn bound_telegram_users(chat: &Path, username: &str) -> Vec<i64> {
+    bindings_of(chat)
+        .iter()
+        .filter(|(_, binding)| binding.get("username").and_then(Value::as_str) == Some(username))
+        .filter_map(|(id, _)| id.strip_prefix("telegram:")?.parse().ok())
+        .collect()
+}
+
+/// The user name of the account signed in on this home: the `preferred_username` of the active
+/// entry's ID token in `<codex home>/auth.json` (the version 2 layout, or the old one-entry file).
+/// `None` for a key-only or missing sign-in. Read at every call, so a new sign-in counts at once.
+pub fn home_account(codex_home: &Path) -> Option<String> {
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
+    let entry = if doc.get("version").and_then(Value::as_u64) == Some(2) { doc.pointer("/entries")?.get(doc.get("active")?.as_str()?)? } else { &doc };
+    let payload = entry.pointer("/tokens/id_token")?.as_str()?.split('.').nth(1)?;
+    let claims: Value = serde_json::from_slice(&base64url_decode(payload)?).ok()?;
+    let name = claims.get("preferred_username")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut bits, mut have) = (0u32, 0u32);
+    for byte in text.trim_end_matches('=').bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(value);
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// `[chat] telegram_mini_app_url` from a configuration file's text, when it is a plain `https://`
@@ -602,6 +671,48 @@ mod tests {
         assert_eq!(authority("https://Node.example.ts.net/").as_deref(), Some("node.example.ts.net"));
         assert_eq!(authority("https://node.example.ts.net:443/x").as_deref(), Some("node.example.ts.net"));
         assert_eq!(authority("https://node.example.ts.net:8443").as_deref(), Some("node.example.ts.net:8443"));
+    }
+
+    #[test]
+    fn with_accounts_only_users_bound_to_the_homes_account_may_pair_the_device() {
+        let home = std::env::temp_dir().join(format!("ragon-tg-accounts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let chat = home.join("chat");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::write(chat.join("telegram.json"), r#"{"token":"1:a","users":[42,43]}"#).unwrap();
+        // No accounts: the legacy list admits, as before.
+        assert_eq!(bot(&home).unwrap().1, vec![42, 43]);
+        let jwt = |user: &str| {
+            let encode = |text: &str| {
+                const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+                let mut out = String::new();
+                for chunk in text.as_bytes().chunks(3) {
+                    let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+                    for i in 0..=chunk.len() {
+                        out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                    }
+                }
+                out
+            };
+            format!("{}.{}.sig", encode(r#"{"alg":"none"}"#), encode(&format!(r#"{{"preferred_username":"{user}"}}"#)))
+        };
+        std::fs::write(home.join("auth.json"), format!(r#"{{"version":2,"active":"p","entries":{{"p":{{"tokens":{{"id_token":"{}"}}}}}}}}"#, jwt("ada"))).unwrap();
+        assert_eq!(home_account(&home).as_deref(), Some("ada"));
+        // Accounts on (a binding exists): 42 is bound to ada, 43 to someone else, 44 is only in the legacy list.
+        std::fs::write(chat.join("telegram.json"), r#"{"token":"1:a","users":[42,43,44]}"#).unwrap();
+        std::fs::write(
+            chat.join("bindings.json"),
+            r#"{"bindings":{"telegram:42":{"username":"ada","key":"k1","chat":"telegram:42"},"telegram:43":{"username":"bob","key":"k2","chat":"telegram:43"},"discord:44":{"username":"ada","key":"k3","chat":"discord:9"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(bot(&home).unwrap().1, vec![42]);
+        // An unknown home account admits no one.
+        std::fs::remove_file(home.join("auth.json")).unwrap();
+        assert_eq!(bot(&home).unwrap().1, Vec::<i64>::new());
+        // The accounts marker alone also turns accounts on, even with nothing bound.
+        std::fs::remove_file(chat.join("bindings.json")).unwrap();
+        std::fs::write(chat.join("bindings.v2"), "accounts\n").unwrap();
+        assert_eq!(bot(&home).unwrap().1, Vec::<i64>::new());
     }
 
     #[test]
