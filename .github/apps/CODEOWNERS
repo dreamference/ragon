@@ -26,6 +26,7 @@
 /website/src/next/css/tokens.css                @dreamference/docs
 /specs/                                         @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
+/specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
