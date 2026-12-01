@@ -27,6 +27,8 @@ SECTION_IDS = [
     "platforms",
     "rbrb",
     "proof",
+    "benchmarks",
+    "compare",
     "faq",
     "comparison",
     "cta",

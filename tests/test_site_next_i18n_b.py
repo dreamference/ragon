@@ -65,6 +65,13 @@ NAMES = (
 # Commands, install lines, URLs and the demo window's code: copied as they are, because they are not prose.
 # privacy.entity is the legal-entity placeholder that the site's build test pins in English on every page.
 VERBATIM_KEYS = {
+    "benchmarks.machine.spark",
+    "benchmarks.name.ragon",
+    "benchmarks.name.sglang",
+    "benchmarks.unit",
+    "compare.name.claude",
+    "compare.name.codex",
+    "compare.claude.platforms",
     "cta.install_cmd",
     "hero.install_cmd",
     "platforms.install_sh",

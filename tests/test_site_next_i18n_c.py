@@ -40,6 +40,15 @@ BRANDS = (
 )
 # Words that may stay in English: brand names, codes, licence names and single tokens.
 NAME_WORDS = {
+    "sglang",
+    "claude",
+    "codex",
+    "tok",
+    "s",
+    "macos",
+    "windows",
+    "debian",
+    "alpine",
     "ragon",
     "ragon-serve",
     "ragon-admin",

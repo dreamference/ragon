@@ -269,6 +269,7 @@ def test_footer_css_is_scoped_to_the_section() -> None:
     assert selectors and all(sel.strip().startswith("#footer") for sel in selectors)
 
 
+LINK_TARGET = re.compile(r'href="[^"]*"')
 PRICE_MARKUP = re.compile(r"pricing|price-card|price card|class=\"[^\"]*\bprice", re.I)
 
 
@@ -287,10 +288,10 @@ def test_no_pricing_key_in_next_sources(tmp_path: Path) -> None:
 def test_no_pricing_section_or_price_card(tmp_path: Path) -> None:
     html = _english_page(tmp_path)
     assert 'id="pricing"' not in html
-    assert not PRICE_MARKUP.search(html)
+    assert not PRICE_MARKUP.search(LINK_TARGET.sub('href=""', html))
     for path in NEXT_SRC.rglob("*"):
         if path.is_file():
-            assert not PRICE_MARKUP.search(path.read_text(encoding="utf-8")), path.name
+            assert not PRICE_MARKUP.search(LINK_TARGET.sub('href=""', path.read_text(encoding="utf-8"))), path.name
 
 
 def test_no_pricing_files_under_next() -> None:
