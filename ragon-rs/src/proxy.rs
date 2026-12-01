@@ -69,7 +69,7 @@ pub(crate) fn direct_client_builder(timeout: std::time::Duration) -> reqwest::Cl
     if let Some(bound) = overlay_binding() {
         // A session over the overlay trusts the pin and nothing else, reaches the node at the
         // address the launcher resolved, and follows no redirect (REMOTE_ACCESS §16.4.1).
-        return bound.apply(builder).build();
+        return bound.apply(builder);
     }
     if let Some(cert) = NODE_CA.get().and_then(|pem| reqwest::Certificate::from_pem(pem).ok()) {
         builder = builder.add_root_certificate(cert);
