@@ -57,3 +57,35 @@ def test_every_unattended_caller_applies_the_service_key():
         "audit/egress_audit.py",
     ):
         assert "ServiceKey." in (root / name).read_text(), name
+
+
+def test_provision_writes_a_private_key_once_and_replaces_a_lost_one(tmp_path):
+    import stat
+
+    from dreamference.accounts.accounts_store import AccountsStore
+    from dreamference.node.service_key import ServiceKey
+
+    store = AccountsStore(tmp_path / "accounts.db")
+    node = "6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f"
+    assert ServiceKey.read() is None
+    assert ServiceKey.provision(store, node) is True
+    key = ServiceKey.read()
+    assert key and stat.S_IMODE(ServiceKey.path().stat().st_mode) == 0o600
+    assert store.service_name(node) == "ragon-node-6f1d2c3b"
+    assert store.verify_key(key)["username"] == "ragon-node-6f1d2c3b"
+    assert ServiceKey.provision(store, node) is False and ServiceKey.read() == key
+    ServiceKey.path().unlink()
+    assert ServiceKey.provision(store, node) is True
+    assert ServiceKey.read() not in (None, key)
+    assert ServiceKey.provision(store, "") is False
+
+
+def test_primary_provisioning_through_the_admin_step_writes_the_key(tmp_path):
+    from dreamference.accounts.accounts_migrate import AccountsMigrate
+    from dreamference.accounts.accounts_store import AccountsStore
+    from dreamference.node.service_key import ServiceKey
+
+    store = AccountsStore(tmp_path / "accounts.db")
+    AccountsMigrate.provision_service_key("6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f", store)
+    assert ServiceKey.read() is not None
+    AccountsMigrate.provision_service_key(None, store)  # no node id: nothing happens
