@@ -161,6 +161,7 @@ The owner answered the open questions on the live site. These rulings override t
 21. **Theme.** Dark by default, with the switch (site and docs).
 22. **Quotes.** A quotes section appears once three real quotes approved by the owner exist; never before, never invented.
 23. **Trust line.** Every page of the site and the docs shows one line, "No telemetry, no cookies", linked to the page that says how to check it (docs: Privacy and security, "This website"). The other trust lines are not required on every page.
+    **SUPERSEDED 2026-12-01 (owner, Q2):** the line reads "Ragon sends nothing" (no "no cookies") and links to the privacy page, which has two sections, "What Ragon sends: nothing" and "What this website sets" (the planned Reddit and Google advertising cookies, how to opt out, Do Not Track and Global Privacy Control). The advertising cookies of 2026-11-24 win. See section 12.
 24. **Cost.** Only in the FAQ; no cost line near the top.
 25. **Order.** The tabbed command box (step 3) finished as briefed; a follow-up replaces the front-page box with the Install button and moves the per-system commands to the docs install page (step 12 of section 10).
 
@@ -484,6 +485,17 @@ Each step goes live on its own, through the registered site gate (dry-run, rende
 12. Add node-removal documentation before the page says "easy to undo"? Default: yes; the page leaves "undo" out until it exists.
 
 Answered by the owner on 2026-12-01 and no longer questions: the document name, the DGX Spark wording, real logos, the star count (button, menu, build time, no floor), "Coming in 0.9.10" marking, the "DGX Spark and compatible machines" phrase, and the go-live-now timing (6.0).
+
+## 12. Owner answers of 2026-12-01 that bind this page
+
+Source: `scratch/research-site-philosophy-answers.md`; rules in `scratch/briefs/RULES-site.md` (rules 2a and 12 to 19).
+
+1. **Every-page line.** "Ragon sends nothing" in all 20 languages, linking to the privacy page (ruling 23 above). The install box and picker set no cookie of their own; the picker keeps its role in the link.
+2. **Voice.** Platform copy speaks as "we, the Ragon team"; no person, no company page.
+3. **Praise block.** A block of real public posts, if added, follows rule 2a: posts as they are, photos served from our host, each linked to its original, removed on request, hidden until real posts exist. It is never in the first screen, so the install action stays the one action.
+4. **Comparison.** Linked comparison pages carry "What X does well" and "Which should you pick" (`specs/DREAMFERENCE_AEO.md` section 11).
+5. **Audience pages.** Three pages after launch (developers; teams whose code may not leave the building; owners of a DGX Spark or another supported box) re-order this page's compatibility facts and add no platform claim.
+6. **Docs.** Pages that show platform facts get "Copy as Markdown" only, plus `/llms.txt`; no "Open in" buttons.
 
 ## Appendix A. Copy audit
 
