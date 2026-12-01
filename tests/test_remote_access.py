@@ -2496,3 +2496,41 @@ def test_remote_box_run_decodes_output_and_reports_a_missing_binary(monkeypatch)
 
     assert failed.returncode == 127
     assert "no such binary" in failed.stderr
+
+
+# The launcher's Rust tests cannot run on every box; these read the source so the three attacks
+# the review of the overlay path found stay refused on any machine that runs the Python suite.
+_NODE_RS = pathlib.Path(__file__).resolve().parent.parent / "ragon-rs" / "src" / "node.rs"
+
+
+def _function_body(source: str, signature: str) -> str:
+    start = source.index(signature)
+    return source[start : source.index("\n}\n", start)]
+
+
+def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> None:
+    """A relaying peer passes the identity proof, so the session must not go around ``secured``.
+
+    The overlay path goes through ``secured`` like a LAN node.
+    """
+    body = _function_body(_NODE_RS.read_text(), "pub async fn resolve_host(")
+    assert "over_overlay" not in body
+    assert "secured(node.model_url(), &node).await?" in body
+    assert "let host = node.model_url()" not in body
+
+
+def test_a_failed_overlay_proof_does_not_advise_resetting_the_pin() -> None:
+    """Resetting the pin would turn the next ``node use`` into NoPin, where ``--yes`` adopts a squatter."""
+    body = _function_body(_NODE_RS.read_text(), "pub fn consent(")
+    failed = body[body.index("OverlayProof::Failed") : body.index("OverlayProof::NoPin if yes")]
+    assert "reset-pin" not in failed
+    assert "did not prove it is your node" in failed
+
+
+def test_the_peer_list_hands_the_squatting_warning_to_an_app_that_asks_for_the_user() -> None:
+    """The desktop app passes ``--yes`` for the user, and the warning it must show comes from the CLI."""
+    source = _NODE_RS.read_text()
+    body = _function_body(source, "pub fn peers_json(")
+    assert '"warning": OVERLAY_SQUAT_WARNING' in body
+    assert "any peer of the network may take a name like this" in source
+    assert "{OVERLAY_SQUAT_WARNING}" in _function_body(source, "pub fn consent(")
