@@ -40,7 +40,7 @@ def ragon_command(instruction: str, model_host: str) -> str:
     )
     return (
         f"mkdir -p {REMOTE_HOME} && {env} timeout {AGENT_LIMIT_S} {REMOTE_RUNTIME}/bin/ragon exec --json "
-        f"--dangerously-bypass-approvals-and-sandbox --skip-git-repo-check {shlex.quote(instruction)} "
+        f"--dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- {shlex.quote(instruction)} "
         f"> {REMOTE_HOME}/events.jsonl 2>&1"
     )
 

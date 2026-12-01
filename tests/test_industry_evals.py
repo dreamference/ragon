@@ -544,6 +544,12 @@ def _fake_harbor(monkeypatch):
     return module
 
 
+def test_an_instruction_starting_with_a_dash_is_not_read_as_an_option(monkeypatch):
+    agent_module = _fake_harbor(monkeypatch)
+    command = agent_module.ragon_command("- starts with a dash", "http://172.17.0.1:8000")
+    assert "--skip-git-repo-check -- '- starts with a dash'" in command
+
+
 def test_the_harbor_agent_brings_its_own_ragon_and_reports_its_tokens(tmp_path, monkeypatch):
     import asyncio
     import types
