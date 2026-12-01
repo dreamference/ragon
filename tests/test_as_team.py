@@ -1086,18 +1086,23 @@ AT_NINE = datetime(2020, 10, 20, 9, 7, tzinfo=UTC)
 AT_NOON = datetime(2020, 10, 20, 12, 0, tzinfo=UTC)
 
 
-def test_the_publishing_hours_are_nine_and_twenty_one_utc():
-    assert as_team.TeamRegistry().publish_hours == [9, 21]
+def test_the_shipped_registry_publishes_immediately():
+    assert as_team.TeamRegistry().publish_immediately is True
 
 
-def test_a_write_outside_the_hours_is_refused_unless_now(
-    keys: Path, capsys: pytest.CaptureFixture[str]
-):
-    client, session = github({})
-    argv = ["gate", "5"]
-    assert as_team.main(argv, github=client, clock=lambda: AT_NOON) == 1
-    assert "09:00, 21:00 UTC" in capsys.readouterr().err
-    assert session.calls == []
+def test_a_write_outside_any_hours_goes_through(keys: Path, capsys: pytest.CaptureFixture[str]):
+    client, _session = github({})
+    run = as_team.Run(
+        as_team.parser().parse_args(["gate", "5"]),
+        as_team.TeamRegistry(),
+        client,
+        as_team.MessageGuard(),
+        as_team.Git(keys),
+        lambda: AT_NOON,
+    )
+    run.writes()
+    assert run.in_hours()
+    as_team.parser().parse_args(["--now", "gate", "5"])
 
 
 def test_a_held_publish_is_pinned_to_commits_and_runs_at_the_hour(
@@ -1127,8 +1132,6 @@ def test_a_held_publish_is_pinned_to_commits_and_runs_at_the_hour(
     monkeypatch.setitem(as_team.COMMANDS, "publish", lambda run: ran.append(("publish", run.args)))
     monkeypatch.setitem(as_team.COMMANDS, "pr", lambda run: ran.append(("pr", run.body())))
     assert as_team.main(["flush"], github=client, cwd=repo, clock=lambda: AT_NOON) == 0
-    assert ran == []
-    assert as_team.main(["flush"], github=client, cwd=repo, clock=lambda: AT_NINE) == 0
     (first, publish_args), second = ran
     assert first == "publish"
     assert (publish_args.base, publish_args.head, publish_args.now) == (base, head, True)
@@ -1180,7 +1183,27 @@ def test_a_failing_held_command_stops_the_flush_and_stays_held(
 
     monkeypatch.setitem(as_team.COMMANDS, "gate", refuse)
     assert as_team.main(["flush"], github=client, cwd=repo, clock=lambda: AT_NINE) == 1
-    assert "stopped the flush" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "stopped the flush" in err and "gate 5" in err and "502" in err
+    assert len(as_team.PublishQueue().entries()) == 2
+
+
+def test_flush_runs_entries_in_order_and_stops_at_the_first_failure(
+    keys: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+):
+    client, _session = github({})
+    for number in ("5", "6", "7"):
+        assert as_team.main(["queue", "gate", number], github=client, cwd=repo) == 0
+    seen: list[str] = []
+
+    def gate(run: Any) -> None:
+        seen.append(str(run.args.number))
+        if str(run.args.number) == "6":
+            raise as_team.Refusal("boom")
+
+    monkeypatch.setitem(as_team.COMMANDS, "gate", gate)
+    assert as_team.main(["flush"], github=client, cwd=repo, clock=lambda: AT_NOON) == 1
+    assert seen == ["5", "6"]
     assert len(as_team.PublishQueue().entries()) == 2
 
 
@@ -1190,17 +1213,16 @@ def test_only_writes_are_held(keys: Path, repo: Path, capsys: pytest.CaptureFixt
     assert "only publish, pr, review, gate, merge" in capsys.readouterr().err
 
 
-def test_the_timer_runs_flush_at_the_publishing_hours(
-    keys: Path, capsys: pytest.CaptureFixture[str]
-):
+def test_the_timer_runs_flush_every_ten_minutes(keys: Path, capsys: pytest.CaptureFixture[str]):
     assert as_team.main(["timer"], github=github({})[0]) == 0
     units = capsys.readouterr().out
-    assert "OnCalendar=*-*-* 09,21:05:00 UTC" in units
+    assert "OnCalendar=*-*-* *:00/10:00 UTC" in units
+    assert "Persistent=true" in units
     assert "as_team.py flush" in units
     assert "Environment=TZ=UTC" in units
 
 
-def test_flush_runs_the_refresh_step_first_and_only_in_publishing_hours(
+def test_flush_runs_the_refresh_step_first_at_any_hour(
     keys: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     client, _session = github({**token_routes()})
@@ -1210,7 +1232,8 @@ def test_flush_runs_the_refresh_step_first_and_only_in_publishing_hours(
         as_team.main(["flush"], github=client, cwd=repo, clock=lambda: AT_NOON, refresh=refresh)
         == 0
     )
-    assert steps == []
+    assert steps == ["refresh"]
+    steps.clear()
     assert (
         as_team.main(["flush"], github=client, cwd=repo, clock=lambda: AT_NINE, refresh=refresh)
         == 0

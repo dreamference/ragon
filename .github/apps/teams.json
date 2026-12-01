@@ -5,6 +5,7 @@
     "dreamference/ragon",
     "dreamference/ragon-engine"
   ],
+  "publish_immediately": true,
   "publish_hours_utc": [
     9,
     21

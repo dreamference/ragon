@@ -229,7 +229,7 @@ A repository ruleset ([Available rules for rulesets](https://docs.github.com/en/
 - `default_events: []` and no `hook_attributes`: no webhooks. Nothing listens; every action starts from `as_team.py`.
 - `redirect_url` is not stored: `as_team.py register` adds it at run time, built from the name the phone used to open the page (§5.2).
 
-`.github/apps/teams.json` holds what the manifest format has no field for: each team's name, mission, role address and peer, and the publishing hours (§5.8).
+`.github/apps/teams.json` holds what the manifest format has no field for: each team's name, mission, role address and peer, and the publishing setting (§5.8).
 
 ### 5.2 Registering them from a phone
 
@@ -279,7 +279,7 @@ Consequence: the guard reads messages, not file contents, so a commit to a file 
 
 Agents keep working as they do now, in worktrees, committing locally under any local identity. Publishing goes through the bots only:
 
-0. **Hours.** Every write to GitHub (`publish`, `pr`, `review`, `gate`, `merge`) runs only in a publishing hour, or is held with `as_team.py queue <command>` until one (§5.8).
+0. **Hours.** Every write to GitHub (`publish`, `pr`, `review`, `gate`, `merge`) runs at once, or is held with `as_team.py queue <command>` when it depends on an earlier write (§5.8).
 1. **Choose the author.** The authoring team is the one owning most of the changed paths: `as_team.py owners <paths>`. `as_team.py owners --author <team> <paths>` prints the teams that must review: every other team owning a changed path, or the author's peer when the author owns them all.
 2. **Publish.** `as_team.py publish <team> --branch <name> --base origin/main` replays `origin/main..HEAD` on GitHub with `createCommitOnBranch`: one GitHub commit per local commit, authored by the bot, signed by GitHub, with guarded messages and GitHub's timestamps. It refuses merges in the series (rebase first), refuses an existing branch whose tree is not exactly the base's tree (so nothing on GitHub is overwritten), and checks at the end that the branch's tree equals the local head's tree, byte for byte. The local commits stay as they were; they are drafts.
 3. **The git path.** `createCommitOnBranch` takes plain files only (a path and its contents, no mode), so a series that adds an executable, a symlink, or moves a submodule pointer is refused in API mode. For those: `as_team.py commit <team> -m …` makes local commits as the bot, dated in UTC, and `as_team.py publish <team> --branch … --via git` pushes them after checking each one is that bot's and its message clean. These commits are attributed (§3.2) but not "Verified".
@@ -300,14 +300,14 @@ The gate exists because GitHub cannot express "approved by the owning team's bot
 
 `scripts/as_team.py` (Quality owns it): a maintainer's script, not part of the wheel or `ragon-admin`, because no user of Ragon needs it. It depends only on `requests` (already a dependency) and `openssl` (to sign the RS256 token, so no crypto package is added). Every request goes through one injectable session; `tests/test_as_team.py` uses a fake one, so the tests never reach GitHub. The tests cover: the fifteen manifests' exact permissions; the code owners' coverage and precedence; the reviewers chosen; the guard's stripping, refusal and failing closed (with a made-up term, so the tree names no vendor); key permissions and storage; the token request and its cache; the bot's commit address; a real RS256 signature verified by `openssl`; the API replay of a real temporary repository (additions, deletions, the expected-head chain, the tree check); the refusals that happen before any request (an executable, a denylisted message, a branch at another tree); UTC bot commits; the push's token kept off the command line; reviews, the gate's three outcomes, the merge, the registration form and code exchange; the phone page (its token and two names, the redirect by the name used, the spent state, a registered team shown as done, the LAN address read without sending anything); both denylists (whole words, regular expressions and literal fallback, entries never echoed, branch names, failing closed without either list); the publishing hours (a write refused outside them, a held publish pinned to commit ids and a body file copied, the flush in order, a failure stopping it with the rest held, the timer's units); the command line's exit status.
 
-### 5.8 Publishing hours
+### 5.8 Immediate publishing
 
-Decided: the bots write to GitHub only at fixed hours, so that what GitHub records (the API commits' timestamps, the PRs', reviews' and statuses' times) shows when the batch went out, not when the work was done. The hours are `publish_hours_utc` in `teams.json`: **09:00 and 21:00 UTC**.
+Decided (owner, 2026-12-01, lifting the earlier batching rule; it matches the 2026-10-28 ruling "no publishing hours"): the bots write to GitHub at once, at any hour. `teams.json` carries `"publish_immediately": true`; while it is on, `publish_hours_utc` is ignored (the key stays so that old checkouts still read the file).
 
-- `publish`, `pr`, `review`, `gate` and `merge` refuse outside those hours, saying so; `--now` (before the command) overrides for an urgent fix.
-- `as_team.py queue <command …>` holds a command instead: one JSON file in `team-bots/queue/`, pinned so that it does at the hour what it would do now: `publish`'s `--base` and `--head` become commit ids, and a `--body-file` is copied into the queue. `as_team.py queue` alone lists what is held.
-- `as_team.py flush` runs the held commands oldest first, if it is a publishing hour (else it does nothing, so a timer can call it every hour). The first that fails stops the flush; it and everything after it stay held, since a held `pr` may need the branch a held `publish` creates.
-- `as_team.py timer` prints the two systemd user units (a oneshot service with `TZ=UTC`, and a timer at `09,21:05 UTC`) for the owner to install; the tool installs nothing.
+- `publish`, `pr`, `review`, `gate` and `merge` are never refused for the hour; `--now` is still accepted and does nothing. A main-line fast-forward is still refused unless its tests are recorded green.
+- `as_team.py queue <command …>` holds a command that depends on an earlier write (a branch whose base must exist remotely first; never two main-line publishes stacked on one base): one JSON file in `team-bots/queue/`, pinned so that it does at flush time what it would do now: `publish`'s `--base` and `--head` become commit ids, and a `--body-file` is copied into the queue. `as_team.py queue` alone lists what is held.
+- `as_team.py flush` runs the held commands strictly oldest first, whenever it is called. The first that fails stops the flush, naming the entry and the reason; it and everything after it stay held.
+- `as_team.py timer` prints the two systemd user units (a oneshot service with `TZ=UTC`, and a timer every 10 minutes with `Persistent=true`, so a missed run catches up) for the owner to install; the tool installs nothing.
 - Local commits made with `as_team.py commit` (the git path, §5.5 step 3) are dated in UTC when they are made; their time of day is the work's. Only the API path hides it fully; the git path is for the rare series the API cannot carry.
 
 ## 6. Commit identities
@@ -389,7 +389,7 @@ Benchmark results, strace fixtures and docs record absolute paths, host names an
 - **Phase 0 (done):** the spec, the manifests, the registry, the draft code owners, the tool and its tests; the decisions of §9; the Codex fork moved.
 - **Phase 1 (the owner, from a phone):** `as_team.py register quality docs` (§5.2); install both on a scratch private repository in the organisation and, there, check: a bot's API commit is "Verified" and authored by the bot; a git-pushed commit with the `ID+…[bot]@users.noreply.github.com` address links to the bot; whether a bot's approval counts toward required approvals; that a status source restricted to the Quality App rejects the same status set by anyone else; whether an API edit keeps an existing file's executable bit (if so, the tool can allow it); how large a single `createCommitOnBranch` may be; that a manifest with no `hook_attributes` at all is accepted. Record the answers here.
 - **Phase 2 (after Phase 1's answers):** the other thirteen Apps (`as_team.py register`); the fifteen GitHub teams; `CODEOWNERS` moved live; labels, templates, `CODE_OF_CONDUCT.md` (`conduct@dreamference.ai`), the `CONTRIBUTING.md` and `GOVERNANCE.md` paragraphs; the CLA allowlist; the ruleset on both repositories (after `as_team.py gate` has set `team-review` once on each, since GitHub offers a check, and its source App, as required only once it has seen it); Cloudflare routes (receive-only); the paper's UTC build; the two Quality tests (§7.4, §7.7); `TZ=UTC` in every committing environment; the flush timer (`as_team.py timer`).
-- **Phase 3:** agents publish only through the bots (§5.5) at the publishing hours (§5.8); the Release bot dispatches releases.
+- **Phase 3:** agents publish only through the bots (§5.5) immediately (§5.8); the Release bot dispatches releases.
 - **History:** rewritten once by the main session after the scrub lands, with a backup (§7.3).
 
 ## 9. Decisions (the owner)
@@ -408,7 +408,7 @@ Benchmark results, strace fixtures and docs record absolute paths, host names an
 | 10 | Publishing the leak table | No: this document lists kinds of data only (§7.1) |
 | 11 | History | Rewritten once after the scrub, by the main session, with a backup (§7.3) |
 | 12 | Role addresses | Receive-only |
-| 13 | Batched publishing | Yes: 09:00 and 21:00 UTC, built into the tool (§5.8) |
+| 13 | Batched publishing | No: lifted 2026-12-01, publishing is immediate (§5.8) |
 | 14 | Code of conduct contact | `conduct@dreamference.ai` |
 
 ## 10. What this does not do
