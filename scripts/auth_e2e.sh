@@ -210,7 +210,7 @@ ON_TTY=1 step E0d "the test user is created and signs in (ragon login --password
 driven E1 "first-run screen through a pty: sign in, and create an account with an empty password" "$PRIMARY" "$H pty $RUN"
 step E2 "login status shows the user and the issuer" "$PRIMARY" "$SESSION ragon login status | grep -qF $TEST_USER"
 step E3 "sessions lists this device" "$PRIMARY" "$SESSION ragon sessions"
-step E15 "the node's own machine, first account: account/read over the plain-http loopback gate answers the account (no HTTPS-origin error)" "$PRIMARY" \
+step E15 "the node's own machine, first account: account/read and one turn over the plain-http loopback gate (no HTTPS-origin error)" "$PRIMARY" \
   "$H local-read $RUN"
 step E5 "device auth in both shapes (user code; verification_uri_complete) completes; the tokens name the user" "$PRIMARY" "$H device $RUN"
 step E6 "an API key works with the vendor's SDK: list, respond, stream, error; then revoked" "$PRIMARY" \

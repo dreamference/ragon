@@ -859,6 +859,8 @@ def cmd_web(run: Run) -> None:
 
 
 PLAIN_GATE = "http://localhost:8000"
+LOCAL_TURN_PROMPT = "Reply with exactly: pong"
+LOCAL_TURN_TIMEOUT_S = 300
 
 
 def account_read_answer(output: str) -> dict[str, Any] | None:
@@ -874,7 +876,7 @@ def account_read_answer(output: str) -> dict[str, Any] | None:
 
 
 def cmd_local_read(run: Run) -> None:
-    """E15, the node's own machine with its first account: `account/read` over the plain-http gate.
+    """E15, the node's own machine with its first account: `account/read`, then one turn, over the plain-http gate.
 
     A throw-away copy of the run's home (the signed-in session) whose `chatgpt_base_url` is the plain
     http loopback gate, as the launcher writes it on the node's own machine; the app server must
@@ -904,6 +906,24 @@ def cmd_local_read(run: Run) -> None:
     result = account_read_answer(proc.stdout)
     check(result is not None, "account/read answers with a result, not an error")
     check(bool((result or {}).get("account")), "account/read names the signed-in account")
+    # One turn in the same home: the request routing (the model provider's half of patch 0045) runs
+    # only when a request goes to the model, never on the account read alone.
+    last = home / "last.txt"
+    last.unlink(missing_ok=True)
+    turn = subprocess.run(
+        ["ragon", "exec", "--skip-git-repo-check", "-o", str(last), LOCAL_TURN_PROMPT],
+        capture_output=True,
+        text=True,
+        cwd=home,
+        env={**run.env("local-read-home"), "RAGON_API_KEY": ""},
+        timeout=LOCAL_TURN_TIMEOUT_S,
+        check=False,
+    )
+    say(turn.stdout[-2000:] + turn.stderr[-2000:])
+    check(turn.returncode == 0, f"one turn over the plain-http loopback gate ends cleanly ({turn.returncode})")
+    answer = last.read_text().strip() if last.exists() else ""
+    check(bool(answer), "the turn answers with text")
+    check("HTTPS origin" not in turn.stderr, "no HTTPS-origin refusal on the turn")
 
 
 COMMANDS = {
