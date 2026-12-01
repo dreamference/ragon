@@ -109,6 +109,14 @@ def test_the_stubs_answer_with_the_signed_in_user_and_the_rest_is_unknown_url():
     assert Compat.backend("/backend-api/settings/user") == (200, {})
     assert Compat.backend("/backend-api/workspace-messages")[1]["items"] == []
     assert Compat.backend("/backend-api/wham/tasks/abc")[0] == 404
+    reset = {"credits": [], "available_count": 0}
+    assert Compat.backend("/backend-api/wham/rate-limit-reset-credits") == (200, reset)
+    assert Compat.backend("/backend-api/api/codex/rate-limit-reset-credits") == (200, reset)
+    consume = Compat.backend("/backend-api/wham/rate-limit-reset-credits/consume")
+    assert consume[0] == 404 and consume[1]["error"]["code"] == "unknown_url"
+    # The hosted Apps MCP server: the launcher switches its caller off, the gate serves none.
+    apps = Compat.backend("/backend-api/ps/mcp")
+    assert apps[0] == 404 and apps[1]["error"]["code"] == "unknown_url"
     status, body = Compat.backend("/backend-api/nothing/here?x=1")
     assert status == 404 and body["error"]["code"] == "unknown_url"
     assert Compat.user_from("Bearer garbage")["username"] == "local"

@@ -290,6 +290,8 @@ Codex's account RPCs keep their names, parameters and events (owner 2026-11-19; 
 | config bundle | `backend-client/src/client.rs:540` | 404 shape |
 | thread usage | `backend-client/src/client/thread_usage.rs:115-118` | 404 shape |
 | analytics | `analytics/src/client.rs:142` | 404 shape; Ragon's build sends none (patch `0013`) |
+| `wham/rate-limit-reset-credits` (and `api/codex/rate-limit-reset-credits`) | `backend-client/src/client/rate_limit_resets.rs:82-86`; read at `app-server/src/request_processors/account_processor/rate_limit_resets.rs:15` | stub: no credits (`{"credits": [], "available_count": 0}`); `…/consume` stays unknown |
+| `ps/mcp` (the hosted Apps MCP server, `codex_apps`) | `codex-mcp/src/mcp/mod.rs:610` (`codex_apps_mcp_server_config`), started from `core/src/mcp.rs` when apps are on | `unknown_url`; the launcher writes `mcp_servers.codex_apps` with `enabled = false`, so a launched client never asks (a 0.9.9 launcher did: "worker quit with fatal … 404") |
 
 Any other unknown path gets the vendor's 404 error JSON: `{"error": {"message": "Unknown path …", "type": "invalid_request_error", "param": null, "code": "unknown_url"}}`.
 
