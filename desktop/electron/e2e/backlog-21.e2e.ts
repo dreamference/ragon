@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B21: each subagent has one mark, the same in the panel and on the sidebar row of the thread that started it", async () => {

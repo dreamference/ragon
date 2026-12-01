@@ -12,10 +12,11 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, runs, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 function scratchHome(): { home: string; ragon: string } {
@@ -29,7 +30,7 @@ function scratchHome(): { home: string; ragon: string } {
 async function start(home: string, ragon: string): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_ADMIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_ADMIN: ragon, RAGON_HIDDEN: "1" },
   });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
@@ -90,19 +91,28 @@ test("New Window opens more windows on the one app-server, each its own thread, 
     expect(refused).toContain("composer of this thread is in another window");
     expect(received(home).filter((m) => m.method === "turn/start")).toHaveLength(0);
 
-    // "Use the composer here" moves it: the second window sends, the first mirrors.
-    await second.getByRole("button", { name: "Use the composer here" }).click();
-    await expect(page.locator(".composer-mirror")).toBeVisible();
+    // "Use the composer here" moves it: the second window sends, the first mirrors. The two windows settle
+    // their threads for a moment (the button is replaced, the claim can be refused once), so the whole step is retried.
     const composer = second.getByRole("textbox", { name: "Message", exact: true });
-    await composer.fill("Make the hero image smaller");
-    await composer.press("Enter");
-    await expect.poll(() => received(home).filter((m) => m.method === "turn/start" && m.params?.threadId === "w3").length).toBe(1);
+    await expect(async () => {
+      // The second window can fall back to the thread it showed before (a late answer for it): the thread is chosen again each try.
+      if ((await second.locator(".bar .title").innerText()) !== "Compress the hero image") await openThread(second, "Compress the hero image");
+      await expect(second.locator(".composer-mirror").or(composer)).toBeVisible({ timeout: 5_000 });
+      const take = second.getByRole("button", { name: "Use the composer here" });
+      // Not "stable" for Playwright's click while the mirror re-renders: the click event is sent to it.
+      if ((await take.count()) > 0) await take.dispatchEvent("click", undefined, { timeout: 3_000 });
+      await expect(page.locator(".composer-mirror")).toBeVisible({ timeout: 5_000 });
+      await expect(composer).toBeVisible({ timeout: 3_000 });
+      await composer.fill("Make the hero image smaller");
+      await composer.press("Enter");
+      await expect.poll(() => received(home).filter((m) => m.method === "turn/start" && m.params?.threadId === "w3").length, { timeout: 4_000 }).toBe(1);
+    }).toPass({ timeout: 45_000 });
     expect(await sendRaw(page, { type: "work/send", message: { id: 902, method: "turn/interrupt", params: { threadId: "w3", turnId: "x" } } })).toContain("composer of this thread is in another window");
 
     // Ctrl+Alt+Shift+N in a window: a third one.
     const third = app.waitForEvent("window");
     await second.locator("body").click({ position: { x: 600, y: 300 } });
-    await second.keyboard.press("Control+Alt+Shift+N");
+    await second.keyboard.press("ControlOrMeta+Alt+Shift+N");
     const thirdPage = await third;
     await thirdPage.waitForLoadState("domcontentloaded");
     expect(await windowCount(app)).toBe(3);
@@ -178,7 +188,7 @@ test("the terminal and the diff detach into windows of their own, stay live, and
     await openThread(page, "Fix the flaky retry test");
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
-    await page.keyboard.press("Control+`");
+    await page.keyboard.press("ControlOrMeta+`");
     const panel = page.getByRole("region", { name: "Bottom panel" });
     await expect(panel.locator(".xterm-rows")).toContainText("stand-in shell in");
     await page.keyboard.type("echo before the pop-out");

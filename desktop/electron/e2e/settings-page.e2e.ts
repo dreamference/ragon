@@ -7,13 +7,13 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("R17: Ctrl+, shows the Settings navigation in the sidebar, grouped, and its search narrows it", async () => {
   const { page, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     await expect(nav).toBeVisible();
     await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
@@ -34,7 +34,7 @@ test("R17: Ctrl+, shows the Settings navigation in the sidebar, grouped, and its
 test("R29: General holds the file and terminal destinations and a Notifications group; no Notifications or Project page", async () => {
   const { page, home, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await expect(settings.getByRole("combobox", { name: "Default file open destination" })).toBeVisible();
     await settings.getByRole("combobox", { name: "Default terminal location" }).selectOption("tabs");
@@ -56,7 +56,7 @@ test("R29: General holds the file and terminal destinations and a Notifications 
 test("R30: Appearance has Mode, Theme, Accent, Background, Foreground, Font in that order", async () => {
   const { page, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
     const settings = page.getByRole("region", { name: "Settings" });
     await expect(settings.getByRole("radiogroup", { name: "Mode", exact: true }).getByRole("radio")).toHaveText([/System/, /Light/, /Dark/]);
@@ -76,7 +76,7 @@ test("R32: Configuration opens config.toml and offers approval policy and sandbo
       g.opened = [];
       shell.openPath = async (file: string) => { g.opened.push(file); return ""; };
     });
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Configuration" }).click();
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Open config.toml" }).click();
@@ -91,7 +91,7 @@ test("R32: Configuration opens config.toml and offers approval policy and sandbo
 test("R33: Personalization holds Memory, then Custom instructions; there is no Memories page", async () => {
   const { page, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     await expect(nav.getByRole("button", { name: "Memories" })).toHaveCount(0);
     await nav.getByRole("button", { name: "Personalization" }).click();
@@ -105,7 +105,7 @@ test("R33: Personalization holds Memory, then Custom instructions; there is no M
 test("R34: shortcuts are searched by name or by recorded keys, with several keys per action", async () => {
   const { page, home, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Keyboard shortcuts" }).click();
     const settings = page.getByRole("region", { name: "Settings" });
     const search = settings.getByRole("searchbox", { name: "Search shortcuts" });
@@ -113,7 +113,7 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await expect(settings.locator("tr", { hasText: "Toggle sidebar" })).toBeVisible();
     await search.fill("");
     await settings.getByRole("button", { name: "Record keys" }).click();
-    await page.keyboard.press("Control+Shift+S");
+    await page.keyboard.press("ControlOrMeta+Shift+S");
     const row = settings.locator("tbody tr:not(.shortcut-group)");
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("Toggle sidebar");
@@ -122,7 +122,7 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await expect(sidebar.getByRole("button", { name: "Edit" }).first()).toBeVisible();
     await expect(sidebar.getByRole("button", { name: "Delete" }).first()).toBeVisible();
     await sidebar.getByRole("button", { name: "Add a key" }).click();
-    await page.keyboard.press("Control+Alt+Y");
+    await page.keyboard.press("ControlOrMeta+Alt+Y");
     await expect(sidebar.locator("kbd")).toHaveCount(3);
     // The preferences file is written a moment after the key is recorded.
     await expect.poll(() => { try { return (readPrefs(home).keyOverrides as Record<string, string[]>).toggleSidebar?.length; } catch { return -1; } }).toBe(3);
@@ -134,7 +134,7 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
 test("R35: Git and Worktrees use Codex's labels in Codex's order", async () => {
   const { page, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     const settings = page.getByRole("region", { name: "Settings" });
     await nav.getByRole("button", { name: "Git" }).click();

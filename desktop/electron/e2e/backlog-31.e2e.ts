@@ -9,13 +9,14 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /** A one-page PDF (a blue square), as a converter would write it, in base64. */
 const PDF = "JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9NZWRpYUJveFswIDAgMzAwIDIwMF0vQ29udGVudHMgNCAwIFIvUmVzb3VyY2VzPDw+Pj4+ZW5kb2JqCjQgMCBvYmo8PC9MZW5ndGggMjc+PnN0cmVhbQowIDAgMSByZyAyMCAyMCAyNjAgMTYwIHJlIGYKZW5kc3RyZWFtIGVuZG9iagp4cmVmCjAgNQowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1MiAwMDAwMCBuIAowMDAwMDAwMTAxIDAwMDAwIG4gCjAwMDAwMDAxOTMgMDAwMDAgbiAKdHJhaWxlcjw8L1NpemUgNS9Sb290IDEgMCBSPj4Kc3RhcnR4cmVmCjI2NgolJUVPRgo=";
 
 test("B31: an office file's tab shows it as pages, converted by LibreOffice with no network, or says why it cannot", async () => {
+  test.skip(process.platform !== "linux", "the conversion runs LibreOffice under bubblewrap, on Linux only (office.ts says so elsewhere)");
   let soffice = "";
   const { page, close } = await open({
     prepare: (home) => {
@@ -36,7 +37,7 @@ echo ${PDF} | base64 -d > "$out/\${name%.*}.pdf"
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+Shift+E");
+    await page.keyboard.press("ControlOrMeta+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });
     await tree.getByRole("button", { name: "plan.docx" }).click();
     const tab = page.getByRole("tabpanel", { name: "plan.docx" });

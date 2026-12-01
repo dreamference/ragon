@@ -86,7 +86,7 @@ test("R12, R13: the sidebar's headings are Projects then Recents; the bell turns
     expect(items).toEqual(["Priority section", "Pinned", "Scheduled", "Mark all as read", "Archive chats"]);
     await shoot("nav-activity.png");
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+Alt+U");
+    await page.keyboard.press("ControlOrMeta+Alt+U");
     await expect(page.getByRole("region", { name: "Activity" })).toHaveCount(0);
   } finally {
     await close();
@@ -135,13 +135,13 @@ test("R25: Back is disabled at Home and returns from Scheduled; Hide sidebar hid
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Scheduled" }).click();
     await expect(page.getByRole("button", { name: "Back" })).toBeEnabled();
     // Scheduled is still a dialog over the window (stage 3 makes it a view), so Back is used by its key.
-    await page.keyboard.press("Control+[");
+    await page.keyboard.press("ControlOrMeta+[");
     await expect(page.getByRole("dialog", { name: /Scheduled/ })).toHaveCount(0);
     await page.getByRole("button", { name: "Hide sidebar" }).click();
     await expect(page.locator(".sidebar")).toBeHidden();
     await page.getByRole("button", { name: "Show sidebar" }).click();
     await expect(page.locator(".sidebar")).toBeVisible();
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await expect(page.getByRole("button", { name: /^(Hide|Show) sidebar$/ })).toHaveCount(0);
   } finally {
     await close();

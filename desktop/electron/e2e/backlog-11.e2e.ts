@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { appServers, main, open, startWork } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B11: an MCP tool call shows its arguments, progress and result, folded under its name", async () => {

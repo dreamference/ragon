@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
 import { projectFolders, received, runs, workIn } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /** The id the stand-in's `ragon night add` prints. */

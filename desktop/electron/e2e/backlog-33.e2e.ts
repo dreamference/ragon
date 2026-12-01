@@ -12,7 +12,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 // What reached the stand-in, past the policy; the model the window names is not this item's.

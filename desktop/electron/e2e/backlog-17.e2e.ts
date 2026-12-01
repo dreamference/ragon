@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B17: Settings › Memories shows what the agent remembers, file by file, and saves an edit", async () => {
@@ -19,7 +19,7 @@ test("B17: Settings › Memories shows what the agent remembers, file by file, a
     fs.writeFileSync(path.join(root, "raw_memories.md"), "not shown\n");
   } });
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     const summary = settings.getByRole("textbox", { name: "memory_summary.md" });

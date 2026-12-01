@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { runs } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B5: Scheduled says whether Night Shift is on and queues a task on a node or with a number of attempts", async () => {
@@ -23,7 +23,10 @@ test("B5: Scheduled says whether Night Shift is on and queues a task on a node o
     // From no thread: a task queued from a thread carries its latest messages (tonight.ts), not wanted here.
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("dialog", { name: "Scheduled" });
-    await expect(view.getByRole("status")).toHaveText("Night Shift is on: it works through the queue every night, 01:00-07:00.");
+    // The timer is a systemd unit: other systems say so (night.ts).
+    await expect(view.getByRole("status")).toHaveText(
+      process.platform === "linux" ? "Night Shift is on: it works through the queue every night, 01:00-07:00." : "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.",
+    );
     // Best of 3, queued here.
     await view.getByRole("textbox", { name: "Task" }).fill("Make the retry test table-driven");
     await view.getByRole("combobox", { name: "Attempts" }).selectOption("3");

@@ -7,13 +7,13 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B7: Ctrl+Shift+V starts and stops dictation, and the word list in Settings › Voice goes with the recording", async () => {
   const { app, page, home, close } = await open({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Voice" }).click();
     const words = settings.getByRole("textbox", { name: "Words to spell as written" });
@@ -33,10 +33,10 @@ test("B7: Ctrl+Shift+V starts and stops dictation, and the word list in Settings
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".composer textarea").focus();
-    await page.keyboard.press("Control+Shift+V");
+    await page.keyboard.press("ControlOrMeta+Shift+V");
     await expect(page.getByRole("button", { name: "Stop dictation" })).toBeVisible();
     await page.waitForTimeout(500);
-    await page.keyboard.press("Control+Shift+V");
+    await page.keyboard.press("ControlOrMeta+Shift+V");
     await expect(page.locator(".composer textarea")).toHaveValue("Check fetcher/client.py");
     expect(await app.evaluate(() => (globalThis as unknown as { prompts: unknown[] }).prompts)).toEqual(["NVFP4, fetcher/client.py"]);
     expect(appServers(home)).toBe(1);

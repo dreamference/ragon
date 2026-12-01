@@ -9,10 +9,11 @@ import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch } from "./apps";
 import { projectFolders, runs, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("off by default; on, the skill and a copy of each Ask question (not Work's), kept up to date; off deletes them", async () => {
@@ -24,7 +25,7 @@ test("off by default; on, the skill and a copy of each Ask question (not Work's)
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
   });
   const skill = path.join(codexHome, "skills", "earlier-questions", "SKILL.md");
   const copies = path.join(codexHome, "ask-history");
@@ -35,7 +36,7 @@ test("off by default; on, the skill and a copy of each Ask question (not Work's)
     expect(fs.existsSync(skill)).toBe(false);
     expect(fs.existsSync(copies)).toBe(false);
 
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     const box = settings.getByRole("checkbox", { name: "Let the agent search your earlier Ask questions" });
@@ -57,7 +58,7 @@ test("off by default; on, the skill and a copy of each Ask question (not Work's)
     await expect.poll(() => fs.readdirSync(copies).filter((name) => name.endsWith(".md")).length, { timeout: 15_000 }).toBe(2);
 
     // Off: the skill and every copy deleted.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     await box.uncheck();
     await expect.poll(() => fs.existsSync(skill) || fs.existsSync(copies)).toBe(false);

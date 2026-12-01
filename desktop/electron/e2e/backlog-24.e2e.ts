@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B24: Quick Entry's box lists the recent Ask questions, and one click opens one in the app window", async () => {

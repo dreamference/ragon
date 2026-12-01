@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B6: the first run names the ways in once, to someone with no threads; a thread with no folder starts from it", async () => {

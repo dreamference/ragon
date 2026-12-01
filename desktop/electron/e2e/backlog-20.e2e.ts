@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const clickMenu = (app: import("@playwright/test").ElectronApplication, top: string, label: string) =>

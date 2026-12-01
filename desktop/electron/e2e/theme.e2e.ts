@@ -14,11 +14,12 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /** The app's data folder under a scratch HOME (early-bootstrap.ts: `~/.local/share/<identifier>`). */
@@ -37,7 +38,7 @@ async function open(prefs: Record<string, unknown> | null): Promise<{ app: Elect
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }) },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }) },
   });
   const page = await app.firstWindow();
   return {
@@ -54,7 +55,7 @@ const windowBackground = (app: ElectronApplication) => app.evaluate(({ BrowserWi
 const storedTheme = (home: string) => (JSON.parse(fs.readFileSync(path.join(dataFolder(home), "prefs.json"), "utf-8")) as { theme?: string }).theme;
 
 async function chooseTheme(page: Page, label: "System" | "Light" | "Dark"): Promise<void> {
-  await page.keyboard.press("Control+,");
+  await page.keyboard.press("ControlOrMeta+,");
   const dialog = page.getByRole("region", { name: "Settings" });
   await expect(dialog).toBeVisible();
   await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
@@ -179,34 +180,34 @@ for (const theme of ["light", "dark"] as const) {
 
       // The review pane, unified and split.
       await page.getByRole("button", { name: "Decline" }).click();
-      await page.keyboard.press("Control+Shift+G");
+      await page.keyboard.press("ControlOrMeta+Shift+G");
       const pane = page.getByRole("complementary", { name: "Review" });
       await expect(pane.locator(".review-file")).toHaveCount(2);
       await shoot("review");
       await pane.getByRole("button", { name: "Switch the view" }).click();
       await expect(pane.locator(".diff-table.split").first()).toBeVisible();
       await shoot("review-split");
-      await page.keyboard.press("Control+Shift+G");
+      await page.keyboard.press("ControlOrMeta+Shift+G");
 
       // The terminal in the bottom panel.
-      await page.keyboard.press("Control+`");
+      await page.keyboard.press("ControlOrMeta+`");
       const panel = page.getByRole("region", { name: "Bottom panel" });
       await expect(panel.locator(".xterm-rows")).toContainText("stand-in shell in");
       await page.keyboard.type("echo the terminal follows the theme");
       await page.keyboard.press("Enter");
       await expect(panel.locator(".xterm-rows")).toContainText("the terminal follows the theme");
       await shoot("terminal");
-      await page.keyboard.press("Control+`");
+      await page.keyboard.press("ControlOrMeta+`");
 
       // The command menu.
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press("ControlOrMeta+k");
       await page.getByRole("textbox", { name: "Command" }).fill("retry");
       await shoot("command-menu");
       await page.keyboard.press("Escape");
 
       // The file tree and a highlighted file.
       await page.locator(".thread", { hasText: "Compress the hero" }).click();
-      await page.keyboard.press("Control+Shift+E");
+      await page.keyboard.press("ControlOrMeta+Shift+E");
       const tree = page.getByRole("navigation", { name: "Files" });
       await tree.getByRole("button", { name: "src" }).click();
       await tree.getByRole("button", { name: "hero.ts" }).click();
@@ -214,7 +215,7 @@ for (const theme of ["light", "dark"] as const) {
       await shoot("file");
 
       // Settings › Appearance, the theme's own page.
-      await page.keyboard.press("Control+,");
+      await page.keyboard.press("ControlOrMeta+,");
       await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
       await shoot("settings-appearance");
       await page.keyboard.press("Escape");

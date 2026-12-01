@@ -8,7 +8,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B34: Add server with environment, folder, headers and a token's variable; Remove asks first; startup status; plugin details before install, search, Installed on/off, a marketplace removed", async () => {

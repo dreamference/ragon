@@ -1,5 +1,12 @@
-// Playwright drives the built Electron app (needs a display: `DISPLAY`, or `xvfb-run` in CI).
+// Playwright drives the built Electron app (on Linux it needs a display: `DISPLAY`, or `xvfb-run` in CI;
+// macOS and Windows have their own window system).
+import fs from "node:fs";
+import os from "node:os";
 import { defineConfig } from "@playwright/test";
+
+// macOS's temporary folder is under /var, a link to /private/var: the app compares real paths, so a
+// scratch HOME made there must already be the real one (the workers inherit this).
+process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 
 export default defineConfig({
   testDir: ".",

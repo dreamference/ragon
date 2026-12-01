@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open, prefsFile, readPrefs } from "./backlog-session";
 import { received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const SUMMARY = "Wanted the CSV import made faster\nDone: rows read in batches of 1000";
@@ -52,7 +52,7 @@ test("B43: a chat idle for a day gets a two-line summary from the served model, 
     await page.keyboard.press("Escape");
 
     // Settings › Suggested prompts turns it off (on by default): the summary is no longer shown.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Suggested prompts" }).click();
     const switchOff = settings.getByLabel("Summarize a chat left alone for a day");

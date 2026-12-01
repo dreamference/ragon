@@ -7,13 +7,13 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B18: the pet lists the threads that need you, opens one, and keeps its place", async () => {
   const { app, page, home, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Mini & Pets" }).click();
     await settings.getByRole("checkbox", { name: "Show the pet" }).check();

@@ -10,8 +10,9 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
+import { binName, writeBin } from "./node-bin";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /** git in a scratch folder, with a made-up identity and no configuration of this machine's. */
@@ -42,7 +43,7 @@ test("B32: each repository's lines changed in the selector, and Last turn over A
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     const selector = pane.getByRole("combobox", { name: "Repository" });
     await expect(selector.locator("option")).toHaveText(["docs +0 −0", "fetcher +2 −0"]);
@@ -62,14 +63,14 @@ test("B32: each repository's lines changed in the selector, and Last turn over A
 
 /** A stand-in `gh` that records its arguments and answers the tab's questions. */
 function fakeGh(home: string): string {
-  const gh = path.join(home, "gh");
+  const gh = path.join(home, binName("gh"));
   const log = path.join(home, "gh.jsonl");
   const pr = { number: 21, title: "Shrink the hero image", author: { login: "ada" }, headRefName: "hero", baseRefName: "main", isDraft: false, reviewDecision: "REVIEW_REQUIRED", updatedAt: "2015-10-25T09:00:00Z", url: "https://github.example/acme/website/pull/21" };
   const activity = {
     comments: [{ author: { login: "brin" }, body: "Does **WebP** load on old phones?", createdAt: "2015-10-25T10:00:00Z" }],
     reviews: [{ author: { login: "cy" }, body: "Keep the JPEG as a fallback.", state: "CHANGES_REQUESTED", submittedAt: "2015-10-25T11:00:00Z" }],
   };
-  fs.writeFileSync(gh, `#!/usr/bin/env node
+  writeBin(gh, `#!/usr/bin/env node
 const fs = require("fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd() }) + "\\n");
@@ -81,7 +82,6 @@ if (what === "pr" && verb === "diff") { process.stdout.write("diff --git a/hero.
 if (what === "pr" && verb === "create") { console.log("https://github.example/acme/website/pull/22"); process.exit(0); }
 process.stderr.write("unknown command\\n"); process.exit(1);
 `);
-  fs.chmodSync(gh, 0o755);
   return gh;
 }
 
@@ -110,7 +110,7 @@ test("B32: the pull request's comments and reviews; Create pull request with a w
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Git" }).click();
     await settings.getByRole("checkbox", { name: /A pull-request tab/ }).check();

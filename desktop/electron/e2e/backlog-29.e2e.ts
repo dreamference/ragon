@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B29: preview comments on an element and on a dragged area go to the composer together; the address suggests the tab's history", async () => {
@@ -22,7 +22,7 @@ test("B29: preview comments on an element and on a dragged area go to the compos
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+t");
+    await page.keyboard.press("ControlOrMeta+t");
     const address = page.getByRole("combobox", { name: "Address" });
     await address.fill(url);
     await address.press("Enter");

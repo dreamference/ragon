@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const sent = (home: string, method: string) => received(home).filter((line) => line.method === method).map((line) => line.params?.threadId);
@@ -32,19 +32,19 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
     await expect(page.locator(".server-project h2", { hasText: "Launch" })).toBeVisible();
 
     // Ctrl-click chooses without opening; a second Ctrl-click takes one out again.
-    await row("flaky retry").locator(".thread").click({ modifiers: ["Control"] });
-    await row("Compress the hero image").locator(".thread").click({ modifiers: ["Control"] });
+    await row("flaky retry").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
+    await row("Compress the hero image").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
     await expect(bar).toContainText("2 selected");
     await expect(page.locator(".sidebar .thread-row.chosen")).toHaveCount(2);
     // Not opened: the thread shown is not one of them.
     await expect(page.locator(".sidebar .thread-row.selected")).toHaveCount(0);
-    await row("Compress the hero image").locator(".thread").click({ modifiers: ["Control"] });
+    await row("Compress the hero image").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
     await expect(bar).toContainText("1 selected");
 
     // Shift-click: every row from the anchor (the last Ctrl-click) to the one clicked, in the order the sidebar shows them.
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
-    await row("flaky retry").locator(".thread").click({ modifiers: ["Control"] });
+    await row("flaky retry").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
     await row("Compress the hero image").locator(".thread").click({ modifiers: ["Shift"] });
     const shown = await page.locator(".sidebar .thread-row[data-thread-id]").evaluateAll((rows) => rows.map((entry) => (entry as HTMLElement).dataset.threadId));
     const [from, to] = [shown.indexOf("w1"), shown.indexOf("w3")].sort((a, b) => a - b);
@@ -58,8 +58,8 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
     await expect(bar).toHaveCount(0);
 
     // Move: the chosen threads into the project, as the row's Move does one.
-    await row("Log every retry").locator(".thread").click({ modifiers: ["Control"] });
-    await row("Compress the hero image").locator(".thread").click({ modifiers: ["Control"] });
+    await row("Log every retry").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
+    await row("Compress the hero image").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
     await bar.getByRole("button", { name: "Move" }).click();
     await page.getByRole("menuitem", { name: "Move to project Launch" }).click();
     await expect.poll(() => received(home).filter((line) => line.method === "thread/metadata/update").map((line) => line.params).sort((a, b) => String(a?.threadId).localeCompare(String(b?.threadId))))
@@ -68,8 +68,8 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
     await expect(page.locator(".server-project", { hasText: "Launch" })).toContainText("Compress the hero image");
 
     // Delete: the confirmation names both and how many; declined, nothing is sent and the choice stays.
-    await row("Log every retry").locator(".thread").click({ modifiers: ["Control"] });
-    await row("Compress the hero image").locator(".thread").click({ modifiers: ["Control"] });
+    await row("Log every retry").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
+    await row("Compress the hero image").locator(".thread").click({ modifiers: ["ControlOrMeta"] });
     let asked = "";
     page.once("dialog", (question) => {
       asked = question.message();
@@ -109,7 +109,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
 
     // Ask: a question chosen and archived from the bar; Ctrl+Z brings it back.
     await mode(page, "Ask");
-    await page.locator(".sidebar .thread-row", { hasText: "GB10" }).locator(".thread").click({ modifiers: ["Control"] });
+    await page.locator(".sidebar .thread-row", { hasText: "GB10" }).locator(".thread").click({ modifiers: ["ControlOrMeta"] });
     await bar.getByRole("button", { name: "Archive" }).click();
     await expect.poll(() => sent(home, "thread/archive")).toEqual(["q1"]);
     await expect(page.locator(".sidebar .thread-row", { hasText: "GB10" })).toHaveCount(0);

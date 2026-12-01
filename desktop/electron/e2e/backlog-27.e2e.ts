@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B27: a CSV tab is a table, and an HTML file opens in the preview tab from its own tab", async () => {
@@ -23,7 +23,7 @@ test("B27: a CSV tab is a table, and an HTML file opens in the preview tab from 
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+Shift+E");
+    await page.keyboard.press("ControlOrMeta+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });
     await tree.getByRole("button", { name: "sales.csv" }).click();
     const table = page.getByRole("tabpanel", { name: "sales.csv" }).getByRole("table");

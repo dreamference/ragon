@@ -98,6 +98,15 @@ interface Opening {
 
 const resourcesPath = () => (app.isPackaged ? process.resourcesPath : null);
 
+/** One of the account's known folders; a Windows account without it (a service login, a removed Documents) gets the home folder instead of an error. */
+const knownFolder = (name: "desktop" | "documents" | "downloads"): string => {
+  try {
+    return app.getPath(name);
+  } catch {
+    return app.getPath("home");
+  }
+};
+
 export async function main(options: MainOptions): Promise<void> {
   // The page is the built renderer beside this bundle, packaged or not: app:// serves files,
   // never Vite's dev server.
@@ -993,7 +1002,7 @@ export async function main(options: MainOptions): Promise<void> {
         // whose command is a package runner.
         const home = codexHome();
         if (!home) throw new Error("ragon's home folder is unknown: HOME is not set");
-        const places = { home: app.getPath("home"), desktop: app.getPath("desktop"), documents: app.getPath("documents"), downloads: app.getPath("downloads") };
+        const places = { home: app.getPath("home"), desktop: knownFolder("desktop"), documents: knownFolder("documents"), downloads: knownFolder("downloads") };
         if (message.type === "mcpb/list") return mcpb.listBundles(home);
         if (message.type === "mcpb/remove") return mcpb.removeBundle(home, String(message.name)).then(() => null);
         if (message.type === "mcpb/pick") {
@@ -1164,7 +1173,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "dialog/save-text": {
         // Only a file name is suggested (no folder from the page); the user picks where it goes.
         const name = path.basename(String(message.name)) || "thread.md";
-        const chosen = await dialog.showSaveDialog(own, { title: "Export the thread", defaultPath: path.join(app.getPath("documents"), name) });
+        const chosen = await dialog.showSaveDialog(own, { title: "Export the thread", defaultPath: path.join(knownFolder("documents"), name) });
         if (chosen.canceled || !chosen.filePath) return null;
         await fs.promises.writeFile(chosen.filePath, String(message.text), "utf8");
         return chosen.filePath;

@@ -12,6 +12,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { workIn } from "./stand-in";
+import { binName, homeEnv, writeBin } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -27,7 +28,7 @@ const sandboxFlags = ((): string[] => {
   }
 })();
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /**
@@ -40,8 +41,8 @@ function standIn(home: string): string {
   const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
   fs.mkdirSync(prefs, { recursive: true });
   fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
-  const ragon = path.join(home, "ragon");
-  fs.writeFileSync(ragon, `#!/usr/bin/env node
+  const ragon = path.join(home, binName("ragon"));
+  writeBin(ragon, `#!/usr/bin/env node
 const fs = require("fs");
 fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 if (process.argv.includes("app-server")) fs.writeFileSync(${JSON.stringify(path.join(home, "server.pid"))}, String(process.pid));
@@ -75,7 +76,6 @@ rl.on("line", (line) => {
   else if (m.id !== undefined && m.method) console.log(JSON.stringify({ id: m.id, result: { data: [] } }));
 });
 `);
-  fs.chmodSync(ragon, 0o755);
   return ragon;
 }
 
@@ -100,7 +100,7 @@ test("ragon app alone opens the one app window on Ask, and the menu switches it 
   const ragon = standIn(home);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
   });
   try {
     const page = await app.firstWindow();
@@ -129,7 +129,7 @@ test("Work opens on app:// and reaches the agent through electronBridge", async 
   const ragon = standIn(home);
   const app = await launch({
     args: [main, "--work"],
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
   });
   try {
     const page = await app.firstWindow();
@@ -162,7 +162,7 @@ test("Ask in the app window: the main process composes the prompt, makes the fol
   const codexHome = path.join(home, ".ragon");
   const app = await launch({
     args: [main, "--work"],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
   });
   try {
     const page = await app.firstWindow();
@@ -199,7 +199,7 @@ test("a refusal reaches the page without an error in the main process's log", as
   const ragon = standIn(home);
   const app = await launch({
     args: [main, "--work"],
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
   });
   let log = "";
   app.process().stderr?.on("data", (chunk: Buffer) => (log += chunk.toString("utf8")));
@@ -232,7 +232,7 @@ test("SIGTERM quits the app, the agent's server with it", async () => {
   const ragon = standIn(home);
   const electronBinary = require("electron") as unknown as string;
   const child = spawn(electronBinary, [...sandboxFlags, main, "--work"], {
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
     stdio: "ignore",
   });
   try {
@@ -266,7 +266,7 @@ test("New thread with a folder named starts nothing until the first message, whi
   fs.mkdirSync(project);
   const app = await launch({
     args: [main, "--work"],
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1" },
   });
   try {
     const page = await app.firstWindow();
@@ -309,7 +309,7 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
   execFileSync("mkfifo", [fifo]);
   const electronBinary = require("electron") as unknown as string;
   const child = spawn(electronBinary, [...sandboxFlags, main, "--work"], {
-    env: { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1", RAGON_TEST_PENDING_READ: fifo },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: ragon, RAGON_HIDDEN: "1", RAGON_TEST_PENDING_READ: fifo },
     stdio: "ignore",
   });
   try {

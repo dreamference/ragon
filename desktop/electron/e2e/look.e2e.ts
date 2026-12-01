@@ -11,11 +11,12 @@ import path from "node:path";
 import { test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
+import { binName, homeEnv, writeBin } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!out || !process.env.DISPLAY || !fs.existsSync(main), "needs RAGON_LOOK_DIR, a display and the Vite build");
+test.skip(!out || (process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs RAGON_LOOK_DIR, a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const ANSWER = `The GB10 has **one pool of LPDDR5X memory** that the CPU and the GPU both address, so there is no copy over a bus before the GPU can use a tensor.
@@ -86,8 +87,8 @@ function threads(home: string, askRoot: string) {
 
 /** A stand-in `ragon` that lists the threads above, resumes them, and asks to run a command in w1. */
 function standIn(home: string, askRoot: string): string {
-  const ragon = path.join(home, "ragon");
-  fs.writeFileSync(ragon, `#!/usr/bin/env node
+  const ragon = path.join(home, binName("ragon"));
+  writeBin(ragon, `#!/usr/bin/env node
 const threads = ${JSON.stringify(threads(home, askRoot))};
 if (process.argv[2] === "airgapped") { console.log('{"level":"off","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
@@ -118,7 +119,6 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
   say({ id: m.id, result: { data: [] } });
 });
 `);
-  fs.chmodSync(ragon, 0o755);
   return ragon;
 }
 
@@ -134,7 +134,7 @@ test("the look", async () => {
   fs.mkdirSync(out!, { recursive: true });
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon },
   });
   try {
     const page = await app.firstWindow();

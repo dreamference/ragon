@@ -7,13 +7,13 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B23: Settings › Appearance offers a bundled readable font, used at once and kept", async () => {
   const { page, home, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Appearance" }).click();
     await settings.getByLabel(/A font made for reading/).check();

@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B12: /review's findings sit on their lines in the review pane, fold, and go to the composer", async () => {
@@ -22,7 +22,7 @@ test("B12: /review's findings sit on their lines in the review pane, fold, and g
     await composer.press("Enter");
     await expect(page.locator(".review-result")).toContainText("Timeout is hard-coded");
     // The review pane, on the last turn's diff: the first finding on line 14, the other listed above the files.
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     await page.getByRole("button", { name: "Last turn" }).click();
     const onLine = page.locator(".diff-table .review-finding", { hasText: "Timeout is hard-coded" });
     await expect(onLine).toContainText("Pass the timeout in from the caller.");

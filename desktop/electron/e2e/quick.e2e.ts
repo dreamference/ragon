@@ -11,12 +11,15 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch } from "./apps";
 import { projectFolders, runs, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
-const SHORTCUT = "Super+Alt+F12";
+// Windows keeps every Super (Windows-key) chord and F12 for itself, so the unlikely test key is Ctrl+Alt+Shift+F9 (Cmd+Option+Shift+F9 on a Mac).
+const SHORTCUT = "Ctrl+Alt+Shift+F9";
+const ACCELERATOR = "CommandOrControl+Alt+Shift+F9";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const dataFolder = (home: string) => path.join(home, ".local", "share", "dev.dreamference.ragon");
@@ -34,7 +37,7 @@ async function open(prefs: Record<string, unknown> | null): Promise<{ app: Elect
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }) },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }) },
   });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
@@ -66,7 +69,12 @@ test("off by default: no shortcut taken, and closing the window quits as before"
 test("on: the shortcut taken, the box asks a new question in Ask at once, the window kept in the tray, Settings turns it off", async () => {
   const { app, page, home, close } = await open({ quickEntry: true, quickEntryShortcut: SHORTCUT, keepInTray: true });
   try {
-    expect(await registered(app, "Super+Alt+F12")).toBe(true);
+    if (process.platform === "win32") {
+      // A Windows session without an interactive desktop (a service or an ssh login) lets no process take a system-wide key.
+      const probe = await app.evaluate(({ globalShortcut }) => { const ok = globalShortcut.register("CommandOrControl+Alt+Shift+F8", () => {}); globalShortcut.unregister("CommandOrControl+Alt+Shift+F8"); return ok; });
+      test.skip(!probe, "this Windows session has no interactive desktop: no system-wide shortcut can be registered");
+    }
+    expect(await registered(app, ACCELERATOR)).toBe(true);
     // The box: its own window on the app's page, the question typed and sent with Enter.
     const opened = app.waitForEvent("window");
     await openBox(app);
@@ -94,12 +102,12 @@ test("on: the shortcut taken, the box asks a new question in Ask at once, the wi
     });
     await expect(page.getByRole("button", { name: "Mode", exact: true })).toHaveText("Ask");
     // Settings › General turns the shortcut off, and the main process lets it go.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const quick = page.locator("fieldset.quick-entry");
     await expect(quick).toBeVisible();
     await expect(quick.getByRole("status")).toContainText("opens the box from any app");
     await quick.getByRole("checkbox", { name: /Ask a quick question from any app/ }).uncheck();
-    await expect.poll(() => registered(app, "Super+Alt+F12")).toBe(false);
+    await expect.poll(() => registered(app, ACCELERATOR)).toBe(false);
     expect(runs(home).filter((args) => args.includes("app-server"))).toHaveLength(1);
   } finally {
     await close();

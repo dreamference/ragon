@@ -8,7 +8,7 @@ import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { projectFolders, workIn } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B9: a second thread in a checkout where another is working is told which, with Open and a worktree", async () => {
@@ -23,7 +23,7 @@ test("B9: a second thread in a checkout where another is working is told which, 
     await page.keyboard.press("Enter");
     await expect(page.getByRole("region", { name: "The agent's plan" })).toBeVisible();
     // A new thread in the same folder: the row names the working one.
-    await page.keyboard.press("Control+n");
+    await page.keyboard.press("ControlOrMeta+n");
     await workIn(page, website);
     const clash = page.locator(".checkout-clash");
     await expect(clash).toContainText("Another chat is working in this checkout: Fix the retry with a plan.");

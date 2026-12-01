@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Page } from "@playwright/test";
+import { binName, writeBin } from "./node-bin";
 
 const thread = (id: string, cwd: string, name: string | null, preview: string, updatedAt: number, turns: unknown[] = []) => ({
   id, cwd, name, preview, turns, status: { type: "idle" }, ephemeral: false, parentThreadId: null,
@@ -85,9 +86,9 @@ const FILES = ["fetcher/client.py", "fetcher/__init__.py", "fetcher/backoff.py",
 
 /** Writes the stand-in `ragon` into `home` and returns its path. */
 export function writeStandIn(home: string, askRoot: string): string {
-  const ragon = path.join(home, "ragon");
+  const ragon = path.join(home, binName("ragon"));
   const { fetcher } = projectFolders(home);
-  fs.writeFileSync(ragon, `#!/usr/bin/env node
+  writeBin(ragon, `#!/usr/bin/env node
 const fs = require("fs");
 fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 // Airgapped on while the test has left a file saying so (links.e2e.ts).
@@ -608,7 +609,6 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
   }
 });
 `);
-  fs.chmodSync(ragon, 0o755);
   return ragon;
 }
 

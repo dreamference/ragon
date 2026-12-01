@@ -10,7 +10,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers } from "./apps";
 import { main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("the tray's Windows image has one drawing per scaling, found beside tray.png", async () => {
@@ -25,6 +25,7 @@ test("the tray's Windows image has one drawing per scaling, found beside tray.pn
 });
 
 test("the title bar leaves the window controls the room the overlay says they take", async () => {
+  test.skip(process.platform === "darwin", "the window controls are the traffic lights, on the left, outside the overlay");
   const { page, close } = await open();
   try {
     const measured = await page.evaluate(() => {

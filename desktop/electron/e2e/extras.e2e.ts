@@ -9,11 +9,12 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, runs, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 interface Session {
@@ -33,7 +34,7 @@ async function open(extraEnv: Record<string, string> = {}): Promise<Session> {
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }), ...extraEnv },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }), ...extraEnv },
   });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");

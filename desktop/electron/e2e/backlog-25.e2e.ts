@@ -8,13 +8,13 @@ import { closeLeftovers } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B25: Settings › Worktrees counts the kept worktrees per repository, or across all of them when asked", async () => {
   const { page, home, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Worktrees" }).click();
     const across = settings.getByRole("checkbox", { name: /across all repositories/ });

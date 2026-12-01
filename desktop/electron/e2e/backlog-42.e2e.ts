@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { runs } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B42: a task repeats on chosen weekdays, every N nights or on a day of the month", async () => {

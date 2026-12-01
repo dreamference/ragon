@@ -8,7 +8,7 @@ import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B16: each MCP tool can be always allowed, asked each time, or turned off, written as the keys ragon reads", async () => {

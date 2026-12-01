@@ -9,7 +9,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received, workIn } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const text = (line: { params?: Record<string, unknown> }) => String(((line.params?.input as { text?: string }[] | undefined) ?? [])[0]?.text ?? "");

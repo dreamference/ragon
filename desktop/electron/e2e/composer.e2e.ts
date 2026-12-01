@@ -10,10 +10,11 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 /** Pastes text into the composer as the system's clipboard would. */
@@ -32,7 +33,7 @@ test("a long paste is an attachment: a file in the question's folder in Ask, a b
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
@@ -48,7 +49,8 @@ test("a long paste is an attachment: a file in the question's folder in Ask, a b
     await expect(page.locator(".item.agent").last()).toContainText("Done", { timeout: 15_000 });
     const asked = received(home).filter((line) => line.method === "turn/start").pop();
     const text = JSON.stringify(asked?.params);
-    const file = /(\/[^"]*pasted-[^"]*\.txt)/.exec(text)?.[1];
+    const found = /((?:[A-Za-z]:\\\\|\/)[^"]*pasted-[^"]*\.txt)/.exec(text)?.[1];
+    const file = found?.replace(/\\\\/g, "\\");
     expect(file).toBeTruthy();
     expect(fs.readFileSync(file as string, "utf8")).toBe(LOG);
     expect(text).not.toContain("fetch retry 59");
@@ -81,7 +83,7 @@ test("a ! command runs in the user's shell at /airgapped off with its output in 
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
   const shells = () => received(home).filter((line) => line.method === "thread/shellCommand").map((line) => line.params);
   try {
     const page = await app.firstWindow();

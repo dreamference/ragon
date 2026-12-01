@@ -8,7 +8,7 @@ import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 import { received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B28: a terminal opens as a tab in the tab area, from New tab or, when Settings say so, from Ctrl+`", async () => {
@@ -19,13 +19,13 @@ test("B28: a terminal opens as a tab in the tab area, from New tab or, when Sett
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
     // Settings › Terminal tabs: in the tab area.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "General", exact: true }).click();
     await settings.getByRole("combobox", { name: "Default terminal location" }).selectOption("tabs");
     await expect.poll(() => readPrefs(home).terminalPlace).toBe("tabs");
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+`");
+    await page.keyboard.press("ControlOrMeta+`");
     const tab = page.getByRole("tabpanel", { name: "Terminal" });
     await expect(tab.locator(".xterm-rows")).toContainText("stand-in shell in");
     await page.keyboard.type("echo hello from the tab area");

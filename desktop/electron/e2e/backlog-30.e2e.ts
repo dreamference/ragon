@@ -8,7 +8,7 @@ import { expect, test } from "@playwright/test";
 import { closeLeftovers, fromMore } from "./apps";
 import { main, open } from "./backlog-session";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("B30: Files from answers lists what Ask's questions' folders hold, and opens one beside its question", async () => {

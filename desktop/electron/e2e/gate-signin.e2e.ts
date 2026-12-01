@@ -19,6 +19,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { homeEnv } from "./node-bin";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
@@ -77,7 +78,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
   expect(versionLine).toBe(`Ragon ${version}`);
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gate-e7-"));
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), RAGON_NODE: node, LANG: "en_US.UTF-8", LANGUAGE: "en" };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), RAGON_NODE: node, LANG: "en_US.UTF-8", LANGUAGE: "en" };
   delete env.RAGON_GATE_E7_DIR;
   const child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
   let browser: Browser | null = null;

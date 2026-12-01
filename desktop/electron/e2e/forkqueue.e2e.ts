@@ -9,10 +9,11 @@ import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, writeStandIn, workIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("a fork from the first of two turns, an edit in a new thread, and two queued messages edited and reordered", async () => {
@@ -22,7 +23,7 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
@@ -63,7 +64,7 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
     await expect(composer).toHaveValue("Now log every retry.");
 
     // Two messages queued on a running thread: the first edited, the second moved up.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByLabel(/Queue: it waits/).check();
     await page.keyboard.press("Escape");
     await page.locator(".thread", { hasText: "debug level" }).click();

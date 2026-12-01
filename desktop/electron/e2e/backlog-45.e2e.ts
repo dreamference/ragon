@@ -2,6 +2,7 @@
 // Needs a display and the Vite build (`npm run package` first).
 //   npm run e2e -- backlog-45
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
@@ -10,8 +11,13 @@ import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
+
+// ${HOME} in a manifest is Electron's home folder; on a Mac that is the account's, whatever HOME says.
+const userHome = (home: string): string => (process.platform === "linux" ? home : os.homedir());
+// The bundle's ${HOME}/notes: joined with a slash, as the app does, whatever the platform.
+const notesFolder = (home: string): string => (process.platform === "win32" ? `${userHome(home)}/notes` : path.join(userHome(home), "notes"));
 
 test("B45: a bundle's manifest is shown first, Install unpacks it and adds its server through config/batchWrite (airgapped on too), Remove takes it out", async () => {
   const { app, page, home, close } = await open({
@@ -47,10 +53,10 @@ test("B45: a bundle's manifest is shown first, Install unpacks it and adds its s
     const card = view.getByRole("region", { name: "Bundle to install" });
     await expect(card.getByRole("heading")).toHaveText("Notes search 1.2.0");
     await expect(card).toContainText("By Example Tools.");
-    await expect(card.locator(".mcp-bundle-command")).toHaveText(`node ${dir}/server/index.js --root \${user_config.root}`);
+    await expect(card.locator(".mcp-bundle-command")).toHaveText(`node ${process.platform === "win32" ? JSON.stringify(`${dir}/server/index.js`) : `${dir}/server/index.js`} --root \${user_config.root}`);
     await expect(card).toContainText("NOTES_TOKEN=${user_config.token}");
     await expect(card).toContainText("Not signed.");
-    await expect(card.getByRole("textbox", { name: "Notes folder" })).toHaveValue(path.join(home, "notes"));
+    await expect(card.getByRole("textbox", { name: "Notes folder" })).toHaveValue(notesFolder(home));
     await expect(card.getByLabel("Token")).toHaveAttribute("type", "password");
     expect(fs.existsSync(dir)).toBe(false);
     expect(writes()).toEqual([]);
@@ -59,7 +65,7 @@ test("B45: a bundle's manifest is shown first, Install unpacks it and adds its s
     await card.getByRole("button", { name: "Install", exact: true }).click();
     await expect.poll(writes).toEqual([{
       edits: [{ keyPath: "mcp_servers.notes-search", mergeStrategy: "replace",
-        value: { command: "node", args: [`${dir}/server/index.js`, "--root", path.join(home, "notes")], env: { NOTES_TOKEN: "s3cret" }, cwd: dir } }],
+        value: { command: "node", args: [`${dir}/server/index.js`, "--root", notesFolder(home)], env: { NOTES_TOKEN: "s3cret" }, cwd: dir } }],
       filePath: null, expectedVersion: null, reloadUserConfig: true,
     }]);
     expect(fs.readFileSync(path.join(dir, "server", "index.js"), "utf8")).toBe("console.log('notes')\n");

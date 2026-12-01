@@ -10,11 +10,12 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 async function open() {
@@ -24,7 +25,7 @@ async function open() {
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
@@ -195,7 +196,7 @@ test("A8, A12: Customize holds Skills and Plugins (MCP servers and Apps under Pl
     await shoot("customize-plugins.png");
     await view.getByRole("button", { name: "Close" }).click();
 
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     const nav = page.getByRole("navigation", { name: "Settings pages" });
     for (const name of ["Notifications", "Connections", "Hooks", "Import"]) await expect(nav.getByRole("button", { name, exact: true })).toBeVisible();

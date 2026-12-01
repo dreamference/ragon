@@ -15,11 +15,13 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 import { closeApp, closeLeftovers, launch, mode, fromMore } from "./apps";
 
 import { DIFF, projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
+import { binName, writeBin } from "./node-bin";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 interface Session {
@@ -40,7 +42,7 @@ async function open(prepare?: (home: string) => void, extraEnv: (home: string) =
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_ADMIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }), ...extraEnv(home) },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_ADMIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }), ...extraEnv(home) },
   });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
@@ -113,7 +115,7 @@ test("1 file tree and file tabs: the folder read and followed, files highlighted
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+Shift+E");
+    await page.keyboard.press("ControlOrMeta+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });
     await expect(tree).toBeVisible();
     // Folders first, .git left out.
@@ -135,7 +137,7 @@ test("1 file tree and file tabs: the folder read and followed, files highlighted
     // A second file, then the Review tab beside them; Ctrl+W closes the tab in front, Ctrl+Shift+T reopens it.
     await tree.getByRole("button", { name: "README.md" }).click();
     await expect(page.getByRole("tab")).toHaveText([/hero\.ts/, /README\.md/]);
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     await expect(page.getByRole("tab")).toHaveText([/hero\.ts/, /README\.md/, /Review/]);
     await expect(page.getByRole("complementary", { name: "Review" })).toBeVisible();
     // The file tree, the tabs and Review beside the thread fit an 860-pixel window (the page grew to 1024 px).
@@ -144,15 +146,15 @@ test("1 file tree and file tabs: the folder read and followed, files highlighted
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1280, 860));
     await expect.poll(() => page.evaluate(() => innerHeight)).toBe(860);
     expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
-    await page.keyboard.press("Control+w");
+    await page.keyboard.press("ControlOrMeta+w");
     await expect(page.getByRole("tab")).toHaveText([/hero\.ts/, /README\.md/]);
-    await page.keyboard.press("Control+Shift+T");
+    await page.keyboard.press("ControlOrMeta+Shift+T");
     await expect(page.getByRole("tab")).toHaveText([/hero\.ts/, /README\.md/, /Review/]);
     await page.getByRole("tab", { name: /hero\.ts/ }).click();
     await expect(page.getByRole("tabpanel", { name: "hero.ts" })).toBeVisible();
     // Mention puts the file in the composer.
     await page.getByRole("tabpanel", { name: "hero.ts" }).getByRole("button", { name: "Mention" }).click();
-    await expect(page.locator(".composer textarea")).toHaveValue(new RegExp(`@${root}/src/hero\\.ts`));
+    await expect(page.locator(".composer textarea")).toHaveValue(new RegExp(`@${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/src/hero\\.ts`));
     await page.getByRole("button", { name: "Close the README.md tab" }).click();
     await expect(page.getByRole("tab")).toHaveText([/hero\.ts/, /Review/]);
     await shoot("1-files-with-review.png");
@@ -174,7 +176,7 @@ test("2 search files and go to line: Ctrl+P by name, name:line, and Ctrl+L in a 
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+p");
+    await page.keyboard.press("ControlOrMeta+p");
     const search = page.getByRole("dialog", { name: "Search files" });
     await search.getByRole("textbox", { name: "File name" }).fill("site");
     await expect(search.getByRole("option")).toHaveCount(1);
@@ -183,7 +185,7 @@ test("2 search files and go to line: Ctrl+P by name, name:line, and Ctrl+L in a 
     await page.keyboard.press("Enter");
     await expect(page.getByRole("tabpanel", { name: "site.css" })).toContainText(".hero");
     // name:line opens the file at that line, marked.
-    await page.keyboard.press("Control+p");
+    await page.keyboard.press("ControlOrMeta+p");
     await search.getByRole("textbox", { name: "File name" }).fill("hero.ts:40");
     await expect(search.getByRole("option").first()).toContainText("hero.ts");
     await page.keyboard.press("Enter");
@@ -191,7 +193,7 @@ test("2 search files and go to line: Ctrl+P by name, name:line, and Ctrl+L in a 
     await expect(hero.locator(".code-gutter .marked")).toHaveText("40");
     // Ctrl+L in the file tab: go to line.
     await hero.locator(".code-view").click();
-    await page.keyboard.press("Control+l");
+    await page.keyboard.press("ControlOrMeta+l");
     await expect(search.getByRole("textbox", { name: "File name" })).toHaveValue(":");
     await page.keyboard.type("5");
     await expect(search.getByRole("option")).toHaveText("Go to line 5");
@@ -247,7 +249,7 @@ test("3 artifacts viewer: Markdown with its picture, HTML without scripts, a PDF
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+Shift+E");
+    await page.keyboard.press("ControlOrMeta+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });
     await tree.getByRole("button", { name: "docs" }).click();
     await tree.getByRole("button", { name: "guide.md" }).click();
@@ -315,7 +317,7 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+t");
+    await page.keyboard.press("ControlOrMeta+t");
     const address = page.getByRole("combobox", { name: "Address" });
     await expect(address).toBeFocused();
     await address.fill(site.url);
@@ -355,7 +357,7 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
     // The link out is blocked now (the user's choice), and Settings › Browser shows the choice.
     await view.locator("#out").click({ noWaitAfter: true });
     await expect(page.locator(".preview-blocked")).toContainText("blocked in Settings");
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Browser" }).click();
     await expect(settings.getByRole("combobox", { name: "example.com: allow or block" })).toHaveValue("block");
@@ -364,7 +366,7 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
 
     // Bigger text: the view still sits on the tab's body.
     await page.locator(".preview-tools").click({ position: { x: 2, y: 2 } });
-    await page.keyboard.press("Control+=");
+    await page.keyboard.press("ControlOrMeta+=");
     await page.waitForTimeout(500);
     // The view sits exactly on the tab's body, in the window's pixels, at 110% text too.
     const surface = await page.locator(".preview-surface").evaluate((element) => {
@@ -376,7 +378,7 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
     await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().flatMap((w) => w.contentView.children.map((c) => (c as unknown as { getBounds(): { x: number; y: number; width: number } }).getBounds()))[0]))
       .toMatchObject({ x: surface.x, y: surface.y, width: surface.width });
     await shoot("4-preview-zoomed.png");
-    await page.keyboard.press("Control+0");
+    await page.keyboard.press("ControlOrMeta+0");
     expect(site.hits.some((hit) => hit.includes("remote"))).toBe(false);
     expect(appServers(home)).toBe(1);
   } finally {
@@ -414,7 +416,7 @@ test("5 activity: what the agent did across threads, by kind and project, a row 
 test("6 pets: Ragon's ragon above the windows, working with a turn, a quick question to Ask, Super+Alt+P", async () => {
   const { app, page, home, close } = await open();
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Mini & Pets" }).click();
     await settings.getByRole("checkbox", { name: "Show the pet" }).check();
@@ -445,7 +447,7 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
     await expect(page.locator(".composer textarea")).toHaveValue("How big is the hero image now?");
     // Super+Alt+P hides it.
     await page.locator(".turns").click({ position: { x: 10, y: 10 } });
-    await page.keyboard.press("Meta+Alt+p");
+    await page.keyboard.press(process.platform === "darwin" ? "Control+Alt+p" : "Meta+Alt+p");
     await expect.poll(() => app.windows().some((entry) => entry.url().endsWith("#pet"))).toBe(false);
     expect(appServers(home)).toBe(1);
   } finally {
@@ -465,7 +467,7 @@ test("7 suggested prompts: off by default; on, a finished turn brings the predic
     await expect(page.locator(".composer textarea")).not.toHaveAttribute("placeholder", /Tab to use/);
     expect(received(home).filter((message) => message.method === "thread/start" && (message.params as { ephemeral?: boolean })?.ephemeral)).toHaveLength(0);
 
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Suggested prompts" }).click();
     await settings.getByRole("checkbox", { name: "Predict my next message when a turn ends" }).check();
@@ -493,7 +495,7 @@ test("8 import: another agent's configuration found, plugins offered unticked, t
   const { page, home, shoot, close } = await open();
   try {
     await mode(page, "Work");
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const dialog = page.getByRole("region", { name: "Settings" });
     await dialog.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Import", exact: true }).click();
     const found = dialog.getByRole("list", { name: "Found" });
@@ -520,13 +522,13 @@ test("8 import: another agent's configuration found, plugins offered unticked, t
 
 /** A stand-in for the GitHub CLI: two pull requests, one failing check, a diff; every call logged. */
 function fakeGh(home: string): string {
-  const gh = path.join(home, "gh");
+  const gh = path.join(home, binName("gh"));
   const log = path.join(home, "gh.jsonl");
   const pr = (number: number, title: string, head: string, author: string) => ({ number, title, author: { login: author }, headRefName: head, baseRefName: "main", isDraft: false, reviewDecision: "REVIEW_REQUIRED", updatedAt: "2015-10-18T09:00:00Z", url: `https://github.example/acme/fetcher/pull/${number}` });
   const prs = [pr(12, "Retry with backoff", "retry-backoff", "ada"), pr(15, "Log every retry", "retry-log", "brin")];
   const detail = { ...prs[0], body: "Retries now wait **0.5 s, 1 s, 2 s**.", state: "OPEN", additions: 9, deletions: 3, changedFiles: 1,
     statusCheckRollup: [{ __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "FAILURE" }, { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }] };
-  fs.writeFileSync(gh, `#!/usr/bin/env node
+  writeBin(gh, `#!/usr/bin/env node
 const fs = require("fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd(), noUpdate: process.env.GH_NO_UPDATE_NOTIFIER }) + "\\n");
@@ -538,7 +540,6 @@ if (what === "pr" && verb === "diff") { process.stdout.write(${JSON.stringify(`d
 if (what === "pr" && verb === "review") { console.log("- Reviewed pull request #12"); process.exit(0); }
 process.stderr.write("unknown command\\n"); process.exit(1);
 `);
-  fs.chmodSync(gh, 0o755);
   return gh;
 }
 
@@ -546,7 +547,7 @@ test("9 pull requests: off by default; through gh, an inbox, checks, Fix and Rev
   const { page, home, shoot, close } = await open((dir) => {
     fakeGh(dir);
     execFileSync("git", ["init", "-q", projectFolders(dir).fetcher]);
-  }, (dir) => ({ RAGON_GH: path.join(dir, "gh") }));
+  }, (dir) => ({ RAGON_GH: path.join(dir, binName("gh")) }));
   const calls = () => {
     try {
       return fs.readFileSync(path.join(home, "gh.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { args: string[]; cwd: string; noUpdate: string });
@@ -560,7 +561,7 @@ test("9 pull requests: off by default; through gh, an inbox, checks, Fix and Rev
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
     await expect(page.getByRole("button", { name: "Pull requests" })).toHaveCount(0);
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Git" }).click();
     await settings.getByRole("checkbox", { name: /A pull-request tab/ }).check();
@@ -615,7 +616,7 @@ test("10 message board: off until Settings › Agents turns it on; the subagents
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "More" }).click();
     await expect(page.getByRole("menuitem", { name: "Message board" })).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Agents" }).click();
     await settings.getByRole("checkbox", { name: /A message board for subagents/ }).click();
@@ -714,7 +715,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
     await expect.poll(() => received(home).find((m) => m.method === "thread/start" && m.params?.projectId)?.params).toMatchObject({ cwd: fetcher, projectId: "proj-1", runtimeWorkspaceRoots: [website] });
     const first = () => received(home).find((m) => m.method === "turn/start" && JSON.stringify(m.params?.input).includes("Draft the release notes."));
     await expect.poll(() => JSON.stringify(first()?.params?.input ?? "")).toContain("Write for nurses, not doctors.");
-    expect(JSON.stringify(first()?.params?.input)).toContain(path.join(knowledge, "style.md"));
+    expect(JSON.stringify(first()?.params?.input)).toContain(JSON.stringify(path.join(knowledge, "style.md")).slice(1, -1));
     const started = String(first()?.params?.threadId);
     await expect(page.locator(".item.user").last()).toHaveText("Draft the release notes.");
     // The next message is not told again: nothing about the project changed.
@@ -750,7 +751,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
     await page.getByRole("menuitem", { name: "Archive chats" }).click();
     await expect.poll(() => received(home).filter((m) => m.method === "thread/archive").map((m) => m.params?.threadId).sort()).toEqual([started, "w1"].sort());
     await page.locator(".turns, .empty").first().click({ position: { x: 5, y: 5 } }).catch(() => {});
-    await page.keyboard.press("Control+Z");
+    await page.keyboard.press("ControlOrMeta+Z");
     await expect.poll(() => received(home).filter((m) => m.method === "thread/unarchive").map((m) => m.params?.threadId).sort()).toEqual([started, "w1"].sort());
 
     // Removed from the sidebar, then restored from Settings › Archived threads.
@@ -759,7 +760,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
     await page.getByRole("menuitem", { name: "Remove from the sidebar" }).click();
     await expect.poll(() => received(home).filter((m) => m.method === "project/update").pop()?.params?.metadata).toEqual({ "ragon.instructions": "Write for nurses, not doctors.", "ragon.removed": "1" });
     await expect(page.locator(".server-project", { hasText: "Launch" })).toHaveCount(0);
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("button", { name: "Archived chats" }).click();
     await page.locator("tr", { hasText: "Launch" }).getByRole("button", { name: "Restore" }).click();
     await expect.poll(() => received(home).filter((m) => m.method === "project/update").pop()?.params?.metadata).toEqual({ "ragon.instructions": "Write for nurses, not doctors." });
@@ -867,7 +868,7 @@ test("decision 5: a new thread may read its terminal tab and the preview's conso
       .toEqual(["ragon_terminal_output", "ragon_preview_console"]);
     expect(received(home).find((m) => m.method === "thread/start" && m.params?.dynamicTools)?.params).not.toHaveProperty("windowTools");
     await page.locator(".item.agent").last().waitFor();
-    await page.keyboard.press("Control+`");
+    await page.keyboard.press("ControlOrMeta+`");
     const panel = page.getByRole("region", { name: "Bottom panel" });
     await expect(panel.locator(".xterm-rows")).toContainText("stand-in shell in");
     await page.keyboard.type("echo ready on port 5173 token=abc123secret");

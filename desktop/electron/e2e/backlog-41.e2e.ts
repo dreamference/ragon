@@ -10,7 +10,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open, prefsFile, readPrefs } from "./backlog-session";
 import { projectFolders } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const RETRY = "20151020-0100-aaa";

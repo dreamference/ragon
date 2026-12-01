@@ -10,11 +10,12 @@ import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch } from "./apps";
 import { projectFolders, received, runs, writeStandIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 test("a project's page in Ask: instructions, knowledge made searchable, its questions; the context tells the agent to search it", async () => {
@@ -26,7 +27,7 @@ test("a project's page in Ask: instructions, knowledge made searchable, its ques
   const checklist = path.join(home, "checklist.md");
   fs.writeFileSync(checklist, "# Release checklist\n\nSign the manifest before publishing.\n");
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }) } });
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }) } });
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");

@@ -13,11 +13,12 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 
 import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
+import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 interface Session {
@@ -37,7 +38,7 @@ async function open(extraEnv: Record<string, string> = {}): Promise<Session> {
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
-    env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_ADMIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }), ...extraEnv },
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_ADMIN: ragon, ...(out ? {} : { RAGON_HIDDEN: "1" }), ...extraEnv },
   });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
@@ -102,14 +103,14 @@ test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approva
 
     // The model and effort picker (Ctrl+Shift+M).
     await composer.fill("");
-    await page.keyboard.press("Control+Shift+M");
+    await page.keyboard.press("ControlOrMeta+Shift+M");
     await expect(page.getByRole("menu", { name: "Model and effort" })).toBeVisible();
     await shoot("4-composer-model-picker.png");
     await page.getByRole("menuitemradio", { name: /^high/i }).click();
     await expect(page.locator(".model-chip")).toContainText(/high/i);
 
     // The follow-up preference (Settings › General), then a message into a running turn waits.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await expect(page.getByRole("region", { name: "Settings" })).toBeVisible();
     await page.getByLabel(/Queue: it waits/).check();
     await shoot("4-settings-general.png");
@@ -136,7 +137,7 @@ test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approva
 /** A git repository in the stand-in's `fetcher` folder: one commit, then two edits and a new file. */
 function scratchRepo(home: string): string {
   const root = projectFolders(home).fetcher;
-  fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n");
+  fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n");
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   const run = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" });
   const lines = Array.from({ length: 40 }, (_, index) => `    step(${index + 1})`);
@@ -171,9 +172,11 @@ test("6 review pane across threads: nothing of the last repository, and no Rever
     await expect(openMenu).toHaveCount(0);
     await page.locator(".worktree-header").getByRole("button", { name: "Open", exact: true }).click();
     await expect(openMenu).toBeVisible();
-    await page.locator(".turns").click({ position: { x: 5, y: 5 } });
+    const turns = (await page.locator(".turns").boundingBox())!;
+    // The far corner: on a narrow window the menu covers the near one.
+    await page.locator(".turns").click({ position: { x: turns.width - 5, y: turns.height - 5 } });
     await expect(openMenu).toHaveCount(0);
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     await expect(pane.locator(".review-status")).toHaveText("Reading this folder's repository…");
     await expect(pane.locator(".file-name")).toHaveText(["fetcher/client.py", "fetcher/backoff.py"], { timeout: 15_000 });
@@ -211,7 +214,7 @@ test("item 16: a hunk edited in place in the Unstaged scope, and an edit git ref
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     const first = pane.locator(".review-file").first();
     await expect(first.locator(".file-name")).toHaveText("fetcher/client.py");
@@ -265,7 +268,7 @@ test("6 Revert asks first, and keeps the thread whole when the turn's file chang
     });
     await revert.click();
     await expect(page.locator(".notice").last()).toContainText(/patch|apply|does not/i, { timeout: 10_000 });
-    expect(asked).toMatch(/^Remove this turn( and the \d+ after it)? from the thread and undo the file changes it made\?/);
+    expect(asked).toMatch(/^Remove this turn( and the \d+ after it)? from the (thread|chat) and undo the file changes it made\?/);
     // The stand-in's turn ran pytest: what a shell command changed is in no diff, and the question says so.
     expect(asked).toMatch(/Changes made by shell commands in (this turn|these turns) are not undone\./);
     expect(received(home).some((m) => m.method === "thread/revert")).toBe(false);
@@ -283,7 +286,7 @@ test("6 review pane: scopes, stage by hunk, comments, split view, a generated me
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     await expect(pane).toBeVisible();
     await expect(pane.locator(".review-file")).toHaveCount(2);
@@ -342,7 +345,7 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
   const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
   fs.mkdirSync(path.join(root, ".codex", "environments"), { recursive: true });
   fs.writeFileSync(path.join(root, ".codex", "environments", "environment.toml"),
-    'name = "Fetcher"\n[setup]\nscript = "echo setting up in $(basename $(pwd))"\n[[actions]]\nname = "Tests"\nicon = "test"\nscript = "echo ran the tests"\n');
+    'name = "Fetcher"\n[setup]\nscript = "echo setting up in ' + (process.platform === "win32" ? "%CD%" : "$(basename $(pwd))") + '"\n[[actions]]\nname = "Tests"\nicon = "test"\nscript = "echo ran the tests"\n');
   gitIn(root, "add", "-A");
   gitIn(root, "commit", "-q", "-m", "Work in progress");
   try {
@@ -359,14 +362,14 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
     await composer.fill("Count the retries and log the count.");
     await composer.press("Enter");
     await expect.poll(() => received(home).find((m) => m.method === "thread/start" && !m.params?.ephemeral)?.params?.cwd as string | undefined)
-      .toMatch(new RegExp(`/\\.ragon/worktrees/[0-9a-f]{4}/fetcher$`));
+      .toMatch(/[\\/]\.ragon[\\/]worktrees[\\/][0-9a-f]{4}[\\/]fetcher$/);
     const checkout = received(home).find((m) => m.method === "thread/start" && !m.params?.ephemeral)!.params!.cwd as string;
     const ownerFile = path.resolve(checkout, gitIn(checkout, "rev-parse", "--git-path", "codex-thread.json"));
     await expect.poll(() => fs.existsSync(ownerFile)).toBe(true);
     expect(JSON.parse(fs.readFileSync(ownerFile, "utf8")).ownerThreadId).toMatch(/^n\d+$/);
     await expect.poll(() => received(home).find((m) => m.method === "turn/start")?.params?.cwd).toBe(checkout);
     const panel = page.getByRole("region", { name: "Bottom panel" });
-    await expect(panel.locator(".panel-output")).toContainText("setting up in fetcher");
+    await expect(panel.locator(".panel-output")).toContainText(/setting up in .*fetcher/);
     await expect(page.locator(".chip.location")).toContainText("worktree · detached");
     await expect(page.locator(".item.agent")).toContainText("Done");
 
@@ -400,7 +403,7 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
     expect(fs.readFileSync(path.join(root, ".ragon", "environments", "default.toml"), "utf8")).toContain("npm test -- --silent");
     expect(fs.readFileSync(path.join(root, ".codex", "environments", "environment.toml"), "utf8")).toContain('script = "echo ran the tests"');
 
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Worktrees" }).click();
     await expect(page.getByRole("textbox", { name: "Worktree root" })).toBeVisible();
     await shoot("7-settings-worktrees.png");
@@ -417,7 +420,7 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
     await page.keyboard.press("Alt+2");
     await expect(page.getByRole("button", { name: "Mode", exact: true })).toHaveText("Work");
     // The command menu finds a thread and opens it.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("ControlOrMeta+k");
     const menu = page.getByRole("dialog", { name: "Command menu" });
     await page.getByRole("textbox", { name: "Command" }).fill("flaky");
     await shoot("2-command-menu.png");
@@ -429,51 +432,51 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
     await page.locator(".thread", { hasText: "debug level" }).click();
     await expect(page.locator(".bar .title")).toHaveText("Log every retry at debug level");
     // Back and forward.
-    await page.keyboard.press("Control+[");
+    await page.keyboard.press("ControlOrMeta+[");
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");
-    await page.keyboard.press("Control+]");
+    await page.keyboard.press("ControlOrMeta+]");
     await expect(page.locator(".bar .title")).toHaveText("Log every retry at debug level");
     // The sidebar folds away and comes back.
-    await page.keyboard.press("Control+b");
+    await page.keyboard.press("ControlOrMeta+b");
     await expect(page.locator(".work")).toHaveClass(/sidebar-hidden/);
     await shoot("2-sidebar-hidden.png");
-    await page.keyboard.press("Control+b");
+    await page.keyboard.press("ControlOrMeta+b");
     await expect(page.locator(".work")).not.toHaveClass(/sidebar-hidden/);
     // Font size.
-    await page.keyboard.press("Control+=");
+    await page.keyboard.press("ControlOrMeta+=");
     await expect.poll(() => page.evaluate(() => document.getElementById("root")?.style.zoom)).toBe("1.1");
-    await page.keyboard.press("Control+0");
+    await page.keyboard.press("ControlOrMeta+0");
     await expect.poll(() => page.evaluate(() => document.getElementById("root")?.style.zoom)).toBe("");
     // Archive, then Ctrl+Z brings the thread back.
     // The open chat shows no Pin and Archive on its row (R27): start a new chat first.
-    await page.keyboard.press("Control+n");
+    await page.keyboard.press("ControlOrMeta+n");
     await page.locator(".thread-row", { hasText: "debug level" }).hover();
     await page.locator(".thread-row", { hasText: "debug level" }).getByRole("button", { name: "Archive" }).click();
     await expect(page.locator(".thread", { hasText: "debug level" })).toHaveCount(0);
     await page.locator("body").click({ position: { x: 700, y: 400 } });
-    await page.keyboard.press("Control+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await expect(page.locator(".thread", { hasText: "debug level" })).toHaveCount(1);
     expect(received(home).some((m) => m.method === "thread/unarchive")).toBe(true);
     // Ctrl+W closes the review pane, never the window; Ctrl+Shift+T reopens it.
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     await expect(page.getByRole("complementary", { name: "Review" })).toBeVisible();
-    await page.keyboard.press("Control+w");
+    await page.keyboard.press("ControlOrMeta+w");
     await expect(page.getByRole("complementary", { name: "Review" })).toHaveCount(0);
-    await page.keyboard.press("Control+w");
-    await page.keyboard.press("Control+Shift+T");
+    await page.keyboard.press("ControlOrMeta+w");
+    await page.keyboard.press("ControlOrMeta+Shift+T");
     await expect(page.getByRole("complementary", { name: "Review" })).toBeVisible();
-    await page.keyboard.press("Control+w");
+    await page.keyboard.press("ControlOrMeta+w");
     // Rebind the model picker in Settings › Keyboard shortcuts, then use the new keys.
-    await page.keyboard.press("Control+/");
+    await page.keyboard.press("ControlOrMeta+/");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("searchbox", { name: "Search shortcuts" }).fill("effort");
     await settings.locator("tr", { hasText: "Select effort" }).getByRole("button", { name: "Edit" }).click();
-    await page.keyboard.press("Control+Alt+m");
-    await expect(settings.locator("tr", { hasText: "Select effort" }).locator("kbd")).toHaveText("Ctrl+Alt+M");
+    await page.keyboard.press("ControlOrMeta+Alt+m");
+    await expect(settings.locator("tr", { hasText: "Select effort" }).locator("kbd")).toHaveText(process.platform === "darwin" ? "Cmd+Option+M" : "Ctrl+Alt+M");
     await shoot("2-keyboard-shortcuts.png");
     await page.keyboard.press("Escape");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
-    await page.keyboard.press("Control+Alt+m");
+    await page.keyboard.press("ControlOrMeta+Alt+m");
     await expect(page.getByRole("menu", { name: "Model and effort" })).toBeVisible();
     expect(runs(home).filter((args) => args.includes("app-server"))).toHaveLength(1);
   } finally {
@@ -491,7 +494,7 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
     await page.locator(".thread", { hasText: "debug level" }).first().click();
     await expect(page.locator(".thread-row", { hasText: "flaky retry" }).first().locator(".attention")).toBeVisible();
     // Ctrl+Alt+A goes to the thread that needs the user.
-    await page.keyboard.press("Control+Alt+a");
+    await page.keyboard.press("ControlOrMeta+Alt+a");
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");
     await page.getByRole("button", { name: "Decline" }).click();
 
@@ -517,11 +520,11 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
     await shoot("3-sidebar-pins-sections-unread.png");
     await page.locator(".project.recents h2 button").click();
     await page.locator("body").click({ position: { x: 900, y: 500 } });
-    await page.keyboard.press("Control+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await expect(page.locator(".project.pinned")).toHaveCount(0);
 
     // Find in the thread.
-    await page.keyboard.press("Control+f");
+    await page.keyboard.press("ControlOrMeta+f");
     await page.getByRole("textbox", { name: "Find in this chat" }).fill("retry");
     await expect(page.locator(".find-count")).toContainText(/1 of \d+/);
     await page.keyboard.press("Enter");
@@ -589,18 +592,18 @@ test("9 layout: the review tab beside the thread, in full, hidden, and back", as
   try {
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
-    await page.keyboard.press("Control+Shift+G");
+    await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     await expect(pane.getByRole("tab", { name: /Review/ })).toBeVisible();
     await shoot("9-layout-split.png");
-    await page.keyboard.press("Control+Shift+F");
+    await page.keyboard.press("ControlOrMeta+Shift+F");
     await expect(page.locator(".work")).toHaveClass(/tabs-full/);
     await expect(page.locator(".thread-pane")).toBeHidden();
     await shoot("9-layout-full.png");
-    await page.keyboard.press("Control+Alt+b");
+    await page.keyboard.press("ControlOrMeta+Alt+b");
     await expect(pane).toHaveCount(0);
     await expect(page.locator(".thread-pane")).toBeVisible();
-    await page.keyboard.press("Control+Shift+B");
+    await page.keyboard.press("ControlOrMeta+Shift+B");
     await expect(pane).toBeVisible();
     await expect(page.locator(".work")).not.toHaveClass(/tabs-full/);
     await pane.getByRole("button", { name: "Close the Review tab" }).click();
@@ -616,7 +619,7 @@ test("10 settings: Profile, General, Appearance, Personalization, Archived chats
   fs.mkdirSync(day, { recursive: true });
   fs.writeFileSync(path.join(day, "rollout-2015-10-15T09-00-00-0199aaaa.jsonl"), JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 48210 } } } }) + "\n");
   try {
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     const go = (name: string) => settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name, exact: true }).click();
     await go("Profile");
@@ -728,7 +731,7 @@ test("Settings › Node: the nodes on the network by name, the one in use marked
   try {
     // Nothing browses before the page opens.
     expect(runs(home).some((args) => args[0] === "node")).toBe(false);
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
     const table = page.getByRole("table", { name: "Nodes" });
     await expect(table.locator("tr.in-use")).toContainText("spark-1");
@@ -759,7 +762,7 @@ test("13 subagents and memories: the panel of a thread's subagents with Stop, th
     await shoot("13-subagents.png");
     await panel.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => received(home).find((m) => m.method === "turn/interrupt")?.params).toEqual({ threadId: "s1", turnId: "ts1" });
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     await settings.getByRole("checkbox", { name: "Memories", exact: true }).click();
@@ -779,6 +782,8 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
       g.shown = [];
       g.titles = [];
       g.blocks = 0;
+      // Windows without a signed-in desktop session (a service or ssh login) reports no toast support: the test shows none anyway.
+      Notification.isSupported = () => true;
       Notification.prototype.show = function show(this: Electron.Notification) {
         g.shown.push(this.body);
         g.titles.push(this.title);
@@ -791,7 +796,7 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
       };
     });
     const shown = () => app.evaluate(() => (globalThis as unknown as { shown: string[] }).shown);
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Notifications", exact: true }).click();
     await settings.getByRole("combobox", { name: "Turn completion notifications" }).selectOption("always");
@@ -845,7 +850,7 @@ test("11 plugins and hooks: a skill turned off, a plugin installed from a local 
     await expect.poll(() => received(home).some((m) => m.method === "config/mcpServer/reload")).toBe(true);
     // Hooks moved into Settings (owner answer 8).
     await view.getByRole("button", { name: "Close" }).click();
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const hooksPage = page.getByRole("region", { name: "Settings" });
     await hooksPage.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Hooks", exact: true }).click();
     await expect(hooksPage).toContainText("ragon ledger");
@@ -884,7 +889,7 @@ test("13 memories held half: /memories per thread, the status, Delete", async ()
     await page.keyboard.press("Escape");
     await composer.press("Enter");
     await expect.poll(() => received(home).find((m) => m.method === "thread/memoryMode/set")?.params).toEqual({ threadId: "w3", mode: "disabled" });
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Personalization" }).click();
     await expect(settings).toContainText("7 chats remembered");
@@ -950,7 +955,7 @@ test("8 terminal: a tab in the thread's folder under its permissions, typing, an
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
-    await page.keyboard.press("Control+`");
+    await page.keyboard.press("ControlOrMeta+`");
     const panel = page.getByRole("region", { name: "Bottom panel" });
     await expect(panel.locator(".xterm-rows")).toContainText("stand-in shell in");
     // The panel fits in the window: the page never grows past it (it did, to 924 px in 860), and Settings stays on screen.

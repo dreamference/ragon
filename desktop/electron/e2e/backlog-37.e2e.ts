@@ -8,7 +8,7 @@ import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 const text = (line: { params?: Record<string, unknown> }) => String(((line.params?.input as { text?: string }[] | undefined) ?? [])[0]?.text ?? "");
@@ -22,7 +22,7 @@ test("B37: Ctrl+Alt+S opens an unkept side chat beside the thread, its first mes
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");
     // The recap is of the turns the thread has loaded: they arrive after the title does.
     await expect(page.getByText("The loop swallowed the last")).toBeVisible();
-    await page.keyboard.press("Control+Alt+s");
+    await page.keyboard.press("ControlOrMeta+Alt+s");
     const pane = page.getByRole("complementary", { name: "Side chat" });
     await expect(pane).toContainText("its 2 latest messages");
     // Ephemeral, in the thread's folder read-only, no prompt (so no Ask folder of its own).
@@ -55,7 +55,7 @@ test("B37: Ctrl+Alt+S opens an unkept side chat beside the thread, its first mes
     await expect.poll(() => received(home).some((line) => line.method === "thread/unsubscribe" && line.params?.threadId === sideId)).toBe(true);
 
     // Opened again and kept: a saved thread in the same folder, its first message what the side chat said.
-    await page.keyboard.press("Control+Alt+s");
+    await page.keyboard.press("ControlOrMeta+Alt+s");
     await expect(pane).toBeVisible();
     await pane.getByRole("textbox", { name: "Side chat message" }).fill("What is left?");
     await pane.getByRole("textbox", { name: "Side chat message" }).press("Enter");
