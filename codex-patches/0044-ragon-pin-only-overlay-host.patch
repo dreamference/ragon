@@ -1,7 +1,18 @@
+diff --git a/codex-rs/http-client/src/client_builder.rs b/codex-rs/http-client/src/client_builder.rs
+--- a/codex-rs/http-client/src/client_builder.rs
++++ b/codex-rs/http-client/src/client_builder.rs
+@@ -323,5 +323,6 @@ impl HttpClientBuilder {
+                 );
+                 tracing::warn!(error = %error, "failed to build HTTP client with custom CA");
+-                self.reqwest_builder(proxy_routing)
++                // Ragon: a host bound to its pin never falls back to the system roots.
++                crate::custom_ca::ragon_apply_bound(self.reqwest_builder(proxy_routing))
+                     .build()
+                     .unwrap_or_else(|fallback_error| {
 diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
 --- a/codex-rs/http-client/src/custom_ca.rs
 +++ b/codex-rs/http-client/src/custom_ca.rs
-@@ -209,4 +209,24 @@ pub fn build_rustls_client_config_with_custom_ca()
+@@ -209,4 +209,37 @@ pub fn build_rustls_client_config_with_custom_ca()
  }
  
 +/// Ragon: the names reached only under the pinned CA, each bound to the addresses the launcher proved
@@ -24,9 +35,22 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
 +    RAGON_BOUND_HOSTS.lock().map(|bound| bound.clone()).unwrap_or_default()
 +}
 +
++/// Ragon: `builder` as a client bound to the proven host must be: the pin (if any is added later) is
++/// the only root, no redirect, the name goes to its proven addresses. Unchanged while nothing is bound.
++pub(crate) fn ragon_apply_bound(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
++    let bound = ragon_bound();
++    if !bound.is_empty() {
++        builder = builder.tls_built_in_root_certs(false).redirect(reqwest::redirect::Policy::none());
++        for (name, addresses) in &bound {
++            builder = builder.resolve_to_addrs(name, addresses);
++        }
++    }
++    builder
++}
++
  /// Builds a reqwest client for spawned subprocess tests that exercise CA behavior.
  ///
-@@ -249,6 +269,9 @@ fn build_rustls_client_config(
+@@ -249,6 +282,9 @@ fn build_rustls_client_config(
      // CA bundle on top when configured.
      let mut root_store = RootCertStore::empty();
 -    let rustls_native_certs::CertificateResult { certs, errors, .. } =
@@ -38,16 +62,11 @@ diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/cu
 +    };
      if !errors.is_empty() {
          warn!(
-@@ -306,4 +329,11 @@ fn build_reqwest_client_with_env(
+@@ -305,5 +341,5 @@ fn build_reqwest_client_with_env(
+             "building HTTP client with rustls backend for custom CA bundle"
          );
-         builder = builder.use_rustls_tls();
-+        let bound = ragon_bound();
-+        if !bound.is_empty() {
-+            builder = builder.tls_built_in_root_certs(false).redirect(reqwest::redirect::Policy::none());
-+            for (name, addresses) in &bound {
-+                builder = builder.resolve_to_addrs(name, addresses);
-+            }
-+        }
+-        builder = builder.use_rustls_tls();
++        builder = ragon_apply_bound(builder.use_rustls_tls());
  
          let certificates = bundle.load_certificates()?;
 diff --git a/codex-rs/http-client/src/lib.rs b/codex-rs/http-client/src/lib.rs
