@@ -727,7 +727,8 @@ async fn run_inner(user_args: &[String]) -> anyhow::Result<i32> {
         .unwrap_or(prompt);
     // The model server, found once here and handed to the child, and the model it serves.
     let host = crate::node::resolve_host(false).await?;
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).no_proxy().build()?;
+    // Through the launcher's own client: a node at its overlay name is reached under its pin.
+    let client = crate::proxy::direct_client(Duration::from_secs(10))?;
     let served = crate::served_model(&client, &host).await;
     if let (Some(asked), Some(served)) = (&request.model, &served)
         && *asked != served.id

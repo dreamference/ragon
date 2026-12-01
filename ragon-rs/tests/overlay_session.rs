@@ -347,6 +347,10 @@ fn only_names_under_the_overlay_domain_count_as_the_overlay() {
         "http://ragon-11111111-aaaa.netbird.selfhosted:8000",
         "https://mightling-11111111-aaaa.netbird.selfhosted",
         "https://RAGON-11111111-AAAA.NetBird.SelfHosted.:8000/v1",
+        // Forms the URL standard reads as the same host, which `reqwest` connects to.
+        "http://ragon-11111111-aaaa.netbird%2Eselfhosted:8000",
+        "http://ragon-11111111-aaaa.netbird\u{3002}selfhosted:8000",
+        "ragon-11111111-aaaa.netbird.selfhosted:8000",
     ] {
         assert!(proxy::is_overlay_host(yes), "{yes}");
     }
@@ -475,4 +479,18 @@ async fn sign_in_start_refuses_an_overlay_gate_nobody_proved() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(count.load(Ordering::SeqCst), 0);
     assert!(!auth::pin::path(&home, NODE).exists());
+}
+
+#[tokio::test]
+async fn a_helper_process_is_given_the_https_url_of_the_proven_node() {
+    // The code index's session process reads the host from the environment and speaks plain HTTP to
+    // what it finds there; it must not be handed the overlay name as it was configured.
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let gate = ca("gate");
+    let (real, _) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
+    let home = home("child", Some((NODE, &gate)));
+    ragon_launcher::node::overlay_session(&resolves_to(real), Some(&home), &remembered(real)).await.expect("session");
+    let bound = proxy::overlay_binding().expect("bound");
+    assert_eq!(bound.base_url(), format!("https://{OVERLAY}:{}", real.port()));
+    proxy::bind_overlay(None);
 }

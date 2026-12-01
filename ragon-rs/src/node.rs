@@ -642,9 +642,10 @@ pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&
 /// is held under, and then only after the proof. Anything else has no id to match to a pin: refused
 /// before any connection.
 pub async fn overlay_host_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, host: &str, remembered: Option<&Node>) -> anyhow::Result<String> {
-    let name = crate::proxy::host_name(host).unwrap_or_default();
+    let name = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| crate::proxy::host_name(host)).unwrap_or_default();
+    let name = name.trim_end_matches('.');
     let port = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.port());
-    match remembered.filter(|node| !node.node.is_empty() && node.remote.eq_ignore_ascii_case(&name)) {
+    match remembered.filter(|node| !node.node.is_empty() && node.remote.trim_end_matches('.').eq_ignore_ascii_case(name)) {
         Some(node) => {
             let node = Node { model_port: port.unwrap_or(node.model_port), ..node.clone() };
             overlay_session(resolver, home, &node).await
