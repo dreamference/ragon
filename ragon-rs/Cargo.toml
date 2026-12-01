@@ -21,6 +21,8 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 codex-extension-api = { workspace = true }
+# The name-to-address binding and pin-only roots of a session over the overlay (patch 0044).
+codex-http-client = { workspace = true }
 codex-models-manager = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.
 codex-prompts = { workspace = true }
@@ -133,5 +135,9 @@ codex-agent-roles = { workspace = true }
 codex-protocol = { workspace = true }
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
+# tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 zip = { workspace = true }

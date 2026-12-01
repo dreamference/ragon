@@ -1,0 +1,61 @@
+diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
+--- a/codex-rs/http-client/src/custom_ca.rs
++++ b/codex-rs/http-client/src/custom_ca.rs
+@@ -209,4 +209,24 @@ pub fn build_rustls_client_config_with_custom_ca()
+ }
+ 
++/// Ragon: the names reached only under the pinned CA, each bound to the addresses the launcher proved
++/// them at (REMOTE_ACCESS §16.4.1). While one is set, every client built here trusts the pin alone,
++/// follows no redirect and never asks the system resolver for that name.
++static RAGON_BOUND_HOSTS: std::sync::Mutex<Vec<(String, Vec<std::net::SocketAddr>)>> = std::sync::Mutex::new(Vec::new());
++
++/// Ragon: binds `name` to `addresses` for every client built after this call (the launcher calls it
++/// once per start, after its own proof; an empty list unbinds).
++pub fn ragon_bind_host(name: &str, addresses: Vec<std::net::SocketAddr>) {
++    if let Ok(mut bound) = RAGON_BOUND_HOSTS.lock() {
++        bound.clear();
++        if !addresses.is_empty() {
++            bound.push((name.to_string(), addresses));
++        }
++    }
++}
++
++fn ragon_bound() -> Vec<(String, Vec<std::net::SocketAddr>)> {
++    RAGON_BOUND_HOSTS.lock().map(|bound| bound.clone()).unwrap_or_default()
++}
++
+ /// Builds a reqwest client for spawned subprocess tests that exercise CA behavior.
+ ///
+@@ -249,6 +269,9 @@ fn build_rustls_client_config(
+     // CA bundle on top when configured.
+     let mut root_store = RootCertStore::empty();
+-    let rustls_native_certs::CertificateResult { certs, errors, .. } =
+-        rustls_native_certs::load_native_certs();
++    let rustls_native_certs::CertificateResult { certs, errors, .. } = if ragon_bound().is_empty() {
++        rustls_native_certs::load_native_certs()
++    } else {
++        rustls_native_certs::CertificateResult::default()
++    };
+     if !errors.is_empty() {
+         warn!(
+@@ -306,4 +329,11 @@ fn build_reqwest_client_with_env(
+         );
+         builder = builder.use_rustls_tls();
++        let bound = ragon_bound();
++        if !bound.is_empty() {
++            builder = builder.tls_built_in_root_certs(false).redirect(reqwest::redirect::Policy::none());
++            for (name, addresses) in &bound {
++                builder = builder.resolve_to_addrs(name, addresses);
++            }
++        }
+ 
+         let certificates = bundle.load_certificates()?;
+diff --git a/codex-rs/http-client/src/lib.rs b/codex-rs/http-client/src/lib.rs
+--- a/codex-rs/http-client/src/lib.rs
++++ b/codex-rs/http-client/src/lib.rs
+@@ -33,4 +33,5 @@ pub use crate::custom_ca::BuildCustomCaTransportError;
+ pub use crate::custom_ca::build_reqwest_client_for_subprocess_tests;
+ pub use crate::custom_ca::build_reqwest_client_with_custom_ca;
++pub use crate::custom_ca::ragon_bind_host;
+ pub use crate::custom_ca::build_rustls_client_config_with_custom_ca;
+ pub use crate::custom_ca::maybe_build_rustls_client_config_with_custom_ca;

@@ -62,10 +62,90 @@ pub fn node_urls(node: &ragon_node_locator::Node) -> Vec<String> {
 /// by its own CA, AUTH §6).
 pub fn direct_client(timeout: std::time::Duration) -> reqwest::Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder().no_proxy().timeout(timeout);
+    if let Some(bound) = overlay_binding() {
+        // A session over the overlay trusts the pin and nothing else, reaches the node at the
+        // address the launcher resolved, and follows no redirect (REMOTE_ACCESS §16.4.1).
+        return bound.apply(builder).build();
+    }
     if let Some(cert) = NODE_CA.get().and_then(|pem| reqwest::Certificate::from_pem(pem).ok()) {
         builder = builder.add_root_certificate(cert);
     }
     builder.build()
+}
+
+/// The domain NetBird gives the peers of a Ragon network (REMOTE_ACCESS §4.1).
+const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
+
+/// Whether the host of `url` is a name under the overlay's domain: such a host follows the rule of
+/// REMOTE_ACCESS §16.4.1 whatever its source, TLS under the node's pin or a refusal, never a first-use
+/// pin and never plain HTTP. Only the name is judged here; an address inside NetBird's network is
+/// recognised by the destination rule's other half (row R2, D1), which needs NetBird's own report.
+pub fn is_overlay_host(url: &str) -> bool {
+    host_name(url).is_some_and(|host| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        host.strip_suffix(OVERLAY_DOMAIN).is_some_and(|rest| rest.ends_with('.'))
+    })
+}
+
+/// The node behind an overlay name, proven under its pin for this session: the name, the addresses
+/// NetBird gave for it and the pinned CA (PEM). Replaced at every start, never read from a file, so a
+/// "proven" never outlives the session that proved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayBinding {
+    pub name: String,
+    pub addresses: Vec<std::net::SocketAddr>,
+    pub ca_pem: Vec<u8>,
+    /// The pin file the CA was read from, which Codex trusts as `CODEX_CA_CERTIFICATE`.
+    pub ca_path: std::path::PathBuf,
+}
+
+impl OverlayBinding {
+    /// `builder` for a client that may only reach the bound name: the pin is its only root
+    /// (built-in roots off), the name goes to the bound addresses without asking the system
+    /// resolver, and redirects are not followed.
+    #[must_use]
+    pub fn apply(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        let builder = builder.tls_built_in_root_certs(false).resolve_to_addrs(&self.name, &self.addresses).redirect(reqwest::redirect::Policy::none());
+        match reqwest::Certificate::from_pem(&self.ca_pem) {
+            Ok(cert) => builder.add_root_certificate(cert),
+            Err(_) => builder,
+        }
+    }
+
+    /// Whether `url` is at the bound name.
+    #[must_use]
+    pub fn covers(&self, url: &str) -> bool {
+        host_name(url).is_some_and(|host| host.eq_ignore_ascii_case(&self.name))
+    }
+}
+
+static OVERLAY: std::sync::Mutex<Option<OverlayBinding>> = std::sync::Mutex::new(None);
+
+/// Binds this process's launcher clients to the proven overlay node (`None` removes the binding).
+pub fn bind_overlay(binding: Option<OverlayBinding>) {
+    // Codex's own HTTP clients (patch 0044) get the same name-to-address binding, trust the pin alone
+    // and follow no redirect, so the process that carries the session is held to the same proof.
+    match &binding {
+        Some(bound) => codex_http_client::ragon_bind_host(&bound.name, bound.addresses.clone()),
+        None => codex_http_client::ragon_bind_host("", Vec::new()),
+    }
+    if let Ok(mut slot) = OVERLAY.lock() {
+        *slot = binding;
+    }
+}
+
+/// The session's overlay binding, when the node is reached over the overlay.
+pub fn overlay_binding() -> Option<OverlayBinding> {
+    OVERLAY.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// `builder` bound to the overlay node when `url` is at its name; unchanged otherwise.
+#[must_use]
+pub fn bound_for(url: &str, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    match overlay_binding() {
+        Some(bound) if bound.covers(url) => bound.apply(builder),
+        _ => builder,
+    }
 }
 
 /// The session node's CA (PEM), set once by `auth::secure_gate` when the session moves to the
