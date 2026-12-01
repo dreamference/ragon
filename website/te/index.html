@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="DGX Spark మరియు అనుకూల యంత్రాలపై పనిచేస్తుంది">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="కాపీ అయింది. టెర్మినల్‌లో పేస్ట్ చేసి Enter నొక్కండి." data-failed="కాపీ కాలేదు. కమాండ్ ఎంచుకోబడింది: Ctrl+C (Macలో Cmd+C) నొక్కండి లేదా దాన్ని నొక్కి ఉంచండి.">
+  <h2 id="install-h">Ragon ఇన్‌స్టాల్ చేయండి</h2>
+  <p class="install-lede">Ragon AIని మీ స్వంత యంత్రంపై నడుపుతుంది. క్లౌడ్ ఖాతా లేదు, వినియోగానికి బిల్లు లేదు.</p>
+  <div class="install-tabs" role="tablist" aria-label="మీ సిస్టమ్" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="ఇక్కడ ఇన్‌స్టాల్ చేయండి" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">DGX Sparkలో (నోడ్)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">ఈ కంప్యూటర్‌లో (క్లయింట్)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · DGX Sparkలో (నోడ్)</h3>
+    <p class="install-note">నోడ్ మోడల్‌ను అందిస్తుంది: Ragon సర్వర్ మరియు మోడల్, సుమారు 20 GB. దీన్ని DGX Sparkలో నడపండి.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">ఇన్‌స్టాల్ కమాండ్‌ను కాపీ చేయండి</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>తర్వాత ఏమి జరుగుతుంది</h4>
+    <ol class="install-steps">
+      <li>ఏదైనా డౌన్‌లోడ్ కావడానికి ముందు మీ sudo పాస్‌వర్డ్‌ను ఒకసారి అడగవచ్చు.</li>
+      <li>మోడల్‌ను, సుమారు 20 GB, డౌన్‌లోడ్ చేసి అందించడం ప్రారంభిస్తుంది.</li>
+      <li>తర్వాత ఒక ప్రాజెక్ట్‌లో దీన్ని నడపండి: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · ఈ కంప్యూటర్‌లో (క్లయింట్)</h3>
+    <p class="install-note">క్లయింట్ అంటే టెర్మినల్ యాప్. ఇది నెట్‌వర్క్‌లో మీ నోడ్‌ను కనుగొంటుంది.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">ఇన్‌స్టాల్ కమాండ్‌ను కాపీ చేయండి</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>తర్వాత ఏమి జరుగుతుంది</h4>
+    <ol class="install-steps">
+      <li>టెర్మినల్ క్లయింట్‌ను ఇన్‌స్టాల్ చేసి నెట్‌వర్క్‌లో మీ నోడ్‌ను కనుగొంటుంది.</li>
+      <li>తర్వాత ఒక ప్రాజెక్ట్‌లో దీన్ని నడపండి: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · ఈ కంప్యూటర్‌లో (క్లయింట్)</h3>
+    <p class="install-note">క్లయింట్ అంటే టెర్మినల్ యాప్. ఇది నెట్‌వర్క్‌లో మీ నోడ్‌ను కనుగొంటుంది.</p>
+    <p class="install-soon">0.9.10లో వస్తోంది: ఈ సిస్టమ్ నుండి మోడల్‌ను అందించడం. ఈరోజు ఇక్కడ క్లయింట్‌ను ఇన్‌స్టాల్ చేసి DGX Sparkలోని నోడ్‌కు కనెక్ట్ చేయండి.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">ఇన్‌స్టాల్ కమాండ్‌ను కాపీ చేయండి</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>తర్వాత ఏమి జరుగుతుంది</h4>
+    <ol class="install-steps">
+      <li>టెర్మినల్ క్లయింట్‌ను ఇన్‌స్టాల్ చేసి నెట్‌వర్క్‌లో మీ నోడ్‌ను కనుగొంటుంది.</li>
+      <li>తర్వాత ఒక ప్రాజెక్ట్‌లో దీన్ని నడపండి: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · ఈ కంప్యూటర్‌లో (క్లయింట్)</h3>
+    <p class="install-note">ప్రివ్యూ: Windows బిల్డ్‌లు ఇంకా కోడ్-సైన్ కాలేదు, కాబట్టి Smart App Control ఆఫ్‌లో ఉండాలి.</p>
+    <p class="install-soon">0.9.10లో వస్తోంది: ఈ సిస్టమ్ నుండి మోడల్‌ను అందించడం. ఈరోజు ఇక్కడ క్లయింట్‌ను ఇన్‌స్టాల్ చేసి DGX Sparkలోని నోడ్‌కు కనెక్ట్ చేయండి.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">ఇన్‌స్టాల్ కమాండ్‌ను కాపీ చేయండి</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>తర్వాత ఏమి జరుగుతుంది</h4>
+    <ol class="install-steps">
+      <li>క్లయింట్ మరియు డెస్క్‌టాప్ యాప్‌ను మీకు మాత్రమే, అడ్మినిస్ట్రేటర్ హక్కులు లేకుండా ఇన్‌స్టాల్ చేస్తుంది.</li>
+      <li>తర్వాత ఒక ప్రాజెక్ట్‌లో దీన్ని నడపండి: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">సంతకం చేసిన చెక్‌సమ్‌లు</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">స్క్రిప్ట్ చదవండి</a> · <a href="/docs/get-started/installation/">చేతితో ధృవీకరించండి</a> · క్లౌడ్ ఖాతా లేదు · <a href="/docs/reference/privacy/">టెలిమెట్రీ లేదు</a></p>
+  <p class="install-more"><a href="#hero-demo">ప్రత్యక్ష డెమో</a> · <a href="https://github.com/dreamference/ragon/releases.atom">DGX Spark లేదా? రిలీజ్‌లను అనుసరించండి</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

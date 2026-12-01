@@ -1,0 +1,74 @@
+<section id="install" aria-labelledby="install-h" data-done="{{install.copied}}" data-failed="{{install.copy_failed}}">
+  <h2 id="install-h">{{install.heading}}</h2>
+  <p class="install-lede">{{install.lede}}</p>
+  <div class="install-tabs" role="tablist" aria-label="{{install.systems_label}}" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">{{install.tab_linux}}</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">{{install.tab_macos}}</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">{{install.tab_windows}}</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="{{install.role_label}}" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">{{install.role_node}}</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">{{install.role_client}}</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>{{install.tab_linux}} · {{install.role_node}}</h3>
+    <p class="install-note">{{install.node_note}}</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>{{install.cmd_node}}</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="{{install.cmd_node}}">{{install.copy}}</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>{{install.next_heading}}</h4>
+    <ol class="install-steps">
+      <li>{{install.node_s1}}</li>
+      <li>{{install.node_s2}}</li>
+      <li>{{install.run_here}} <code>{{install.first_cmd}}</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>{{install.tab_linux}} · {{install.role_client}}</h3>
+    <p class="install-note">{{install.client_note}}</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>{{install.cmd_client}}</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="{{install.cmd_client}}">{{install.copy}}</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>{{install.next_heading}}</h4>
+    <ol class="install-steps">
+      <li>{{install.client_s1}}</li>
+      <li>{{install.run_here}} <code>{{install.first_cmd}}</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>{{install.tab_macos}} · {{install.role_client}}</h3>
+    <p class="install-note">{{install.client_note}}</p>
+    <p class="install-soon">{{install.node_soon}}</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>{{install.cmd_client}}</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="{{install.cmd_client}}">{{install.copy}}</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>{{install.next_heading}}</h4>
+    <ol class="install-steps">
+      <li>{{install.client_s1}}</li>
+      <li>{{install.run_here}} <code>{{install.first_cmd}}</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>{{install.tab_windows}} · {{install.role_client}}</h3>
+    <p class="install-note">{{install.windows_note}}</p>
+    <p class="install-soon">{{install.node_soon}}</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>{{install.cmd_windows}}</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="{{install.cmd_windows}}">{{install.copy}}</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>{{install.next_heading}}</h4>
+    <ol class="install-steps">
+      <li>{{install.win_s1}}</li>
+      <li>{{install.run_here}} <code>{{install.first_cmd}}</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">{{install.trust_signed}}</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">{{install.trust_script}}</a> · <a href="/docs/get-started/installation/">{{install.trust_checksums}}</a> · {{install.trust_account}} · <a href="/docs/reference/privacy/">{{install.trust_telemetry}}</a></p>
+  <p class="install-more"><a href="#hero-demo">{{install.demo}}</a> · <a href="https://github.com/dreamference/ragon/releases.atom">{{install.follow}}</a></p>
+</section>

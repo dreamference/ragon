@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="Runs on DGX Spark and compatible machines">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="Copied. Paste it into a terminal and press Enter." data-failed="Could not copy. The command is selected: press Ctrl+C (Cmd+C on a Mac), or touch and hold it.">
+  <h2 id="install-h">Install Ragon</h2>
+  <p class="install-lede">Ragon runs AI on your own machine. No cloud account, no bill per use.</p>
+  <div class="install-tabs" role="tablist" aria-label="Your system" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="Install on" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">On a DGX Spark (node)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">On this computer (client)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · On a DGX Spark (node)</h3>
+    <p class="install-note">The node serves the model: Ragon's server and the model, about 20 GB. Run this on the DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">Copy install command</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>What happens next</h4>
+    <ol class="install-steps">
+      <li>May ask for your sudo password once, before anything is downloaded.</li>
+      <li>Downloads the model, about 20 GB, and starts serving it.</li>
+      <li>Then run this in a project: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · On this computer (client)</h3>
+    <p class="install-note">The client is the terminal app. It finds your node on the network.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Copy install command</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>What happens next</h4>
+    <ol class="install-steps">
+      <li>Installs the terminal client and finds your node on the network.</li>
+      <li>Then run this in a project: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · On this computer (client)</h3>
+    <p class="install-note">The client is the terminal app. It finds your node on the network.</p>
+    <p class="install-soon">Coming in 0.9.10: serving the model from this system. Today, install the client here and point it at a node on a DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Copy install command</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>What happens next</h4>
+    <ol class="install-steps">
+      <li>Installs the terminal client and finds your node on the network.</li>
+      <li>Then run this in a project: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · On this computer (client)</h3>
+    <p class="install-note">Preview: Windows builds are not code-signed yet, so Smart App Control must be off.</p>
+    <p class="install-soon">Coming in 0.9.10: serving the model from this system. Today, install the client here and point it at a node on a DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Copy install command</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>What happens next</h4>
+    <ol class="install-steps">
+      <li>Installs the client and the desktop app for you alone, with no administrator rights.</li>
+      <li>Then run this in a project: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">Signed checksums</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Read the script</a> · <a href="/docs/get-started/installation/">Verify by hand</a> · No cloud account · <a href="/docs/reference/privacy/">No telemetry</a></p>
+  <p class="install-more"><a href="#hero-demo">Live demo</a> · <a href="https://github.com/dreamference/ragon/releases.atom">No DGX Spark? Follow releases</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

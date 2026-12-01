@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="Yana aiki a kan DGX Spark da kwamfutoci masu dacewa">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="An kwafa. Manna shi a terminal ka danna Enter." data-failed="Ba a iya kwafa ba. An zaɓi umarnin: danna Ctrl+C (Cmd+C a Mac) ko ka danna ka riƙe shi.">
+  <h2 id="install-h">Shigar da Ragon</h2>
+  <p class="install-lede">Ragon yana gudanar da AI a kan injin naka. Babu asusun gajimare, babu kudin amfani.</p>
+  <div class="install-tabs" role="tablist" aria-label="Tsarinka" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="Shigar a kan" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">A kan DGX Spark (node)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">A kan wannan kwamfuta (abokin ciniki)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · A kan DGX Spark (node)</h3>
+    <p class="install-note">Node yana ba da samfurin: sabar Ragon da samfurin, kusan GB 20. Gudanar da wannan a kan DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">Kwafi umarnin shigarwa</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Abin da zai faru na gaba</h4>
+    <ol class="install-steps">
+      <li>Yana iya tambayar kalmar sirrin sudo sau ɗaya, kafin a sauke komai.</li>
+      <li>Yana sauke samfurin, kusan GB 20, ya fara ba da shi.</li>
+      <li>Sannan gudanar da wannan a cikin aiki: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · A kan wannan kwamfuta (abokin ciniki)</h3>
+    <p class="install-note">Abokin ciniki shi ne manhajar terminal. Yana samun node naka a cibiyar sadarwa.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Kwafi umarnin shigarwa</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Abin da zai faru na gaba</h4>
+    <ol class="install-steps">
+      <li>Yana shigar da abokin ciniki na terminal ya samu node naka a cibiyar sadarwa.</li>
+      <li>Sannan gudanar da wannan a cikin aiki: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · A kan wannan kwamfuta (abokin ciniki)</h3>
+    <p class="install-note">Abokin ciniki shi ne manhajar terminal. Yana samun node naka a cibiyar sadarwa.</p>
+    <p class="install-soon">Yana zuwa a 0.9.10: ba da samfurin daga wannan tsarin. A yau, shigar da abokin ciniki a nan ka haɗa shi da node a kan DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Kwafi umarnin shigarwa</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Abin da zai faru na gaba</h4>
+    <ol class="install-steps">
+      <li>Yana shigar da abokin ciniki na terminal ya samu node naka a cibiyar sadarwa.</li>
+      <li>Sannan gudanar da wannan a cikin aiki: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · A kan wannan kwamfuta (abokin ciniki)</h3>
+    <p class="install-note">Samfoti: ba a sanya wa gina-ginen Windows sa hannun lamba ba tukuna, don haka dole a kashe Smart App Control.</p>
+    <p class="install-soon">Yana zuwa a 0.9.10: ba da samfurin daga wannan tsarin. A yau, shigar da abokin ciniki a nan ka haɗa shi da node a kan DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Kwafi umarnin shigarwa</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Abin da zai faru na gaba</h4>
+    <ol class="install-steps">
+      <li>Yana shigar da abokin ciniki da manhajar kwamfuta a gare ka kaɗai, ba tare da haƙƙin mai gudanarwa ba.</li>
+      <li>Sannan gudanar da wannan a cikin aiki: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">Checksum masu sa hannu</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Karanta rubutun</a> · <a href="/docs/get-started/installation/">Tabbatar da hannu</a> · Babu asusun gajimare · <a href="/docs/reference/privacy/">Babu telemetry</a></p>
+  <p class="install-more"><a href="#hero-demo">Demo kai tsaye</a> · <a href="https://github.com/dreamference/ragon/releases.atom">Ba ka da DGX Spark? Bi sabbin fitowa</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

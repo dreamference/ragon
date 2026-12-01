@@ -114,9 +114,8 @@
   min-width: 0;
   display: block;
   padding: 13px 14px;
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--color-ink-soft);
   font-size: 13px;
   line-height: 18px;

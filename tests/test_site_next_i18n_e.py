@@ -64,7 +64,13 @@ NAMES = {
     "web",
 }
 # Keys pinned to their English text by tests/test_site_next_build.py.
-PINNED_ENGLISH = {"privacy.entity"}
+PINNED_ENGLISH = {
+    "privacy.entity",
+    "install.cmd_node",
+    "install.cmd_client",
+    "install.cmd_windows",
+    "install.first_cmd",
+}
 
 # Markup, placeholders and entities that must match English exactly.
 TOKEN_RE = re.compile(r"<[^>]+>|&[a-z]+;|\{[^}]*\}")

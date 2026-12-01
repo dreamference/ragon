@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="Chạy trên DGX Spark và các máy tương thích">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="Đã sao chép. Dán vào terminal và nhấn Enter." data-failed="Không sao chép được. Lệnh đã được chọn: nhấn Ctrl+C (Cmd+C trên Mac) hoặc chạm giữ.">
+  <h2 id="install-h">Cài đặt Ragon</h2>
+  <p class="install-lede">Ragon chạy AI trên chính máy của bạn. Không tài khoản đám mây, không hóa đơn theo lượt dùng.</p>
+  <div class="install-tabs" role="tablist" aria-label="Hệ thống của bạn" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="Cài trên" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">Trên DGX Spark (nút)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">Trên máy tính này (máy khách)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · Trên DGX Spark (nút)</h3>
+    <p class="install-note">Nút phục vụ mô hình: máy chủ của Ragon và mô hình, khoảng 20 GB. Chạy lệnh này trên DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">Sao chép lệnh cài đặt</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Điều gì xảy ra tiếp theo</h4>
+    <ol class="install-steps">
+      <li>Có thể hỏi mật khẩu sudo một lần, trước khi tải bất cứ thứ gì.</li>
+      <li>Tải mô hình, khoảng 20 GB, rồi bắt đầu phục vụ.</li>
+      <li>Sau đó chạy lệnh này trong một dự án: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · Trên máy tính này (máy khách)</h3>
+    <p class="install-note">Máy khách là ứng dụng dòng lệnh. Nó tìm thấy nút của bạn trong mạng.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Sao chép lệnh cài đặt</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Điều gì xảy ra tiếp theo</h4>
+    <ol class="install-steps">
+      <li>Cài máy khách dòng lệnh và tìm thấy nút của bạn trong mạng.</li>
+      <li>Sau đó chạy lệnh này trong một dự án: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · Trên máy tính này (máy khách)</h3>
+    <p class="install-note">Máy khách là ứng dụng dòng lệnh. Nó tìm thấy nút của bạn trong mạng.</p>
+    <p class="install-soon">Sẽ có trong 0.9.10: phục vụ mô hình từ hệ thống này. Hiện nay hãy cài máy khách ở đây và trỏ nó tới một nút trên DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Sao chép lệnh cài đặt</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Điều gì xảy ra tiếp theo</h4>
+    <ol class="install-steps">
+      <li>Cài máy khách dòng lệnh và tìm thấy nút của bạn trong mạng.</li>
+      <li>Sau đó chạy lệnh này trong một dự án: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · Trên máy tính này (máy khách)</h3>
+    <p class="install-note">Bản xem trước: bản dựng Windows chưa được ký mã, nên phải tắt Smart App Control.</p>
+    <p class="install-soon">Sẽ có trong 0.9.10: phục vụ mô hình từ hệ thống này. Hiện nay hãy cài máy khách ở đây và trỏ nó tới một nút trên DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Sao chép lệnh cài đặt</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Điều gì xảy ra tiếp theo</h4>
+    <ol class="install-steps">
+      <li>Cài máy khách và ứng dụng máy tính chỉ cho bạn, không cần quyền quản trị.</li>
+      <li>Sau đó chạy lệnh này trong một dự án: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">Checksum có chữ ký</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Đọc tập lệnh</a> · <a href="/docs/get-started/installation/">Tự kiểm tra</a> · Không tài khoản đám mây · <a href="/docs/reference/privacy/">Không telemetry</a></p>
+  <p class="install-more"><a href="#hero-demo">Demo trực tiếp</a> · <a href="https://github.com/dreamference/ragon/releases.atom">Chưa có DGX Spark? Theo dõi các bản phát hành</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

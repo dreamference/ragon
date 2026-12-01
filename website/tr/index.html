@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="DGX Spark ve uyumlu makinelerde çalışır">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="Kopyalandı. Bir terminale yapıştırıp Enter'a basın." data-failed="Kopyalanamadı. Komut seçili: Ctrl+C (Mac'te Cmd+C) tuşlarına basın veya dokunup basılı tutun.">
+  <h2 id="install-h">Ragon'u kur</h2>
+  <p class="install-lede">Ragon, yapay zekâyı kendi makinenizde çalıştırır. Bulut hesabı yok, kullanım başına fatura yok.</p>
+  <div class="install-tabs" role="tablist" aria-label="Sisteminiz" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="Şuraya kur" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">DGX Spark üzerinde (düğüm)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">Bu bilgisayarda (istemci)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · DGX Spark üzerinde (düğüm)</h3>
+    <p class="install-note">Düğüm modeli sunar: Ragon'un sunucusu ve model, yaklaşık 20 GB. Bunu DGX Spark üzerinde çalıştırın.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">Kurulum komutunu kopyala</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Sonra ne olur</h4>
+    <ol class="install-steps">
+      <li>Bir şey indirilmeden önce sudo parolanızı bir kez isteyebilir.</li>
+      <li>Modeli, yaklaşık 20 GB, indirir ve sunmaya başlar.</li>
+      <li>Sonra bir projede şunu çalıştırın: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · Bu bilgisayarda (istemci)</h3>
+    <p class="install-note">İstemci, terminal uygulamasıdır. Ağdaki düğümünüzü bulur.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Kurulum komutunu kopyala</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Sonra ne olur</h4>
+    <ol class="install-steps">
+      <li>Terminal istemcisini kurar ve ağdaki düğümünüzü bulur.</li>
+      <li>Sonra bir projede şunu çalıştırın: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · Bu bilgisayarda (istemci)</h3>
+    <p class="install-note">İstemci, terminal uygulamasıdır. Ağdaki düğümünüzü bulur.</p>
+    <p class="install-soon">0.9.10 ile geliyor: modeli bu sistemden sunmak. Bugün istemciyi burada kurun ve bir DGX Spark üzerindeki düğüme bağlayın.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Kurulum komutunu kopyala</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Sonra ne olur</h4>
+    <ol class="install-steps">
+      <li>Terminal istemcisini kurar ve ağdaki düğümünüzü bulur.</li>
+      <li>Sonra bir projede şunu çalıştırın: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · Bu bilgisayarda (istemci)</h3>
+    <p class="install-note">Önizleme: Windows sürümleri henüz kod imzalı değil, bu yüzden Smart App Control kapalı olmalı.</p>
+    <p class="install-soon">0.9.10 ile geliyor: modeli bu sistemden sunmak. Bugün istemciyi burada kurun ve bir DGX Spark üzerindeki düğüme bağlayın.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Kurulum komutunu kopyala</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Sonra ne olur</h4>
+    <ol class="install-steps">
+      <li>İstemciyi ve masaüstü uygulamasını yalnızca sizin için, yönetici hakkı olmadan kurar.</li>
+      <li>Sonra bir projede şunu çalıştırın: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">İmzalı sağlama toplamları</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Betiği oku</a> · <a href="/docs/get-started/installation/">Elle doğrula</a> · Bulut hesabı yok · <a href="/docs/reference/privacy/">Telemetri yok</a></p>
+  <p class="install-more"><a href="#hero-demo">Canlı demo</a> · <a href="https://github.com/dreamference/ragon/releases.atom">DGX Spark yok mu? Sürümleri takip edin</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

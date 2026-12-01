@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="可在 DGX Spark 和兼容机器上运行">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="已复制。粘贴到终端并按回车。" data-failed="无法复制。命令已被选中：按 Ctrl+C（Mac 上为 Cmd+C），或长按它。">
+  <h2 id="install-h">安装 Ragon</h2>
+  <p class="install-lede">Ragon 在你自己的机器上运行 AI。无需云账户，无需按次付费。</p>
+  <div class="install-tabs" role="tablist" aria-label="你的系统" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="安装在" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">DGX Spark 上（节点）</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">这台电脑上（客户端）</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · DGX Spark 上（节点）</h3>
+    <p class="install-note">节点负责提供模型：Ragon 的服务器和模型，约 20 GB。请在 DGX Spark 上运行。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">复制安装命令</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>接下来会发生什么</h4>
+    <ol class="install-steps">
+      <li>在下载任何内容之前，可能会询问一次 sudo 密码。</li>
+      <li>下载模型（约 20 GB）并开始提供服务。</li>
+      <li>然后在项目中运行： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · 这台电脑上（客户端）</h3>
+    <p class="install-note">客户端是终端应用，它会在网络中找到你的节点。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">复制安装命令</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>接下来会发生什么</h4>
+    <ol class="install-steps">
+      <li>安装终端客户端，并在网络中找到你的节点。</li>
+      <li>然后在项目中运行： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · 这台电脑上（客户端）</h3>
+    <p class="install-note">客户端是终端应用，它会在网络中找到你的节点。</p>
+    <p class="install-soon">0.9.10 推出：从此系统提供模型。目前请在这里安装客户端，并连接到 DGX Spark 上的节点。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">复制安装命令</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>接下来会发生什么</h4>
+    <ol class="install-steps">
+      <li>安装终端客户端，并在网络中找到你的节点。</li>
+      <li>然后在项目中运行： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · 这台电脑上（客户端）</h3>
+    <p class="install-note">预览：Windows 版本尚未代码签名，因此必须关闭 Smart App Control。</p>
+    <p class="install-soon">0.9.10 推出：从此系统提供模型。目前请在这里安装客户端，并连接到 DGX Spark 上的节点。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">复制安装命令</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>接下来会发生什么</h4>
+    <ol class="install-steps">
+      <li>仅为你安装客户端和桌面应用，无需管理员权限。</li>
+      <li>然后在项目中运行： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">已签名的校验和</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">阅读脚本</a> · <a href="/docs/get-started/installation/">手动验证</a> · 无需云账户 · <a href="/docs/reference/privacy/">无遥测</a></p>
+  <p class="install-more"><a href="#hero-demo">在线演示</a> · <a href="https://github.com/dreamference/ragon/releases.atom">没有 DGX Spark？关注发布</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

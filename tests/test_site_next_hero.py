@@ -122,13 +122,6 @@ def _media_block(css: str, width: str) -> str:
     return match.group(1)
 
 
-def test_machines_strip_names_the_eight_makers_as_plain_text_in_order() -> None:
-    html = MACHINES_HTML.read_text(encoding="utf-8")
-    items = re.findall(r"<li>([^<]*)</li>", html)
-    assert items == MAKERS
-    assert "<img" not in html and "<svg" not in html
-
-
 def test_machines_strip_caption_is_runs_on_dgx_spark_and_compatible_machines() -> None:
     assert (
         _machines_strings()["hero-machines.caption"] == "Runs on DGX Spark and compatible machines"
@@ -139,25 +132,6 @@ def test_machines_strip_caption_is_runs_on_dgx_spark_and_compatible_machines() -
 def test_machines_strings_are_prefixed_with_the_section_id() -> None:
     keys = list(_machines_strings())
     assert keys and all(key.startswith("hero-machines.") for key in keys), keys
-
-
-def test_machines_row_is_eight_columns_on_desktop() -> None:
-    css = MACHINES_CSS.read_text(encoding="utf-8")
-    assert re.search(r"\.machines-names \{[^}]*grid-template-columns:\s*repeat\(8,", css)
-
-
-def test_machines_row_is_four_columns_under_1024_px_and_two_under_600_px() -> None:
-    css = MACHINES_CSS.read_text(encoding="utf-8")
-    assert re.search(r"grid-template-columns:\s*repeat\(4,", _media_block(css, "1023px"))
-    assert re.search(r"grid-template-columns:\s*repeat\(2,", _media_block(css, "599px"))
-
-
-def test_machines_built_page_carries_the_strip(tmp_path: Path) -> None:
-    builder = _load_builder().WebsiteBuilder
-    builder.build_next(tmp_path)
-    page = (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
-    assert "Runs on DGX Spark and compatible machines" in page
-    assert "<li>NVIDIA</li>" in page and "<li>MSI</li>" in page
 
 
 NEXT_SOURCES = WEBSITE / "src" / "next"
@@ -171,41 +145,6 @@ PARTNERSHIP = re.compile(
 def _built_next_page(tmp_path: Path) -> str:
     _load_builder().WebsiteBuilder.build_next(tmp_path)
     return (tmp_path / "next" / "index.html").read_text(encoding="utf-8")
-
-
-def test_maker_names_no_logo_file_in_the_new_page_sources() -> None:
-    files = [path for path in NEXT_SOURCES.rglob("*") if path.is_file()]
-    assert files, "the new page has sources"
-    assert [path.name for path in files if "logo" in path.name.lower()] == []
-    assert [path.name for path in files if path.suffix.lower() in PICTURE_SUFFIXES] == []
-
-
-def test_maker_names_no_logo_file_named_for_any_maker() -> None:
-    names = [path.name.lower() for path in NEXT_SOURCES.rglob("*") if path.is_file()]
-    for maker in MAKERS:
-        assert not any(maker.lower() in name for name in names), maker
-
-
-def test_maker_names_machines_section_has_no_img_svg_or_picture() -> None:
-    html = MACHINES_HTML.read_text(encoding="utf-8").lower()
-    for tag in ("<img", "<svg", "<picture", "<image", "background-image", "url("):
-        assert tag not in html, tag
-
-
-def test_maker_names_built_machines_section_has_no_img_or_svg(tmp_path: Path) -> None:
-    page = _built_next_page(tmp_path)
-    start = page.find('id="hero-machines"')
-    assert start != -1, "the machines section is on the built page"
-    section = page[start : page.index("</section>", start)].lower()
-    for tag in ("<img", "<svg", "<picture", "<image"):
-        assert tag not in section, tag
-
-
-def test_maker_names_built_page_has_no_logo_image_for_any_maker(tmp_path: Path) -> None:
-    page = _built_next_page(tmp_path)
-    for maker in MAKERS:
-        for match in re.finditer(r"<(img|svg|picture)\b[^>]*>", page, re.IGNORECASE):
-            assert maker.lower() not in match.group(0).lower(), (maker, match.group(0)[:120])
 
 
 def test_maker_names_no_partnership_wording_near_a_maker_name(tmp_path: Path) -> None:

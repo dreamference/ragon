@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="DGX Spark ও সামঞ্জস্যপূর্ণ মেশিনে চলে">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="কপি হয়েছে। টার্মিনালে পেস্ট করে Enter চাপুন।" data-failed="কপি করা যায়নি। কমান্ডটি নির্বাচিত: Ctrl+C (Mac-এ Cmd+C) চাপুন বা চেপে ধরে রাখুন।">
+  <h2 id="install-h">Ragon ইনস্টল করুন</h2>
+  <p class="install-lede">Ragon AI চালায় আপনার নিজের মেশিনে। কোনো ক্লাউড অ্যাকাউন্ট নেই, ব্যবহার অনুযায়ী কোনো বিল নেই।</p>
+  <div class="install-tabs" role="tablist" aria-label="আপনার সিস্টেম" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="এখানে ইনস্টল করুন" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">DGX Spark-এ (নোড)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">এই কম্পিউটারে (ক্লায়েন্ট)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · DGX Spark-এ (নোড)</h3>
+    <p class="install-note">নোড মডেল সরবরাহ করে: Ragon-এর সার্ভার ও মডেল, প্রায় 20 GB। এটি DGX Spark-এ চালান।</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">ইনস্টল কমান্ড কপি করুন</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>এরপর কী ঘটে</h4>
+    <ol class="install-steps">
+      <li>কিছু ডাউনলোডের আগে একবার আপনার sudo পাসওয়ার্ড চাইতে পারে।</li>
+      <li>মডেল, প্রায় 20 GB, ডাউনলোড করে এবং চালু করে।</li>
+      <li>তারপর একটি প্রজেক্টে এটি চালান: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · এই কম্পিউটারে (ক্লায়েন্ট)</h3>
+    <p class="install-note">ক্লায়েন্ট হলো টার্মিনাল অ্যাপ। এটি নেটওয়ার্কে আপনার নোড খুঁজে নেয়।</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">ইনস্টল কমান্ড কপি করুন</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>এরপর কী ঘটে</h4>
+    <ol class="install-steps">
+      <li>টার্মিনাল ক্লায়েন্ট ইনস্টল করে এবং নেটওয়ার্কে আপনার নোড খুঁজে নেয়।</li>
+      <li>তারপর একটি প্রজেক্টে এটি চালান: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · এই কম্পিউটারে (ক্লায়েন্ট)</h3>
+    <p class="install-note">ক্লায়েন্ট হলো টার্মিনাল অ্যাপ। এটি নেটওয়ার্কে আপনার নোড খুঁজে নেয়।</p>
+    <p class="install-soon">0.9.10-এ আসছে: এই সিস্টেম থেকে মডেল সরবরাহ। আজ এখানে ক্লায়েন্ট ইনস্টল করে তাকে DGX Spark-এর একটি নোডের সঙ্গে যুক্ত করুন।</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">ইনস্টল কমান্ড কপি করুন</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>এরপর কী ঘটে</h4>
+    <ol class="install-steps">
+      <li>টার্মিনাল ক্লায়েন্ট ইনস্টল করে এবং নেটওয়ার্কে আপনার নোড খুঁজে নেয়।</li>
+      <li>তারপর একটি প্রজেক্টে এটি চালান: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · এই কম্পিউটারে (ক্লায়েন্ট)</h3>
+    <p class="install-note">প্রিভিউ: Windows বিল্ড এখনো কোড-সাইন করা নয়, তাই Smart App Control বন্ধ থাকতে হবে।</p>
+    <p class="install-soon">0.9.10-এ আসছে: এই সিস্টেম থেকে মডেল সরবরাহ। আজ এখানে ক্লায়েন্ট ইনস্টল করে তাকে DGX Spark-এর একটি নোডের সঙ্গে যুক্ত করুন।</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">ইনস্টল কমান্ড কপি করুন</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>এরপর কী ঘটে</h4>
+    <ol class="install-steps">
+      <li>শুধু আপনার জন্য ক্লায়েন্ট ও ডেস্কটপ অ্যাপ ইনস্টল করে, অ্যাডমিনিস্ট্রেটর অধিকার ছাড়াই।</li>
+      <li>তারপর একটি প্রজেক্টে এটি চালান: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">স্বাক্ষরিত চেকসাম</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">স্ক্রিপ্ট পড়ুন</a> · <a href="/docs/get-started/installation/">হাতে যাচাই করুন</a> · কোনো ক্লাউড অ্যাকাউন্ট নেই · <a href="/docs/reference/privacy/">কোনো টেলিমেট্রি নেই</a></p>
+  <p class="install-more"><a href="#hero-demo">লাইভ ডেমো</a> · <a href="https://github.com/dreamference/ragon/releases.atom">DGX Spark নেই? রিলিজ অনুসরণ করুন</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

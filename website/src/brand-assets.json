@@ -1,0 +1,114 @@
+{
+  "_about": "Official maker logos shown on the front page. A slot renders only when its file exists and its sha256 matches. A maker with no file is left out entirely (no text placeholder). Permission records are kept outside the public tree; the owner's statement of 2026-12-01 covers the eight makers.",
+  "fetched": "2026-12-01",
+  "marks": [
+    {
+      "id": "nvidia",
+      "name": "NVIDIA",
+      "product": "DGX Spark",
+      "file": "assets/brands/nvidia/nvidia-logo-horz.svg",
+      "original": "nvidia-logo-horz.svg",
+      "original_file": "assets/brands/nvidia/nvidia-logo-horz.original.svg",
+      "original_sha256": "4325ea0c4078941bce84b2b1c6f045c3daf36de44cfc4c89ac5c49186f4874e8",
+      "sha256": "d862e0d5e716edf4e778b7d57693d11a502e51296699cb4210eedcbd08958bf7",
+      "source_page": "https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/",
+      "source_file": "https://www.nvidia.com/content/dam/en-zz/Solutions/about-nvidia/logo-and-brand/nvidia-logo-horz.svg",
+      "variant": "horizontal, two-colour, on a white plate",
+      "derivation": "viewBox cropped to the artwork's bounds; no path or colour changed",
+      "width": 2070,
+      "height": 394,
+      "min_height_px": 13,
+      "render_height_px": 26,
+      "clear_space": "at least the height of the letter n on every side",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "asus",
+      "name": "ASUS",
+      "product": "Ascent GX10",
+      "file": "assets/brands/asus/asus-logo-grey-260.png",
+      "original": "ASUS logo grey.png",
+      "original_sha256": "f3ece7ce74e14f1d94e2f7bc50669e1bb62d08e6236b4823eb5a4ff55275fdff",
+      "sha256": "764f8172a57f00b2de8a63e2dfceae15440844d24d7590f7ec5ad5e10cf7b69b",
+      "source_page": "https://press.asus.com/media/corporate-assets/2/",
+      "source_file": "https://press.asus.com/assets/w_7324,h_5486/e2c84986-7e34-40e3-8fa2-4053d3f17187/ASUS%20logo%20grey.png",
+      "variant": "grey, on a white plate",
+      "derivation": "transparent margin trimmed and scaled to 260 px wide, proportions kept",
+      "width": 260,
+      "height": 54,
+      "render_height_px": 22,
+      "clear_space": "padding of the plate",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "dell",
+      "name": "Dell",
+      "product": "Pro Max",
+      "file": null,
+      "source_page": "https://www.dell.com/en-us/legal/lp/trademarks",
+      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "acer",
+      "name": "Acer",
+      "product": "Veriton GN100",
+      "file": null,
+      "source_page": "https://www.acer.com/legal/index.html",
+      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "gigabyte",
+      "name": "GIGABYTE",
+      "product": "AI TOP ATOM",
+      "file": null,
+      "source_page": "https://www.gigabyte.com/About/logo-brand-usage",
+      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "hp",
+      "name": "HP",
+      "product": "ZGX Nano",
+      "file": null,
+      "source_page": "https://www.hp.com/us-en/hp-information/brandcentral.html",
+      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "lenovo",
+      "name": "Lenovo",
+      "product": "ThinkStation PGX",
+      "file": null,
+      "source_page": "https://brandworld.lenovo.com/visual-identity/logo/",
+      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "msi",
+      "name": "MSI",
+      "product": "EdgeXpert",
+      "file": null,
+      "source_page": "https://us.msi.com/page/msi-logos",
+      "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+#install { padding-block: 56px; }
+#install .install-lede { margin: 0 0 24px; color: var(--color-ink-soft); max-width: 40rem; }
+#install .install-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--color-line); max-width: 44rem; }
+#install [hidden] { display: none; }
+#install .install-tabs button { min-height: 44px; padding: 0 16px; background: none; border: 0; color: var(--color-ink-soft); font: inherit; font-weight: 600; cursor: pointer; }
+#install .install-tabs button[aria-selected="true"] { color: var(--color-ink); box-shadow: inset 0 -2px 0 var(--color-accent); }
+#install .install-roles { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
+#install .install-role { min-height: 40px; padding: 0 14px; background: none; border: 1px solid var(--color-line); border-radius: var(--radius-button); color: var(--color-ink-soft); font: inherit; font-size: 14px; cursor: pointer; }
+#install .install-role[aria-pressed="true"] { color: var(--color-ink); border-color: var(--color-accent); }
+#install .install-variant { max-width: 44rem; margin-top: 20px; min-width: 0; }
+#install .install-variant h3 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+#install .install-variant h4 { margin: 20px 0 6px; font-size: 14px; font-weight: 600; color: var(--color-ink-soft); }
+#install .install-note, #install .install-soon, #install .install-steps, #install .install-trust, #install .install-more { color: var(--color-ink-soft); font-size: 14px; }
+#install .install-note { margin: 0 0 12px; }
+#install .install-soon { margin: 0 0 12px; padding: 8px 12px; border: 1px dashed var(--color-line); border-radius: var(--radius-button); }
+#install .install-cmd { margin: 0 0 12px; padding: 14px 16px; background: var(--color-code-bg); color: var(--color-code-ink); border: 1px solid var(--color-line); border-radius: 8px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; direction: ltr; text-align: left; }
+#install .install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+#install .install-copy { min-height: 44px; padding: 0 23px; border: 0; border-radius: var(--radius-button); background: var(--color-accent-solid); color: var(--color-on-accent); font: inherit; font-weight: 600; cursor: pointer; }
+#install .install-status { flex: 1 1 14rem; margin: 0; min-height: 1.5em; font-size: 14px; color: var(--color-ink-soft); }
+#install .install-steps { margin: 0; padding-inline-start: 22px; }
+#install .install-trust { margin: 28px 0 8px; max-width: 44rem; }
+@media (max-width: 599px) { #install .install-copy { width: 100%; } #install { padding-block: 40px; } }
+#install-linux-client { scroll-margin-top: calc(var(--header-height) + 16px); }

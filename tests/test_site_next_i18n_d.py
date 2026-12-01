@@ -21,6 +21,7 @@ SECTIONS = (
     "top",
     "hero",
     "hero-machines",
+    "install",
     "hero-demo",
     "features",
     "surfaces",
@@ -70,7 +71,13 @@ BRANDS = (
 )
 # Characters that mark a value as a command, path, URL or setting rather than prose.
 # Keys pinned to their English text by tests/test_site_next_build.py.
-PINNED_ENGLISH = {"privacy.entity"}
+PINNED_ENGLISH = {
+    "privacy.entity",
+    "install.cmd_node",
+    "install.cmd_client",
+    "install.cmd_windows",
+    "install.first_cmd",
+}
 COMMAND_CHARS = re.compile(r"[/|=<>\"$\-_.:()\[\]{};&]")
 WORD = re.compile(r"[^\W\d_]{2,}")
 SCRIPT_CHARS = {

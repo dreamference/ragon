@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="يعمل على DGX Spark والأجهزة المتوافقة">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="تم النسخ. الصقه في الطرفية واضغط Enter." data-failed="تعذّر النسخ. الأمر محدد: اضغط Ctrl+C (أو Cmd+C على Mac) أو اضغط عليه مطولًا.">
+  <h2 id="install-h">ثبّت Ragon</h2>
+  <p class="install-lede">يشغّل Ragon الذكاء الاصطناعي على جهازك أنت. لا حساب سحابي ولا فاتورة عن كل استخدام.</p>
+  <div class="install-tabs" role="tablist" aria-label="نظامك" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="ثبّت على" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">على DGX Spark (العقدة)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">على هذا الحاسوب (العميل)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · على DGX Spark (العقدة)</h3>
+    <p class="install-note">تقدّم العقدة النموذج: خادم Ragon والنموذج، نحو 20 جيجابايت. شغّل هذا على DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">انسخ أمر التثبيت</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>ما الذي يحدث بعد ذلك</h4>
+    <ol class="install-steps">
+      <li>قد يطلب كلمة مرور sudo مرة واحدة قبل تنزيل أي شيء.</li>
+      <li>ينزّل النموذج، نحو 20 جيجابايت، ويبدأ تقديمه.</li>
+      <li>ثم شغّل هذا داخل مشروع: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · على هذا الحاسوب (العميل)</h3>
+    <p class="install-note">العميل هو تطبيق الطرفية. يعثر على عقدتك في الشبكة.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">انسخ أمر التثبيت</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>ما الذي يحدث بعد ذلك</h4>
+    <ol class="install-steps">
+      <li>يثبّت عميل الطرفية ويعثر على عقدتك في الشبكة.</li>
+      <li>ثم شغّل هذا داخل مشروع: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · على هذا الحاسوب (العميل)</h3>
+    <p class="install-note">العميل هو تطبيق الطرفية. يعثر على عقدتك في الشبكة.</p>
+    <p class="install-soon">قريبًا في 0.9.10: تقديم النموذج من هذا النظام. اليوم ثبّت العميل هنا ووجّهه إلى عقدة على DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">انسخ أمر التثبيت</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>ما الذي يحدث بعد ذلك</h4>
+    <ol class="install-steps">
+      <li>يثبّت عميل الطرفية ويعثر على عقدتك في الشبكة.</li>
+      <li>ثم شغّل هذا داخل مشروع: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · على هذا الحاسوب (العميل)</h3>
+    <p class="install-note">معاينة: إصدارات Windows غير موقّعة برمجيًا بعد، لذا يجب إيقاف Smart App Control.</p>
+    <p class="install-soon">قريبًا في 0.9.10: تقديم النموذج من هذا النظام. اليوم ثبّت العميل هنا ووجّهه إلى عقدة على DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">انسخ أمر التثبيت</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>ما الذي يحدث بعد ذلك</h4>
+    <ol class="install-steps">
+      <li>يثبّت العميل وتطبيق سطح المكتب لك وحدك دون صلاحيات المسؤول.</li>
+      <li>ثم شغّل هذا داخل مشروع: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">مجاميع تحقق موقّعة</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">اقرأ السكربت</a> · <a href="/docs/get-started/installation/">تحقق يدويًا</a> · لا حساب سحابي · <a href="/docs/reference/privacy/">لا قياس عن بُعد</a></p>
+  <p class="install-more"><a href="#hero-demo">عرض مباشر</a> · <a href="https://github.com/dreamference/ragon/releases.atom">ليس لديك DGX Spark؟ تابع الإصدارات</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

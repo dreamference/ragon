@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="Berjalan di DGX Spark dan mesin yang kompatibel">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="Tersalin. Tempel di terminal lalu tekan Enter." data-failed="Gagal menyalin. Perintah sudah dipilih: tekan Ctrl+C (Cmd+C di Mac) atau tekan lama.">
+  <h2 id="install-h">Pasang Ragon</h2>
+  <p class="install-lede">Ragon menjalankan AI di mesin Anda sendiri. Tanpa akun cloud, tanpa tagihan per pemakaian.</p>
+  <div class="install-tabs" role="tablist" aria-label="Sistem Anda" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="Pasang di" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">Di DGX Spark (node)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">Di komputer ini (klien)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · Di DGX Spark (node)</h3>
+    <p class="install-note">Node menyajikan model: server Ragon dan modelnya, sekitar 20 GB. Jalankan di DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">Salin perintah pemasangan</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Apa yang terjadi selanjutnya</h4>
+    <ol class="install-steps">
+      <li>Mungkin meminta kata sandi sudo Anda sekali, sebelum apa pun diunduh.</li>
+      <li>Mengunduh model, sekitar 20 GB, lalu mulai menyajikannya.</li>
+      <li>Lalu jalankan ini di sebuah proyek: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · Di komputer ini (klien)</h3>
+    <p class="install-note">Klien adalah aplikasi terminal. Ia menemukan node Anda di jaringan.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Salin perintah pemasangan</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Apa yang terjadi selanjutnya</h4>
+    <ol class="install-steps">
+      <li>Memasang klien terminal dan menemukan node Anda di jaringan.</li>
+      <li>Lalu jalankan ini di sebuah proyek: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · Di komputer ini (klien)</h3>
+    <p class="install-note">Klien adalah aplikasi terminal. Ia menemukan node Anda di jaringan.</p>
+    <p class="install-soon">Hadir di 0.9.10: menyajikan model dari sistem ini. Saat ini, pasang klien di sini dan arahkan ke node di DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Salin perintah pemasangan</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Apa yang terjadi selanjutnya</h4>
+    <ol class="install-steps">
+      <li>Memasang klien terminal dan menemukan node Anda di jaringan.</li>
+      <li>Lalu jalankan ini di sebuah proyek: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · Di komputer ini (klien)</h3>
+    <p class="install-note">Pratinjau: build Windows belum ditandatangani kode, jadi Smart App Control harus dimatikan.</p>
+    <p class="install-soon">Hadir di 0.9.10: menyajikan model dari sistem ini. Saat ini, pasang klien di sini dan arahkan ke node di DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Salin perintah pemasangan</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Apa yang terjadi selanjutnya</h4>
+    <ol class="install-steps">
+      <li>Memasang klien dan aplikasi desktop hanya untuk Anda, tanpa hak administrator.</li>
+      <li>Lalu jalankan ini di sebuah proyek: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">Checksum bertanda tangan</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Baca skripnya</a> · <a href="/docs/get-started/installation/">Verifikasi manual</a> · Tanpa akun cloud · <a href="/docs/reference/privacy/">Tanpa telemetri</a></p>
+  <p class="install-more"><a href="#hero-demo">Demo langsung</a> · <a href="https://github.com/dreamference/ragon/releases.atom">Tidak punya DGX Spark? Ikuti rilis</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

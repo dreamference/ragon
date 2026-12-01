@@ -1,34 +1,30 @@
 #hero-machines { padding: 0; }
 
-.machines-names {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+/* The makers' official logos, each on a white plate (the artwork is made for light grounds). A maker with no
+   official file is not in the list at all, so the row is as long as the logos we have. */
+.machines-logos {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1px;
   padding: 0;
   margin: 0;
   list-style: none;
+  border-block: 1px solid var(--color-line);
 }
 
-.machines-names li {
+.machines-logos .maker {
+  flex: 1 1 160px;
+  max-width: 280px;
   display: grid;
   place-items: center;
   min-height: 96px;
-  border-inline-end: 1px solid var(--color-line);
-  font-weight: 700;
-  font-size: clamp(21px, 1.65vw, 24px);
-  letter-spacing: -.04em;
-  color: var(--color-ink-soft);
+  padding: 24px 32px;
+  background: #ffffff;
 }
 
-.machines-names li:last-child { border-inline-end: 0; }
-
-@media (max-width: 1023px) {
-  .machines-names { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .machines-names li:nth-child(-n+4) { min-height: 97px; border-bottom: 1px solid var(--color-line); }
-  .machines-names li:nth-child(4n) { border-inline-end: 0; }
-}
-
-@media (max-width: 599px) {
-  .machines-names { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .machines-names li:nth-child(-n+6) { min-height: 97px; border-bottom: 1px solid var(--color-line); }
-  .machines-names li:nth-child(2n) { border-inline-end: 0; }
+.machines-logos .maker-logo {
+  display: block;
+  max-width: 100%;
+  height: auto;
 }

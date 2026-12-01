@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="DGX Spark と互換マシンで動作">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="コピーしました。ターミナルに貼り付けて Enter を押してください。" data-failed="コピーできませんでした。コマンドは選択済みです。Ctrl+C（Mac では Cmd+C）を押すか、長押ししてください。">
+  <h2 id="install-h">Ragon をインストール</h2>
+  <p class="install-lede">Ragon は AI をあなた自身のマシンで動かします。クラウドアカウントも、従量課金もありません。</p>
+  <div class="install-tabs" role="tablist" aria-label="お使いのシステム" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="インストール先" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">DGX Spark（ノード）</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">このコンピューター（クライアント）</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · DGX Spark（ノード）</h3>
+    <p class="install-note">ノードはモデルを提供します。Ragon のサーバーとモデルで、約 20 GB です。DGX Spark で実行してください。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">インストールコマンドをコピー</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>このあと起きること</h4>
+    <ol class="install-steps">
+      <li>何かをダウンロードする前に、sudo のパスワードを一度尋ねることがあります。</li>
+      <li>モデル（約 20 GB）をダウンロードし、提供を開始します。</li>
+      <li>次に、プロジェクトで実行します： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · このコンピューター（クライアント）</h3>
+    <p class="install-note">クライアントはターミナルアプリです。ネットワーク上のノードを見つけます。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">インストールコマンドをコピー</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>このあと起きること</h4>
+    <ol class="install-steps">
+      <li>ターミナルクライアントをインストールし、ネットワーク上のノードを見つけます。</li>
+      <li>次に、プロジェクトで実行します： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · このコンピューター（クライアント）</h3>
+    <p class="install-note">クライアントはターミナルアプリです。ネットワーク上のノードを見つけます。</p>
+    <p class="install-soon">0.9.10 で対応予定：このシステムからのモデル提供。現在は、ここにクライアントをインストールし、DGX Spark 上のノードに接続してください。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">インストールコマンドをコピー</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>このあと起きること</h4>
+    <ol class="install-steps">
+      <li>ターミナルクライアントをインストールし、ネットワーク上のノードを見つけます。</li>
+      <li>次に、プロジェクトで実行します： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · このコンピューター（クライアント）</h3>
+    <p class="install-note">プレビュー：Windows 版はまだコード署名されていないため、Smart App Control をオフにする必要があります。</p>
+    <p class="install-soon">0.9.10 で対応予定：このシステムからのモデル提供。現在は、ここにクライアントをインストールし、DGX Spark 上のノードに接続してください。</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">インストールコマンドをコピー</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>このあと起きること</h4>
+    <ol class="install-steps">
+      <li>クライアントとデスクトップアプリを、管理者権限なしであなただけのためにインストールします。</li>
+      <li>次に、プロジェクトで実行します： <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">署名付きチェックサム</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">スクリプトを読む</a> · <a href="/docs/get-started/installation/">手動で検証</a> · クラウドアカウント不要 · <a href="/docs/reference/privacy/">テレメトリなし</a></p>
+  <p class="install-more"><a href="#hero-demo">ライブデモ</a> · <a href="https://github.com/dreamference/ragon/releases.atom">DGX Spark がない？ リリースを追う</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">

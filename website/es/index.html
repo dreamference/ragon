@@ -62,7 +62,84 @@
   <script src="/copy.js"></script>
 </section>
 <section id="hero-machines" aria-label="Funciona en DGX Spark y equipos compatibles">
-  <ul class="machines-names"><li>NVIDIA</li><li>ASUS</li><li>Dell</li><li>Acer</li><li>Gigabyte</li><li>HP</li><li>Lenovo</li><li>MSI</li></ul>
+  <ul class="machines-logos">
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
+  </ul>
+</section>
+<section id="install" aria-labelledby="install-h" data-done="Copiado. Pégalo en una terminal y pulsa Intro." data-failed="No se pudo copiar. El comando está seleccionado: pulsa Ctrl+C (Cmd+C en Mac) o mantenlo pulsado.">
+  <h2 id="install-h">Instalar Ragon</h2>
+  <p class="install-lede">Ragon ejecuta la IA en tu propia máquina. Sin cuenta en la nube, sin factura por uso.</p>
+  <div class="install-tabs" role="tablist" aria-label="Tu sistema" hidden>
+    <button type="button" role="tab" aria-controls="install-linux-node" data-os="linux" aria-selected="true">Linux</button>
+    <button type="button" role="tab" aria-controls="install-macos" data-os="macos" aria-selected="false" tabindex="-1">macOS</button>
+    <button type="button" role="tab" aria-controls="install-windows" data-os="windows" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="install-roles" role="group" aria-label="Instalar en" hidden>
+    <button type="button" class="install-role" data-role="node" aria-pressed="true">En un DGX Spark (nodo)</button>
+    <button type="button" class="install-role" data-role="client" aria-pressed="false">En este equipo (cliente)</button>
+  </div>
+  <div class="install-variant" id="install-linux-node" data-os="linux" data-role="node">
+    <h3>Linux · En un DGX Spark (nodo)</h3>
+    <p class="install-note">El nodo sirve el modelo: el servidor de Ragon y el modelo, unos 20 GB. Ejecútalo en el DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node">Copiar el comando de instalación</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Qué pasa después</h4>
+    <ol class="install-steps">
+      <li>Puede pedir tu contraseña de sudo una vez, antes de descargar nada.</li>
+      <li>Descarga el modelo, unos 20 GB, y empieza a servirlo.</li>
+      <li>Después ejecuta esto en un proyecto: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-linux-client" data-os="linux" data-role="client">
+    <h3>Linux · En este equipo (cliente)</h3>
+    <p class="install-note">El cliente es la aplicación de terminal. Encuentra tu nodo en la red.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Copiar el comando de instalación</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Qué pasa después</h4>
+    <ol class="install-steps">
+      <li>Instala el cliente de terminal y encuentra tu nodo en la red.</li>
+      <li>Después ejecuta esto en un proyecto: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-macos" data-os="macos" data-role="client">
+    <h3>macOS · En este equipo (cliente)</h3>
+    <p class="install-note">El cliente es la aplicación de terminal. Encuentra tu nodo en la red.</p>
+    <p class="install-soon">Llega en 0.9.10: servir el modelo desde este sistema. Hoy, instala aquí el cliente y apúntalo a un nodo en un DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client">Copiar el comando de instalación</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Qué pasa después</h4>
+    <ol class="install-steps">
+      <li>Instala el cliente de terminal y encuentra tu nodo en la red.</li>
+      <li>Después ejecuta esto en un proyecto: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <div class="install-variant" id="install-windows" data-os="windows" data-role="client">
+    <h3>Windows · En este equipo (cliente)</h3>
+    <p class="install-note">Vista previa: las versiones de Windows aún no están firmadas, así que Smart App Control debe estar desactivado.</p>
+    <p class="install-soon">Llega en 0.9.10: servir el modelo desde este sistema. Hoy, instala aquí el cliente y apúntalo a un nodo en un DGX Spark.</p>
+    <pre class="install-cmd" dir="ltr" tabindex="0"><code>irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex</code></pre>
+    <div class="install-actions">
+      <button type="button" class="install-copy" data-copy="irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex">Copiar el comando de instalación</button>
+      <p class="install-status" role="status" aria-live="polite"></p>
+    </div>
+    <h4>Qué pasa después</h4>
+    <ol class="install-steps">
+      <li>Instala el cliente y la aplicación de escritorio solo para ti, sin derechos de administrador.</li>
+      <li>Después ejecuta esto en un proyecto: <code>cd ~/project &amp;&amp; ragon</code></li>
+    </ol>
+  </div>
+  <p class="install-trust"><a href="https://github.com/dreamference/ragon/releases/latest">Sumas de comprobación firmadas</a> · <a href="https://github.com/dreamference/ragon/releases/latest/download/install.sh">Leer el script</a> · <a href="/docs/get-started/installation/">Verificar a mano</a> · Sin cuenta en la nube · <a href="/docs/reference/privacy/">Sin telemetría</a></p>
+  <p class="install-more"><a href="#hero-demo">Demostración en vivo</a> · <a href="https://github.com/dreamference/ragon/releases.atom">¿Sin DGX Spark? Sigue las versiones</a></p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
