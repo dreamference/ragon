@@ -2254,6 +2254,31 @@ mod tests {
     }
 
     #[test]
+    fn a_first_account_on_the_nodes_own_machine_keeps_the_plain_http_loopback_base_address() {
+        // 0.9.9 wrote this on a node's own machine and Codex's account read refused it once an
+        // account existed (patch 0045 now accepts a loopback http base address, and only that). The
+        // file a 0.9.9 user already has must come out of the fixed launcher unchanged in this key,
+        // so installing the fix repairs the start with no manual step.
+        let broken = "chatgpt_base_url = \"http://localhost:8000/backend-api/\"\nmodel_provider = \"ragon\"\n";
+        for existing in ["", broken] {
+            let text = updated_config_for(existing, Path::new("/h/c.json"), DEFAULT_VLLM_HOST, true).unwrap_or_default();
+            let parsed: toml::Table = toml::from_str(&text).unwrap_or_default();
+            assert_eq!(
+                parsed.get("chatgpt_base_url").and_then(toml::Value::as_str),
+                Some("http://localhost:8000/backend-api/")
+            );
+            assert_eq!(updated_config_for(&text, Path::new("/h/c.json"), DEFAULT_VLLM_HOST, true).unwrap_or_default(), text);
+        }
+        // Another machine's node is reached over https, which Codex's check accepts as it is.
+        let text = updated_config_for(broken, Path::new("/h/c.json"), "https://node.local:8000", true).unwrap_or_default();
+        let parsed: toml::Table = toml::from_str(&text).unwrap_or_default();
+        assert_eq!(
+            parsed.get("chatgpt_base_url").and_then(toml::Value::as_str),
+            Some("https://node.local:8000/backend-api/")
+        );
+    }
+
+    #[test]
     fn an_issuer_key_left_by_an_older_launcher_is_removed() {
         let existing = "ragon_issuer = \"http://x:8000\"\n";
         let text = updated_config(existing, Path::new("/h/model_catalog.json"), "http://x:8000/").unwrap();

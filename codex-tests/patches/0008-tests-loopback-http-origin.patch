@@ -1,0 +1,39 @@
+diff --git a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
+--- a/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
++++ b/codex-rs/app-server/src/request_processors/account_processor/workspace_routing_tests.rs
+@@ -84 +84,35 @@ fn unrestricted_discovery_uses_effective_custom_backend() {
+ }
++
++#[test_case("http://localhost:8000/backend-api/", "http://localhost:8000"; "localhost")]
++#[test_case("http://127.0.0.1:8000/backend-api/", "http://127.0.0.1:8000"; "ipv4_loopback")]
++#[test_case("http://[::1]:8000/backend-api/", "http://[::1]:8000"; "ipv6_loopback")]
++fn a_loopback_http_effective_base_url_is_an_origin(effective: &str, expected: &str) {
++    let entry = serde_json::from_value(serde_json::json!({
++        "id": "workspace", "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT",
++    })).unwrap();
++    assert_eq!(resolve_routing(entry, None, effective).unwrap().backend_origin, expected);
++}
++
++#[test_case("http://example.com/backend-api/"; "named_host")]
++#[test_case("http://192.168.1.20:8000/backend-api/"; "lan_address")]
++#[test_case("http://0.0.0.0:8000/backend-api/"; "any_address")]
++#[test_case("http://user:pass@localhost:8000/backend-api/"; "loopback_with_credentials")]
++#[test_case("http://localhost.example.com/backend-api/"; "loopback_lookalike")]
++fn a_non_loopback_http_effective_base_url_is_still_refused(effective: &str) {
++    let entry = serde_json::from_value(serde_json::json!({
++        "id": "workspace", "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT",
++    })).unwrap();
++    assert!(resolve_routing(entry, None, effective).is_err());
++}
++
++#[test]
++fn a_discovered_or_required_http_origin_is_refused_even_on_loopback() {
++    let discovered = serde_json::from_value(serde_json::json!({
++        "id": "workspace", "workspace_backend_origin": "http://localhost:8000", "account_routing_override": "NO_CONSTRAINT",
++    })).unwrap();
++    assert!(resolve_routing(discovered, None, "https://chatgpt.com").is_err());
++    let required = serde_json::from_value(serde_json::json!({
++        "id": "workspace", "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT",
++    })).unwrap();
++    assert!(resolve_routing(required, Some("http://localhost:8000/backend-api/"), "https://chatgpt.com").is_err());
++}

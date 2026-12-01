@@ -41,6 +41,7 @@ STEPS = [
     "E12",
     "E13",
     "E14",
+    "E15",
 ]
 
 
@@ -181,6 +182,7 @@ def test_the_dry_run_plan_names_the_new_checks() -> None:
         " forgejo ",
         " night ",
         " unauth ",
+        " local-read ",
         " logout ",
         "E1.env",
         "E8.env",
@@ -591,3 +593,20 @@ def test_e8_sends_the_session_cookie_with_the_bearer_on_ragon_web(
         "ragon_session=abc",
     ]
     assert api[0]["bearer"] == "tok" and api[1]["bearer"] == "tok"
+
+
+def test_e15_reads_the_account_over_the_plain_http_loopback_gate() -> None:
+    # The node's own machine writes `http://localhost:8000` as the base address; with an account the
+    # app server must still answer `account/read` (0.9.9 refused it: "must use an HTTPS origin").
+    helper = _helper()
+    assert helper.PLAIN_GATE == "http://localhost:8000"
+    ok = '{"id":1,"result":{}}\n{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":false}}\n'
+    assert helper.account_read_answer(ok) == {
+        "account": {"type": "chatgpt"},
+        "requiresOpenaiAuth": False,
+    }
+    refused = (
+        '{"id":2,"error":{"code":-32600,"message":"workspace backend must use an HTTPS origin"}}\n'
+    )
+    assert helper.account_read_answer(refused) is None
+    assert helper.account_read_answer("not json\n") is None
