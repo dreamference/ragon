@@ -2,6 +2,8 @@
 
 import argparse
 import getpass
+import json
+import secrets
 import socket
 import subprocess
 import sys
@@ -9,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Final
 
+from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_store import (
     AUDIT_TAG,
     ROLE_ADMIN,
@@ -29,6 +32,8 @@ COMMANDS: Final[tuple[str, ...]] = (
     "promote",
     "demote",
     "key",
+    "bind",
+    "unbind",
     "log",
     "usage",
     "export",
@@ -54,6 +59,22 @@ class AccountsAdmin:
         listing.add_argument("--sessions", action="store_true", help="Also every token and binding")
         add = sub.add_parser("add", help="Create a user; the password is read without echo")
         add.add_argument("name")
+        add.add_argument(
+            "--no-password",
+            action="store_true",
+            help="Set no known password: nobody sees one; `reset` later gives a one-time password",
+        )
+        add.add_argument(
+            "--exist-ok", action="store_true", help="An existing user of that name is not an error"
+        )
+        for verb, text in (
+            ("bind", "Bind a chat identity to a user and print the bridge key as JSON (for a pipe)"),
+            ("unbind", "Remove a user's binding of a chat identity and revoke its key"),
+        ):
+            bind = sub.add_parser(verb, help=text)
+            bind.add_argument("name")
+            bind.add_argument("kind")
+            bind.add_argument("identity")
         for verb, text in (
             ("reset", "Print a one-time password; the next sign-in must set a new one"),
             ("remove", "Remove a user and revoke tokens, keys and bindings"),
@@ -132,12 +153,30 @@ class AccountsAdmin:
 
     @classmethod
     def _do_add(cls, args: argparse.Namespace, store: AccountsStore) -> None:
-        password = getpass.getpass("Password (may be empty): ")
-        if password != getpass.getpass("Again: "):
-            raise AccountsError("The two passwords differ.")
+        if getattr(args, "exist_ok", False) and any(
+            u["username"] == args.name for u in store.list_users()
+        ):
+            cls._say(f"✅ {args.name} exists already")
+            return
+        if getattr(args, "no_password", False):
+            # A random password nobody sees; the user cannot sign in until `reset` gives a one-time
+            # password, and that sign-in must set their own.
+            password = secrets.token_urlsafe(32)
+        else:
+            password = getpass.getpass("Password (may be empty): ")
+            if password != getpass.getpass("Again: "):
+                raise AccountsError("The two passwords differ.")
         first = store.first_account_open()
         user = store.create_user(args.name, password)
-        cls._say(f"✅ Created {user['username']} ({user['role']})")
+        if getattr(args, "no_password", False):
+            store.require_new_password(args.name)
+            cls._say(
+                f"✅ Created {user['username']} ({user['role']}) with no known password:"
+                f" `ragon-admin node user reset {user['username']}` gives a one-time password,"
+                " and the first sign-in with it sets the user's own."
+            )
+        else:
+            cls._say(f"✅ Created {user['username']} ({user['role']})")
         if first:
             cls._first_account(store)
 
@@ -188,6 +227,34 @@ class AccountsAdmin:
             cls._say(f"✅ Revoked key {args.revoke} of {args.name}")
         else:
             cls._say(cls._snippets(store.mint_key(args.name, args.key_name)))
+
+    @classmethod
+    def _do_bind(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        user = store.user_by_name(args.name)
+        bound = AccountsBindings(store).bind(user, args.kind, args.identity)
+        # One JSON line on stdout and nothing else: it is piped to the bridge (the key is a secret
+        # and never belongs on a command line).
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "username": bound["username"],
+                    "key": bound["key"],
+                    "identity": bound["chat_identity"],
+                    "id": bound["id"],
+                }
+            )
+            + "\n"
+        )
+
+    @classmethod
+    def _do_unbind(cls, args: argparse.Namespace, store: AccountsStore) -> None:
+        user = store.user_by_name(args.name)
+        bindings = AccountsBindings(store)
+        kind = bindings.check_kind(args.kind)
+        if bindings.remove(user["user_id"], bindings.binding_id(kind, args.identity)):
+            cls._say(f"✅ Unbound {kind} {args.identity} from {args.name}; its key is revoked")
+        else:
+            cls._say(f"✅ {args.name} has no {kind} binding of {args.identity}")
 
     @classmethod
     def _do_usage(cls, args: argparse.Namespace, store: AccountsStore) -> None:

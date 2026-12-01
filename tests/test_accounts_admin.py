@@ -123,3 +123,43 @@ def test_node_user_add_without_a_node_id_says_what_to_run(tmp_path, capsys, monk
     with patch("getpass.getpass", return_value=""):
         assert AccountsAdmin.run(_parse("add", "root"), store) == 0
     assert "run ragon-admin node migrate" in capsys.readouterr().out
+
+
+def test_accounts_admin_add_with_no_password_sets_none_anyone_knows(tmp_path, capsys):
+    store = _store(tmp_path, [])
+    store.create_user("root", "pw")
+    with patch("getpass.getpass", side_effect=AssertionError("no password is asked")):
+        assert AccountsAdmin.run(_parse("add", "carol", "--no-password"), store) == 0
+        out = capsys.readouterr().out
+        assert "reset carol" in out and "sk-" not in out
+        assert AccountsAdmin.run(_parse("add", "carol", "--no-password", "--exist-ok"), store) == 0
+        assert "exists already" in capsys.readouterr().out
+    user = store.user_by_name("carol")
+    assert user["must_change"] and user["role"] == "user"
+    assert AccountsAdmin.run(_parse("reset", "carol"), store) == 0
+    assert "One-time password for carol" in capsys.readouterr().out
+
+
+def test_accounts_admin_bind_prints_one_json_line_with_a_working_key_and_unbind_revokes_it(
+    tmp_path, capsys
+):
+    import json
+
+    store = _store(tmp_path, [])
+    store.create_user("root", "pw")
+    store.create_user("dave", "pw")
+    assert AccountsAdmin.run(_parse("bind", "dave", "signal", "+15550002"), store) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    bound = json.loads(lines[0])
+    assert bound["username"] == "dave" and bound["identity"] == "+15550002"
+    assert store.verify_key(bound["key"])["key_name"].startswith("bridge-")
+    # Binding again moves nothing and mints a fresh key; the old one stops working.
+    assert AccountsAdmin.run(_parse("bind", "dave", "signal", "+15550002"), store) == 0
+    again = json.loads(capsys.readouterr().out)
+    assert store.verify_key(bound["key"]) is None and store.verify_key(again["key"])
+    assert AccountsAdmin.run(_parse("unbind", "dave", "signal", "+15550002"), store) == 0
+    assert store.verify_key(again["key"]) is None
+    assert AccountsAdmin.run(_parse("unbind", "dave", "signal", "+15550002"), store) == 0
+    assert AccountsAdmin.run(_parse("bind", "ghost", "signal", "+1"), store) == 1
+    assert AccountsAdmin.run(_parse("bind", "dave", "fax", "+1"), store) == 1

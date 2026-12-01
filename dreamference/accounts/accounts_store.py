@@ -408,6 +408,17 @@ class AccountsStore:
         ).fetchone()
         return row is not None
 
+    def user_by_name(self, name: str) -> dict[str, Any]:
+        """Returns the live user of this name (as `_public`); raises AccountsError when none."""
+        return self._public(self._row(name))
+
+    def require_new_password(self, name: str) -> None:
+        """Marks the user's password as one the next sign-in must replace."""
+        self.db.execute(
+            "UPDATE users SET must_change = 1 WHERE user_id = ?", (self._row(name)["user_id"],)
+        )
+        self.db.commit()
+
     def user_by_id(self, user_id: str) -> dict[str, Any] | None:
         """Returns the live user with this id (as `_public`), or None."""
         row = self.db.execute(
