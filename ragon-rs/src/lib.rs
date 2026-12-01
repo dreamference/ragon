@@ -1714,6 +1714,10 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     provider["name"] = value(auth::node_label(gate));
     provider["base_url"] = value(format!("{gate}/v1"));
     provider["wire_api"] = value("responses");
+    // The session goes over HTTP only: Codex's websocket dialer resolves names itself, so a gate at the
+    // overlay name would reach the system resolver there (REMOTE_ACCESS §16.4.1). Always off, not only
+    // over the overlay, so one rule holds for every node.
+    provider["supports_websockets"] = value(false);
     // Account mode: the bearer comes from `auth.json` (or `CODEX_API_KEY`), never from an
     // environment variable the provider names.
     if accounts {
@@ -2809,6 +2813,12 @@ args = ["apps", "serve", "gmail"]
         let provider = &parsed["model_providers"][PROVIDER];
         assert_eq!(provider.get("name").and_then(toml::Value::as_str), Some("x"));
         assert_eq!(provider.get("base_url").and_then(toml::Value::as_str), Some("http://x:8000/v1"));
+        // The session never uses a websocket, whatever the file says: its dialer resolves names itself
+        // and cannot be bound to the overlay addresses (REMOTE_ACCESS §16.4.1).
+        let websockets = format!("[model_providers.{PROVIDER}]\nsupports_websockets = true\n");
+        let text = updated_config(&websockets, Path::new("/h/c.json"), "http://x:8000").unwrap_or_default();
+        let parsed: toml::Table = toml::from_str(&text).unwrap_or_default();
+        assert_eq!(parsed["model_providers"][PROVIDER].get("supports_websockets").and_then(toml::Value::as_bool), Some(false));
     }
 
     #[test]
