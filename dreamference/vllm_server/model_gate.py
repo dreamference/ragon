@@ -89,8 +89,6 @@ APP_SERVER_SETTINGS: Final[tuple[str, ...]] = (
     "feedback.enabled=false",
     "features.realtime_conversation=false",
 )
-# The variable that tells the gate's service where the shared server listens.
-APP_SERVER_SOCKET_ENV: Final[str] = "RAGON_APP_SERVER_SOCKET"
 # Owner-only, as Codex requires of its socket folders.
 PRIVATE_DIR_MODE: Final[int] = 0o700
 # Characters that make systemd read an `ExecStart=` word only when it is quoted.
@@ -168,7 +166,6 @@ class ModelGate:
             "-v",
             f"{GATE_DIR}:{CONTAINER_STATE_DIR}:ro",
             *AdapterServing.gate_mounts(),
-            *cls.app_server_mounts(),
             "--entrypoint",
             "python3",
             docker_image,
@@ -327,46 +324,6 @@ class ModelGate:
         from dreamference.runner.codex_installer import CodexInstaller
 
         return CodexInstaller.get_codex_executable() if os.name == POSIX_OS else None
-
-    @classmethod
-    def private_dir(cls, folder: Path) -> bool:
-        """Whether `folder` is a folder of this user's, as Codex requires of its socket folders.
-
-        Args:
-            folder: The folder.
-
-        Returns:
-            bool: True when it exists and the effective user owns it.
-        """
-        try:
-            return folder.is_dir() and folder.stat().st_uid == os.geteuid()
-        except OSError:
-            return False
-
-    @classmethod
-    def app_server_mounts(cls) -> list[str]:
-        """The gate's view of the shared app-server: both socket folders at their own paths.
-
-        The rendezvous path is an absolute link into the daemon folder, so both are mounted where
-        they are on the host. Nothing is mounted without a launcher to run the server, or when a
-        folder is missing or not this user's.
-
-        Returns:
-            List[str]: The `docker run` arguments, empty without the folders.
-        """
-        runtime, daemon = cls.app_server_runtime_dir(), cls.app_server_daemon_dir()
-        if cls.app_server_launcher() is None or not (
-            cls.private_dir(runtime) and cls.private_dir(daemon)
-        ):
-            return []
-        return [
-            "-v",
-            f"{runtime}:{runtime}",
-            "-v",
-            f"{daemon}:{daemon}",
-            "-e",
-            f"{APP_SERVER_SOCKET_ENV}={cls.app_server_socket()}",
-        ]
 
     @classmethod
     def app_server_command(cls, ragon: str) -> list[str]:
