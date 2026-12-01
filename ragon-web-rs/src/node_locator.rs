@@ -1110,7 +1110,7 @@ mod tests {
         "total": 4,
         "connected": 3,
         "details": [
-          {"fqdn": "ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted", "netbirdIp": "100.90.0.5", "status": "Connected"},
+          {"fqdn": "ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted", "netbirdIp": "100.64.0.1", "status": "Connected"},
           {"fqdn": "laptop-of-someone.netbird.selfhosted", "note": "a ] and a { in a value", "status": "Connected"},
           {"fqdn": "MIGHTLING-0d5e7a91-1c2b-4c3d-8e4f-5a6b7c8d9e0f.netbird.selfhosted.", "status": "Idle"},
           {"fqdn": "ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted", "status": "Connected"}

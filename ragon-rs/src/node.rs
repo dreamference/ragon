@@ -535,8 +535,6 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     let inputs = inputs();
     let resolution = resolve(&inputs, &MdnsBrowser);
     let missed = browse_missed(&resolution);
-    // The overlay name is not among the names the node's certificate covers: kept as it was.
-    let over_overlay = matches!(resolution, Resolution::Overlay { .. });
     let (node, state, remember, note) = match resolution {
         Resolution::Host(host) => {
             if on_own_port(&inputs) {
@@ -597,7 +595,10 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
         remember_node(&node);
     }
     version_notice(&node);
-    let host = if over_overlay { node.model_url() } else { secured(node.model_url(), &node).await? };
+    // Over the overlay too: a node with a pinned CA is never used over plain http, so a peer that
+    // relays to the real node, or holds its name, sees nothing (REMOTE_ACCESS §5). A pinned node
+    // whose certificate does not cover the overlay name is refused, not downgraded.
+    let host = secured(node.model_url(), &node).await?;
     match state_verdict(&node, &state, answers(&host).await) {
         Ok(Some(line)) => eprintln!("{line}"),
         Ok(None) => {}
@@ -997,6 +998,12 @@ pub fn adoption(wanted: &Node, peers: &[Node], remembered: Option<&Node>) -> Res
     }
 }
 
+/// What a user must read before vouching for an overlay name that cannot be checked. The question
+/// of `ragon node use` and the `warning` of every `peers --json` entry carry this one text, so an
+/// app that asks on the user's behalf shows the same words before it passes `--yes`.
+pub const OVERLAY_SQUAT_WARNING: &str =
+    "any peer of the network may take a name like this, and prompts, code and keys would go to it over plain http.";
+
 /// What `ragon node use <overlay name>` does with what the identity check found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Consent {
@@ -1015,15 +1022,16 @@ pub fn consent(node: &Node, proof: &crate::auth::OverlayProof, yes: bool, intera
     use crate::auth::OverlayProof;
     match proof {
         OverlayProof::Proven(name) => Consent::Go(format!("{} proved it is node {name} with the CA pinned for it.", node.remote)),
-        OverlayProof::Failed(why) => Consent::Refuse(format!("Not used: {why}. If the node was set up again, run ragon login --reset-pin.")),
+        OverlayProof::Failed(why) => Consent::Refuse(format!(
+            "Not used: {why}. The machine behind this name did not prove it is your node; another peer of the network may hold the name."
+        )),
         OverlayProof::NoPin if yes => Consent::Go(format!(
             "{} cannot be checked (no CA pinned for node {}); used because --yes vouches for it.",
             node.remote, node.node
         )),
         OverlayProof::NoPin => {
             let question = format!(
-                "NetBird lists {} as node {}. Ragon cannot check that it is your node: any peer of the network may take a \
-                 name like this, and prompts, code and keys would go to it over plain http.",
+                "NetBird lists {} as node {}. Ragon cannot check that it is your node: {OVERLAY_SQUAT_WARNING}",
                 node.remote, node.node
             );
             if interactive {
@@ -1122,6 +1130,7 @@ pub fn peers_json(peers: &[Node], remembered: Option<&Node>) -> serde_json::Valu
                     "name": peer.remote,
                     "node": peer.node,
                     "unique": peers.iter().filter(|other| other.node == peer.node).count() == 1,
+                    "warning": OVERLAY_SQUAT_WARNING,
                     "remembered": remembered.is_some_and(|node| node.remote == peer.remote),
                 })
             })
@@ -2345,6 +2354,19 @@ mod tests {
         assert!(question.contains(OWN) && question.contains("cannot check"), "{question}");
         let Consent::Refuse(refusal) = consent(&node, &OverlayProof::NoPin, false, false) else { panic!("not refused") };
         assert!(refusal.contains(&format!("ragon node use {OWN} --yes")), "{refusal}");
+        assert!(question.contains(OVERLAY_SQUAT_WARNING) && refusal.contains(OVERLAY_SQUAT_WARNING));
+    }
+
+    #[test]
+    fn a_failed_proof_never_tells_the_user_to_drop_the_pin() {
+        use crate::auth::OverlayProof;
+        let node = peer(OWN);
+        for yes in [false, true] {
+            let Consent::Refuse(text) = consent(&node, &OverlayProof::Failed("answers as node x".into()), yes, false) else {
+                panic!("not refused")
+            };
+            assert!(!text.contains("reset-pin") && text.contains("did not prove"), "{text}");
+        }
     }
 
     #[test]
@@ -2369,6 +2391,7 @@ mod tests {
         assert_eq!(json[0]["unique"], false);
         assert_eq!(json[0]["remembered"], true);
         assert_eq!(json[2]["unique"], true);
+        assert!(json.as_array().unwrap().iter().all(|entry| entry["warning"] == OVERLAY_SQUAT_WARNING));
         assert_eq!(json[2]["remembered"], false);
         let lines = peers_lines(&peers, None);
         assert!(lines.iter().any(|line| line.contains(SQUAT) && line.contains("none can be used")), "{lines:?}");
