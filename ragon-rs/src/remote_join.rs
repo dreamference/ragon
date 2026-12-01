@@ -65,6 +65,8 @@ pub struct Bundle {
     pub node: String,
     pub name: String,
     pub ca: String,
+    /// The per-node web CA (empty from a node that predates it).
+    pub web_ca: String,
     pub management_url: String,
     pub relay: String,
     pub overlay_domain: String,
@@ -190,6 +192,43 @@ fn constraint_entry_is_a_domain(entry: &str) -> bool {
 /// `openssl`, so the check runs everywhere `join` does; the node makes its CA this way in
 /// `dreamference/remote/remote_certificate_authority.py`.
 pub fn constrained_ca(pem: &str, hosts: &[&str]) -> Result<(), String> {
+    let entries = ca_permitted_names(pem)?;
+    // Exactly the management host and the relay host, nothing above or below them (re-check 3
+    // M1(b)): the CA stays out of the overlay's names however the bundle's other fields read.
+    let Some((management, relay)) = hosts.split_first() else {
+        return Err("the CA has no host to be constrained to".to_string());
+    };
+    if let Some(extra) = entries.iter().find(|entry| entry.as_str() != *management && !relay.contains(&entry.as_str())) {
+        return Err(format!("the CA permits {extra}, which is neither the management host nor the relay host"));
+    }
+    if !entries.iter().any(|entry| entry == *management) {
+        return Err(format!("the CA in the bundle is not constrained to {management} (it permits {})", entries.join(", ")));
+    }
+    Ok(())
+}
+
+/// The node's web CA (re-review N2, `ragon web` in a browser): one CA, `pathlen:0`, critical name
+/// constraints that permit exactly this node id's two overlay names, `ragon-<id>.<domain>` and
+/// `mightling-<id>.<domain>`, and nothing else.
+pub fn web_ca_for(pem: &str, node_id: &str, domain: &str) -> Result<(), String> {
+    if pem.matches("-----BEGIN ").count() != 1 || !pem.trim_start().starts_with("-----BEGIN CERTIFICATE-----") {
+        return Err("the web CA is not one certificate".to_string());
+    }
+    let mut wanted = vec![format!("ragon-{node_id}.{domain}"), format!("mightling-{node_id}.{domain}")];
+    wanted.iter_mut().for_each(|name| *name = name.to_ascii_lowercase());
+    let mut entries = ca_permitted_names(pem)?;
+    entries.sort();
+    wanted.sort();
+    if entries != wanted {
+        return Err(format!("the web CA permits {}, not exactly the node's two overlay names {}", entries.join(", "), wanted.join(", ")));
+    }
+    Ok(())
+}
+
+/// The DNS names a node's CA permits, after the checks every CA of ours must pass: one well-formed
+/// certificate, critical `CA:TRUE, pathlen:0`, critical name constraints with DNS entries only and
+/// no exclusions, no entry that is empty or a top-level domain.
+fn ca_permitted_names(pem: &str) -> Result<Vec<String>, String> {
     let malformed = || "the CA in the bundle is not a well-formed certificate".to_string();
     let body: String = pem.lines().filter(|line| !line.starts_with("-----")).map(str::trim).collect();
     let bytes = base64::engine::general_purpose::STANDARD.decode(body).map_err(|_| malformed())?;
@@ -240,18 +279,7 @@ pub fn constrained_ca(pem: &str, hosts: &[&str]) -> Result<(), String> {
         }
         entries.push(entry);
     }
-    // Exactly the management host and the relay host, nothing above or below them (re-check 3
-    // M1(b)): the CA stays out of the overlay's names however the bundle's other fields read.
-    let Some((management, relay)) = hosts.split_first() else {
-        return Err("the CA has no host to be constrained to".to_string());
-    };
-    if let Some(extra) = entries.iter().find(|entry| entry.as_str() != *management && !relay.contains(&entry.as_str())) {
-        return Err(format!("the CA permits {extra}, which is neither the management host nor the relay host"));
-    }
-    if !entries.iter().any(|entry| entry == *management) {
-        return Err(format!("the CA in the bundle is not constrained to {management} (it permits {})", entries.join(", ")));
-    }
-    Ok(())
+    Ok(entries)
 }
 
 /// The overlay domain every honest node runs on; a bundle naming another is refused (re-check 5 C1),
@@ -342,6 +370,7 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
         node: field("node"),
         name: field("name"),
         ca: field("ca"),
+        web_ca: field("web_ca"),
         management_url: field("management_url"),
         relay: field("relay"),
         overlay_domain: field("overlay_domain"),
@@ -367,6 +396,9 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
     }
     let hosts = ca_hosts(host.split(':').next().unwrap_or_default(), &bundle.relay, &bundle.overlay_domain)?;
     constrained_ca(&bundle.ca, &hosts.iter().map(String::as_str).collect::<Vec<_>>())?;
+    if !bundle.web_ca.is_empty() {
+        web_ca_for(&bundle.web_ca, &bundle.node, &bundle.overlay_domain.to_ascii_lowercase())?;
+    }
     if bundle.setup_key.is_empty() || !bundle.setup_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("the setup key in the bundle is malformed".to_string());
     }
@@ -432,13 +464,27 @@ pub fn file_from_tar_gz(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
 /// The commands that put the node's CA in this system's trust store, the only store NetBird's
 /// client reads. `id` names the file, so two nodes' CAs never overwrite each other.
 pub fn trust_commands(os: &str, ca: &Path, id: &str, linux_tool: Option<&str>) -> Result<Vec<Vec<String>>, String> {
-    let ca = ca.display().to_string();
     let short: String = id.chars().take(8).collect();
+    trust_commands_named(os, ca, &format!("ragon-node-{short}"), linux_tool)
+}
+
+/// The same for the node's web CA, which the browser trusts: one entry per full node id,
+/// `ragon-web-<id>` (file, so a second join of that id replaces it and never adds another, and it
+/// never touches the remote-access CA's `ragon-node-<id8>`).
+pub fn web_trust_commands(os: &str, ca: &Path, id: &str, linux_tool: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+    if !is_node_id(id) {
+        return Err(format!("`{id}` is not a node id"));
+    }
+    trust_commands_named(os, ca, &format!("ragon-web-{id}"), linux_tool)
+}
+
+fn trust_commands_named(os: &str, ca: &Path, entry: &str, linux_tool: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+    let ca = ca.display().to_string();
     let run = |argv: &[&str]| argv.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
     match os {
         "linux" => match linux_tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)) {
             Some(store) => {
-                let target = store.dir.join(format!("ragon-node-{short}.crt")).display().to_string();
+                let target = store.dir.join(format!("{entry}.crt")).display().to_string();
                 let update: Vec<&str> = store.update.iter().map(String::as_str).collect();
                 Ok(vec![run(&["sudo", "install", "-m", "0644", &ca, &target]), run(&[&["sudo"][..], &update[..]].concat())])
             }
@@ -956,10 +1002,25 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
     let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
     std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
     let os = os_name();
+    // A node id is a random UUID bound to no key: a second node that claims an id this client holds
+    // a web CA for is refused before anything is installed (finding 13b).
+    let web_claim = folder.join(format!("web-ca-{}.pem", bundle.node));
+    if !bundle.web_ca.is_empty() {
+        claim_web_ca(&web_claim, &bundle.web_ca, &advert.node.name)?;
+    }
     run_steps(
-        "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
+        "🔐 The node's CA goes into this system's trust store (name-constrained to the box's name alone)",
         &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
     )?;
+    if !bundle.web_ca.is_empty() {
+        let web_path = folder.join(format!("node-web-ca-{}.crt", bundle.node));
+        std::fs::write(&web_path, format!("{}\n", bundle.web_ca.trim_end())).map_err(|error| error.to_string())?;
+        run_steps(
+            "🔐 The node's web CA goes into this system's trust store for the browser (name-constrained to the node's two overlay names)",
+            &web_trust_commands(os, &web_path, &bundle.node, linux_tool())?,
+        )?;
+        std::fs::write(&web_claim, format!("{}\n", bundle.web_ca.trim_end())).map_err(|error| error.to_string())?;
+    }
 
     let netbird = match installed_client() {
         Some(path) => path,
@@ -1004,6 +1065,19 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
         format!("✅ Enrolled. Off this LAN, ragon reaches {} as {} while NetBird is connected.", advert.node.name, bundle.overlay_name),
         "   `netbird status` shows the overlay; on the node, `ragon-admin remote peers` lists this machine.".to_string(),
     ])
+}
+
+/// Whether this client already holds a web CA for the id: the same CA is fine (a rejoin); another
+/// one is a second node claiming the id, which is refused (nothing is installed) and names the node
+/// that holds it. The held file is replaced only when the held node is forgotten.
+pub fn claim_web_ca(held: &Path, web_ca: &str, name: &str) -> Result<(), String> {
+    match std::fs::read_to_string(held) {
+        Ok(text) if text.trim() != web_ca.trim() => Err(format!(
+            "this client already holds a different web CA for that node id ({}); {name} claims the same id, so nothing was installed",
+            held.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn hostname() -> String {
@@ -1282,6 +1356,70 @@ mod tests {
             let text = value.to_string();
             assert!(verify("12345678", &nonce, &answer("12345678", &nonce, &text), NODE_ID).is_err(), "{relay}");
         }
+    }
+
+    fn web_ca(names: &[&str]) -> String {
+        certificate(0x30, &[constrained(&names.iter().map(|name| dns(name)).collect::<Vec<_>>())])
+    }
+
+    #[test]
+    fn a_web_ca_must_permit_exactly_the_nodes_two_overlay_names() {
+        let own = [format!("ragon-{NODE_ID}.netbird.selfhosted"), format!("mightling-{NODE_ID}.netbird.selfhosted")];
+        let (a, b) = (own[0].as_str(), own[1].as_str());
+        assert_eq!(web_ca_for(&web_ca(&[a, b]), NODE_ID, "netbird.selfhosted"), Ok(()));
+        assert_eq!(web_ca_for(&web_ca(&[b, &a.to_ascii_uppercase()]), NODE_ID, "netbird.selfhosted"), Ok(()), "order and case");
+        let other = "ragon-00000000-0000-0000-0000-000000000000.netbird.selfhosted";
+        for (label, names) in [
+            ("one of the two", vec![a]),
+            ("a third name", vec![a, b, "relay.example.org"]),
+            ("another node's name", vec![a, other]),
+            ("the whole domain", vec![a, b, "netbird.selfhosted"]),
+            ("a parent", vec!["netbird.selfhosted"]),
+        ] {
+            assert!(web_ca_for(&web_ca(&names), NODE_ID, "netbird.selfhosted").is_err(), "{label}");
+        }
+        // Without pathlen:0 it could sign other CAs.
+        let no_pathlen = certificate(0x30, &[vec![extension(NAME_CONSTRAINTS, Some(0xff), &name_constraints(0xa0, &[dns(a), dns(b)]))]]);
+        assert!(web_ca_for(&no_pathlen, NODE_ID, "netbird.selfhosted").is_err());
+        assert!(web_ca_for(&format!("{GOOD_CA}\n{GOOD_CA}"), NODE_ID, "netbird.selfhosted").is_err(), "two certificates");
+        assert!(web_ca_for(GOOD_CA, NODE_ID, "netbird.selfhosted").is_err(), "a CA for the management host");
+    }
+
+    #[test]
+    fn a_bundle_with_a_wrong_web_ca_is_refused_and_one_without_is_still_accepted() {
+        let nonce = "ab".repeat(16);
+        let own = format!("ragon-{NODE_ID}.netbird.selfhosted");
+        let both = web_ca(&[&own, &format!("mightling-{NODE_ID}.netbird.selfhosted")]);
+        for (web, accepted) in [(both.as_str(), true), ("", true), (web_ca(&[&own]).as_str(), false), (GOOD_CA, false)] {
+            let mut value: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+            value["web_ca"] = serde_json::Value::String(web.to_string());
+            let text = value.to_string();
+            let result = verify("12345678", &nonce, &answer("12345678", &nonce, &text), NODE_ID);
+            assert_eq!(result.is_ok(), accepted, "{web}");
+        }
+    }
+
+    #[test]
+    fn a_second_node_claiming_a_held_id_is_refused_and_a_rejoin_is_not() {
+        let folder = std::env::temp_dir().join(format!("ragon-web-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let held = folder.join("web-ca.pem");
+        assert_eq!(claim_web_ca(&held, "CA-A", "first"), Ok(()), "nothing held");
+        std::fs::write(&held, "CA-A\n").unwrap();
+        assert_eq!(claim_web_ca(&held, "CA-A", "first"), Ok(()), "the same CA");
+        assert!(claim_web_ca(&held, "CA-B", "impostor").unwrap_err().contains("impostor"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_web_ca_has_its_own_entry_per_full_node_id() {
+        let ca = Path::new("/tmp/x.crt");
+        let commands = web_trust_commands("linux", ca, NODE_ID, Some("update-ca-certificates")).unwrap();
+        assert!(commands[0].last().unwrap().ends_with(&format!("ragon-web-{NODE_ID}.crt")), "{commands:?}");
+        let overlay = trust_commands("linux", ca, NODE_ID, Some("update-ca-certificates")).unwrap();
+        assert!(overlay[0].last().unwrap().ends_with("ragon-node-7c1e0c7a.crt"));
+        assert!(web_trust_commands("linux", ca, "../etc", Some("update-ca-certificates")).is_err());
+        assert!(web_trust_commands("windows", ca, NODE_ID, None).unwrap()[0].contains(&"certutil".to_string()));
     }
 
     #[test]
