@@ -267,6 +267,35 @@ pub fn failing_tests(lines: &[String]) -> Vec<String> {
     names
 }
 
+
+/// The runner's own counts, from the last line that carries them, as "N failed, M passed" (a part
+/// that is absent is left out). Only a run with failing tests reports; a line that carries no such
+/// counts (a Go `FAIL\tpkg\t0.01s` line, plain text) gives `None`.
+pub fn runner_summary(lines: &[String]) -> Option<String> {
+    /// The digit run directly before `word` in `line`, `None` when there is none.
+    fn num_before(line: &str, word: &str) -> Option<usize> {
+        let at = line.find(word)?;
+        let before = line[..at].trim_end();
+        let start = before.as_bytes().iter().rposition(|b| !b.is_ascii_digit()).map_or(0, |at| at + 1);
+        before[start..].parse().ok()
+    }
+    for line in lines.iter().rev() {
+        let t = line.trim();
+        if t.contains("test result:") || t.starts_with("Tests:") || t.starts_with("=======") {
+            if let Some(failed) = num_before(t, "failed") {
+                if failed > 0 {
+                    let mut s = format!("{failed} failed");
+                    if let Some(passed) = num_before(t, "passed") {
+                        s.push_str(&format!(", {passed} passed"));
+                    }
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// The header's facts: the error line count, where the first one is, the failing tests.
 fn facts(lines: &[String], classes: &[Class]) -> String {
     let errors: Vec<usize> = (0..lines.len()).filter(|index| classes[*index] == Class::Error).collect();
@@ -281,6 +310,9 @@ fn facts(lines: &[String], classes: &[Class]) -> String {
         if names.len() > shown.len() {
             facts.push_str(&format!(" (+{} more)", names.len() - shown.len()));
         }
+    }
+    if let Some(runner) = runner_summary(lines) {
+        facts.push_str(&format!("; runner reports {runner}"));
     }
     facts
 }

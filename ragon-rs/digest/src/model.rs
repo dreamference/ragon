@@ -35,7 +35,7 @@ pub const LINE_CHARS: usize = 300;
 
 /// The most characters and sentences of the retelling kept.
 pub const RETELLING_CHARS: usize = 400;
-const RETELLING_SENTENCES: usize = 3;
+const RETELLING_SENTENCES: usize = 2;
 
 /// The reply of a [`Selector`]: the model's text, or why there is none.
 pub type Reply<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
@@ -63,7 +63,7 @@ pub fn selector() -> Option<&'static dyn Selector> {
 pub struct Answer {
     /// The picked lines (indices), in the order the reply named them, without repeats.
     pub lines: Vec<usize>,
-    /// At most three sentences.
+    /// At most two sentences.
     pub retelling: String,
     /// Line numbers the reply named that were dropped: 0, above the output, or not shown.
     pub dropped: usize,
@@ -155,7 +155,7 @@ pub fn prompt(command: &str, lines: &[String], shown: &[usize], exit_code: Optio
          status), then retell the output.\n\
          Answer in exactly this format and nothing else:\n\
          LINES: <line numbers or ranges, for example 12, 40-45; at most 30 lines; or none>\n\
-         SUMMARY: <at most three sentences>\n\n\
+         SUMMARY: <at most two sentences>\n\n\
          Command: {}\n\
          Output, {total} lines{}:\n",
         status(exit_code),
@@ -259,7 +259,7 @@ pub fn parse(reply: &str, total: usize, shown: &[usize]) -> Result<Answer, Refus
     Ok(Answer { lines: picked, retelling: retelling(&summary), dropped })
 }
 
-/// The first three sentences of `summary`, on one line, within [`RETELLING_CHARS`].
+/// The first two sentences of `summary`, on one line, within [`RETELLING_CHARS`].
 pub fn retelling(summary: &str) -> String {
     let flat = summary.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut end = flat.len();
@@ -365,7 +365,7 @@ mod tests {
         let reply = "<think>maybe 7</think>\n**LINES:** 12, 40-42; 12\n**SUMMARY:** One. Two!\nThree? Four.";
         let answer = parse(reply, 100, &shown).unwrap();
         assert_eq!(answer.lines, vec![11, 39, 40, 41]);
-        assert_eq!(answer.retelling, "One. Two! Three?");
+        assert_eq!(answer.retelling, "One. Two!");
         let none = parse("LINES: none\nSUMMARY: It built.", 100, &shown).unwrap();
         assert!(none.lines.is_empty());
         assert_eq!(none.retelling, "It built.");

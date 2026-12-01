@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use ragon_digest::select::{MAX_LINES, Rules, failing_tests};
+use ragon_digest::select::{MAX_LINES, Rules, failing_tests, runner_summary};
 use ragon_digest::{Digester, Options};
 
 fn home(name: &str) -> PathBuf {
@@ -72,7 +72,7 @@ fn the_header_names_the_errors_and_the_failing_tests() {
     assert_eq!(failing_tests(&lines), ["test_broken", "test_other"]);
     let digest = text(&digester("facts", 61, Rules::default()), "cd /testbed && pytest -q", &pytest_log(), 1);
     let header = digest.lines().next().unwrap();
-    assert!(header.contains("exit code 1; 4 error lines, the first at line 147; 2 failing tests: test_broken, test_other."), "{header}");
+    assert!(header.contains("exit code 1; 4 error lines, the first at line 147; 2 failing tests: test_broken, test_other"), "{header}");
     for (line, name) in [("test a::b ... FAILED", "a::b"), ("FAIL: test_x (pkg.tests.T)", "test_x"), ("--- FAIL: TestY (0.00s)", "TestY")] {
         assert_eq!(failing_tests(&[line.to_string()]), [name], "{line}");
     }
@@ -153,4 +153,23 @@ fn three_lines_around_each_of_the_first_errors() {
         let line = name(i);
         assert!(digest.lines().any(|l| l.ends_with(&line)), "{line} missing: {digest}");
     }
+}
+
+#[test]
+fn the_header_carries_the_runners_own_count_for_each_runner() {
+    // 12-01 answer 8: the program writes the first sentence (exit code, error count, failed test
+    // count and names); the counts come from the runner's own summary line.
+    let lines = |text: &str| text.lines().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(runner_summary(&lines("x\n======= 2 failed, 200 passed in 3.2s =======\n")).as_deref(), Some("2 failed, 200 passed"));
+    assert_eq!(
+        runner_summary(&lines("test result: FAILED. 7 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out")).as_deref(),
+        Some("3 failed, 7 passed")
+    );
+    assert_eq!(runner_summary(&lines("Tests:       2 failed, 8 passed, 10 total")).as_deref(), Some("2 failed, 8 passed"));
+    assert_eq!(runner_summary(&lines("FAIL\tgithub.com/x/y\t0.012s")), None);
+    assert_eq!(runner_summary(&lines("nothing here")), None);
+    let digest = text(&digester("runner", 61, Rules::default()), "cd /testbed && pytest -q", &pytest_log(), 1);
+    let header = digest.lines().next().unwrap();
+    assert!(header.contains("runner reports 2 failed, 200 passed"), "{header}");
+    assert!(header.contains("exit code 1; 4 error lines, the first at line 147; 2 failing tests: test_broken, test_other"), "{header}");
 }
