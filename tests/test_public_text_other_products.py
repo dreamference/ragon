@@ -23,6 +23,8 @@ COMPARISON = (
     "docs/compare/",
     "website/i18n/next/comparison/",
     "website/src/next/sections/comparison.html",
+    "website/i18n/next/compare/",
+    "website/src/next/sections/compare.html",
 )
 NOT_PUBLIC = ("docs/dev/", "docs/releases/")
 # Names that stood outside the comparison when the rule landed (2026-12-01); only ever lowered.
