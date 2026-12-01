@@ -1,6 +1,7 @@
 """The Ragon-branded Codex is built from a patched *copy* of the submodule, and is the only Codex the runner uses."""
 
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -20,6 +21,10 @@ from dreamference.runner.codex_branded_builder import (
 )
 from dreamference.runner.codex_installer import CodexInstaller
 
+RUSTC_WORKS = (
+    shutil.which("rustc") is not None
+    and subprocess.run(["rustc", "--version"], capture_output=True).returncode == 0
+)
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
 
@@ -65,18 +70,55 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text()
     # The managed daemon's updater fetches the primary's install script (the gate named in
     # CODEX_APP_SERVER_LOGIN_ISSUER), which runs `ragon update`; never the vendor's, and with no
-    # gate an empty URL no request can reach (0045, spec A9).
+    # gate, or one reached over plain http beyond this machine's loopback (the daemon pipes the
+    # script to /bin/sh), an empty URL no request can reach (0045, spec A9).
     daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src" / "update_loop.rs"
     update_loop = daemon.read_text()
     assert "chatgpt.com/codex/install" not in update_loop
     assert 'std::env::var("CODEX_APP_SERVER_LOGIN_ISSUER")' in update_loop
     assert 'format!("{gate}/ragon/v1/install.{ext}")' in update_loop
-    assert ".map_or_else(String::new," in update_loop
+    assert 'gate.starts_with("https://") || is_loopback_http(gate)' in update_loop
+    assert '"127.0.0.1" | "localhost" | "[::1]"' in update_loop
+    assert 'gate.starts_with("http://")' not in update_loop
     assert "match http.get(&INSTALL_URL).await? {" in update_loop
     status = subprocess.run(
         ["git", "-C", CODEX_SUBMODULE_DIR, "status", "--porcelain"], capture_output=True, text=True
     )
     assert status.stdout == ""
+
+
+@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@pytest.mark.skipif(not RUSTC_WORKS, reason="needs a working rustc")
+def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(tmp_path):
+    # Attack (review 2026-11-30): the launcher names a plain-http gate in
+    # CODEX_APP_SERVER_LOGIN_ISSUER, and the daemon pipes whatever that gate's install script says to
+    # /bin/sh, so a script on the network path would run. The patched `install_url` and its own
+    # unit test (the two Rust items pulled out of the exported source, no other crate needed) are
+    # compiled and run: https and loopback are used, every other issuer gives "".
+    assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
+    daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src"
+    update_loop = (daemon / "update_loop.rs").read_text()
+    start = update_loop.index("fn install_url")
+    end = update_loop.index("\n}\n", update_loop.index("fn is_loopback_http")) + 3
+    tests = (daemon / "update_loop_tests.rs").read_text()
+    unit = tests[tests.index("#[test]\nfn install_url") :]
+    source = tmp_path / "install_url.rs"
+    source.write_text(
+        update_loop[start:end]
+        + "\n#[cfg(test)]\nmod tests {\n    use super::install_url;\n    use std::assert_eq;\n"
+        + unit
+        + "}\n"
+    )
+    binary = tmp_path / "install_url_test"
+    build = subprocess.run(
+        ["rustc", "--edition", "2024", "--test", str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+    )
+    assert build.returncode == 0, build.stderr[-2000:]
+    run = subprocess.run([str(binary)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout[-2000:]
+    assert "1 passed" in run.stdout
 
 
 @pytest.fixture
@@ -375,7 +417,9 @@ def test_the_patches_stay_small():
     # 118,189 after.
     # Raised to 119,700 for 0045 (the daemon's updater fetches the primary's install script, 1,396
     # bytes); 119,636 after.
-    assert sum(Path(p).stat().st_size for p in CodexBrandedBuilder.patches()) < 119_700
+    # Raised to 122,900 for 0045's https-or-loopback rule and its unit test (3,149 bytes more);
+    # 122,785 after.
+    assert sum(Path(p).stat().st_size for p in CodexBrandedBuilder.patches()) < 122_900
 
 
 def test_airgapped_treats_every_profile_without_a_sandbox_like_full_access():
