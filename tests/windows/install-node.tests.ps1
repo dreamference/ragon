@@ -15,7 +15,7 @@ $Tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Script
 if ($Errors.Count) { throw "install.ps1 does not parse: $($Errors[0].Message)" }
 $Pieces = @()
 foreach ($Statement in $Tree.EndBlock.Statements) {
-    if ($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Zip|Expand-Node|Invoke-Node|Set-Node|Remove-Node|Test-Node|Find-Node|Save-Node|New-Node|Install-RagonNode|Uninstall-RagonNode)') {
+    if ($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Zip|Expand-Node|Invoke-Node|Set-Node|Remove-Node|Test-Node|Find-Node|Close-Node|Save-Node|New-Node|Install-RagonNode|Uninstall-RagonNode)') {
         $Pieces += $Statement.Extent.Text
     } elseif ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -match '^\$Node(Service|Job|Sandbox|Sshd|Trusted)') {
         $Pieces += $Statement.Extent.Text
@@ -52,6 +52,8 @@ try {
     $Tools = @{ Sc = (New-Fake "sc" "FAKE_SC_EXIT"); Icacls = (New-Fake "icacls" "FAKE_ICACLS_EXIT"); Ragon = (New-Fake "ragon" "FAKE_RAGON_EXIT"); Sshd = (New-Fake "sshd" "FAKE_SSHD_EXIT") }
     $Calls = New-Object Collections.ArrayList
     $Foreign = New-Object Collections.ArrayList
+    $Loose = New-Object Collections.ArrayList
+    $Running = New-Object Collections.ArrayList
     $Users = New-Object Collections.ArrayList
     [void]$Users.Add("CodexSandboxOffline"); [void]$Users.Add("CodexSandboxOnline")
     $Hooks = @{
@@ -62,6 +64,13 @@ try {
         RemovePath = { param($Dir) [void]$Calls.Add("removepath $Dir") }.GetNewClosure()
         RestartSshd = { [void]$Calls.Add("restartsshd") }.GetNewClosure()
         # Everything is owned by Administrators, except paths matching a pattern in $Foreign.
+        # Every folder has the node's closed access list, except paths matching a pattern in $Loose
+        # (inherited, Authenticated Users modify: what a folder made by hand under C:\ gets).
+        Acl = { param($Path)
+            if (@($Loose | Where-Object { $Path -like $_ }).Count) { @{ Protected = $false; Rules = @(@{ Sid = "S-1-5-18"; Account = "NT AUTHORITY\SYSTEM"; Rights = 0x1F01FF; Type = "Allow" }, @{ Sid = "S-1-5-11"; Account = "NT AUTHORITY\Authenticated Users"; Rights = 0x1301BF; Type = "Allow" }) } }
+            else { @{ Protected = $true; Rules = @(@{ Sid = "S-1-5-18"; Account = "NT AUTHORITY\SYSTEM"; Rights = 0x1F01FF; Type = "Allow" }, @{ Sid = "S-1-5-32-544"; Account = "BUILTIN\Administrators"; Rights = 0x1F01FF; Type = "Allow" }, @{ Sid = "S-1-5-32-545"; Account = "BUILTIN\Users"; Rights = 0x1200A9; Type = "Allow" }) } } }.GetNewClosure()
+        # Processes of the job and sandbox accounts: the names in $Running.
+        Busy = { @($Running) }.GetNewClosure()
         OwnerSid = { param($Path) if (@($Foreign | Where-Object { $Path -like $_ }).Count) { "S-1-5-21-1-2-3-1001" } else { "S-1-5-32-544" } }.GetNewClosure()
     }
     function Read-Log { if (Test-Path $Log) { @(Get-Content $Log) } else { @() } }
@@ -269,6 +278,52 @@ try {
     Check "a link planted in the kept data is removed before icacls /T runs" (Test-Path -LiteralPath $Planted) $false
     Check "and what it pointed at is left alone" (Test-Path (Join-Path $Elsewhere "keep.txt")) $true
     Check "kept data passes to Administrators before the job account goes" ((Read-Log) -contains "icacls $($PF.State) /setowner *S-1-5-32-544 /T /Q ") $true
+
+    # --- M1: an existing folder is judged on its access list, not on its owner alone ---
+    $PA = New-Prefix "acl-existing"
+    New-Item -ItemType Directory -Force -Path $PA.LinkRoot | Out-Null
+    [void]$Loose.Add("*\link")
+    Check "an admin-owned link folder with an inherited access list is refused" ((Test-NodePreflight $PA $Hooks @()) -join " ") ("these exist already and are not closed to users the way the node makes them: $($PA.LinkRoot) inherits its access list from its parent; $($PA.LinkRoot) gives NT AUTHORITY\Authenticated Users more than the node's own folder does. Remove them or move them away (do not take them over), then run this again.")
+    Throws "so the install stops before changing anything" { Install-RagonNode $PA "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "Nothing was changed"
+    Check "and the advice never suggests a takeover" (((Test-NodePreflight $PA $Hooks @()) -join " ") -match "takeown|icacls /reset") $false
+    $Loose.Clear()
+    Check "the node's own closed folder is adopted" (Test-NodePreflight $PA $Hooks @()).Count 0
+    $Foreign.Add("*\link") | Out-Null
+    Check "the takeover advice is gone from the owner check too" ((Test-NodePreflight $PA $Hooks @()) -join " " -match "takeown|icacls /reset") $false
+    $Foreign.Clear()
+    New-Item -ItemType Directory -Force -Path $PA.State | Out-Null
+    [void]$Loose.Add("*\pd\Ragon")
+    Check "an existing state folder that inherits is refused" ((Test-NodePreflight $PA $Hooks @()) -join " " -match "inherits its access list") $true
+    $Loose.Clear()
+    Check "a closed state folder is adopted" (Test-NodePreflight $PA $Hooks @()).Count 0
+    $Shape = @{ Protected = $true; Rules = @(@{ Sid = "S-1-5-21-1-2-3-1001"; Account = "PC\someone"; Rights = 0x1301BF; Type = "Allow" }) }
+    $WriteHooks = @{ Acl = { param($Path) $Shape }.GetNewClosure() }
+    Check "a user with write on state is refused, a reader is not" ((@(Find-NodeAclProblems $PA.State "State" $WriteHooks).Count), (@(Find-NodeAclProblems $PA.State "State" @{ Acl = { param($Path) @{ Protected = $true; Rules = @(@{ Sid = "S-1-5-21-1-2-3-1001"; Account = "PC\someone"; Rights = 0x1200A9; Type = "Allow" }) } } }).Count)) "1 0"
+    $JobShape = @{ Protected = $true; Rules = @(@{ Sid = "S-1-5-21-9"; Account = "PC\RagonJob"; Rights = 0x1301BF; Type = "Allow" }, @{ Sid = "S-1-5-21-8"; Account = "PC\CodexSandboxOnline"; Rights = 0x1301BF; Type = "Allow" }, @{ Sid = "S-1-5-80-1"; Account = "NT SERVICE\ragon-node"; Rights = 0x1301BF; Type = "Allow" }) }
+    Check "the job, sandbox and service accounts may write (kept data of an earlier install)" (@(Find-NodeAclProblems $PA.State "State" @{ Acl = { param($Path) $JobShape }.GetNewClosure() }).Count) 0
+    $Real = New-Prefix "acl-real"
+    $RealMade = @(New-NodeClosedDir $Real.LinkRoot @("S-1-5-18", "S-1-5-32-544") @("S-1-5-32-545") @{ Acl = { param($Path) Get-NodeAclShape $Path }; OwnerSid = $Hooks.OwnerSid } @() $Real.LinkBin)
+    Check "the real access list of a folder the node made passes" $RealMade.Count 0
+    $Plain = Join-Path $Temp "plain-inherits"; New-Item -ItemType Directory -Path $Plain | Out-Null
+    Check "the real access list of a plain folder (inherited) does not" (@(Find-NodeAclProblems $Plain "Link" @{ Acl = { param($Path) Get-NodeAclShape $Path } }).Count -gt 0) $true
+
+    # --- M2: kept data has no live non-admin writer when icacls /T runs ---
+    $PB = New-Prefix "busy"
+    Install-RagonNode $PB "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Set-Content -Path (Join-Path $PB.Models "w.bin") -Value "x"
+    [void]$Running.Add("cmd (PC\CodexSandboxOnline)")
+    Reset-Log
+    Throws "uninstall refuses while a sandbox process runs" { Uninstall-RagonNode $PB $Tools $Hooks "" $false } "still run as the job or sandbox accounts: cmd \(PC.CodexSandboxOnline\)"
+    Check "and no icacls ran" @(Read-Log | Where-Object { $_ -like "icacls*" }).Count 0
+    Check "and the distribution is still there for the rerun" (Test-Path $PB.Root) $true
+    Throws "a reinstall over kept data refuses while one runs (preflight, nothing changed)" { Install-RagonNode (New-Prefix "busy") "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "in use by the job or sandbox accounts.*Nothing was changed"
+    $Running.Clear()
+    Reset-Log
+    Uninstall-RagonNode $PB $Tools $Hooks "" $false | Out-Null
+    $Acls = @(Read-Log | Where-Object { $_ -like "icacls*" })
+    $Order = @($Acls | ForEach-Object { ($_ -replace [regex]::Escape($PB.Jobs), "JOBS" -replace [regex]::Escape($PB.State), "STATE") -replace " /Q ?$", "" })
+    Check "kept data: jobs then state are closed without /T, then the owner is set with /T" ($Order -join "|") "icacls JOBS /reset|icacls JOBS /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F)|icacls STATE /reset|icacls STATE /inheritance:r /grant:r *S-1-5-18:(OI)(CI)(F) /grant:r *S-1-5-32-544:(OI)(CI)(F)|icacls STATE /setowner *S-1-5-32-544 /T"
+    Check "no /T before the closing" (@($Acls | Select-Object -First 4 | Where-Object { $_ -match " /T " }).Count) 0
 
     # --- the link and state folders are made closed right after the preflight and checked again ---
     $PN = New-Prefix "closed"
