@@ -152,7 +152,7 @@ the full capture set. A row with "ours not shot" was compared with the code only
 | D6 | approval picker | "Ask for approval" (default), "Approve for me", "Full access" (warning colour), each with a one-line description, under a question heading with "Learn more" (C15, C107, C108) | Select "Read only / Workspace / Full Access" (`store.ts:479–481`) | different (name, shape) | established | Does not recognise the choices; "Workspace" means nothing to a Codex user | R5, Q6 | S (names) / M (Approve for me, see DESKTOP_PARITY §9.5) |
 | D7 | model and effort | **Upgraded**: one chip shows the model **and the chosen effort** as a word ("model · Medium ▾"); clicking either part opens the same "Select model" popover with the models and a check (C16, C17, C109, C113, C114). With one model installed the popover held no effort list (C110), so where effort is chosen stays open | One chip shows the model only; its popover holds the models and the reasoning effort (low / medium / high) (`O:work-thread-model-picker`) | different (shape) | established for the chip; not established for where effort is chosen | Cannot see the effort without opening the popover | R6; §9 | S |
 | D8 | placeholder, buttons | A short placeholder; at the right the mic, then a round send / voice button last (C02) | Our placeholder naming @, $ and /; the mic sits left of the model chip | different (order) | established | Minor | R8 | S |
-| D37 | composer in a narrow column | With the side panel open the chat column is narrow, the composer's chips are clipped and it shows icons only (C38, C100) | No side panel (D22) | missing (follows D22) | established | — | R21 (layout; no check of its own) | S |
+| D37 | composer in a narrow column | With the side panel open the chat column is narrow, the composer's chips are clipped and it shows icons only (C38, C100) | Ours not shot with terminal tabs open beside the chat (D22); the composer has no narrow form | missing (follows D22) | established (theirs) | — | R21 (layout; no check of its own) | S |
 
 ### 3.4 Left rail and spaces
 
@@ -528,7 +528,7 @@ accessible names, so the checks survive restyling.
   menu opens on right-click (R23). *Check (e2e):* hover a row that is not selected; inside it
   `getByRole("button", { name: "Pin" })` and `getByRole("button", { name: "Archive" })` are
   visible; the selected row shows neither; clicking Archive removes the row from Recents and lists
-  the chat under Settings › Archived chats.
+  the chat under Settings › Archived chats; right-clicking a row opens a `menu` holding "Rename".
 
 **Stage 3: pages**
 
@@ -562,24 +562,28 @@ accessible names, so the checks survive restyling.
   `getByRole("region", { name: "Getting started" })` with text matching `/^0 of \d+$/`; hovering
   the card shows buttons "More" and "Collapse".
 - **R28** (D41, D42) Customize's pages take Codex's shape. Plugins: a header that stays at the top
-  (title, search, refresh, **Add ▾** holding our Add marketplace), tabs **Public** (plugins from
-  marketplaces) and **Personal** (plugins from folders, with an empty state), the plugins in
+  (title, search, refresh, **Add ▾** holding our Add marketplace), tabs **Public** and **Personal** (our
+  mapping, not Codex's: Public holds plugins from marketplaces, Personal plugins from folders, with
+  an empty state), the plugins in
   sections, one per marketplace, each row with a "+" that installs it; a plugin opens a page of its
   own with a back path and **Install plugin** (C34, C96, C98, C99, C99e). Skills: the same header
-  with **Add**, tabs **Personal** and **System**, the installed skills as a grid each with a check;
+  with **Add**, tabs **Personal** and **System** (System only if skills ship with the app; ours
+  today lists one list, `O:skills-and-tools`), the installed skills as a grid each with a check;
   a skill opens a dialog with an on/off switch, its text rendered, **Uninstall** and **Try now**,
   which puts the skill into the composer (C99b, C99c, C99h, C99j, C99k). *Check (e2e):* rail
   "Customize" › Plugins shows tabs "Public" and "Personal"; a stand-in plugin's row has a button
   named "Install"; clicking the plugin's name shows a heading with its name and a button "Install
-  plugin"; Customize › Skills shows tabs "Personal" and "System"; clicking a stand-in skill opens a
+  plugin"; Customize › Skills shows a tab "Personal"; clicking a stand-in skill opens a
   `dialog` with buttons "Uninstall" and "Try now"; "Try now" closes it and the Message textbox
   holds the skill's mention.
 - **R29** (D43, D44) Settings › General takes Codex's order (C50, C86g, C51-bottom): the default
   permissions stay with Configuration (R32); first the folder for chats without a project with **Change** (once Q1 gives
-  such chats a folder), Default file open destination (our "Where files open"), Language, Confirm
-  before closing a window, then the Default terminal location (from our "Project and terminal"
+  such chats a folder), Default file open destination (our "Where files open"), then the Default
+  terminal location (from our "Project and terminal"
   page, S7), then a **Notifications** block holding our notification settings (when a turn ends,
-  approval and question notifications, the test notification), then our other General rows. Our
+  approval and question notifications, the test notification), then our other General rows.
+  Codex's Language and Confirm before closing a window are not added; ours has neither today
+  (`O:settings-general`). Our
   Notifications page and our "Project and terminal" page go; a Notifications page comes back only
   if Q12 gives it messenger delivery. *Check (e2e):* Settings › General holds controls named
   "Default file open destination" and "Default terminal location", and a group named
@@ -592,12 +596,13 @@ accessible names, so the checks survive restyling.
   holds radios "System", "Light", "Dark"; the page's labels "Theme", "Accent", "Background",
   "Foreground", "Font" come in that order; no control is labelled "Text".
 - **R31** (D45) Settings › Voice gains a Microphone choice (the system's input devices) and a
-  Language choice for dictation above our dictation settings and word list (C59). Voice chat, its
-  hotkey and recent recordings are left out (§6). *Check (e2e):* Settings › Voice shows comboboxes
-  "Microphone" and "Language" before the dictation switch.
+  Language choice for dictation above our dictation settings and word list (C59), each only once
+  our dictation can use it; today it has neither (`O:settings-voice`), and until then the page stays
+  ours. Voice chat, its hotkey and recent recordings are left out (§6). *Check (e2e), once added:*
+  Settings › Voice shows comboboxes "Microphone" and "Language" before the dictation switch.
 - **R32** (D46) A Settings › Configuration page (C60, C61): **Open config.toml**, Approval policy
   (the default for the composer's picker, R5), Sandbox settings with Read only among its choices
-  (Q6), Web search; further C60 rows only where our config.toml has the key. *Check (e2e):*
+  (Q6), Web search (the config key our engine already reads; air-gapped keeps it off); further C60 rows only where our config.toml has the key. *Check (e2e):*
   Settings › Configuration has a button "Open config.toml" (the bridge stub records the call), a
   combobox "Approval policy" whose options are those of R5, and a combobox "Sandbox settings" with
   an option "Read only"; changing Approval policy changes the picker's choice in a new chat.
@@ -606,7 +611,8 @@ accessible names, so the checks survive restyling.
   instructions text (C63). *Check (e2e):* the Settings navigation has "Personalization" and no
   "Memories"; Personalization holds the headings "Memory" and "Custom instructions" in that order.
 - **R34** (D49) Settings › Keyboard shortcuts lists by action: a search field that stays at the top
-  with a record-keys button, the Number shortcuts choice (Q3), and per row the keys as chips, each
+  with a record-keys button, the Number shortcuts choice only if Q3 brings the C66 mode now (R16, §6),
+  and per row the keys as chips, each
   with edit and delete, several keys per row (C51-top, C66, C67). *Check (e2e):* typing "sidebar" in
   `getByRole("searchbox", { name: "Search shortcuts" })` leaves only rows whose action names the
   sidebar; "Record keys" then Ctrl+Shift+S leaves the "Toggle Sidebar" row; a key chip has buttons
@@ -684,7 +690,7 @@ captures are taken.
 | Code-review space on the rail (D38) | Codex's space sets up the vendor's hosted review (C99l, C89); our review is a pane inside a chat | Off the rail (R11); Q11 |
 | Per-feature push and e-mail delivery (D44) | It needs the vendor's account; our notifications are desktop ones | Desktop notifications in General (R29); messenger delivery only if Q12 asks for it |
 | Voice chat, its hotkey and recent recordings (D45) | We have local dictation only | Settings › Voice keeps dictation (R31) |
-| Usage, Show Mini, Invite a friend in the avatar menu (D29) | No usage metering, no mini window yet, no referral | Left out of the avatar menu (R26); "Mini & Pets" keeps its name for the pet (D48) |
+| Usage, Show Mini, Invite a friend in the avatar menu (D29) | No usage metering, no referral; Codex's Mini window (C64) is not captured beyond its setting, and our Quick Entry is not assumed to be it | Left out of the avatar menu (R26); "Mini & Pets" keeps Codex's page name for our pet (D48) |
 | Git and Worktrees functions we lack: merge method, draft pull requests, watch and fix, fetch upstream, the worktree list, Environments (D51) | Not built | Not shown until the function exists (R35) |
 | Our pages with no Codex counterpart: Your documents, Suggested prompts, Agents, Node, Air-gapped, Night Shift, Messengers | Ragon functions | Personal or Coding, and the last group "Ragon" (§4.5); Memories, Notifications and Project and terminal fold into Codex's pages (R29, R33) |
 | Approve for me | DESKTOP_PARITY §9.5: runs with a local reviewer | Same name and place as Codex |
@@ -738,6 +744,7 @@ Ordered by what a Codex user notices first; each stage is shippable on its own.
 | What a step's commands row shows when opened (D30) | Click the commands row in a chat that ran commands |
 | The Fork › and Copy › submenus and Open in › of the chat's "…" menu (D34) | Hover each entry in that menu |
 | A project row's "…" menu in the sidebar | Hover a project, click "…" (needs a project) |
+| Whether a chat's row has a menu of its own (R27 moves ours to right-click; C120–C122 show no "…") | Right-click a Recents row |
 | What the code-review space shows once a repository is connected (D38; C99l shows the set-up page only) | Connect a test repository in that space, then open it (owner's choice; Q11 may make it moot) |
 | Why More opened no menu on a later click (D10; C97, C97m) | Click More from Home, then from an open chat, then twice in a row |
 | The Getting started card's steps (D36; C40, C138, C139 show it closed) | Click the card |
