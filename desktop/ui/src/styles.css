@@ -1480,3 +1480,35 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .home-suggestions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 auto auto; padding: 8px 16px 24px; max-width: calc(var(--column) + 32px); }
 .home-suggestions .suggestion { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
 .home-suggestions .suggestion:hover { background: var(--hover); color: var(--text); }
+
+
+/* The chat header's "…" menu (R23): entries with their keys at the right, a separator before ours, submenus open below their entry. */
+.chat-actions { min-width: 260px; max-height: calc(100vh - 80px); overflow-y: auto; }
+.chat-actions button { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; padding: 6px 10px; border-radius: var(--radius-sm); width: 100%; }
+.chat-actions button > span { flex: 1; }
+.chat-actions button:hover:not(:disabled), .chat-actions button:focus-visible { background: var(--hover); }
+.chat-actions button.danger-item { color: var(--danger); }
+.chat-actions kbd { font: inherit; font-size: 12px; color: var(--muted, #8a8a8a); }
+.chat-menu-sep { border: none; border-top: 1px solid var(--line); margin: 4px 0; width: 100%; }
+.chat-submenu { display: flex; flex-direction: column; padding-left: 14px; }
+
+/* A step's commands as one folded row (R24), and the time under a reply. */
+.item.steps { font-size: 13px; }
+.steps-toggle { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: none; background: none; padding: 2px 4px; margin-left: -4px; color: var(--muted); border-radius: var(--radius-sm); cursor: pointer; }
+.steps-toggle:hover { background: var(--hover); color: inherit; }
+.steps-toggle code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.steps-body { margin: 4px 0 4px 8px; padding-left: 10px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.turn-time { align-self: center; padding: 0 6px; color: var(--muted); font-size: 12px; }
+
+/* The position rail (R36): ticks at the left of the message column, the one on screen bright. */
+.thread-pane { position: relative; }
+.position-rail { position: absolute; z-index: 2; left: max(6px, calc(50% - var(--column) / 2 - 36px)); top: 50%; transform: translateY(-50%); max-height: 60%; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.position-tick { width: 18px; height: 8px; padding: 0; border: none; background: none; display: flex; align-items: center; cursor: pointer; }
+.position-tick::after { content: ""; display: block; width: 10px; height: 2px; border-radius: 1px; background: var(--line-strong); }
+.position-tick:hover::after, .position-tick[aria-current="true"]::after { background: var(--text, currentColor); width: 14px; }
+@container thread (max-width: 700px) { .position-rail { display: none; } }
+
+/* Toasts (R22) and the lost-node banner. */
+.toasts { position: fixed; z-index: 30; right: 16px; bottom: 96px; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 32px)); }
+.toast { margin: 0; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--raised); color: var(--text); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 13px; cursor: pointer; }
+.unreachable { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--raised); font-size: 13px; }

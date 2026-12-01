@@ -278,8 +278,8 @@ export function ReviewPane(props: ReviewPaneProps) {
     if (scope === "unstaged") {
       return (
         <>
-          <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, [file.path]))}>Stage</button>
-          <button className="link-button danger" onClick={() => confirmRevert(`the changes to ${file.path}`) && void step("revert", () => bridge.git.discard(root, [file.path]))}>Revert</button>
+          <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, [file.path]))} title="Accept this file's changes: keep them and stage them for the commit">Accept</button>
+          <button className="link-button danger" onClick={() => confirmRevert(`the changes to ${file.path}`) && void step("revert", () => bridge.git.discard(root, [file.path]))} title="Undo this file's changes: put the file back as it was committed">Undo</button>
         </>
       );
     }
@@ -577,8 +577,8 @@ export function ReviewPane(props: ReviewPaneProps) {
         <div className="review-all">
           {scope === "unstaged" ? (
             <>
-              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))}>Stage all</button>
-              <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))}>Revert all</button>
+              <button className="link-button" onClick={() => void step("stage", () => bridge.git.stage(root, files.map((file) => file.path)))} title="Accept every changed file">Accept all</button>
+              <button className="link-button danger" onClick={() => confirmRevert("every unstaged change") && void step("revert", () => bridge.git.discard(root, files.map((file) => file.path)))} title="Undo every unstaged change">Undo all</button>
             </>
           ) : <button className="link-button" onClick={() => void step("unstage", () => bridge.git.unstage(root, files.map((file) => file.path)))}>Unstage all</button>}
         </div>

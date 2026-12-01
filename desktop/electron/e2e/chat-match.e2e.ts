@@ -1,0 +1,146 @@
+// Stage 4 of specs/DREAMFERENCE_APP_UI_MATCH.md (R21, R22, R23, R24, R36; owner answers 26 to 29),
+// end to end against the scripted stand-in (stand-in.ts, RAGON_STAND_IN_CHAT=1: a long chat, the
+// first turn fails once). Needs a display (a private Xvfb is enough) and the Vite build.
+//   npm run e2e -- chat-match
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+import { closeApp, closeLeftovers, launch } from "./apps";
+import { projectFolders, writeStandIn } from "./stand-in";
+
+const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
+const out = process.env.RAGON_LOOK_DIR;
+
+test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.afterEach(closeLeftovers);
+
+async function open() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-chat-"));
+  const codexHome = path.join(home, ".ragon");
+  const askRoot = path.join(codexHome, "ask");
+  const { fetcher, website } = projectFolders(home);
+  for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
+  const ragon = writeStandIn(home, askRoot);
+  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1", RAGON_STAND_IN_CHAT: "1" } });
+  const page = await app.firstWindow();
+  await page.waitForLoadState("domcontentloaded");
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
+  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await page.locator(".thread", { hasText: "A long chat" }).click();
+  await expect(page.locator(".item.user").first()).toBeVisible({ timeout: 30_000 });
+  const shoot = async (name: string) => {
+    if (!out) return;
+    fs.mkdirSync(out, { recursive: true });
+    await page.screenshot({ path: path.join(out, name) });
+  };
+  return { app, page, home, shoot, close: () => closeApp(app) };
+}
+
+const last = (page: Page) => page.locator(".turn").last();
+
+test("R24: a step's commands are one folded row; under the reply Copy and Fork from here come before the time", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    const step = page.locator(".item.steps").getByRole("button");
+    await expect(step).toHaveCount(1);
+    await expect(step).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".item.command")).toHaveCount(0);
+    await shoot("chat-folded.png");
+    await step.click();
+    await expect(step).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator(".item.command")).toHaveCount(2);
+    await shoot("chat-unfolded.png");
+    const actions = last(page).locator(".turn-actions");
+    const order = await actions.evaluate((node) => [...node.children].map((child) => child.tagName === "TIME" ? "time" : (child.getAttribute("aria-label") ?? child.textContent ?? "").trim().toLowerCase()));
+    expect(order.indexOf("copy")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("copy")).toBeLessThan(order.indexOf("fork from here"));
+    expect(order.indexOf("fork from here")).toBeLessThan(order.indexOf("time"));
+    expect(order.indexOf("time")).toBeLessThan(order.indexOf("revert"));
+  } finally {
+    await close();
+  }
+});
+
+test("R36: the position rail has a tick per user message, follows the scrolling and jumps on a click", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    const rail = page.getByRole("navigation", { name: "Chat position" });
+    await expect(rail.getByRole("button")).toHaveCount(12);
+    await page.locator(".turns").evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(rail.getByRole("button").last()).toHaveAttribute("aria-current", "true");
+    await shoot("chat-rail.png");
+    await rail.getByRole("button").first().click();
+    await expect(page.locator(".item.user").first()).toBeInViewport();
+    await expect(rail.getByRole("button").first()).toHaveAttribute("aria-current", "true");
+  } finally {
+    await close();
+  }
+});
+
+test("R23: the header's More menu lists Codex's eight entries in order, ours after a separator; Ctrl+Alt+R renames", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    await page.locator("main .bar").getByRole("button", { name: "More" }).click();
+    const menu = page.getByRole("menu", { name: "Chat actions" });
+    const names = await menu.getByRole("menuitem").evaluateAll((list) => list.map((item) => item.querySelector("span")?.textContent?.trim() ?? ""));
+    expect(names.slice(0, 8)).toEqual(["Rename", "Pin", "New side chat", "Fork", "Add scheduled task…", "Copy", "Open in new window", "Archive"]);
+    expect(names).toContain("Delete for good…");
+    await expect(menu.getByRole("separator")).toHaveCount(1);
+    await expect(menu.getByRole("menuitem", { name: /^Rename/ })).toContainText("Ctrl+Alt+R");
+    await shoot("chat-menu.png");
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await page.keyboard.press("Control+Alt+r");
+    await expect(page.locator(".thread-row input, input[aria-label^='Rename']").first()).toBeVisible();
+  } finally {
+    await close();
+  }
+});
+
+test("R21: the side-panel toggle opens a panel with tabs; New tab › Terminal adds a tab holding the terminal", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    await page.locator("main .bar").getByRole("button", { name: "Review" }).click();
+    const tabs = page.getByRole("tablist", { name: "Side panel" });
+    await expect(tabs).toBeVisible();
+    await page.getByRole("button", { name: "New tab" }).click();
+    await page.getByRole("menuitem", { name: "Terminal" }).click();
+    await expect(tabs.getByRole("tab", { name: /Terminal/ })).toBeVisible();
+    await expect(page.getByRole("tabpanel", { name: /Terminal/ }).locator(".xterm")).toBeVisible({ timeout: 30_000 });
+    await shoot("chat-side-panel.png");
+  } finally {
+    await close();
+  }
+});
+
+test("R22: a turn that fails is a toast; the chat stays on screen and nothing is lost", async () => {
+  const { page, shoot, close } = await open();
+  try {
+    const box = page.getByRole("textbox", { name: "Message" });
+    await box.fill("one more thing");
+    await box.press("Enter");
+    await expect(page.getByRole("status").filter({ hasText: "did not answer" })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".item.user")).toHaveCount(12);
+    await shoot("chat-toast.png");
+  } finally {
+    await close();
+  }
+});
+
+test("answer 29: no terminal or diff pop-out in the Window menu; New Window stays", async () => {
+  const { app, close } = await open();
+  try {
+    const labels = await app.evaluate(({ Menu }) => {
+      const all: string[] = [];
+      const walk = (items: Electron.MenuItem[]) => items.forEach((item) => { all.push(item.label); if (item.submenu) walk(item.submenu.items); });
+      walk(Menu.getApplicationMenu()?.items ?? []);
+      return all;
+    });
+    expect(labels.some((label) => /own window/i.test(label))).toBe(false);
+    expect(labels.some((label) => /new window/i.test(label))).toBe(true);
+  } finally {
+    await close();
+  }
+});

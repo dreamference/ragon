@@ -180,7 +180,7 @@ test("6 review pane across threads: nothing of the last repository, and no Rever
     const pane = page.getByRole("complementary", { name: "Review" });
     await expect(pane.locator(".review-status")).toHaveText("Reading this folder's repository…");
     await expect(pane.locator(".file-name")).toHaveText(["fetcher/client.py", "fetcher/backoff.py"], { timeout: 15_000 });
-    await expect(pane.getByRole("button", { name: "Revert all" })).toBeVisible();
+    await expect(pane.getByRole("button", { name: "Undo all" })).toBeVisible();
     // A comment written for this thread (§9.3).
     const added = pane.locator(".code.add").first();
     await added.hover();

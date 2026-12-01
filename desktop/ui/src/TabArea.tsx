@@ -42,7 +42,7 @@ export function TabArea(props: TabAreaProps) {
         {props.onToggleTree ? (
           <button className={`icon bar-action${props.treeShown ? " active" : ""}`} aria-pressed={props.treeShown} aria-label="File tree" title={`The file tree (${shortcutLabel("fileTree")})`} onClick={props.onToggleTree}><Icon name="folderTree" size={14} /></button>
         ) : null}
-        <span className="tab-strip" role="tablist" aria-label="Tabs" ref={strip}>
+        <span className="tab-strip" role="tablist" aria-label="Side panel" ref={strip}>
           {props.tabs.map((tab) => {
             const label = tabLabel(tab);
             const selected = tab.key === front?.key;

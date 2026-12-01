@@ -70,6 +70,23 @@ export function threads(home: string, askRoot: string) {
   ];
 }
 
+/** RAGON_STAND_IN_CHAT=1 (stage 4): a long chat of twelve user messages, the last turn running two commands, and the first turn/start fails once. */
+export function longChat(home: string) {
+  const { fetcher } = projectFolders(home);
+  const turns: unknown[] = [];
+  for (let n = 1; n <= 12; n++) {
+    const items: unknown[] = [{ type: "userMessage", id: `lu${n}`, content: text(`Question number ${n}: ${"say more about it. ".repeat(n === 12 ? 1 : 12)}`) }];
+    if (n === 12) {
+      for (const [index, command] of ["ls -la", "git status"].entries()) {
+        items.push({ type: "commandExecution", id: `lc${index}`, command, cwd: fetcher, processId: null, status: "completed", commandActions: [], exitCode: 0, durationMs: 90, aggregatedOutput: "ok\n" });
+      }
+    }
+    items.push({ type: "agentMessage", id: `la${n}`, text: `Answer number ${n}. ${"It goes on and on. ".repeat(n === 12 ? 1 : 14)}` });
+    turns.push({ id: `lt${n}`, status: "completed", error: null, items, startedAt: Math.floor(Date.now() / 1000) - 600 + n, completedAt: Math.floor(Date.now() / 1000) - 590 + n, durationMs: 9000 });
+  }
+  return [thread("lc1", fetcher, "A long chat", "Question number 1", Math.floor(Date.now() / 1000) - 5 * 60, turns)];
+}
+
 /** RAGON_STAND_IN_IDLE=1 (DESKTOP §16 B43): nothing running, the question and a Work thread left two days ago. */
 export function idleThreads(home: string, askRoot: string) {
   const { fetcher } = projectFolders(home);
@@ -147,6 +164,8 @@ if (process.argv[2] === "night" && process.argv[3] === "apply") { console.log("A
 if (process.argv[2] === "night") { console.log(process.argv[3] === "add" ? "Queued 20151017-0930 on branch night/20151017-0930, from 1a2b3c4d5e." : "Dropped " + process.argv[4] + "."); process.exit(0); }
 // RAGON_STAND_IN_EMPTY=1: someone with no threads yet, as at the first start (DESKTOP §16 B6).
 const threads = process.env.RAGON_STAND_IN_EMPTY === "1" ? [] : ${JSON.stringify(threads(home, askRoot))};
+if (process.env.RAGON_STAND_IN_CHAT === "1") threads.splice(0, threads.length, ...${JSON.stringify(longChat(home))});
+let failTurnOnce = process.env.RAGON_STAND_IN_CHAT === "1";
 if (process.env.RAGON_STAND_IN_IDLE === "1") threads.splice(0, threads.length, ...${JSON.stringify(idleThreads(home, askRoot))});
 const files = ${JSON.stringify(FILES)};
 const fetcher = ${JSON.stringify(fetcher)};
@@ -341,6 +360,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       return say({ method: "turn/completed", params: { threadId: p.threadId, turn: { id, items: [], status: "completed", error: null } } });
     }
     case "turn/start": {
+      if (failTurnOnce) { failTurnOnce = false; return say({ id: m.id, error: { code: -32603, message: "the model server did not answer" } }); }
       const id = "turn-" + next++;
       if (/^[ni]/.test(String(p.threadId))) {
         // A thread the test started: the turn runs briefly and answers.

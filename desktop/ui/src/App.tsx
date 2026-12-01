@@ -90,6 +90,10 @@ import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./te
 import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { ApprovalStrip } from "./ApprovalStrip";
+import { ChatMenu } from "./ChatMenu";
+import { chatMenuEntries } from "./chatmenu";
+import { blocks, stepsLabel } from "./steps";
+import { PositionRail } from "./PositionRail";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
 import { attachVisibilityResume } from "./resume";
@@ -838,6 +842,9 @@ export function App() {
   // The conversation follows its latest message (follow.ts): a thread opens at the end, new output
   // keeps the view there only while the reader is there, and an info panel opens at the top.
   const turnsRef = useRef<HTMLDivElement>(null);
+  /** Whether the agent's server has answered once: after that, losing it leaves the app on screen with a banner (R22), not the start-up page. */
+  const everReady = useRef(false);
+  if (state.server === "ready") everReady.current = true;
   // Diagrams in answers (DESKTOP §16 B15): ```mermaid blocks drawn after each render of the stream.
   useEffect(() => {
     void drawDiagrams(turnsRef.current).catch(() => {});
@@ -2910,7 +2917,8 @@ export function App() {
     };
   }, []);
 
-  if (state.server !== "ready") {
+  const lost = state.server !== "ready" && everReady.current;
+  if (state.server !== "ready" && !lost) {
     return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect} />;
   }
 
@@ -3304,9 +3312,6 @@ export function App() {
           <span className="title">{title}</span>
           {selected && view === "work" ? <span className="cwd">{selected.thread.cwd}</span> : null}
           <span className="spacer" />
-          {selected && !incognitoShown ? <button className="icon bar-action" title="Fork: continue in a copy of this chat" aria-label="Fork" onClick={() => void fork()}><Icon name="gitFork" size={16} /></button> : null}
-          {selected && !incognitoShown && view === "ask" ? <button className="icon bar-action continue-action" title="Continue in a project: a copy of this question as a Work chat in a project's folder" aria-label="Continue in a project" onClick={() => setContinuing({ thread: selected.thread, label: title, busy: false })}><Icon name="code" size={16} /></button> : null}
-          {selected && !incognitoShown && HOST === "electron" && !POPOUT ? <button className="icon bar-action" title="Open in a window of its own" aria-label="Pop out" onClick={() => void bridge.popOut(selected.thread.id).catch(notice)}><Icon name="externalLink" size={16} /></button> : null}
           {POPOUT ? <button className={`icon bar-action${onTop ? " active" : ""}`} aria-pressed={onTop} title="Keep this window above the others" aria-label="Always on top" onClick={() => void bridge.alwaysOnTop(!onTop).then(setOnTop).catch(notice)}><Icon name="pin" size={16} /></button> : null}
           {askFolder ? (
             // What the question made, beside the answer (DESKTOP_PARITY_CLAUDE §4.1): its folder's files.
@@ -3324,11 +3329,41 @@ export function App() {
               chatRepo={chatRepoState} />
           ) : null}
           {view === "work" && prefs.pullRequests && bridge.prs.available() && composeRoot ? <button className={`icon bar-action${tabs.some((tab) => tab.kind === "prs") ? " active" : ""}`} title="Pull requests, through your GitHub CLI" aria-label="Pull requests" onClick={openPullRequests}><Icon name="gitPullRequest" size={16} /></button> : null}
+          {selected && !incognitoShown ? (
+            <ChatMenu keyOf={shortcutLabel} entries={chatMenuEntries({
+              pinned: prefs.pinnedThreads.includes(selected.thread.id), cwd: selected.thread.cwd || null, canPopOut: HOST === "electron" && !POPOUT,
+              canContinue: view === "ask" && !selected.thread.ephemeral,
+              sections: view === "work" ? prefs.sections.map((section) => ({ id: section.id, name: section.name })) : [],
+              inSection: prefs.sections.some((section) => section.threads.includes(selected.thread.id)),
+              projects: listedProjects.filter((project) => project.id !== selected.thread.projectId).map((project) => ({ id: project.id, name: project.name })),
+              inProject: Boolean(selected.thread.projectId && knownProjects.has(selected.thread.projectId)),
+              on: {
+                rename: () => setRenaming({ id: selected.thread.id, name: renameStart(selected.thread) }),
+                pin: () => pin(selected.thread.id), sideChat: () => void sideChat(), fork: () => void fork(), schedule: () => setScheduledOpen(true),
+                copyLink: () => copyLink(selected.thread.id),
+                copyFolder: () => void copyText(selected.thread.cwd).then((done) => done && dispatch({ type: "notice", message: "Copied the working directory." })),
+                copyId: () => void copyText(selected.thread.id).then((done) => done && dispatch({ type: "notice", message: "Copied the chat's ID." })),
+                openWindow: () => void bridge.popOut(selected.thread.id).catch(notice), archive: () => void archive(selected.thread.id),
+                markUnread: () => markUnread(selected.thread.id), recap: () => void savedRecap(selected.thread),
+                export: () => void bridge.homeFolder().catch(() => null).then((home) => setExporting({ thread: selected.thread, title, home })),
+                continueInProject: () => setContinuing({ thread: selected.thread, label: title, busy: false }),
+                toSection: (id) => toSection(selected.thread.id, id), toProject: (id) => void moveToProject(selected.thread.id, id),
+                remove: () => void deleteThreads([selected.thread.id]),
+              },
+            })} />
+          ) : null}
           {view === "work" ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
             onStateChange={(next) => { setChatRepoState(next); setGitTick((tick) => tick + 1); }} />
+        ) : null}
+        {lost ? (
+          <div className="unreachable" role="alert">
+            <Icon name="info" size={14} />
+            <span>{state.server === "starting" ? "Reconnecting to the node…" : "Can't reach the node. Your chats are kept; they come back when it answers."}</span>
+            {state.server === "exited" ? <button className="link-button" onClick={() => void connect()}>Try again</button> : null}
+          </div>
         ) : null}
         {view === "work" ? (
           <ApprovalStrip
@@ -3341,9 +3376,7 @@ export function App() {
           />
         ) : null}
 
-        {state.notices.map((message, index) => (
-          <div key={index} className="notice" onClick={() => dispatch({ type: "dismissNotice", index })}>{message}</div>
-        ))}
+        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
         {missingWorktree && missingWorktree === selected?.thread.id ? (
@@ -3440,6 +3473,7 @@ export function App() {
           ))}
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
+        <PositionRail container={turnsRef} count={selected ? selected.turns.reduce((sum, turn) => sum + turn.items.filter((item) => item.type === "userMessage").length, 0) : 0} chat={selected?.thread.id ?? null} />
         </OpenFileContext.Provider>
 
         {view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? (
@@ -3837,6 +3871,32 @@ function CopyButton({ text: value }: { text: string }) {
 }
 
 
+/** Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click. */
+function Toasts(props: { messages: string[]; onDismiss: (index: number) => void }) {
+  const latest = useRef(props);
+  latest.current = props;
+  const seen = useRef(new Set<string>());
+  useEffect(() => {
+    for (const message of props.messages) {
+      if (seen.current.has(message)) continue;
+      seen.current.add(message);
+      setTimeout(() => {
+        seen.current.delete(message);
+        const at = latest.current.messages.indexOf(message);
+        if (at >= 0) latest.current.onDismiss(at);
+      }, Math.min(15_000, 5_000 + message.length * 40));
+    }
+  }, [props.messages]);
+  if (props.messages.length === 0) return null;
+  return (
+    <div className="toasts">
+      {props.messages.map((message, index) => (
+        <div key={`${index}-${message}`} className="toast notice" role="status" onClick={() => props.onDismiss(index)}>{message}</div>
+      ))}
+    </div>
+  );
+}
+
 function StartupScreen(props: { state: string; stderr: string[]; protocolErrors: string[]; notices: string[]; onRetry: () => void }) {
   const log = [...props.stderr, ...props.protocolErrors, ...props.notices];
   return (
@@ -3879,12 +3939,19 @@ function NodePicker() {
 function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
+  /** The reply's words, for the Copy button under it. */
+  const lastReply = [...turn.items].reverse().find((item) => item.type === "agentMessage" && item.text);
+  const reply = lastReply?.type === "agentMessage" ? lastReply.text : "";
   return (
     <section className={`turn turn-${turn.status}`}>
-      {turn.items.flatMap((item) => (props.commandOutput === "hidden" && item.type === "commandExecution" && item.source !== "userShell" ? [] : [
-        <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} />,
-        item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
-      ]))}
+      {blocks(turn.items).flatMap((block) => {
+        if (block.kind === "steps") return props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
+        const item = block.item;
+        return [
+          <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} />,
+          item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
+        ];
+      })}
       {turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turn.error.message}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
@@ -3894,15 +3961,33 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
           <Diff text={turn.diff} />
         </details>
       ) : null}
-      {turn.status !== "inProgress" && (props.last || props.onFork) ? (
+      {turn.status !== "inProgress" && (props.last || props.onFork || reply) ? (
         <span className={`turn-actions${props.last ? "" : " earlier"}`}>
+          {reply ? <CopyButton text={reply} /> : null}
+          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} />Fork from here</button> : null}
+          {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString()}>{new Date(turn.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time> : null}
           {props.last ? <button className="icon revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" size={14} />Revert</button> : null}
           {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" size={14} />Edit</button> : null}
-          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} />Fork from here</button> : null}
           {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} />Edit in a new chat</button> : null}
         </span>
       ) : null}
     </section>
+  );
+}
+
+/** A run of the agent's commands as one folded row; a click opens each command's own row (spec R24). */
+function Steps(props: { items: Extract<ThreadItem, { type: "commandExecution" }>[]; folded: boolean; onOpenOutput?: (itemId: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const label = stepsLabel(props.items);
+  return (
+    <div className="item steps">
+      <button type="button" className="steps-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
+        <span>{label.text}</span>
+        {label.command ? <code>{label.command}</code> : null}
+      </button>
+      {open ? <div className="steps-body">{props.items.map((item) => <Item key={item.id} item={item} folded={props.folded} onOpenOutput={props.onOpenOutput} />)}</div> : null}
+    </div>
   );
 }
 
@@ -3970,7 +4055,6 @@ function Item({ item, folded, progress, onOpenOutput }: { item: ThreadItem; fold
       return (
         <div className="item agent">
           <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} />
-          {item.text ? <CopyButton text={item.text} /> : null}
         </div>
       );
     case "reasoning":
@@ -4131,8 +4215,8 @@ function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneR
           <strong>{request.method === "execCommandApproval" ? "Run this command?" : "Apply these changes?"}</strong>
           {Array.isArray(params.command) ? <pre>{(params.command as string[]).join(" ")}</pre> : null}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow</button>
-            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
+            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Approve</button>
+            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Approve for this session</button> : null}
             <button onClick={() => onAnswer({ decision: "abort" })}>Stop the turn</button>
           </div>
         </div>

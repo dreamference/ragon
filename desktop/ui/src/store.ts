@@ -24,6 +24,8 @@ export interface TurnView {
   status: TurnStatus;
   items: ThreadItem[];
   error: TurnError | null;
+  /** When the turn ended (Unix seconds), or began; the time shown under its reply. */
+  at?: number | null;
   /** The turn's whole diff, from `turn/diff/updated`. */
   diff: string | null;
   /** The agent's plan as a checklist, from `turn/plan/updated` (DESKTOP §16 B3); the latest replaces the last. */
@@ -110,7 +112,7 @@ const STDERR_KEPT = 200;
 const sameId = (a: RequestId, b: RequestId): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 function turnView(turn: Turn): TurnView {
-  return { id: turn.id, status: turn.status, items: [...turn.items], error: turn.error, diff: null };
+  return { id: turn.id, status: turn.status, items: [...turn.items], error: turn.error, diff: null, at: turn.completedAt ?? turn.startedAt ?? null };
 }
 
 function emptyView(raw: Thread): ThreadView {
@@ -227,7 +229,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "turn/started": {
       const { threadId, turn } = notification.params;
       return withThread(state, threadId, (view) => ({
-        ...withTurn(view, turn.id, (existing) => ({ ...existing, status: turn.status, error: turn.error })),
+        ...withTurn(view, turn.id, (existing) => ({ ...existing, status: turn.status, error: turn.error, at: turn.startedAt ?? existing.at ?? null })),
         activeTurnId: turn.id,
       }));
     }
@@ -238,6 +240,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
           ...existing,
           status: turn.status,
           error: turn.error,
+          at: turn.completedAt ?? Math.floor(Date.now() / 1000),
           // ragon's completion lists only some of the turn's items (the answer); every item streamed
           // during the turn stays, each one the completion names is updated in place, new ones last.
           items: turn.items.reduce((items, item) => upsertItem({ ...existing, items }, item).items, existing.items),
