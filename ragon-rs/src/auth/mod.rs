@@ -391,6 +391,16 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// # Errors
 /// A pinned node that answers but not by name, or whose CA changed.
 pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name: &str) -> anyhow::Result<Secured> {
+    secure_gate_at(host, codex_home, node_id, node_name, false).await
+}
+
+/// [`secure_gate`], where `overlay` says that `host` is the node's overlay name: any peer of the
+/// network may hold that name, so a refusal there never advises dropping the pin
+/// ([`not_the_pinned_node_line`]; specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §5).
+///
+/// # Errors
+/// As [`secure_gate`].
+pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_name: &str, overlay: bool) -> anyhow::Result<Secured> {
     let host = host.trim().trim_end_matches('/');
     let Some(tls) = same_authority_https(host).filter(|_| !crate::host_is_local(host)) else {
         return Ok(Secured::AsIs);
@@ -399,6 +409,7 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
     let lenient = reqwest::Client::builder()
         .no_proxy()
         .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .context("could not build the HTTP client")?;
@@ -418,10 +429,7 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
     };
     let advert_pinned = pin_of(node_id).is_some();
     if !answers_as_advertised(node_id, advert_pinned, &info.node_id) {
-        bail!(
-            "The certificate of {node_name} has changed: the machine at {host} answers as another node. \
-             If the node was set up again, run ragon login --reset-pin."
-        );
+        bail!("{}", not_the_pinned_node_line(node_name, host, overlay, true));
     }
     let pinned = advert_pinned || pin_of(&info.node_id).is_some();
     if !info.accounts && !pinned {
@@ -443,10 +451,7 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
         return Ok(Secured::AsIs);
     };
     match pin::check_or_pin(codex_home, &info.node_id, &presented)? {
-        pin::Outcome::Changed => bail!(
-            "The certificate of {} has changed. If the node was set up again, run ragon login --reset-pin.",
-            info.node_name
-        ),
+        pin::Outcome::Changed => bail!("{}", not_the_pinned_node_line(&info.node_name, host, overlay, false)),
         pin::Outcome::Pinned(path) => {
             pin::import_into_trust_store(&path, &info.node_id);
             hint_trust_ca(&info, &path);
@@ -501,6 +506,29 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Refuses a pinned node whose machine at `host` did not answer with the pinned identity: it
+/// answered as another node (`another_node`), or presented another CA. On the LAN that is most
+/// often a node set up again. At the node's overlay name (`overlay`) any peer of the network may
+/// hold the name, so the refusal never advises dropping the pin there: with the pin gone, the next
+/// session would pin that peer's CA and sign in to it without a question (REMOTE_ACCESS §5).
+pub fn not_the_pinned_node_line(node_name: &str, host: &str, overlay: bool, another_node: bool) -> String {
+    if overlay {
+        let what = if another_node { "answers as another node" } else { "presents another certificate than the one pinned for it" };
+        return format!(
+            "Not used: the machine at {host} {what}. It did not prove it is node {node_name}; \
+             another peer of the network may hold the name."
+        );
+    }
+    if another_node {
+        format!(
+            "The certificate of {node_name} has changed: the machine at {host} answers as another node. \
+             If the node was set up again, run ragon login --reset-pin."
+        )
+    } else {
+        format!("The certificate of {node_name} has changed. If the node was set up again, run ragon login --reset-pin.")
+    }
+}
+
 /// What [`prove_overlay_node`] found out about the machine behind an overlay name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayProof {
@@ -538,6 +566,7 @@ pub async fn prove_overlay_node(overlay: &str, port: u16, codex_home: &Path, nod
     let Ok(lenient) = reqwest::Client::builder()
         .no_proxy()
         .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(overlay, &addresses)
         .timeout(Duration::from_secs(3))
         .build()
@@ -755,5 +784,33 @@ mod codex_env_tests {
         assert_eq!(cloud, vec!["http://127.0.0.1:8000/backend-api"]);
         let issuer: Vec<&str> = env.iter().filter(|(n, _)| *n == ISSUER_ENV).map(|(_, v)| v.as_str()).collect();
         assert_eq!(issuer, vec!["http://127.0.0.1:8000"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R-1: an overlay session reaches [`secure_gate`]'s refusals, and a user who dropped the pin
+    /// on their advice would have the next session pin the CA of whichever peer holds the name.
+    #[test]
+    fn an_overlay_host_that_is_not_the_pinned_node_is_never_told_to_drop_the_pin() {
+        let host = "http://ragon-11111111-aaaa.netbird.selfhosted:8000";
+        for another_node in [true, false] {
+            let text = not_the_pinned_node_line("spark-1", host, true, another_node);
+            assert!(!text.contains("reset-pin") && !text.contains("set up again"), "{text}");
+            assert!(text.contains("did not prove it is node spark-1"), "{text}");
+            assert!(text.contains("another peer of the network may hold the name"), "{text}");
+        }
+        // The LAN refusals keep their words.
+        assert_eq!(
+            not_the_pinned_node_line("spark-1", "http://192.0.2.7:8000", false, true),
+            "The certificate of spark-1 has changed: the machine at http://192.0.2.7:8000 answers as another node. \
+             If the node was set up again, run ragon login --reset-pin."
+        );
+        assert_eq!(
+            not_the_pinned_node_line("spark-1", "http://192.0.2.7:8000", false, false),
+            "The certificate of spark-1 has changed. If the node was set up again, run ragon login --reset-pin."
+        );
     }
 }
