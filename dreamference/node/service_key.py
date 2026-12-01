@@ -5,14 +5,21 @@ Codex test runner, the first-run check) has no `auth.json`, so it passes the nod
 key as `RAGON_API_KEY`. The key sits in `~/.config/dreamference/service-key`, mode `0600`.
 """
 
+import contextlib
 import os
 import stat
 from collections.abc import MutableMapping
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+from dreamference.accounts.accounts_error import AccountsError
+
+if TYPE_CHECKING:
+    from dreamference.accounts.accounts_store import AccountsStore
 
 KEY_VARIABLE: Final[str] = "RAGON_API_KEY"
 KEY_PREFIX: Final[str] = "sk-ragon-"
+KEY_NAME: Final[str] = "node"
 
 
 class ServiceKey:
@@ -72,4 +79,35 @@ class ServiceKey:
         if key is None:
             return False
         env[KEY_VARIABLE] = key
+        return True
+
+    @classmethod
+    def provision(cls, store: "AccountsStore", node_id: str) -> bool:
+        """Makes sure a primary has its service account and a usable key file (AUTH §13).
+
+        Idempotent: nothing changes while the file holds a key. Without one (a node set up
+        before 0.9.9.1, or a lost file) the account is created if missing and a fresh key,
+        named `node`, replaces any older live one. Only a primary calls this; a secondary gets
+        its key from the primary at pin time.
+
+        Args:
+            store: The primary's account store.
+            node_id: This node's id.
+
+        Returns:
+            bool: True when a key file was written, False when one was already usable.
+        """
+        if not node_id or cls.read() is not None:
+            return False
+        name = store.ensure_service_account(node_id)["username"]
+        with contextlib.suppress(AccountsError):
+            store.revoke_key(name, KEY_NAME)
+        key = store.mint_key(name, KEY_NAME)
+        path = cls.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(key + "\n")
+        temporary.replace(path)
         return True

@@ -421,7 +421,7 @@ fn status(dir: &Path) -> i32 {
         Some(config) => println!(
             "Telegram: on (less private), {} paired user(s){}",
             config.users.len(),
-            if config.users.is_empty() { "; pair one with `ragon chat telegram pair`" } else { "" }
+            if config.users.is_empty() { "; pair one with `ragon pair telegram`" } else { "" }
         ),
         None => println!("Telegram: off"),
     }
@@ -435,7 +435,7 @@ fn status(dir: &Path) -> i32 {
             store::GatewayStatus::describe(store::GatewayStatus::load(dir).as_ref(), running),
             config.users.len(),
             DiscordState::load(dir).identifies_today(store::now_secs()),
-            if config.users.is_empty() { "; pair one with `ragon chat discord pair`" } else { "" }
+            if config.users.is_empty() { "; pair one with `ragon pair discord`" } else { "" }
         ),
         None => println!("Discord: off"),
     }
@@ -538,7 +538,7 @@ async fn telegram_setup(dir: &Path) -> i32 {
         return 1;
     }
     let username = me.get("username").and_then(serde_json::Value::as_str).unwrap_or_default();
-    println!("Telegram is on, as @{username}. Next: `ragon chat telegram pair`, then `ragon chat start`.");
+    println!("Telegram is on, as @{username}. Next: `ragon pair telegram`, then `ragon chat start`.");
     0
 }
 
@@ -572,7 +572,7 @@ fn telegram_users(dir: &Path) -> i32 {
             0
         }
         Some(_) => {
-            println!("No paired users: `ragon chat telegram pair`.");
+            println!("No paired users: `ragon pair telegram`.");
             0
         }
         None => {
@@ -675,7 +675,7 @@ async fn discord_setup(dir: &Path, user_config: &Path) -> i32 {
     }
     let username = me.get("username").and_then(serde_json::Value::as_str).unwrap_or_default();
     println!(
-        "Discord is on, as {username}. Add the bot to your own account with this link (Add to My Apps):\n\n    {}\n\nNext: `ragon chat discord pair`, then `ragon chat start`.",
+        "Discord is on, as {username}. Add the bot to your own account with this link (Add to My Apps):\n\n    {}\n\nNext: `ragon pair discord`, then `ragon chat start`.",
         discord::install_url(application_id)
     );
     0
@@ -711,7 +711,7 @@ fn discord_users(dir: &Path) -> i32 {
             0
         }
         Some(_) => {
-            println!("No paired users: `ragon chat discord pair`.");
+            println!("No paired users: `ragon pair discord`.");
             0
         }
         None => {

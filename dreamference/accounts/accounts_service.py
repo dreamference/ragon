@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_secondary import AccountsSecondary
@@ -74,6 +75,17 @@ class AccountsService:
 
         AccountsMigrate.migrate(store, NodeIdentity.read() or "", [])
         cls.log("first account made: this node is the primary")
+
+    @classmethod
+    def provision_service_key(cls, store: AccountsStore) -> None:
+        """At start on a primary: the service account and key file a pre-0.9.9.1 node lacks."""
+        from dreamference.node.service_key import ServiceKey
+
+        try:
+            if ServiceKey.provision(store, NodeIdentity.read() or ""):
+                cls.log(f"service key written to {ServiceKey.path()}")
+        except (AccountsError, OSError) as error:
+            cls.log(f"no service key: {error}")
 
     # ----- the user unit -----------------------------------------------------------------
 
@@ -313,7 +325,10 @@ class AccountsService:
         if args.secondary or (args.store is None and NodeSettings.pinned_primary()):
             oauth: AccountsOauth | AccountsSecondary = cls.build_secondary(args.primary_url)
         else:
-            oauth = cls.build(AccountsStore(args.store, primary_name=args.primary_name))
+            store = AccountsStore(args.store, primary_name=args.primary_name)
+            oauth = cls.build(store)
+            if args.store is None and NodeSettings.auth_primary():
+                cls.provision_service_key(store)
         httpd = cls.server(oauth, args.port)
         cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
         with contextlib.suppress(KeyboardInterrupt):

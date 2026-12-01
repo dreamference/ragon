@@ -89,6 +89,7 @@ class AccountsMigrate:
             NodeSettings.set_self_primary()
             cls.advertise()
             cls.follow_role()
+            cls.provision_service_key(own)
             cls._say(f"✅ This node is the primary{f' ({own})' if own else ''}.")
             return 0
         if args.primary_id:
@@ -355,6 +356,17 @@ class AccountsMigrate:
         ]
         return {"accounts": accounts, "commands": commands}
 
+    @staticmethod
+    def provision_service_key(own: str | None, store: AccountsStore | None = None) -> None:
+        """On the primary: the node's service account and its key file, if it has none (§13)."""
+        from dreamference.node.service_key import ServiceKey
+
+        try:
+            if own and ServiceKey.provision(store or AccountsStore(), own):
+                AccountsMigrate._say(f"🔑 Service key written to {ServiceKey.path()}.")
+        except (AccountsError, OSError) as error:
+            AccountsMigrate._say(f"⚠️ No service key: {error}")
+
     @classmethod
     def run_migrate(
         cls,
@@ -380,6 +392,7 @@ class AccountsMigrate:
         except AccountsError as error:
             cls._say(f"❌ {error}")
             return 1
+        cls.provision_service_key(own, store)
         cls._say(
             f"✅ This node is the primary; {len(result['accounts'])} service account(s) registered."
         )
