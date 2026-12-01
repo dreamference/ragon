@@ -3,8 +3,12 @@
 
 One command, run on the worker box (never the primary) in a throwaway container:
 
-    scripts/fresh_machine_check.py --host WORKER --candidate 0.9.9.1 --previous 0.9.8 [--dry-run]
+    scripts/fresh_machine_check.py --host WORKER --candidate 0.9.9.1 --previous 0.9.9 [--dry-run]
                                    [--evidence DIR] [--image IMAGE]
+
+NOT A RELEASE GATE YET: the commands of F2-F8 are a plan, not verified against the CLI
+(`--password-env`, `server start --stand-in` and `exec --address` do not exist); docs/dev/testing.md
+says so, and no release cites this check until every step has passed once on a worker box.
 
 Steps, in order (each is one command inside the container; the first failure stops the run):
 
