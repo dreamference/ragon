@@ -115,6 +115,10 @@ JAPANESE = re.compile(r"[\u3040-\u30FF\u3400-\u9FFF\uFF66-\uFF9F]")
 NON_LATIN_SCRIPT = re.compile(r"[\u0900-\u097F\u0600-\u06FF\u3040-\u30FF\u3400-\u9FFF]")
 
 
+# Keys pinned to their English text by tests/test_site_next_build.py.
+PINNED_ENGLISH = {"privacy.entity"}
+
+
 def _load(lang: str, section: str) -> dict[str, str]:
     return json.loads((NEXT / section / f"{lang}.json").read_text(encoding="utf-8"))
 
@@ -131,7 +135,7 @@ def _is_name_only(value: str) -> bool:
 
 
 def _is_command(key: str) -> bool:
-    return key in COMMAND_KEYS
+    return key in COMMAND_KEYS or key in PINNED_ENGLISH
 
 
 def _pairs(lang: str):
@@ -162,7 +166,12 @@ def test_strings_complete_c_values_are_non_empty(lang: str) -> None:
 def test_strings_complete_c_no_english_copy_except_names_and_numbers(lang: str) -> None:
     copied = []
     for key, en_value, value in _pairs(lang):
-        if value != en_value or key in COMMAND_KEYS or _is_name_only(en_value):
+        if (
+            value != en_value
+            or key in COMMAND_KEYS
+            or key in PINNED_ENGLISH
+            or _is_name_only(en_value)
+        ):
             continue
         copied.append(key)
     assert not copied, f"{lang}: values left in English: {copied}"
@@ -252,7 +261,7 @@ def test_tr_review_c_no_english_sentence_left(lang: str) -> None:
     """After tags, quoted text, commands, links and kept names are removed, no English function word is left."""
     leftover = []
     for key, _en_value, value in _pairs(lang):
-        if key in COMMAND_KEYS:
+        if key in COMMAND_KEYS or key in PINNED_ENGLISH:
             continue
         text = re.sub(r"<[^>]+>", " ", value)
         text = re.sub(r"`[^`]*`|\"[^\"]*\"|https?://\S+|\S+/\S+", " ", text)

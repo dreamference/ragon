@@ -340,8 +340,8 @@ def _privacy_entity(code: str) -> str:
     return json.loads(source.read_text(encoding="utf-8"))["privacy.entity"]
 
 
-def test_privacy_page_names_no_legal_entity_until_one_is_set(tmp_path: Path) -> None:
-    assert PRIVACY_STRINGS["privacy.entity"] == "not yet named"
+def test_privacy_page_names_the_responsible_party(tmp_path: Path) -> None:
+    assert PRIVACY_STRINGS["privacy.entity"] == "The Ragon project"
     BUILDER.build_next(tmp_path)
     for code in CODES:
         page = (tmp_path / "next" / code / "privacy" / "index.html").read_text(encoding="utf-8")

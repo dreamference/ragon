@@ -63,7 +63,7 @@ NAMES = (
     "x86",
 )
 # Commands, install lines, URLs and the demo window's code: copied as they are, because they are not prose.
-# privacy.entity is the legal-entity placeholder that the site's build test pins in English on every page.
+# privacy.entity names the party responsible for the site; the build test pins it in English.
 VERBATIM_KEYS = {
     "benchmarks.machine.spark",
     "benchmarks.name.ragon",
