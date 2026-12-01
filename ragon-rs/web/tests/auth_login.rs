@@ -74,6 +74,15 @@ async fn accounts() -> String {
                     }
                 } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok {
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin" }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
+                    // A phone bridge's binding key for ann (AUTH §14.1): the service names the key.
+                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "bridge-0123456789abcdef" }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-own") {
+                    // ann's own API key: not a binding.
+                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "laptop" }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer bt1") {
+                    // Another account's JWT.
+                    (200, json!({ "username": "bea", "user_id": 8, "role": "user" }))
                 } else if first.starts_with("POST /oauth/device/approve") && bearer_ok {
                     (200, json!({ "approved": body.contains("ABCD1234") }))
                 } else {
@@ -216,4 +225,56 @@ async fn a_token_the_service_does_not_know_is_not_handed_over() {
     assert!(!server.login.has_session());
     let login = Login::new("127.0.0.1:9");
     assert!(login.verify("at1").await.is_none(), "an unreachable service opens nothing");
+}
+
+#[tokio::test]
+async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_does_not() {
+    let (server, _dir) = server_for("binding").await;
+    for path in ["/api/airgapped", "/api/chat/settings", "/api/night/status"] {
+        let (status, _) = call(&server, req("GET", path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{path} with the binding key");
+        for other in ["Bearer at1", "Bearer sk-ragon-own"] {
+            let (status, _) = call(&server, req("GET", path).header(header::AUTHORIZATION, other).body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} with {other}");
+        }
+    }
+    // The binding key still opens the voice upload, as the JWT does.
+    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+#[tokio::test]
+async fn a_server_that_serves_one_account_refuses_every_other_account() {
+    let (server, dir) = server_for("served").await;
+    // No account known: the 0.9.9 rule, any account the service accepts.
+    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+    for path in ["/ws", "/api/transcribe"] {
+        let method = if path == "/ws" { "GET" } else { "POST" };
+        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer bt1").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: another account");
+    }
+    let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer at1").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "the served account");
+    // Another account's session is never handed to this server's app-server.
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("bt1"), json!({ "refresh_token": "x" }))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[test]
+fn the_served_account_is_the_file_s_else_the_signed_in_entry_s() {
+    let dir = PathBuf::from("/tmp").join(format!("al-served-in-{}", std::process::id()));
+    let (state, home) = (dir.join("state"), dir.join("home"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let _scratch = Scratch(dir);
+    assert_eq!(server::served_account_in(&state, &home), None);
+    std::fs::write(home.join("auth.json"), r#"{"version":1,"active":"n1","entries":{"n1":{"tokens":{"account_id":"u-1"}}}}"#).unwrap();
+    assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-1"));
+    std::fs::write(state.join("served-account.json"), r#"{"user_id":"u-2","username":"x"}"#).unwrap();
+    assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-2"));
 }

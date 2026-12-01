@@ -226,6 +226,24 @@ impl Server {
         self.next_tab.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The account this `ragon web` serves (AUTH §14.1, §16 "own user only"): `served-account.json`
+    /// in its state folder (`{"user_id", "username"}`, written for a second account's own root), else
+    /// the account its home is signed in to (`auth.json`'s active entry). None when neither says.
+    pub fn served_account(&self) -> Option<String> {
+        served_account_in(&self.config.state_dir, &self.config.codex_home)
+    }
+
+    /// A Bearer's identity when the accounts service accepts it AND it is the account this server
+    /// serves; another account's JWT or binding key opens nothing here, so one person's threads are
+    /// never served to another. A server that knows no account keeps the 0.9.9 rule: any account.
+    pub async fn verify_served(&self, token: &str) -> Option<crate::web_login::Identity> {
+        let identity = self.login.verify(token).await?;
+        match self.served_account() {
+            Some(served) if served != identity.user_id => None,
+            _ => Some(identity),
+        }
+    }
+
     /// Whether a request carries a valid credential: this machine's session cookie or a paired
     /// device's cookie. The owner token counts only on `/healthz`: a sandboxed command can read
     /// the token file, so it must open nothing else (auth.rs).
@@ -519,7 +537,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
-        && let Some(identity) = server.login.verify(token).await
+        && let Some(identity) = server.verify_served(token).await
         && (!bridge_only_path(path) || identity.is_binding())
     {
         return secured(next.run(request).await);
@@ -538,6 +556,18 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         return secured(response);
     }
     secured(next.run(request).await)
+}
+
+/// See [`Server::served_account`]: the user id `served-account.json` names, else the active entry's
+/// account id in `<codex_home>/auth.json`.
+pub fn served_account_in(state_dir: &Path, codex_home: &Path) -> Option<String> {
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if let Some(value) = read(state_dir.join("served-account.json")) {
+        return value.get("user_id").map(|id| id.as_str().map_or_else(|| id.to_string(), str::to_string)).filter(|id| !id.is_empty());
+    }
+    let auth = read(codex_home.join("auth.json"))?;
+    let active = auth.get("active").and_then(serde_json::Value::as_str)?;
+    auth.pointer(&format!("/entries/{active}/tokens/account_id")).and_then(serde_json::Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
 }
 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
@@ -993,7 +1023,7 @@ async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrad
     // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
     // the phone-bridge limits as the bridge's device cookie was.
     let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !server.authenticated("/ws", &headers) => server.login.verify(token).await.is_some_and(|identity| identity.is_binding()),
+        Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
     let bridge = server.is_bridge_caller(&headers) || binding;
@@ -1223,7 +1253,9 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
-    let Some(identity) = server.login.verify(token).await else {
+    // Only the account this `ragon web` serves hands its tokens to the app-server: another account's
+    // session would make the owner's agent run as that account.
+    let Some(identity) = server.verify_served(token).await else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_token" }));
     };
     let refresh = field(&body, "refresh_token").unwrap_or_default();
