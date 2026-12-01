@@ -1,0 +1,251 @@
+"""Moving a second person's Signal threads out of the owner's Ragon home into their own root."""
+
+import argparse
+import json
+import sqlite3
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from dreamference.accounts import AccountsAdmin, AccountsStore
+from dreamference.accounts.accounts_store import AccountsError
+from dreamference.accounts.accounts_thread_move import AccountsThreadMove
+
+OWNER_SIGNAL = "01aaaaaa-0000-7000-8000-000000000001"
+THEIR_SIGNAL = "01aaaaaa-0000-7000-8000-000000000002"
+THEIR_OLDER = "01aaaaaa-0000-7000-8000-000000000003"
+UNNAMED_SIGNAL = "01aaaaaa-0000-7000-8000-000000000004"
+OWNER_DESK = "01aaaaaa-0000-7000-8000-000000000005"
+TELEGRAM = "01aaaaaa-0000-7000-8000-000000000006"
+ALL = (OWNER_SIGNAL, THEIR_SIGNAL, THEIR_OLDER, UNNAMED_SIGNAL, OWNER_DESK, TELEGRAM)
+SIGNAL = {OWNER_SIGNAL, THEIR_SIGNAL, THEIR_OLDER, UNNAMED_SIGNAL, TELEGRAM}
+
+
+def _db(path: Path, script: str) -> None:
+    with sqlite3.connect(path) as db:
+        db.executescript(script)
+    db.close()
+
+
+def _home(base: Path) -> Path:
+    """A made-up Ragon home: six threads, five started by a Signal bridge."""
+    home = base / "home"
+    (home / "ask").mkdir(parents=True)
+    _db(
+        home / "state_5.sqlite",
+        "CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY, description TEXT);"
+        "INSERT INTO _sqlx_migrations VALUES (1, 'threads'), (2, 'edges');"
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT);"
+        "CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);"
+        "CREATE INDEX threads_cwd ON threads(cwd);",
+    )
+    _db(
+        home / "logs_2.sqlite",
+        "CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY, description TEXT);"
+        "INSERT INTO _sqlx_migrations VALUES (1, 'logs');"
+        "CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, body TEXT);",
+    )
+    _db(
+        home / "thread_history_1.sqlite",
+        "CREATE TABLE thread_items (thread_id TEXT, item_id TEXT, item_json TEXT,"
+        " PRIMARY KEY (thread_id, item_id));",
+    )
+    index, history = [], []
+    for n, thread in enumerate(ALL):
+        day = home / "sessions/2026/11" / f"{n + 10:02d}"
+        day.mkdir(parents=True)
+        rollout = day / f"rollout-2026-11-{n + 10:02d}T10-00-00-{thread}.jsonl"
+        originator = "ragon-signal" if thread in SIGNAL else "ragon-desktop"
+        folder = f"chat-{n:016x}"
+        meta = {
+            "id": thread,
+            "originator": originator,
+            "timestamp": f"2026-11-{n + 10:02d}T10:00:00Z",
+            "cwd": f"/somewhere/.ragon/ask/{folder}",
+        }
+        rollout.write_text(
+            json.dumps({"type": "session_meta", "payload": meta})
+            + "\n"
+            + json.dumps({"type": "event_msg", "payload": {"text": f"turn of {thread}"}})
+            + "\n"
+        )
+        (home / "ask" / folder / "notes").mkdir(parents=True)
+        (home / "ask" / folder / "notes" / "a.txt").write_text(f"file of {thread}")
+        (home / "ask" / folder / "empty").mkdir()
+        (home / "ask" / thread).symlink_to(folder)
+        with sqlite3.connect(home / "state_5.sqlite") as db:
+            db.execute(
+                "INSERT INTO threads VALUES (?, ?, ?, ?)",
+                (thread, f"/somewhere/.ragon/{rollout.relative_to(home)}", meta["cwd"], "t"),
+            )
+        db.close()
+        with sqlite3.connect(home / "logs_2.sqlite") as db:
+            db.executemany(
+                "INSERT INTO logs (thread_id, body) VALUES (?, ?)", [(thread, "a"), (thread, "b")]
+            )
+        db.close()
+        with sqlite3.connect(home / "thread_history_1.sqlite") as db:
+            db.execute("INSERT INTO thread_items VALUES (?, 'i1', '{}')", (thread,))
+        db.close()
+        index.append(json.dumps({"id": thread, "thread_name": "t"}))
+        history.append(json.dumps({"session_id": thread, "ts": n, "text": "x"}))
+    (home / "session_index.jsonl").write_text("\n".join(index) + "\n")
+    (home / "history.jsonl").write_text("\n".join(history) + "\n")
+    (home / "shell_snapshots").mkdir()
+    (home / "shell_snapshots" / f"{THEIR_SIGNAL}.123.sh").write_text("export A=1\n")
+    (home / "chat").mkdir()
+    (home / "chat/threads.json").write_text(json.dumps({"chats": {"tg:1": {"thread": TELEGRAM}}}))
+    (home / "config.toml").write_text(
+        'model_provider = "ragon"\n[model_providers.ragon]\nname = "Ragon"\n'
+        '[projects."/home/owner/secret"]\ntrust_level = "trusted"\n'
+    )
+    return home
+
+
+def _conversation(path: Path, current: str, *recent: str) -> Path:
+    path.write_text(
+        json.dumps({"current": current, "recent": [{"id": r, "title": "t"} for r in recent]})
+    )
+    return path
+
+
+def test_plan_moves_only_what_their_bridge_names_and_lists_every_other_signal_thread(tmp_path):
+    home = _home(tmp_path)
+    take = [THEIR_SIGNAL, THEIR_OLDER, OWNER_SIGNAL, OWNER_DESK, TELEGRAM]
+    plan = AccountsThreadMove.plan(home, tmp_path / "root", take, [OWNER_SIGNAL])
+    assert plan["move"] == [THEIR_SIGNAL, THEIR_OLDER]
+    reasons = {u["id"]: u["reason"] for u in plan["uncertain"]}
+    assert reasons[OWNER_SIGNAL] == "named by both bridges"
+    assert reasons[OWNER_DESK].startswith("not started by a Signal bridge")
+    assert reasons[TELEGRAM].startswith("the owner's chat bridges map a chat to it")
+    assert reasons[UNNAMED_SIGNAL] == "started by a Signal bridge but named by neither bridge"
+    assert {u["id"]: u["created"] for u in plan["uncertain"]}[
+        UNNAMED_SIGNAL
+    ] == "2026-11-13T10:00:00"
+
+
+def test_a_thread_sharing_its_ask_folder_or_with_forks_stays(tmp_path):
+    home = _home(tmp_path)
+    (home / "ask" / THEIR_OLDER).unlink()
+    (home / "ask" / THEIR_OLDER).symlink_to((home / "ask" / OWNER_SIGNAL).readlink())
+    with sqlite3.connect(home / "state_5.sqlite") as db:
+        db.execute("INSERT INTO thread_spawn_edges VALUES (?, 'child')", (THEIR_SIGNAL,))
+    db.close()
+    plan = AccountsThreadMove.plan(home, tmp_path / "root", [THEIR_SIGNAL, THEIR_OLDER], [])
+    reasons = {u["id"]: u["reason"] for u in plan["uncertain"]}
+    assert plan["move"] == []
+    assert reasons[THEIR_SIGNAL] == "it has forks or a parent thread"
+    assert reasons[THEIR_OLDER] == "its Ask folder is shared with another thread"
+
+
+def test_move_copies_verifies_and_removes_losing_nothing(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    result = AccountsThreadMove.move(home, root, [THEIR_SIGNAL, THEIR_OLDER], tmp_path / "bk")
+    before, after = result["before"], result["after"]
+    moved = {rel for item in result["moved"].values() for rel in item["files"]}
+    assert f"shell_snapshots/{THEIR_SIGNAL}.123.sh" in moved
+    for rel, digest in before["home"]["files"].items():
+        if rel in moved:
+            assert rel not in after["home"]["files"] and after["root"]["files"][rel] == digest
+        else:
+            assert after["home"]["files"][rel] == digest
+    assert after["home"]["threads"] == sorted(set(ALL) - {THEIR_SIGNAL, THEIR_OLDER})
+    assert after["root"]["threads"] == sorted([THEIR_SIGNAL, THEIR_OLDER])
+    assert after["home"]["rows"]["logs_2.sqlite/logs"] == 8
+    assert after["root"]["rows"]["logs_2.sqlite/logs"] == 4
+    folder = (root / "ask" / THEIR_SIGNAL).readlink()
+    assert (root / "ask" / folder / "empty").is_dir()
+    with sqlite3.connect(root / "state_5.sqlite") as db:
+        path, cwd = db.execute(
+            "SELECT rollout_path, cwd FROM threads WHERE id=?", (THEIR_SIGNAL,)
+        ).fetchone()
+        assert db.execute("SELECT COUNT(*) FROM _sqlx_migrations").fetchone()[0] == 2
+    db.close()
+    assert Path(path).is_file() and Path(path).is_relative_to(root)
+    assert cwd == str(root / "ask" / folder)
+    assert THEIR_SIGNAL in (root / "session_index.jsonl").read_text()
+    assert THEIR_SIGNAL not in (home / "history.jsonl").read_text()
+    assert OWNER_SIGNAL in (home / "history.jsonl").read_text()
+    assert oct((root / "state_5.sqlite").stat().st_mode & 0o777) == "0o600"
+    assert oct((tmp_path / "bk").stat().st_mode & 0o777) == "0o700"
+    again = AccountsThreadMove.plan(home, root, [THEIR_SIGNAL, THEIR_OLDER], [])
+    assert again["move"] == [] and again["already"] == [THEIR_SIGNAL, THEIR_OLDER]
+
+
+def test_a_move_that_does_not_verify_restores_the_owners_home(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    AccountsThreadMove.prepare_root(home, root, "7")
+    before = AccountsThreadMove.manifest(home)
+    with (
+        patch.object(AccountsThreadMove, "_verify_after", side_effect=AccountsError("boom")),
+        pytest.raises(AccountsError, match="the owner's home was restored"),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    assert AccountsThreadMove.manifest(home) == before
+    assert AccountsThreadMove.manifest(root)["threads"] == []
+    assert not (root / "ask" / THEIR_SIGNAL).is_symlink()
+
+
+def test_dry_run_changes_nothing_and_an_open_database_refuses_the_move(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    before = AccountsThreadMove.manifest(home)
+    AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk", dry_run=True)
+    assert AccountsThreadMove.manifest(home) == before and not root.exists()
+    held = sqlite3.connect(home / "logs_2.sqlite")
+    held.execute("SELECT COUNT(*) FROM logs").fetchone()  # the file is opened at the first query
+    try:
+        with pytest.raises(AccountsError, match="stop it first"):
+            AccountsThreadMove.move(home, root, [THEIR_SIGNAL], tmp_path / "bk")
+    finally:
+        held.close()
+    assert AccountsThreadMove.manifest(home) == before
+
+
+def test_their_root_gets_the_model_settings_but_not_the_owners_projects(tmp_path):
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    assert AccountsThreadMove.prepare_root(home, root, "7")
+    config = (root / "config.toml").read_text()
+    assert "[model_providers.ragon]" in config and "secret" not in config
+    assert json.loads((root / "web/served-account.json").read_text()) == {"user_id": "7"}
+    assert oct(root.stat().st_mode & 0o777) == "0o700"
+    assert AccountsThreadMove.prepare_root(home, root, "7") == []
+
+
+def test_admin_move_threads_prints_one_json_line_and_writes_the_manifest(tmp_path, capsys):
+    home = _home(tmp_path)
+    store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=[].append)
+    store.create_user("root", "pw")
+    erin = store.create_user("erin", "pw")
+    take = _conversation(tmp_path / "theirs.json", THEIR_SIGNAL, THEIR_OLDER, UNNAMED_SIGNAL)
+    keep = _conversation(tmp_path / "owners.json", OWNER_SIGNAL, UNNAMED_SIGNAL)
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    common = [
+        "user", "move-threads", "erin", "--home", str(home), "--take", str(take),
+        "--keep", str(keep), "--root", str(tmp_path / "root"),
+    ]  # fmt: skip
+    dry = [*common, "--manifest", str(tmp_path / "dry.json"), "--dry-run"]
+    assert AccountsAdmin.run(parser.parse_args(dry), store) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["moved"] == [THEIR_SIGNAL, THEIR_OLDER] and summary["owner_threads"] == [6, 6]
+    assert {u["id"] for u in summary["uncertain"]} == {UNNAMED_SIGNAL, TELEGRAM}
+    assert not (tmp_path / "root").exists()
+    real = [*common, "--manifest", str(tmp_path / "m.json"), "--backup", str(tmp_path / "bk")]
+    assert AccountsAdmin.run(parser.parse_args(real), store) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["owner_threads"] == [6, 4] and summary["root_threads"] == [0, 2]
+    manifest = json.loads((tmp_path / "m.json").read_text())
+    assert manifest["plan"]["move"] == [THEIR_SIGNAL, THEIR_OLDER]
+    served = json.loads((tmp_path / "root/web/served-account.json").read_text())
+    assert served == {"user_id": erin["user_id"]}
+    assert (
+        AccountsAdmin.run(parser.parse_args([*real[:-2], "--backup", str(tmp_path / "b2")]), store)
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["already"] == [THEIR_SIGNAL, THEIR_OLDER]

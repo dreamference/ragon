@@ -1,0 +1,723 @@
+"""Moving a second person's chat threads out of the owner's Ragon home into their own root.
+
+A node shared by two people once ran both their Signal bridges against the owner's Ragon home
+(`~/.ragon`), so the second person's threads sit among the owner's. When that person gets an
+account of their own, `ragon-admin node user move-threads` moves exactly the threads their bridge
+started into their own root (a Ragon home of their own, served by its own `ragon web`), and no
+other: a thread moves only when it is listed in their bridge's `conversation.json`, was started by
+a Signal bridge, is not listed by the owner's bridge, and shares nothing with a thread that stays.
+Every other Signal thread is reported as uncertain and left where it is.
+
+Nothing is lost on the way: the tool copies first (rollout, Ask folder, shell snapshots, every
+database row keyed by the thread, its lines in `session_index.jsonl` and `history.jsonl`),
+compares the copies byte for byte and row for row, backs up what it changes in the owner's home,
+and only then removes the threads there. Any failure restores the owner's home from that backup
+and removes the partial copy. The manifest it writes holds the sha256 of every file under the
+owner's `ask/` and `sessions/` before and after, the moved items, and the uncertain list.
+"""
+
+import contextlib
+import datetime
+import hashlib
+import itertools
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+from typing import Any, Final
+
+from dreamference.accounts.accounts_store import AccountsError
+
+SIGNAL_ORIGINATORS: Final[frozenset[str]] = frozenset({"ragon-signal", "ling-signal"})
+DATABASES: Final[tuple[str, ...]] = (
+    "state_5.sqlite",
+    "thread_history_1.sqlite",
+    "logs_2.sqlite",
+    "goals_1.sqlite",
+    "memories_1.sqlite",
+    "memories_v2_1.sqlite",
+    "queue_1.sqlite",
+)
+THREADS_DB: Final[str] = "state_5.sqlite"
+THREADS_TABLE: Final[str] = "threads"
+ID_COLUMN: Final[str] = "id"
+THREAD_COLUMN: Final[str] = "thread_id"
+ROLLOUT_COLUMN: Final[str] = "rollout_path"
+CWD_COLUMN: Final[str] = "cwd"
+LOGS_TABLE: Final[str] = "logs"
+EDGES_TABLE: Final[str] = "thread_spawn_edges"
+MIGRATIONS_TABLE: Final[str] = "_sqlx_migrations"
+SESSION_META: Final[str] = "session_meta"
+ALREADY: Final[str] = "already"
+LINK: Final[str] = "-> "
+SESSIONS_MARK: Final[str] = "/sessions/"
+INDEX_FILES: Final[tuple[tuple[str, str], ...]] = (
+    ("session_index.jsonl", "id"),
+    ("history.jsonl", "session_id"),
+)
+CHAT_MAP: Final[str] = "chat/threads.json"
+SERVED_ACCOUNT: Final[str] = "web/served-account.json"
+PROJECT_TABLES: Final[tuple[str, ...]] = ("[projects.", '[projects."')
+PRIVATE_DIR: Final[int] = 0o700
+PRIVATE_FILE: Final[int] = 0o600
+
+
+class AccountsThreadMove:
+    """Plans, performs and verifies a thread move from one Ragon home to another."""
+
+    @classmethod
+    def conversation_threads(cls, path: Path) -> list[str]:
+        """The thread ids a Signal bridge's `conversation.json` names (current first, then recent).
+
+        Args:
+            path: The bridge's `conversation.json` (or a copy of it).
+
+        Returns:
+            list[str]: The ids, without repeats.
+        """
+        value = json.loads(path.read_text(encoding="utf-8"))
+        ids = [value.get("current")] + [entry.get("id") for entry in value.get("recent") or []]
+        return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
+
+    @classmethod
+    def prepare_root(cls, home: Path, root: Path, user_id: str) -> list[str]:
+        """Creates a person's root: 0700, the owner's model settings without the owner's projects.
+
+        Args:
+            home: The owner's Ragon home (read only).
+            root: The person's root.
+            user_id: The account id the root's `ragon web` serves.
+
+        Returns:
+            list[str]: What was created; empty when the root was ready.
+        """
+        made: list[str] = []
+        for folder in (root, root / "web", root / "sessions", root / "ask"):
+            if not folder.is_dir():
+                folder.mkdir(mode=PRIVATE_DIR, parents=True)
+                made.append(str(folder))
+            folder.chmod(PRIVATE_DIR)
+        config = root / "config.toml"
+        if not config.exists() and (home / "config.toml").exists():
+            cls._write_private(config, cls._config_without_projects(home / "config.toml"))
+            made.append(str(config))
+        served = root / SERVED_ACCOUNT
+        wanted = json.dumps({"user_id": user_id}) + "\n"
+        if not served.exists() or served.read_text(encoding="utf-8") != wanted:
+            cls._write_private(served, wanted)
+            made.append(str(served))
+        return made
+
+    @classmethod
+    def plan(cls, home: Path, root: Path, take: list[str], keep: list[str]) -> dict[str, Any]:
+        """Decides which threads move, which already moved, and which are uncertain.
+
+        Args:
+            home: The owner's Ragon home.
+            root: The person's root.
+            take: Thread ids the person's bridge names.
+            keep: Thread ids the owner's bridge names.
+
+        Returns:
+            dict[str, Any]: `move` (ids), `already` (ids), `uncertain` (id, reason, created).
+        """
+        facts: dict[str, Any] = {
+            "signal": cls._signal_threads(home),
+            "keep": set(keep),
+            "chat_map": cls._read(home / CHAT_MAP),
+            "folders": cls._ask_folders(home),
+        }
+        move: list[str] = []
+        already: list[str] = []
+        uncertain: list[dict[str, str]] = []
+        for thread in take:
+            reason = cls._refusal(home, root, thread, facts)
+            if reason == ALREADY:
+                already.append(thread)
+            elif reason:
+                uncertain.append(cls._uncertain(facts, thread, reason))
+            else:
+                move.append(thread)
+        for thread in sorted(set(facts["signal"]) - set(take) - set(keep)):
+            reason = "started by a Signal bridge but named by neither bridge"
+            uncertain.append(cls._uncertain(facts, thread, reason))
+        return {"move": move, "already": already, "uncertain": uncertain}
+
+    @classmethod
+    def move(
+        cls, home: Path, root: Path, threads: list[str], backup: Path, *, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Moves the planned threads, verifying each step; any failure restores the owner's home.
+
+        Args:
+            home: The owner's Ragon home.
+            root: The person's root (made by `prepare_root`).
+            threads: The ids `plan` put in `move`.
+            backup: A new folder for the backup of what changes in the owner's home.
+            dry_run: Only measure: what would be copied, nothing written.
+
+        Returns:
+            dict[str, Any]: `before`/`after` manifests of both homes and the moved items.
+
+        Raises:
+            AccountsError: The move did not verify; the owner's home was restored.
+        """
+        if not dry_run:
+            cls._refuse_open(home, root)
+        before = {"home": cls.manifest(home), "root": cls.manifest(root)}
+        items = {thread: cls._items(home, thread) for thread in threads}
+        result: dict[str, Any] = {"before": before, "moved": items, "backup": str(backup)}
+        if dry_run or not threads:
+            result["after"] = before
+            return result
+        cls._backup(home, backup, items)
+        try:
+            for thread, item in items.items():
+                cls._copy(home, root, thread, item)
+            cls._verify_copies(root, items)
+            cls._remove(home, items)
+            after = {"home": cls.manifest(home), "root": cls.manifest(root)}
+            cls._verify_after(before, after, items)
+        except Exception as error:
+            cls._restore(home, root, backup, items)
+            message = f"the move did not verify ({error}); the owner's home was restored"
+            raise AccountsError(message) from error
+        result["after"] = after
+        return result
+
+    @classmethod
+    def manifest(cls, home: Path) -> dict[str, Any]:
+        """The no-loss manifest of a Ragon home: threads, files under ask/ and sessions/, rows.
+
+        Args:
+            home: A Ragon home or a person's root.
+
+        Returns:
+            dict[str, Any]: `threads` (sorted ids), `files` (relative path -> sha256 or link
+            target), `rows` (database/table -> count) and `lines` (index file -> line count).
+        """
+        files: dict[str, str] = {}
+        for top in ("ask", "sessions", "shell_snapshots"):
+            files.update(cls._tree(home, home / top))
+        rows: dict[str, int] = {}
+        threads: list[str] = []
+        for path in cls._databases(home):
+            with contextlib.closing(cls._open(path, read_only=True)) as db:
+                for table in cls._tables(db):
+                    count = db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                    rows[f"{path.name}/{table}"] = count
+                if path.name == THREADS_DB:
+                    threads = sorted(r[0] for r in db.execute("SELECT id FROM threads"))
+        lines = {
+            name: len(cls._read(home / name).splitlines())
+            for name, _ in INDEX_FILES
+            if (home / name).exists()
+        }
+        return {"threads": threads, "files": files, "rows": rows, "lines": lines}
+
+    # ------------------------------------------------------------------ planning
+
+    @classmethod
+    def _signal_threads(cls, home: Path) -> dict[str, dict[str, str]]:
+        """Every thread whose rollout says a Signal bridge started it: id -> rollout, created."""
+        found: dict[str, dict[str, str]] = {}
+        for rollout in sorted((home / "sessions").rglob("rollout-*.jsonl")):
+            meta = cls._session_meta(rollout)
+            if meta.get("originator") in SIGNAL_ORIGINATORS and isinstance(meta.get("id"), str):
+                found[meta["id"]] = {
+                    "rollout": str(rollout.relative_to(home)),
+                    "created": str(meta.get("timestamp", ""))[:19],
+                }
+        return found
+
+    @classmethod
+    def _refusal(cls, home: Path, root: Path, thread: str, facts: dict[str, Any]) -> str:
+        """Why a named thread does not move (ALREADY when it moved before), or "" when it does."""
+        if thread not in facts["signal"] and cls._row(root, thread) and not cls._row(home, thread):
+            return ALREADY
+        link = home / "ask" / thread
+        checks = (
+            (lambda: thread in facts["keep"], "named by both bridges"),
+            (
+                lambda: thread not in facts["signal"],
+                "not started by a Signal bridge, or its rollout is missing",
+            ),
+            (
+                lambda: thread in facts["chat_map"],
+                "the owner's chat bridges map a chat to it (chat/threads.json)",
+            ),
+            (lambda: cls._spawn_edges(home, thread) > 0, "it has forks or a parent thread"),
+            (lambda: not cls._row(home, thread), "no row in the owner's thread list"),
+            (
+                lambda: (
+                    link.is_symlink() and len(facts["folders"].get(str(link.readlink()), [])) > 1
+                ),
+                "its Ask folder is shared with another thread",
+            ),
+        )
+        return next((reason for failed, reason in checks if failed()), "")
+
+    @classmethod
+    def _uncertain(cls, facts: dict[str, Any], thread: str, reason: str) -> dict[str, str]:
+        created = facts["signal"].get(thread, {}).get("created", "")
+        return {"id": thread, "reason": reason, "created": created}
+
+    @classmethod
+    def _ask_folders(cls, home: Path) -> dict[str, list[str]]:
+        """Ask folder name -> the thread links that point at it."""
+        base = home / "ask"
+        users: dict[str, list[str]] = {}
+        links = [p for p in base.iterdir() if p.is_symlink()] if base.is_dir() else []
+        for link in links:
+            users.setdefault(str(link.readlink()), []).append(link.name)
+        return users
+
+    @classmethod
+    def _spawn_edges(cls, home: Path, thread: str) -> int:
+        path = home / THREADS_DB
+        if not path.exists():
+            return 0
+        with contextlib.closing(cls._open(path, read_only=True)) as db:
+            if EDGES_TABLE not in cls._tables(db):
+                return 0
+            query = (
+                f"SELECT COUNT(*) FROM {EDGES_TABLE} WHERE parent_thread_id=? OR child_thread_id=?"
+            )
+            return int(db.execute(query, (thread, thread)).fetchone()[0])
+
+    @classmethod
+    def _row(cls, home: Path, thread: str) -> dict[str, Any] | None:
+        """The thread's row in the home's thread list."""
+        path = home / THREADS_DB
+        if not path.exists():
+            return None
+        with contextlib.closing(cls._open(path, read_only=True)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT * FROM threads WHERE id=?", (thread,)).fetchone()
+            return dict(row) if row else None
+
+    # ------------------------------------------------------------------ moving
+
+    @classmethod
+    def _items(cls, home: Path, thread: str) -> dict[str, Any]:
+        """What belongs to one thread in a home: files (path -> digest), rows and index lines."""
+        row = cls._row(home, thread) or {}
+        files: dict[str, str] = {}
+        rollout = cls._rollout_rel(home, thread, str(row.get(ROLLOUT_COLUMN) or ""))
+        if rollout:
+            files[rollout] = cls._digest(home / rollout)
+        folder = cls._folder(home, thread)
+        if folder:
+            files[f"ask/{thread}"] = LINK + folder
+            files.update(cls._tree(home, home / "ask" / folder))
+        snapshots = home / "shell_snapshots"
+        for path in sorted(snapshots.glob(f"{thread}.*")) if snapshots.is_dir() else []:
+            files[str(path.relative_to(home))] = cls._digest(path)
+        lines = {
+            name: len(cls._index_lines(cls._read(home / name), key, thread)[0])
+            for name, key in INDEX_FILES
+            if (home / name).exists()
+        }
+        return {"files": files, "folder": folder, "rows": cls._rows(home, thread), "lines": lines}
+
+    @classmethod
+    def _folder(cls, home: Path, thread: str) -> str:
+        """The name of the thread's Ask folder when `ask/<thread>` links to one inside `ask/`."""
+        link = home / "ask" / thread
+        if not link.is_symlink():
+            return ""
+        folder = str(link.readlink())
+        target = home / "ask" / folder
+        inside = target.is_dir() and target.parent.resolve() == (home / "ask").resolve()
+        return folder if inside else ""
+
+    @classmethod
+    def _rows(cls, home: Path, thread: str) -> dict[str, int]:
+        """database/table -> the number of the thread's rows there (tables without any left out)."""
+        rows: dict[str, int] = {}
+        for path in cls._databases(home):
+            with contextlib.closing(cls._open(path, read_only=True)) as db:
+                for table, column in cls._thread_tables(db):
+                    query = f'SELECT COUNT(*) FROM "{table}" WHERE "{column}"=?'
+                    count = db.execute(query, (thread,)).fetchone()[0]
+                    rows.update({f"{path.name}/{table}": count} if count else {})
+        return rows
+
+    @classmethod
+    def _rollout_rel(cls, home: Path, thread: str, recorded: str) -> str:
+        """The rollout's path relative to the home, from the recorded path's `sessions/` part."""
+        if SESSIONS_MARK in recorded:
+            rel = "sessions/" + recorded.rsplit(SESSIONS_MARK, 1)[1]
+            if (home / rel).is_file():
+                return rel
+        found = sorted((home / "sessions").rglob(f"rollout-*-{thread}.jsonl"))
+        return str(found[0].relative_to(home)) if found else ""
+
+    @classmethod
+    def _copy(cls, home: Path, root: Path, thread: str, item: dict[str, Any]) -> None:
+        """Copies one thread's files, rows and index lines into the root (idempotent)."""
+        if item["folder"]:  # the whole folder, so empty folders inside it come along too
+            source = home / "ask" / item["folder"]
+            shutil.copytree(
+                source, root / "ask" / item["folder"], symlinks=True, dirs_exist_ok=True
+            )
+        for rel in item["files"]:
+            cls._put(home / rel, root / rel)
+        for path in cls._databases(home):
+            cls._copy_rows(path, root / path.name, thread, root, item)
+        for name, key in INDEX_FILES:
+            if (home / name).exists():
+                mine, _ = cls._index_lines(cls._read(home / name), key, thread)
+                present = cls._read(root / name).splitlines()
+                missing = [line for line in mine if line not in present]
+                if missing:
+                    cls._write_private(
+                        root / name, "".join(f"{line}\n" for line in present + missing)
+                    )
+
+    @classmethod
+    def _copy_rows(
+        cls, source: Path, target: Path, thread: str, root: Path, item: dict[str, Any]
+    ) -> None:
+        """Copies a thread's rows of one database, creating the root's database from the schema."""
+        if not target.exists():
+            cls._create_like(source, target)
+        with (
+            contextlib.closing(cls._open(source, read_only=True)) as src,
+            contextlib.closing(cls._open(target)) as dst,
+        ):
+            cls._same_schema(src, dst, source.name)
+            with dst:
+                for table, column in cls._thread_tables(src):
+                    dst.execute(f'DELETE FROM "{table}" WHERE "{column}"=?', (thread,))
+                    names, rows = cls._table_rows(src, (table, column), thread, root, item)
+                    columns = ",".join(f'"{n}"' for n in names)
+                    marks = ",".join("?" for _ in names)
+                    dst.executemany(f'INSERT INTO "{table}" ({columns}) VALUES ({marks})', rows)
+
+    @classmethod
+    def _table_rows(
+        cls,
+        src: sqlite3.Connection,
+        key: tuple[str, str],
+        thread: str,
+        root: Path,
+        item: dict[str, Any],
+    ) -> tuple[list[str], list[tuple[Any, ...]]]:
+        """(columns, rows) of a thread's rows in one table, as they go into the root."""
+        table, column = key
+        cursor = src.execute(f'SELECT * FROM "{table}" WHERE "{column}"=?', (thread,))
+        names = [d[0] for d in cursor.description]
+        rows = [cls._rehomed(table, names, r, root, item) for r in cursor]
+        if table == LOGS_TABLE and ID_COLUMN in names:  # the root numbers its own log lines
+            at = names.index(ID_COLUMN)
+            rows = [r[:at] + r[at + 1 :] for r in rows]
+            names.remove(ID_COLUMN)
+        return names, rows
+
+    @classmethod
+    def _rehomed(
+        cls, table: str, names: list[str], row: tuple[Any, ...], root: Path, item: dict[str, Any]
+    ) -> tuple[Any, ...]:
+        """A `threads` row with its rollout path and Ask folder pointing into the root."""
+        values = list(row)
+        if table != THREADS_TABLE:
+            return tuple(values)
+        rollout = next((rel for rel in item["files"] if rel.startswith("sessions/")), "")
+        if ROLLOUT_COLUMN in names and rollout:
+            values[names.index(ROLLOUT_COLUMN)] = str(root / rollout)
+        folder = item["folder"]
+        if (
+            CWD_COLUMN in names
+            and folder
+            and str(values[names.index(CWD_COLUMN)]).endswith("/ask/" + folder)
+        ):
+            values[names.index(CWD_COLUMN)] = str(root / "ask" / folder)
+        return tuple(values)
+
+    @classmethod
+    def _verify_copies(cls, root: Path, items: dict[str, dict[str, Any]]) -> None:
+        """Checks every copied file byte for byte and every thread's rows and index lines."""
+        for thread, item in items.items():
+            for rel, digest in item["files"].items():
+                if cls._digest(root / rel) != digest:
+                    raise AccountsError(f"{rel} differs in the copy")
+            copied = cls._items(root, thread)
+            if copied["rows"] != item["rows"]:
+                raise AccountsError(
+                    f"thread {thread}: rows {copied['rows']}, {item['rows']} expected"
+                )
+            if any(copied["lines"].get(name, 0) != n for name, n in item["lines"].items()):
+                raise AccountsError(f"thread {thread}: index lines differ in the copy")
+
+    @classmethod
+    def _remove(cls, home: Path, items: dict[str, dict[str, Any]]) -> None:
+        """Removes the moved threads from the owner's home: rows, index lines, then files."""
+        cls._delete_rows(home, list(items))
+        for name, key in INDEX_FILES:
+            if (home / name).exists():
+                text = cls._read(home / name).splitlines()
+                for thread in items:
+                    text = cls._index_lines("\n".join(text), key, thread)[1]
+                cls._write_private(home / name, "".join(f"{line}\n" for line in text))
+        cls._unlink(home, items)
+
+    @classmethod
+    def _verify_after(
+        cls, before: dict[str, Any], after: dict[str, Any], items: dict[str, dict[str, Any]]
+    ) -> None:
+        """Checks that the owner's home lost exactly the moved items and the root gained them."""
+        moved = {rel for item in items.values() for rel in item["files"]}
+        home_after = after["home"]["files"]
+        for rel, digest in before["home"]["files"].items():
+            if rel in moved and rel in home_after:
+                raise AccountsError(f"{rel} is still in the owner's home")
+            if rel not in moved and home_after.get(rel) != digest:
+                raise AccountsError(f"{rel} changed in the owner's home")
+        missing = sorted(moved - set(after["root"]["files"]))
+        if missing:
+            raise AccountsError(f"{missing[0]} is missing from the root")
+        if after["home"]["threads"] != sorted(set(before["home"]["threads"]) - set(items)):
+            raise AccountsError(
+                "the owner's thread list is not the old one minus the moved threads"
+            )
+        for key, count in before["home"]["rows"].items():
+            expected = count - sum(item["rows"].get(key, 0) for item in items.values())
+            if after["home"]["rows"].get(key) != expected:
+                raise AccountsError(
+                    f"{key}: {after['home']['rows'].get(key)} rows, {expected} expected"
+                )
+
+    # ------------------------------------------------------------------ backup and restore
+
+    @classmethod
+    def _backup(cls, home: Path, backup: Path, items: dict[str, dict[str, Any]]) -> None:
+        """Backs up every database and index file of the home and every file that will move."""
+        backup.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=False)
+        for path in cls._databases(home):
+            cls._copy_database(path, backup / path.name)
+        for name, _ in INDEX_FILES:
+            if (home / name).exists():
+                shutil.copy2(home / name, backup / name)
+        for rel in {rel for item in items.values() for rel in item["files"]}:
+            cls._put(home / rel, backup / "files" / rel)
+        for path in [backup, *backup.rglob("*")]:
+            if not path.is_symlink():
+                path.chmod(PRIVATE_DIR if path.is_dir() else PRIVATE_FILE)
+
+    @classmethod
+    def _restore(
+        cls, home: Path, root: Path, backup: Path, items: dict[str, dict[str, Any]]
+    ) -> None:
+        """Puts the owner's home back from the backup and removes the partial copy in the root."""
+        for name in DATABASES:
+            if (backup / name).exists():
+                cls._copy_database(backup / name, home / name)
+        for name, _ in INDEX_FILES:
+            if (backup / name).exists():
+                shutil.copy2(backup / name, home / name)
+        for rel in {rel for item in items.values() for rel in item["files"]}:
+            saved = backup / "files" / rel
+            if saved.is_symlink() or saved.exists():
+                cls._put(saved, home / rel)
+        cls._unlink(root, items)
+        cls._delete_rows(root, list(items))
+
+    # ------------------------------------------------------------------ helpers
+
+    @classmethod
+    def _refuse_open(cls, *homes: Path) -> None:
+        """Refuses while any process holds one of the homes' databases open (an app-server)."""
+        wanted = {str((home / name).resolve()) for home in homes for name in DATABASES}
+        for fd_dir in Path("/proc").glob("[0-9]*/fd"):
+            if wanted & cls._open_files(fd_dir):
+                pid = fd_dir.parent.name
+                raise AccountsError(
+                    f"process {pid} has a Ragon database of these homes open: stop it first"
+                )
+
+    @classmethod
+    def _open_files(cls, fd_dir: Path) -> set[str]:
+        """The paths a process holds open (those still readable; fds come and go meanwhile)."""
+        try:
+            fds = list(fd_dir.iterdir())
+        except OSError:
+            return set()
+        found: set[str] = set()
+        for fd in fds:
+            with contextlib.suppress(OSError):
+                found.add(str(fd.readlink()))
+        return found
+
+    @classmethod
+    def _unlink(cls, home: Path, items: dict[str, dict[str, Any]]) -> None:
+        """Removes the items' files (and Ask folders) from a home."""
+        for item in items.values():
+            for rel in item["files"]:
+                path = home / rel
+                if path.is_symlink() or path.is_file():
+                    path.unlink()
+            if item["folder"]:
+                shutil.rmtree(home / "ask" / item["folder"], ignore_errors=True)
+
+    @classmethod
+    def _delete_rows(cls, home: Path, threads: list[str]) -> None:
+        """Deletes the threads' rows from every database of a home, one transaction each."""
+        for path in cls._databases(home):
+            with contextlib.closing(cls._open(path)) as db, db:
+                for (table, column), thread in itertools.product(cls._thread_tables(db), threads):
+                    db.execute(f'DELETE FROM "{table}" WHERE "{column}"=?', (thread,))
+
+    @classmethod
+    def _copy_database(cls, source: Path, target: Path) -> None:
+        """Copies a database consistently (SQLite's backup), over the target's content if any."""
+        with (
+            contextlib.closing(sqlite3.connect(source)) as src,
+            contextlib.closing(sqlite3.connect(target)) as dst,
+        ):
+            src.backup(dst)
+
+    @classmethod
+    def _create_like(cls, source: Path, target: Path) -> None:
+        """A new database with the source's schema and its applied migrations, and no other rows."""
+        target.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+        with (
+            contextlib.closing(cls._open(source, read_only=True)) as src,
+            contextlib.closing(sqlite3.connect(target)) as db,
+            db,
+        ):
+            query = "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type='table' DESC"
+            for name, sql in src.execute(query):
+                if not name.startswith("sqlite_"):
+                    db.execute(sql)
+            if MIGRATIONS_TABLE in cls._tables(src):
+                cursor = src.execute(f"SELECT * FROM {MIGRATIONS_TABLE}")
+                marks = ",".join("?" for _ in cursor.description)
+                db.executemany(
+                    f"INSERT INTO {MIGRATIONS_TABLE} VALUES ({marks})", cursor.fetchall()
+                )
+        target.chmod(PRIVATE_FILE)
+
+    @classmethod
+    def _same_schema(cls, src: sqlite3.Connection, dst: sqlite3.Connection, name: str) -> None:
+        query = f"SELECT version FROM {MIGRATIONS_TABLE} ORDER BY version"
+        mine = [r[0] for r in src.execute(query)] if MIGRATIONS_TABLE in cls._tables(src) else []
+        theirs = [r[0] for r in dst.execute(query)] if MIGRATIONS_TABLE in cls._tables(dst) else []
+        if mine != theirs:
+            raise AccountsError(f"{name} in the root is at another schema version than the owner's")
+
+    @classmethod
+    def _databases(cls, home: Path) -> list[Path]:
+        return [home / name for name in DATABASES if (home / name).exists()]
+
+    @classmethod
+    def _tables(cls, db: sqlite3.Connection) -> list[str]:
+        query = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        return [r[0] for r in db.execute(query)]
+
+    @classmethod
+    def _thread_tables(cls, db: sqlite3.Connection) -> list[tuple[str, str]]:
+        """(table, column) for every table keyed by a thread: `threads.id` and every `thread_id`."""
+        found: list[tuple[str, str]] = []
+        for table in cls._tables(db):
+            columns = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
+            if table == THREADS_TABLE and ID_COLUMN in columns:
+                found.append((table, ID_COLUMN))
+            elif THREAD_COLUMN in columns:
+                found.append((table, THREAD_COLUMN))
+        return found
+
+    @classmethod
+    def _open(cls, path: Path, *, read_only: bool = False) -> sqlite3.Connection:
+        if read_only:
+            return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        return sqlite3.connect(path)
+
+    @classmethod
+    def _index_lines(cls, text: str, key: str, thread: str) -> tuple[list[str], list[str]]:
+        """(the lines of a JSONL index that belong to the thread, the other lines)."""
+        mine: list[str] = []
+        rest: list[str] = []
+        for line in text.splitlines():
+            try:
+                owner = json.loads(line).get(key)
+            except (ValueError, AttributeError):
+                owner = None
+            (mine if owner == thread else rest).append(line)
+        return mine, rest
+
+    @classmethod
+    def _session_meta(cls, rollout: Path) -> dict[str, Any]:
+        try:
+            with rollout.open(encoding="utf-8") as handle:
+                first = json.loads(handle.readline() or "{}")
+        except (OSError, ValueError):
+            return {}
+        payload = first.get("payload") if first.get("type") == SESSION_META else None
+        return payload if isinstance(payload, dict) else {}
+
+    @classmethod
+    def _config_without_projects(cls, path: Path) -> str:
+        """The owner's config.toml without its `[projects.…]` tables (the owner's folders)."""
+        kept: list[str] = []
+        skipping = False
+        for line in cls._read(path).splitlines():
+            stripped = line.strip()
+            if stripped.startswith("["):
+                skipping = stripped.startswith(PROJECT_TABLES)
+            if not skipping:
+                kept.append(line)
+        return "\n".join(kept).rstrip("\n") + "\n"
+
+    @classmethod
+    def _tree(cls, home: Path, base: Path) -> dict[str, str]:
+        """Relative path -> digest of every file and link under a folder of the home."""
+        paths = sorted(base.rglob("*")) if base.is_dir() else []
+        return {
+            str(p.relative_to(home)): cls._digest(p) for p in paths if p.is_symlink() or p.is_file()
+        }
+
+    @classmethod
+    def _digest(cls, path: Path) -> str:
+        """A link's target (`-> target`), a file's sha256, or "" when neither exists."""
+        if path.is_symlink():
+            return LINK + str(path.readlink())
+        if not path.is_file():
+            return ""
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    @classmethod
+    def _put(cls, source: Path, target: Path) -> None:
+        """Copies a file or a link (as a link), replacing what the target held."""
+        target.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        if source.is_symlink():
+            target.symlink_to(source.readlink())
+        else:
+            shutil.copy2(source, target)
+
+    @classmethod
+    def _read(cls, path: Path) -> str:
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    @classmethod
+    def _write_private(cls, path: Path, text: str) -> None:
+        path.parent.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(text, encoding="utf-8")
+        temporary.chmod(PRIVATE_FILE)
+        temporary.replace(path)
+
+    @classmethod
+    def stamp(cls) -> str:
+        """A UTC stamp for backup folder names.
+
+        Returns:
+            str: `YYYYMMDDTHHMMSSZ`.
+        """
+        return datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
