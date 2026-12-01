@@ -63,8 +63,6 @@ export interface ReviewPaneProps {
   notice: (error: unknown) => void;
   /** Opens a changed file in a file tab of its own (Phase 3 item 1), at a line or the top. */
   onOpenFile: ((path: string, line: number | null) => void) | null;
-  /** Into a window of its own, or (`docks`, in that window) back into the thread's (several windows); null where there are no windows. */
-  detach?: { docks: boolean; run: () => void } | null;
   /** The thread's latest `/review` findings (findings.ts, DESKTOP §16 B12), shown on the lines they name. */
   findings?: Finding[];
   /** Optional initial scope and diff for static rendering in tests. */
@@ -553,11 +551,6 @@ export function ReviewPane(props: ReviewPaneProps) {
           setLinesTick((tick) => tick + 1);
           void load();
         }}><Icon name="undo" size={14} /></button>
-        {props.detach ? (
-          <button className="icon" aria-label={props.detach.docks ? "Dock the diff" : "Diff in its own window"} title={props.detach.docks ? "Back into the chat's window" : "Open the diff in a window of its own"} onClick={props.detach.run}>
-            <Icon name={props.detach.docks ? "dock" : "externalLink"} size={14} />
-          </button>
-        ) : null}
       </header>
       <nav className="review-scopes" aria-label="Scope">
         {shownScopes.map((entry) => (

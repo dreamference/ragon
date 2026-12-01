@@ -13,8 +13,6 @@ export interface ShellActions {
   openWork(): void;
   /** New Window (DESKTOP_ELECTRON §13): another full window, beside the one in front. */
   newWindow?(from: BrowserWindow | null): void;
-  /** The Window menu's Terminal and Diff items: the window in front detaches its pane, or docks it back. */
-  pane?(kind: "terminal" | "review", from: BrowserWindow | null): void;
   /** Quick Entry's box (quick.ts). */
   quickQuestion?(): void;
   /** The menu's page commands (File, View, Help) in the window in front (DESKTOP §16 B20). */
@@ -104,12 +102,6 @@ export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KE
       label: "Window",
       submenu: [
         { role: "minimize" },
-        ...(actions.pane ? [
-          sep,
-          // In the window it came from: into a window of its own; in the pane's own window, or once detached: back.
-          { label: "Terminal in Its Own Window", click: (_item: Electron.MenuItem, window: From) => actions.pane?.("terminal", inWindow(window)) },
-          { label: "Diff in Its Own Window", click: (_item: Electron.MenuItem, window: From) => actions.pane?.("review", inWindow(window)) },
-        ] : []),
       ],
     },
     {

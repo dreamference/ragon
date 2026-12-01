@@ -38,8 +38,6 @@ describe("the app's windows", () => {
     expect(pageUrl({ view: "ask" })).toBe(WORK_URL);
     expect(pageUrl({ view: "work" })).toBe(`${WORK_URL}#work`);
     expect(pageUrl({ popout: "t 1" })).toBe(`${WORK_URL}#popout=t%201`);
-    expect(pageUrl({ pane: { kind: "terminal", thread: "t1" } })).toBe(`${WORK_URL}#pane=terminal&thread=t1`);
-    expect(pageUrl({ pane: { kind: "review", thread: "a/b" } })).toBe(`${WORK_URL}#pane=review&thread=a%2Fb`);
   });
 
   it("go nowhere but the bundled page", () => {

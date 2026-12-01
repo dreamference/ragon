@@ -8,7 +8,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { vetOutgoing, type PromptSource, type WorkspaceSandbox } from "./policy";
-import { COMPOSER_METHODS, PANE_TEXT_MAX, RequestRouter, WindowHub, paneAction, type WindowKind } from "./windows";
+import { RequestRouter, WindowHub, type WindowKind } from "./windows";
 import routing from "./windows.vectors.json";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
@@ -92,17 +92,17 @@ describe("the window routing cases", () => {
 
   it("cover every kind of window and step", () => {
     const steps = (routing as { scenarios: { steps: Step[] }[] }).scenarios.flatMap((scenario) => scenario.steps);
-    expect(new Set(steps.filter((step) => step.open).map((step) => step.kind))).toEqual(new Set(["full", "popout", "pane"]));
+    expect(new Set(steps.filter((step) => step.open).map((step) => step.kind))).toEqual(new Set(["full", "popout"]));
     expect(new Set(steps.filter((step) => step.from).map((step) => step.expect))).toEqual(new Set(["send", "reply", "refused", "nothing"]));
   });
 });
 
 describe("ragon web's conformance cases from any window", () => {
-  it("hold for a second window, a pop-out and a pane as for the first, ids tagged", () => {
+  it("hold for a second window and a pop-out as for the first, ids tagged", () => {
     const vectors = JSON.parse(fs.readFileSync(path.join(WEB, "vectors", "outgoing.json"), "utf8")) as {
       cases: { name: string; message: unknown; accept: boolean; out?: Record<string, unknown>; pending?: string[]; pendingAfter?: string[]; airgapped?: "off" | "on"; repoCheckouts?: Record<string, boolean>; repoThreads?: Record<string, string>; repoFullAccess?: string[]; bridge?: boolean; workspaceSandbox?: Partial<WorkspaceSandbox> }[];
     };
-    for (const kind of ["full", "popout", "pane"] as const) {
+    for (const kind of ["full", "popout"] as const) {
       const hub = new WindowHub();
       hub.open("1", "full");
       hub.open("2", kind);
@@ -118,9 +118,7 @@ describe("ragon web's conformance cases from any window", () => {
         repo.workspace = testCase.workspaceSandbox;
         const pending = new Set(testCase.pending ?? []);
         const message = testCase.message as Record<string, unknown>;
-        // A pane sends no composer method at all (refused before the policy is asked); the rest is the policy's call.
-        const composer = typeof message?.method === "string" && COMPOSER_METHODS.has(message.method);
-        if (!testCase.accept || (kind === "pane" && composer)) {
+        if (!testCase.accept) {
           expect(() => fromWindow(hub, "2", message, pending, prompts), `${kind}: ${testCase.name}`).toThrow();
           continue;
         }
@@ -194,13 +192,14 @@ describe("the window hub", () => {
     const hub = new WindowHub();
     hub.open("1", "full");
     hub.open("2", "popout");
-    hub.open("3", "pane");
+    hub.open("3", "popout");
     hub.open("4", "full");
     expect(hub.mostRecent()).toBe("4");
     hub.focus("1");
     expect(hub.mostRecent()).toBe("1");
     hub.focus("3");
-    expect(hub.mostRecent(["full", "popout"])).toBe("1");
+    expect(hub.mostRecent(["full", "popout"])).toBe("3");
+    expect(hub.mostRecent(["full"])).toBe("1");
     hub.focus("2");
     expect(hub.mostRecent(["full", "popout"])).toBe("2");
     expect(hub.mostRecent()).toBe("1");
@@ -208,17 +207,16 @@ describe("the window hub", () => {
     hub.show("3", "t1");
     expect(hub.state("3")).toEqual({ self: "3", owners: { t1: "4" }, fallback: "2" });
     hub.close("4");
-    expect(hub.state("1").owners).toEqual({});
+    expect(hub.state("1").owners).toEqual({ t1: "3" });
     expect(() => hub.outgoing("4", { id: 1, method: "thread/list", params: {} })).toThrow();
   });
 
-  it("tracks shown threads, window kinds, server-request ownership, and pane actions", () => {
+  it("tracks shown threads, window kinds and server-request ownership", () => {
     const hub = new WindowHub();
     hub.open("1", "full");
     hub.open("2", "popout");
-    hub.open("3", "pane");
     expect(hub.kind("1")).toBe("full");
-    expect(hub.kind("3")).toBe("pane");
+    expect(hub.kind("2")).toBe("popout");
     expect(hub.kind("missing")).toBeNull();
     expect(hub.shown("1")).toBeNull();
     expect(hub.shown("missing")).toBeNull();
@@ -245,20 +243,9 @@ describe("the window hub", () => {
     hub.incoming({ id: "srv-2", method: "item/tool/requestUserInput", params: { threadId: "t1" } });
     hub.incoming({ method: "serverRequest/resolved", params: { requestId: "srv-2" } });
     hub.incoming({ id: "srv-3", method: "account/chatgptAuthTokens/refresh", params: {} });
-    expect(() => hub.outgoing("3", { id: 1, method: "turn/start", params: {} })).toThrow("a detached pane has no composer");
     expect(hub.outgoing("1", { id: "srv-3", result: {} }).send).toEqual({ id: "srv-3", result: {} });
 
     hub.reset();
     expect(hub.outgoing("2", { id: 1, method: "initialize", params: {} }).send).toEqual({ id: "2␟1", method: "initialize", params: {} });
-
-    expect(paneAction({ kind: "newTerminal" }, "t1")).toEqual({ kind: "newTerminal", thread: "t1" });
-    expect(paneAction({ kind: "compose", text: "fix this" }, "t1")).toEqual({ kind: "compose", thread: "t1", text: "fix this" });
-    expect(paneAction({ kind: "openFile", path: "src/main.ts", line: 42 }, "t1")).toEqual({ kind: "openFile", thread: "t1", path: "src/main.ts", line: 42 });
-    expect(paneAction({ kind: "openFile", path: "src/main.ts", line: 0 }, "t1")).toEqual({ kind: "openFile", thread: "t1", path: "src/main.ts", line: null });
-    expect(() => paneAction(null, "t1")).toThrow("must be an object");
-    expect(() => paneAction({ kind: "other" }, "t1")).toThrow();
-    expect(() => paneAction({ kind: "compose", text: 123 }, "t1")).toThrow("text for the composer");
-    expect(() => paneAction({ kind: "compose", text: "x".repeat(PANE_TEXT_MAX + 1) }, "t1")).toThrow("text for the composer");
-    expect(() => paneAction({ kind: "openFile", path: "" }, "t1")).toThrow("must be named");
   });
 });

@@ -3,7 +3,7 @@
 // come from one of the app's windows before it is acted on. A full window (`app://`) shows Ask and
 // Work, as `ragon web` does: this process enforces the same policy (policy.ts) and keeps the Ask
 // folders (ask.ts). The app has several windows (New Window, Ctrl/Cmd+Shift+N; a
-// thread popped out; a terminal or diff pane detached), each showing its own thread or project, and
+// thread popped out), each showing its own thread or project, and
 // one app-server, the app's only one: the channel is multiplexed per window (windows.ts), and a
 // thread open in two windows has one composer. The menu's Ask and Work, the tray and `ragon app`
 // bring the most recent window forward, or open one when none is open; a second `ragon app` hands
@@ -47,7 +47,7 @@ import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
-import { PANE_KINDS, WindowHub, paneAction, type PaneKind, type WindowKind } from "./windows";
+import { WindowHub, type WindowKind } from "./windows";
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
@@ -82,15 +82,12 @@ interface AppWindow {
   target: WorkTarget;
   /** The view a full window shows now (its page says), for New Window and the session. */
   view?: View;
-  /** A detached pane: which, whose thread, and the window it came from (its webContents id). */
-  pane?: { kind: PaneKind; thread: string; parent: number };
 }
 
 interface Opening {
   kind: WindowKind;
   view?: View;
   popout?: string;
-  pane?: { kind: PaneKind; thread: string; parent: number };
   target?: WorkTarget;
   bounds?: Electron.Rectangle;
   maximized?: boolean;
@@ -112,7 +109,7 @@ export async function main(options: MainOptions): Promise<void> {
   // never Vite's dev server.
   serve(path.join(__dirname, "..", "renderer", "main_window"));
 
-  /** Every window of the app's own page, by its webContents id: full windows, pop-outs and detached panes. */
+  /** Every window of the app's own page, by its webContents id: full windows, and pop-outs. */
   const appWindows = new Map<number, AppWindow>();
   // Hidden for the audit's session and for an end-to-end test (`RAGON_HIDDEN=1`).
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
@@ -131,7 +128,7 @@ export async function main(options: MainOptions): Promise<void> {
   const session = new WindowSession(path.join(app.getPath("userData"), "windows.json"), path.join(app.getPath("userData"), "window-state-work.json"));
   const alive = (entry: BrowserWindow | null | undefined): entry is BrowserWindow => entry !== null && entry !== undefined && !entry.isDestroyed();
   const windows = () => [...appWindows.values()].map((entry) => entry.win).filter(alive);
-  /** The app's window the sender is (a full one, a pop-out or a pane), or null for anything else. */
+  /** The app's window the sender is (a full one or a pop-out), or null for anything else. */
   const windowFor = (senderId: number) => windows().find((entry) => entry.webContents.id === senderId) ?? null;
   /** The most recently focused window of one of `kinds` (a hidden one counts: the tray brings it back). */
   const recent = (kinds: WindowKind[] = ["full"]): BrowserWindow | null => {
@@ -201,16 +198,16 @@ export async function main(options: MainOptions): Promise<void> {
     })
     : null;
 
-  /** Opens a window of the app: a full one, a thread popped out, or a pane detached from `parent`. */
+  /** Opens a window of the app: a full one, or a thread popped out. */
   function openWindow(opening: Opening): BrowserWindow {
     const win = openWork({
       preload: path.join(__dirname, "preload.cjs"), show, theme: shownTheme(), view: opening.view,
-      popout: opening.popout, pane: opening.pane ? { kind: opening.pane.kind, thread: opening.pane.thread } : undefined,
+      popout: opening.popout,
       bounds: opening.bounds, maximized: opening.maximized,
     });
     const id = win.webContents.id;
     const key = String(id);
-    appWindows.set(id, { win, kind: opening.kind, target: opening.target ?? { cwd: null, thread: null }, view: opening.view, pane: opening.pane });
+    appWindows.set(id, { win, kind: opening.kind, target: opening.target ?? { cwd: null, thread: null }, view: opening.view });
     hub.open(key, opening.kind);
     if (opening.popout) hub.show(key, opening.popout, true);
     if (opening.kind === "full" && options.audit === null) {
@@ -239,10 +236,6 @@ export async function main(options: MainOptions): Promise<void> {
     win.on("closed", () => {
       appWindows.delete(id);
       hub.close(key);
-      // A pane goes with the window it was detached from; a pane closed docks back into it.
-      for (const entry of appWindows.values()) if (entry.pane?.parent === id && alive(entry.win)) entry.win.close();
-      const parent = opening.pane ? appWindows.get(opening.pane.parent) : undefined;
-      if (opening.pane && parent && alive(parent.win)) send(parent.win, { channel: "pane://docked", payload: { pane: opening.pane.kind, thread: opening.pane.thread } });
       sendWindows();
     });
     sendWindows();
@@ -291,20 +284,6 @@ export async function main(options: MainOptions): Promise<void> {
     const bounds = source ? cascade(source.getNormalBounds(), screen.getDisplayMatching(source.getNormalBounds()).workArea) : undefined;
     return openWindow({ kind: "full", view: view ?? (source ? appWindows.get(source.webContents.id)?.view : undefined) ?? "ask", bounds });
   };
-  /** Detaches a thread's pane from `parent` into a window of its own, or brings the one already detached forward. */
-  const detach = (parent: BrowserWindow, kind: PaneKind, thread: string) => {
-    for (const entry of appWindows.values()) {
-      if (entry.pane && entry.pane.kind === kind && entry.pane.thread === thread && alive(entry.win)) {
-        if (show) entry.win.focus();
-        return entry.win;
-      }
-    }
-    return openWindow({ kind: "pane", pane: { kind, thread, parent: parent.webContents.id } });
-  };
-  /** Docks a thread's pane back: its window closes, and the window it came from shows it again. */
-  const dock = (kind: PaneKind, thread: string) => {
-    for (const entry of appWindows.values()) if (entry.pane && entry.pane.kind === kind && entry.pane.thread === thread && alive(entry.win)) entry.win.close();
-  };
   let quitting = false;
   app.on("before-quit", () => {
     quitting = true;
@@ -314,11 +293,6 @@ export async function main(options: MainOptions): Promise<void> {
     openAsk: () => showView("ask"),
     openWork: () => showView("work"),
     newWindow: (from: BrowserWindow | null) => newWindow(from),
-    // The Window menu's pane items: the page of the window in front decides (detach, or dock back).
-    pane: (kind: PaneKind, from: BrowserWindow | null) => {
-      const target = from && appWindows.has(from.webContents.id) ? from : recent(["full", "popout", "pane"]);
-      if (target) send(target, { channel: "command", payload: kind === "terminal" ? "detachTerminal" : "detachReview" });
-    },
     // File › New Thread, Open Folder…, Settings… (DESKTOP §16 B20): the window in front, or the most recent full one.
     command: (command: MenuCommand, from: BrowserWindow | null) => {
       const target = from && appWindows.has(from.webContents.id) ? from : recent(["full"]);
@@ -658,25 +632,6 @@ export async function main(options: MainOptions): Promise<void> {
       case "window/show-thread":
         showThread(typeof message.thread === "string" ? message.thread : null);
         return null;
-      case "window/detach": {
-        if (!PANE_KINDS.includes(message.pane) || typeof message.thread !== "string" || !message.thread) throw new Error("detach the terminal or the diff of a thread");
-        if (appWindows.get(own.webContents.id)?.kind === "pane") throw new Error("a pane is already detached");
-        detach(own, message.pane, message.thread);
-        return null;
-      }
-      case "window/dock":
-        if (!PANE_KINDS.includes(message.pane) || typeof message.thread !== "string") throw new Error("dock the terminal or the diff of a thread");
-        dock(message.pane, message.thread);
-        return null;
-      case "pane/relay": {
-        // A detached pane's request for the window it came from (a new terminal, text for the composer, a file to open).
-        const entry = appWindows.get(own.webContents.id);
-        const parent = entry?.pane ? appWindows.get(entry.pane.parent) : undefined;
-        if (!entry?.pane || !parent || !alive(parent.win)) throw new Error("only a detached pane asks the window it came from");
-        const action = paneAction(message.action, entry.pane.thread);
-        send(parent.win, { channel: "pane://action", payload: action });
-        return null;
-      }
       case "terminal/list":
         return terminals.list();
       case "terminal/publish":

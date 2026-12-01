@@ -271,7 +271,7 @@
     },
     {
      "open": "3",
-     "kind": "pane"
+     "kind": "full"
     },
     {
      "from": "2",
@@ -610,80 +610,6 @@
    ]
   },
   {
-   "name": "a detached pane never owns a composer and sends no turn, though it may run its terminals",
-   "steps": [
-    {
-     "open": "1",
-     "kind": "full"
-    },
-    {
-     "open": "2",
-     "kind": "pane"
-    },
-    {
-     "show": "2",
-     "thread": "t1"
-    },
-    {
-     "owner": "t1",
-     "is": null
-    },
-    {
-     "from": "2",
-     "message": {
-      "id": 2,
-      "method": "turn/start",
-      "params": {
-       "threadId": "t1",
-       "input": []
-      }
-     },
-     "expect": "refused"
-    },
-    {
-     "from": "2",
-     "message": {
-      "id": 3,
-      "method": "command/exec/write",
-      "params": {
-       "processId": "term-1",
-       "deltaBase64": "bHMK"
-      }
-     },
-     "expect": "send",
-     "send": {
-      "id": "2␟3",
-      "method": "command/exec/write",
-      "params": {
-       "processId": "term-1",
-       "deltaBase64": "bHMK"
-      }
-     }
-    },
-    {
-     "from": "2",
-     "message": {
-      "id": 4,
-      "method": "command/exec/terminate",
-      "params": {
-       "processId": "term-1"
-      }
-     },
-     "expect": "send",
-     "send": {
-      "id": "2␟4",
-      "method": "command/exec/terminate",
-      "params": {
-       "processId": "term-1"
-      }
-     }
-    },
-    {
-     "fallback": "1"
-    }
-   ]
-  },
-  {
    "name": "an approval reaches every window, is answered only from the composer's window, and only once",
    "steps": [
     {
@@ -696,7 +622,7 @@
     },
     {
      "open": "3",
-     "kind": "pane"
+     "kind": "full"
     },
     {
      "show": "1",

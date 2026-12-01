@@ -4,7 +4,7 @@
 // copy of these shapes.
 
 import type { TerminalSession } from "./terminal-mirror";
-import type { PaneAction, PaneKind, WindowsState } from "./windows";
+import type { WindowsState } from "./windows";
 
 /** The channel names, as the Codex app names them: `<app>_desktop:message-from-view` and `-for-view`. */
 export const CHANNEL_FROM_VIEW = "ragon_desktop:message-from-view";
@@ -132,11 +132,6 @@ export type FromView =
   | { type: "window/take"; thread: string }
   /** Bring the window whose composer a thread is forward. */
   | { type: "window/show-thread"; thread: string }
-  /** A thread's terminal or diff into a window of its own, and back. */
-  | { type: "window/detach"; pane: PaneKind; thread: string }
-  | { type: "window/dock"; pane: PaneKind; thread: string }
-  /** A detached pane's request for the window it came from (windows.ts `paneAction`). */
-  | { type: "pane/relay"; action: unknown }
   /** The terminal tabs every window sees (terminal-mirror.ts): the list, a tab started or ended, one closed, a tab's recent output. */
   | { type: "terminal/list" }
   | { type: "terminal/publish"; session: unknown }
@@ -250,12 +245,8 @@ export type ForView =
   | { channel: "windows"; payload: WindowsState }
   /** Every terminal tab (terminal-mirror.ts), whenever the list changes. */
   | { channel: "terminals"; payload: TerminalSession[] }
-  /** A pane detached from this window closed: it shows here again. */
-  | { channel: "pane://docked"; payload: { pane: PaneKind; thread: string } }
-  /** A pane detached from this window asks for something (windows.ts `paneAction`). */
-  | { channel: "pane://action"; payload: PaneAction }
-  /** The Window menu's pane items, and File's New Thread, Open Folder… and Settings… (DESKTOP §16 B20), for the page in front. */
-  | { channel: "command"; payload: "detachTerminal" | "detachReview" | import("./shell").MenuCommand }
+  /** The menu bar's commands for the page in front (shell.ts MenuCommand): File's New Thread, Open Folder… and Settings… (DESKTOP §16 B20), View, Go. */
+  | { channel: "command"; payload: import("./shell").MenuCommand }
   /** Another device acted on a thread here through the sync host (sync-host.ts): "Approved from the phone". */
   | { channel: "sync://notice"; payload: { text: string; thread: string | null } };
 

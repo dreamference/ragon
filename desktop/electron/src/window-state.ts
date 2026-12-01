@@ -2,8 +2,7 @@
 // restored clamped to a display's work area, with the maximised state. The app's full windows are
 // one session (`windows.json`, DESKTOP_ELECTRON §13): every one open when the app quits, or the last
 // one closed, opens again at the next start where it was, on the view it showed. A thread popped
-// out and a detached pane keep their last bounds per kind (`track`), and are not reopened: the
-// first shows a thread the next start may not want, the second a terminal that ended with the app.
+// out keeps its last bounds (`track`) and is not reopened: it shows a thread the next start may not want.
 
 import fs from "node:fs";
 import path from "node:path";

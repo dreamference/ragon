@@ -125,12 +125,7 @@ was popped out into, sends its messages, answers its approvals and stops its tur
 window follows the chat read-only and says so above where the composer would be, with **Go to
 that window** and **Use the composer here**, which moves the composer to it.
 
-The **terminal** and the **diff** can each have a window of their own: the button in the terminal
-panel's or the review pane's header, or **Window › Terminal in Its Own Window** and **Diff in Its
-Own Window**. The detached pane stays live (its terminals are the same shells, its diff follows the
-chat's turns); close its window, or press its **Dock** button, and it goes back where it was. A
-new terminal opened from a detached pane runs with the chat's permissions, as one opened in the
-chat's window does.
+The terminal and the diff live in the chat's side panel; only a chat (**Open in new window**), a new window and the quick chat have windows of their own.
 
 The app does not start or use [`ragon web`](../web.md#ragon-web-ask-and-work-in-a-browser), which
 serves browsers and phones.

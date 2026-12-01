@@ -1,8 +1,7 @@
 // The app's windows (DESKTOP_ELECTRON §13): every one shows the Ragon UI from
 // `app://-/index.html`, frameless with native controls, as the Codex app's primary window is on Linux
 // (`titleBarStyle: hidden`, a transparent `titleBarOverlay`, the page drawing its own title bar). A
-// full window shows Ask and Work one click apart; a pop-out one thread (`#popout=<id>`); a detached
-// pane one thread's terminal or diff (`#pane=<kind>&thread=<id>`). All are made here, with the same
+// full window shows Ask and Work one click apart; a pop-out one thread (`#popout=<id>`). Both are made here, with the same
 // preload, the same renderer sandbox, the same navigation lock and the same CSP (the `app://`
 // scheme sends it): no window of the app loads anything but the bundled page. Its background and the
 // overlay's symbols are the theme's (theme.ts), and the preload reads the theme from its arguments
@@ -15,7 +14,6 @@ import appConfig from "../app.json";
 import { WORK_URL } from "./app-protocol";
 import { themeArgument, windowColours, type Theme } from "./theme";
 import { place, track } from "./window-state";
-import type { PaneKind } from "./windows";
 
 export interface WorkOptions {
   preload: string;
@@ -24,8 +22,6 @@ export interface WorkOptions {
   view?: "ask" | "work";
   /** A pop-out: one thread in a window of its own (`#popout=<id>`, DESKTOP_PARITY §2.1). */
   popout?: string;
-  /** A detached pane: one thread's terminal or diff in a window of its own. */
-  pane?: { kind: PaneKind; thread: string };
   /** Where a full window opens (the session's, or beside the window it came from); else the default size, centred. */
   bounds?: Rectangle;
   maximized?: boolean;
@@ -34,8 +30,7 @@ export interface WorkOptions {
 }
 
 /** The page's address for a window: only ever the bundled page, with what it shows in the fragment. */
-export function pageUrl(options: Pick<WorkOptions, "view" | "popout" | "pane">): string {
-  if (options.pane) return `${WORK_URL}#pane=${options.pane.kind}&thread=${encodeURIComponent(options.pane.thread)}`;
+export function pageUrl(options: Pick<WorkOptions, "view" | "popout">): string {
   if (options.popout) return `${WORK_URL}#popout=${encodeURIComponent(options.popout)}`;
   return options.view === "ask" ? WORK_URL : `${WORK_URL}#work`;
 }
@@ -47,12 +42,12 @@ export function staysOnPage(url: string): boolean {
 
 export function openWork(options: WorkOptions): BrowserWindow {
   const { work } = appConfig;
-  const size = options.pane ? (options.pane.kind === "terminal" ? { width: 900, height: 460 } : { width: 980, height: 820 }) : options.popout ? { width: 720, height: 820 } : { width: work.width, height: work.height };
+  const size = options.popout ? { width: 720, height: 820 } : { width: work.width, height: work.height };
   const window = new BrowserWindow({
     title: work.title,
     ...size,
     minWidth: work.minWidth,
-    minHeight: options.pane ? 240 : work.minHeight,
+    minHeight: work.minHeight,
     show: options.show,
     center: true,
     ...windowColours(options.theme),
@@ -70,9 +65,8 @@ export function openWork(options: WorkOptions): BrowserWindow {
       devTools: !app.isPackaged,
     },
   });
-  const min = { width: work.minWidth, height: options.pane ? 240 : work.minHeight };
-  if (options.pane) track(window, path.join(app.getPath("userData"), `window-state-pane-${options.pane.kind}.json`), min);
-  else if (options.popout) track(window, path.join(app.getPath("userData"), "window-state-popout.json"), min);
+  const min = { width: work.minWidth, height: work.minHeight };
+  if (options.popout) track(window, path.join(app.getPath("userData"), "window-state-popout.json"), min);
   else if (options.bounds) place(window, { bounds: options.bounds, maximized: options.maximized }, min);
   lockDown(window);
   void window.loadURL(pageUrl(options));

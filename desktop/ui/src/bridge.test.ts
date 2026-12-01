@@ -205,9 +205,6 @@ describe("RpcClient and window/IPC bridge routes", () => {
     await windows.showing("work", "t1");
     await windows.take("t1");
     await windows.showThread("t1");
-    await windows.detach("terminal", "t1");
-    await windows.dock("terminal", "t1");
-    await windows.relay({ kind: "newTerminal" });
 
     expect(terminals.available()).toBe(true);
     await terminals.list();
@@ -330,8 +327,6 @@ describe("RpcClient and window/IPC bridge routes", () => {
       task: () => events.push("task"),
       windows: () => events.push("windows"),
       terminals: () => events.push("terminals"),
-      docked: () => events.push("docked"),
-      paneAction: () => events.push("action"),
       syncNotice: () => events.push("sync"),
       openTarget: () => events.push("target"),
       command: () => events.push("cmd"),
@@ -345,8 +340,6 @@ describe("RpcClient and window/IPC bridge routes", () => {
       ["task://event", {}],
       ["windows", {}],
       ["terminals", []],
-      ["pane://docked", { pane: "terminal", thread: "t1" }],
-      ["pane://action", {}],
       ["sync://notice", {}],
       ["open-target", { kind: "repos", approval: false }],
       ["command", "newChat"],
@@ -355,7 +348,7 @@ describe("RpcClient and window/IPC bridge routes", () => {
     }
     expect(events).toEqual([
       "msg", "stderr", "proto", "exit", "link", "task", "windows",
-      "terminals", "docked", "action", "sync", "target", "cmd",
+      "terminals", "sync", "target", "cmd",
     ]);
     unlisten();
 

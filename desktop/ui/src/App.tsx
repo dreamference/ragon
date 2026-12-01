@@ -87,7 +87,7 @@ import { findRanges, mark } from "./find";
 import { nearBottom } from "./follow";
 import { chronological, moveToSection, nextAttention, pinnedFirst, readThreadPages, recentThreads, renameStart, stepThread, THREAD_PAGES, threadLink, toggled, type Section } from "./threads";
 import { TerminalHub, decode, terminalMessage, type TerminalSession } from "./terminal";
-import { answersFor, composerOf, paneKey, paneOf, type PaneKind, type WindowsState } from "./windows";
+import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
@@ -158,8 +158,6 @@ function initialView(): View {
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
 const POPOUT: string | null = typeof location !== "undefined" && location.hash.startsWith("#popout=") ? decodeURIComponent(location.hash.slice(8)) : null;
 
-/** A detached pane's window (`#pane=<kind>&thread=<id>`, DESKTOP_ELECTRON §13): one thread's terminal or diff, docked back when it closes. */
-const PANE = typeof location !== "undefined" ? paneOf(location.hash) : null;
 
 /** The thread a server request is about, if it names one. */
 const requestThread = (request: ServerRequest): string | null => {
@@ -240,7 +238,7 @@ export function App() {
   readAccountRef.current = readAccount;
   useEffect(() => { void readAccount(); }, [readAccount]);
   const accountFace = accountView(account);
-  const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT && !PANE ? account : null;
+  const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
   /** An Ask question being continued in a project (DESKTOP §16 B33, ContinueDialog.tsx); busy while it is forked. */
@@ -435,10 +433,8 @@ export function App() {
   const [windowsState, setWindowsState] = useState<WindowsState | null>(null);
   const windowsRef = useRef(windowsState);
   windowsRef.current = windowsState;
-  /** This window's panes detached into windows of their own (`paneKey`), until they dock back. */
-  const [detached, setDetached] = useState<Set<string>>(new Set());
-  /** What the main process may ask of this page about windows and panes; set further down, where those handlers are. */
-  const windowEvents = useRef<{ docked: (pane: PaneKind, thread: string) => void; paneAction: (action: bridge.PaneAction) => void; command: (command: bridge.WindowCommand) => void }>({ docked: () => {}, paneAction: () => {}, command: () => {} });
+  /** What the main process may ask of this page about windows; set further down, where those handlers are. */
+  const windowEvents = useRef<{ command: (command: bridge.WindowCommand) => void }>({ command: () => {} });
   const [front, setFront] = useState<{ id: string; tick: number } | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
@@ -533,7 +529,7 @@ export function App() {
         loadPrefs(),
       ]);
       dispatch({ type: "threads", list: list.data });
-      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT && !PANE)) setWelcome(true);
+      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) setWelcome(true);
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
       if (list.nextCursor) {
         const first = list.nextCursor;
@@ -583,7 +579,7 @@ export function App() {
         },
         setApprovalRequested,
       });
-      const first = POPOUT ?? PANE?.thread ?? deepLinkThread ?? target?.thread ?? null;
+      const first = POPOUT ?? deepLinkThread ?? target?.thread ?? null;
       if (first) {
         const resumed = await client.request("thread/resume", { threadId: first, model: started.served_model });
         loader.markLoaded(first);
@@ -625,7 +621,7 @@ export function App() {
       // An MCP server's question shows in its thread (item 14); only the vendor's identity check is declined unseen.
       if (ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) dispatch({ type: "serverRequest", request });
       // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
-      else if (answersFor(windowsRef.current, requestThread(request), PANE !== null)) answerUnasked(request).catch(notice);
+      else if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
     };
     let stop: (() => void) | undefined;
     bridge.listenBridge({
@@ -633,8 +629,6 @@ export function App() {
       link: (target) => linkRef.current(target),
       windows: (next) => setWindowsState(next),
       terminals: (list) => setTerminals(list),
-      docked: (pane, thread) => windowEvents.current.docked(pane, thread),
-      paneAction: (action) => windowEvents.current.paneAction(action),
       command: (command) => windowEvents.current.command(command),
       syncNotice: (sync) => notice(sync.text),
       openTarget: (target) => openTargetRef.current(target),
@@ -749,7 +743,7 @@ export function App() {
   // thread ties of tasks archived (or otherwise gone) are dropped then.
   const prefsIn = prefs !== DEFAULT_PREFS;
   useEffect(() => {
-    if (state.server !== "ready" || !prefsIn || bridge.host() !== "electron" || POPOUT || PANE) return;
+    if (state.server !== "ready" || !prefsIn || bridge.host() !== "electron" || POPOUT) return;
     const look = () => bridge.night.list().then((answer) => {
       const current = prefsRef.current;
       setNightUnseen(unreadRuns(answer.tasks, current.nightSeen, current.nightRead ?? []));
@@ -814,10 +808,10 @@ export function App() {
   const selected = selectedView && isAskThread(selectedView.thread, askRoot) === (view === "ask") ? selectedView : null;
   // Several windows (§13): the main process is told what this window shows, and gives the thread's
   // composer to one window. A pop-out took its thread's when it opened, so it says nothing before
-  // the thread is in front; a detached pane has no composer and says nothing.
+  // the thread is in front.
   const shownThread = selected?.thread.id ?? null;
   useEffect(() => {
-    if (!bridge.windows.available() || PANE || state.server !== "ready" || (POPOUT && shownThread === null)) return;
+    if (!bridge.windows.available() || state.server !== "ready" || (POPOUT && shownThread === null)) return;
     bridge.windows.showing(view, shownThread).then(setWindowsState).catch(() => {});
   }, [view, shownThread, state.server]);
   /** Whether this window sends for the thread in front, or mirrors it read-only while another window holds its composer. */
@@ -2295,22 +2289,19 @@ export function App() {
   };
 
   /**
-   * A new terminal tab for the shown thread (or for `forThread`, which a detached terminal pane asks
-   * for), in the folder it works in, under the composer's permissions. In the app every window is
+   * A new terminal tab for the shown thread, in the folder it works in, under the composer's permissions. In the app every window is
    * told of it, and of its exit, which the server answers to this window alone.
    */
-  const openTerminal = (title = "Terminal", script: string | null = null, forThread: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
-    const other = forThread !== null && forThread !== selected?.thread.id ? state.threads[forThread]?.thread ?? null : null;
-    const cwd = other ? other.cwd : workFolder ?? (view === "work" ? newCwd.trim() || null : null);
+  const openTerminal = (title = "Terminal", script: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
+    const cwd = workFolder ?? (view === "work" ? newCwd.trim() || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
-    const session = hub.start({ threadId: other ? other.id : selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
+    const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
       (processId, code, error) => {
         setTerminals((list) => list.map((entry) => (entry.processId === processId ? { ...entry, exitCode: code, error } : entry)));
         if (bridge.terminals.available()) bridge.terminals.publish({ ...session, exitCode: code, error }).catch(() => {});
       });
     setTerminals((list) => [...list, session]);
     if (bridge.terminals.available()) bridge.terminals.publish(session).catch(notice);
-    if (other) return;
     // In the tab area when Settings say so (DESKTOP §16 B28); an environment's action stays in the panel.
     if (place === "tabs" && script === null) {
       const tab = terminalTab(session.processId, title);
@@ -2333,51 +2324,10 @@ export function App() {
     if (bridge.terminals.available()) bridge.terminals.forget(processId).catch(() => {});
   };
 
-  /**
-   * The thread's terminal or diff into a window of its own (the pane's header button, the Window
-   * menu), or back when it is out already; in a detached pane's own window, back into the thread's.
-   */
-  const detachPane = (kind: PaneKind) => {
-    if (!bridge.windows.available()) return;
-    if (PANE) {
-      bridge.windows.dock(PANE.kind, PANE.thread).catch(notice);
-      return;
-    }
-    const thread = selected?.thread.id ?? null;
-    if (!thread || view !== "work") return notice(`Open a chat in Work first: its ${kind === "terminal" ? "terminal" : "diff"} moves into a window of its own.`);
-    const key = paneKey(kind, thread);
-    if (detached.has(key)) {
-      bridge.windows.dock(kind, thread).catch(notice);
-      return;
-    }
-    bridge.windows.detach(kind, thread).then(() => {
-      setDetached((keys) => new Set(keys).add(key));
-      if (kind === "review") closeTabKey(REVIEW_TAB.key);
-    }).catch(notice);
-  };
   windowEvents.current = {
     command: (command) => {
-      if (command === "detachTerminal" || command === "detachReview") return detachPane(command === "detachTerminal" ? "terminal" : "review");
       // File › New thread, Open folder…, Settings… (DESKTOP §16 B20): the same as their keys.
       commands[command]?.();
-    },
-    // A pane docked back: it shows here again, if its thread is in front.
-    docked: (pane, thread) => {
-      setDetached((keys) => {
-        const next = new Set(keys);
-        next.delete(paneKey(pane, thread));
-        return next;
-      });
-      if (selectedRef.current !== thread) return;
-      if (pane === "review") setReviewOpen(true);
-      else updatePrefs({ bottomPanel: true });
-    },
-    // What a detached pane asks of this window, which holds the thread's composer and permissions.
-    paneAction: (action) => {
-      if (action.kind === "newTerminal") openTerminal("Terminal", null, action.thread);
-      else if (action.kind === "compose") setDraftFor(draftKeyOf("work", action.thread), (text) => (text.trim() ? `${text.trimEnd()}\n\n${action.text}` : action.text));
-      else if (action.thread === selectedRef.current) openFile(action.path, action.line);
-      else notice("Show the chat in this window to open its file.");
     },
   };
 
@@ -3160,59 +3110,6 @@ export function App() {
     ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
     : view === "ask" ? "Ask anything… ($ for a skill, / for commands)" : "Ask Ragon… (@ for a file, $ for a skill, / for commands)";
 
-  if (PANE) {
-    // A detached pane's window (§13): the thread's terminal tabs or its diff alone, live, docked back
-    // when it closes. What needs the thread's composer or permissions is asked of the window it came from.
-    const paneThread = state.threads[PANE.thread]?.thread ?? null;
-    const dockPane = () => void bridge.windows.dock(PANE.kind, PANE.thread).catch(notice);
-    return (
-      <div className={`work view-work pane-window pane-${PANE.kind}`}>
-        <main className="thread-pane">
-          <header className="bar" onDoubleClick={() => bridge.windowControl("maximize").catch(() => {})}>
-            <span className="title">{PANE.kind === "terminal" ? "Terminal" : "Diff"} · {paneThread ? workLabel(paneThread) : "Chat"}</span>
-            <span className="spacer" />
-            <button className="icon bar-action" aria-label="Dock" title="Back into the chat's window" onClick={dockPane}><Icon name="dock" size={16} /></button>
-          </header>
-          {state.notices.map((message, index) => (
-            <div key={index} className="notice" onClick={() => dispatch({ type: "dismissNotice", index })}>{message}</div>
-          ))}
-          {PANE.kind === "terminal" ? (
-            <BottomPanel tasks={[]} environment={null} problems={[]} project={null}
-              terminals={terminals.filter((entry) => entry.threadId === PANE.thread)} hub={hub} front={front}
-              onNewTerminal={() => void bridge.windows.relay({ kind: "newTerminal" }).catch(notice)} onCloseTerminal={closeTerminal}
-              onSendToThread={(processId) => {
-                const session = terminals.find((entry) => entry.processId === processId);
-                void hub.tailFrom(processId).then((output) => {
-                  if (!session || !output) return notice("The terminal has shown nothing yet.");
-                  return bridge.windows.relay({ kind: "compose", text: terminalMessage(session.cwd, output) });
-                }).catch(notice);
-              }}
-              onRun={() => {}} onStop={() => {}} onClose={() => {}} onEdit={() => {}} onHide={dockPane}
-              detach={{ docks: true, run: dockPane }} />
-          ) : (
-            <div className="review-pane">
-              <ReviewPane
-                cwd={composeRoot} threadId={PANE.thread}
-                turnDiff={lastTurnDiff(selected)} findings={reviewFindings}
-                airgapOn={airgap?.level === "on"}
-                layout={prefs.diffLayout} setLayout={(diffLayout) => updatePrefs({ diffLayout })}
-                editor={prefs.editor} setEditor={(editor) => updatePrefs({ editor })}
-                refreshKey={turnsDone(selected)}
-                onComments={(comments) => void bridge.windows.relay({ kind: "compose", text: comments }).catch(notice)}
-                onRevertTurn={null}
-                generateMessage={(root, diff) => commitMessage(client, listen, root, modelChoice ?? servedModel, diff, prefs.commitPrompt ?? undefined)}
-                forcePushDefault={prefs.forcePush}
-                notice={notice}
-                onOpenFile={(path, line) => void bridge.windows.relay({ kind: "openFile", path, line }).catch(notice)}
-                detach={{ docks: true, run: dockPane }}
-              />
-            </div>
-          )}
-        </main>
-      </div>
-    );
-  }
-
   return (
     <div className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${tabsShown ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
       // In the desktop app the context menu is native, drawn by the main process
@@ -3674,20 +3571,14 @@ export function App() {
           />
         ) : null}
         {canCompose && !selected ? <HomeSuggestions onPick={(prompt) => { setDraft(prompt); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }} /> : null}
-        {prefs.bottomPanel && view === "work" && HOST === "electron" && bridge.git.available() && selected && detached.has(paneKey("terminal", selected.thread.id)) ? (
-          <div className="pane-away" role="status">
-            <Icon name="terminal" size={14} /><span>This chat's terminal is in a window of its own.</span>
-            <span className="spacer" />
-            <button className="link-button" onClick={() => detachPane("terminal")}>Dock it here</button>
-          </div>
-        ) : prefs.bottomPanel && view === "work" && HOST === "electron" && bridge.git.available() ? (
+        {prefs.bottomPanel && view === "work" && HOST === "electron" && bridge.git.available() ? (
           <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
             onNewTerminal={() => openTerminal()} onCloseTerminal={closeTerminal} onSendToThread={sendTerminal}
             onRun={runAction} onStop={(id) => void bridge.stopTask(id).catch(notice)}
             onClose={(id) => setTasks((list) => list.filter((task) => task.id !== id))}
             onEdit={() => setEditingEnv(true)} onHide={() => updatePrefs({ bottomPanel: false })}
-            detach={bridge.windows.available() && selected ? { docks: false, run: () => detachPane("terminal") } : null} />
+          />
         ) : null}
         {side ? (
           <SideChat title={side.title} recapped={side.recap.length} messages={sideMessages(state.threads[side.id] ?? null)} running={Boolean(state.threads[side.id]?.activeTurnId)}
@@ -3705,7 +3596,7 @@ export function App() {
           if (tab?.kind === "terminal") closeTerminal(tab.processId);
           closeTabKey(key);
         }}
-          onNewTab={{ terminal: view === "work" ? () => openTerminal("Terminal", null, null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null }}
+          onNewTab={{ terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null }}
           workspaceLayout={prefs.layout} setWorkspaceLayout={(layout) => updatePrefs({ layout })}
           treeShown={paneTree} onToggleTree={composeRoot ? () => (view === "ask" ? setAskTree : setTreeShown)((shown) => !shown) : null}
           tree={paneTree && composeRoot ? (
@@ -3743,7 +3634,6 @@ export function App() {
               forcePushDefault={prefs.forcePush}
               notice={notice}
               onOpenFile={openFile}
-              detach={bridge.windows.available() && selected ? { docks: false, run: () => detachPane("review") } : null}
             />
           ) : (
             artifactKind(tab.path) && !tab.line ? (

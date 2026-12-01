@@ -1,6 +1,6 @@
 // Several windows on the one app-server (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §13; the
-// pop-out of DESKTOP_PARITY §2.1 was the first): every window, a full one, a thread popped out or a
-// detached pane, talks to the same `ragon app-server`, so no second agent process ever starts. Each
+// pop-out of DESKTOP_PARITY §2.1 was the first): every window, a full one or a thread popped out,
+// talks to the same `ragon app-server`, so no second agent process ever starts. Each
 // window numbers its requests from 1, so this process tags every request id with its window and
 // gives each answer back to the window that asked, untagged; notifications and the server's own
 // requests go to every window (an approval answered in one is resolved in all by
@@ -100,8 +100,8 @@ export class RequestRouter {
   }
 }
 
-/** A full window (Ask and Work), a thread popped out into a window of its own, or a detached pane. */
-export type WindowKind = "full" | "popout" | "pane";
+/** A full window (Ask and Work), or a thread popped out into a window of its own. */
+export type WindowKind = "full" | "popout";
 
 /**
  * What only the composer's window may send for a thread: what starts, steers or stops a turn, or
@@ -176,11 +176,11 @@ export class WindowHub {
 
   /**
    * A window shows `thread` (or none). It owns the thread's composer when no window does, or when
-   * it asks to take it (`take`: a thread popped out, or "Use the composer here"). A pane never owns one.
+   * it asks to take it (`take`: a thread popped out, or "Use the composer here").
    */
   show(id: string, thread: string | null, take = false): void {
     const entry = this.windows.get(id);
-    if (!entry || entry.kind === "pane") return;
+    if (!entry) return;
     const before = entry.thread;
     entry.thread = thread;
     if (before !== null && before !== thread && this.owners.get(before) === id) this.release(before);
@@ -222,7 +222,7 @@ export class WindowHub {
     for (let index = this.order.length - 1; index >= 0; index--) {
       const id = this.order[index];
       const entry = this.windows.get(id);
-      if (entry && entry.kind !== "pane" && entry.thread === thread) {
+      if (entry && entry.thread === thread) {
         this.owners.set(thread, id);
         return;
       }
@@ -239,7 +239,6 @@ export class WindowHub {
     if (isObject(message)) {
       const method = typeof message.method === "string" ? message.method : null;
       if (method !== null && COMPOSER_METHODS.has(method)) {
-        if (entry.kind === "pane") throw new Error(`a detached pane has no composer: ${method} is sent from the thread's window`);
         const thread = threadOf(message);
         const owner = thread === null ? null : this.owners.get(thread);
         if (thread !== null && owner !== undefined && owner !== null && owner !== id) {
@@ -251,7 +250,7 @@ export class WindowHub {
         const thread = this.asked.get(key);
         if (thread !== undefined) {
           const owner = this.owners.get(thread);
-          if (entry.kind === "pane" || (owner !== undefined && owner !== id)) throw new Error("the composer of this thread is in another window: it answers there");
+          if (owner !== undefined && owner !== id) throw new Error("the composer of this thread is in another window: it answers there");
           this.asked.delete(key);
         }
       }
@@ -276,42 +275,5 @@ export class WindowHub {
   reset(): void {
     this.router.reset();
     this.asked.clear();
-  }
-}
-
-/** A pane that detaches into a window of its own: the terminal tabs, or the review pane's diff. */
-export type PaneKind = "terminal" | "review";
-
-export const PANE_KINDS: readonly PaneKind[] = ["terminal", "review"];
-
-/**
- * What a detached pane asks of the window it came from, which holds the thread's composer and its
- * permissions: a new terminal tab for the thread, text for the composer (comments on the diff, a
- * terminal's output), a file opened in a tab.
- */
-export type PaneAction =
-  | { kind: "newTerminal"; thread: string }
-  | { kind: "compose"; thread: string; text: string }
-  | { kind: "openFile"; thread: string; path: string; line: number | null };
-
-/** The most text a pane hands to the composer at once. */
-export const PANE_TEXT_MAX = 256 * 1024;
-
-/** A pane's request, checked, for the thread the pane shows (never another). */
-export function paneAction(value: unknown, thread: string): PaneAction {
-  if (!isObject(value)) throw new Error("a pane's request must be an object");
-  switch (value.kind) {
-    case "newTerminal":
-      return { kind: "newTerminal", thread };
-    case "compose":
-      if (typeof value.text !== "string" || value.text.length > PANE_TEXT_MAX) throw new Error("text for the composer must be a string of at most 256 KB");
-      return { kind: "compose", thread, text: value.text };
-    case "openFile": {
-      if (typeof value.path !== "string" || !value.path || value.path.length > 4096) throw new Error("a file to open must be named");
-      const line = typeof value.line === "number" && Number.isInteger(value.line) && value.line > 0 ? value.line : null;
-      return { kind: "openFile", thread, path: value.path, line };
-    }
-    default:
-      throw new Error("a pane asks for a new terminal, text for the composer or a file, nothing else");
   }
 }

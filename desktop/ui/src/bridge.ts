@@ -7,7 +7,7 @@ import type { AccountState, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
-import type { PaneKind, WindowsState } from "./windows";
+import type { WindowsState } from "./windows";
 
 export interface Started {
   served_model: string | null;
@@ -29,9 +29,9 @@ export interface WorkTarget {
 }
 
 /** What a link names (desktop/electron/src/args.ts). */
-/** What the main process asks of the window in front: the Window menu's panes, and File's New thread, Open folder and Settings (DESKTOP §16 B20). */
+/** What the main process asks of the window in front: File's New thread, Open folder and Settings (DESKTOP §16 B20). */
 export const WINDOW_COMMANDS = [
-  "detachTerminal", "detachReview", "newChat", "temporaryChat", "openFolder", "closeTab", "settings", "logOut", "shortcuts",
+  "newChat", "temporaryChat", "openFolder", "closeTab", "settings", "logOut", "shortcuts",
   "toggleSidebar", "bottomPanel", "terminal", "fileTree", "chatTabsToggle", "findInChat", "previousChat", "nextChat",
   "back", "forward", "fontBigger", "fontSmaller", "fontReset",
 ] as const;
@@ -457,16 +457,10 @@ export async function popOut(thread: string): Promise<void> {
 /** Keeps this window above the others; resolves with whether it now is. */
 export const alwaysOnTop = (on: boolean) => send<boolean>({ type: "window/always-on-top", on });
 
-/** What a detached pane asks of the window it came from (desktop/electron/src/windows.ts `paneAction`). */
-export type PaneAction =
-  | { kind: "newTerminal"; thread: string }
-  | { kind: "compose"; thread: string; text: string }
-  | { kind: "openFile"; thread: string; path: string; line: number | null };
-
 /**
  * Several windows (the app only; DESKTOP_ELECTRON §13): a new one, what this one shows (the main
- * process gives a thread's composer to one window), taking the composer over, a pane detached into
- * a window of its own and docked back, and a detached pane's requests for the window it came from.
+ * process gives a thread's composer to one window), taking the composer over, and
+ * taking it over.
  */
 export const windows = {
   available: () => host() === "electron",
@@ -475,10 +469,6 @@ export const windows = {
   showing: (view: "ask" | "work", thread: string | null) => send<WindowsState>({ type: "window/showing", view, thread }),
   take: (thread: string) => send<WindowsState>({ type: "window/take", thread }),
   showThread: (thread: string) => send<void>({ type: "window/show-thread", thread }),
-  detach: (pane: PaneKind, thread: string) => send<void>({ type: "window/detach", pane, thread }),
-  dock: (pane: PaneKind, thread: string) => send<void>({ type: "window/dock", pane, thread }),
-  /** A detached pane's request; the main process names the pane's thread. */
-  relay: (action: { kind: "newTerminal" } | { kind: "compose"; text: string } | { kind: "openFile"; path: string; line: number | null }) => send<void>({ type: "pane/relay", action }),
 };
 
 /** The terminal tabs every window sees (desktop/electron/src/terminal-mirror.ts): the app only. */
@@ -842,15 +832,11 @@ export interface BridgeEvents {
   windows?: (state: WindowsState) => void;
   /** Every terminal tab of the app, whenever the list changes. */
   terminals?: (list: TerminalSession[]) => void;
-  /** A pane detached from this window closed: show it here again. */
-  docked?: (pane: PaneKind, thread: string) => void;
-  /** A pane detached from this window asks for something. */
-  paneAction?: (action: PaneAction) => void;
   /** Another device acted on a thread here (sync, specs/DREAMFERENCE_RAGON_SYNC.md §18.2): "Approved from the phone". */
   syncNotice?: (notice: { text: string; thread: string | null }) => void;
   /** A query deep link (`?open=…`) parsed after the launch check passed (CHAT_REPOS §12.4 G3). */
   openTarget?: (target: OpenTarget) => void;
-  /** The Window menu's pane items and File's New Thread, Open Folder… and Settings…, for this window. */
+  /** File's New Thread, Open Folder… and Settings…, for this window. */
   command?: (command: WindowCommand) => void;
 }
 
@@ -878,13 +864,6 @@ export async function listenBridge(events: BridgeEvents): Promise<() => void> {
         return events.windows?.(data.payload as WindowsState);
       case "terminals":
         return events.terminals?.(Array.isArray(data.payload) ? (data.payload as TerminalSession[]) : []);
-      case "pane://docked": {
-        const docked = data.payload as { pane?: unknown; thread?: unknown } | null;
-        if ((docked?.pane === "terminal" || docked?.pane === "review") && typeof docked.thread === "string") events.docked?.(docked.pane, docked.thread);
-        return;
-      }
-      case "pane://action":
-        return events.paneAction?.(data.payload as PaneAction);
       case "sync://notice":
         return events.syncNotice?.(data.payload as { text: string; thread: string | null });
       case "open-target":
