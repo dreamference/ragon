@@ -87,11 +87,13 @@ def test_the_socket_folders_are_private_and_not_mounted_into_the_gate(systemd, f
     assert not any("RAGON_APP_SERVER_SOCKET" in word for word in command)
     assert not hasattr(ModelGate, "app_server_mounts")
 
+
 def test_without_a_launcher_the_gate_creates_no_folder(folders):
     # Installed nowhere (as in every test): the gate's command does not depend on the host.
     runtime, daemon = folders
     assert ModelGate.app_server_launcher() is None
     assert not runtime.exists() and not daemon.exists()
+
 
 def test_unit_words_escape_specifiers_variables_and_quotes():
     assert ModelGate.unit_word("/opt/ragon") == "/opt/ragon"
