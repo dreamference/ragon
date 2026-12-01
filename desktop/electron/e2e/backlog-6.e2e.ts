@@ -37,7 +37,7 @@ test("B6: the first run names the ways in once, to someone with no threads; a th
     await expect.poll(() => readPrefs(home).welcomed).toBe(true);
     // Seen once: a reload does not show it again.
     await page.reload();
-    await page.getByRole("button", { name: "Work", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Mode", exact: true }).waitFor();
     await expect(page.getByRole("dialog", { name: "Welcome to Ragon" })).toHaveCount(0);
     expect(appServers(home)).toBe(1);
   } finally {

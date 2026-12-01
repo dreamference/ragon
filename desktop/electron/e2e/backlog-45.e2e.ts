@@ -6,7 +6,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { makeZip, manifestText } from "../src/test-zip";
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
@@ -35,8 +35,8 @@ test("B45: a bundle's manifest is shown first, Install unpacks it and adds its s
     }, path.join(home, file));
     const writes = () => received(home).filter((line) => line.method === "config/batchWrite").map((line) => line.params);
 
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
+    await mode(page, "Work");
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "MCP servers", exact: true }).click();

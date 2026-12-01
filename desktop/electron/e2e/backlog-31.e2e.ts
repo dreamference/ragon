@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders } from "./stand-in";
 
@@ -34,7 +34,7 @@ echo ${PDF} | base64 -d > "$out/\${name%.*}.pdf"
     },
   });
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });

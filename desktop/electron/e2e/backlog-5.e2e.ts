@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { runs } from "./stand-in";
 
@@ -19,7 +19,7 @@ test("B5: Scheduled says whether Night Shift is on and queues a task on a node o
     fs.writeFileSync(path.join(units, "ragon-night.timer"), "[Unit]\n# Night Shift window: 01:00-07:00\n[Timer]\nOnCalendar=*-*-* 01:00:00\n");
   } });
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     // From no thread: a task queued from a thread carries its latest messages (tonight.ts), not wanted here.
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("dialog", { name: "Scheduled" });

@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { projectFolders, received, workIn } from "./stand-in";
 
@@ -14,7 +14,7 @@ test.afterEach(closeLeftovers);
 test("B13: an image pasted in Work is attached, written under CODEX_HOME and sent by its path; the chip says a text-only model will not see it", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).fetcher);
     const composer = page.locator(".composer textarea");
     await composer.focus();

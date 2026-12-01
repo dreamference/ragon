@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -13,7 +13,7 @@ test.afterEach(closeLeftovers);
 test("B12: /review's findings sit on their lines in the review pane, fold, and go to the composer", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();

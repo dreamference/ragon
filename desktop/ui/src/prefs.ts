@@ -53,6 +53,10 @@ export interface Prefs {
   summarizeThreads: boolean;
   /** Whether the sidebar's Recent list is open. */
   recentsOpen: boolean;
+  /** The spaces of the rail's More menu pinned onto the rail (APP_UI_MATCH R11). */
+  pinnedSpaces: string[];
+  /** The activity view's sections the Show menu turned off (R13). */
+  activityHidden: string[];
   /** The workspace layout (§2.1): the thread beside its tabs, the tabs in full, or the thread alone with the tabs hidden. */
   layout: "split" | "tabs" | "chat";
   /** Keep the machine awake while a turn runs (Settings › General). */

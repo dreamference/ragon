@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
 import { projectFolders, received, runs, workIn } from "./stand-in";
 
@@ -29,7 +29,7 @@ test("B40: a task queued from a thread shows in it as a card, then the night's r
   try {
     const { fetcher } = projectFolders(home);
     const composer = page.locator(".composer textarea");
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");

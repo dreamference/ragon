@@ -7,9 +7,11 @@
 export interface Place {
   view: "ask" | "work";
   thread: string | null;
+  /** The rail's place on top of it (Scheduled, Customize, Activity), so Back leaves it (APP_UI_MATCH R25). */
+  space?: string | null;
 }
 
-const samePlace = (a: Place, b: Place) => a.view === b.view && a.thread === b.thread;
+const samePlace = (a: Place, b: Place) => a.view === b.view && a.thread === b.thread && (a.space ?? null) === (b.space ?? null);
 
 /** Back and forward (Ctrl+[ / Ctrl+], the mouse's side buttons). */
 export class History {

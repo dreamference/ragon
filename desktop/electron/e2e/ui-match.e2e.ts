@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, writeStandIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -49,7 +49,7 @@ async function newProject(page: Page, name: string) {
 test("R1, R8: Work with nothing selected shows the composer under a heading; the mic comes before Send, which is last", async () => {
   const { page, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     const box = page.getByRole("textbox", { name: "Message" });
     await expect(box).toBeVisible();
     await expect(box).toBeEnabled();
@@ -68,7 +68,7 @@ test("R1, R8: Work with nothing selected shows the composer under a heading; the
 test("R2, R3, R4: a project with no folder keeps the composer and offers Add folder; Choose project searches and switches; no path field", async () => {
   const { page, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await newProject(page, "fetcher");
     await newProject(page, "website");
     await expect(page.getByRole("textbox", { name: "Project folder" })).toHaveCount(0);
@@ -106,7 +106,7 @@ test("R2, R3, R4: a project with no folder keeps the composer and offers Add fol
 test("R2 (Q1): the first message in a project with no folder runs as a chat with no workspace", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await newProject(page, "fetcher");
     await page.locator(".server-project h2", { hasText: "fetcher" }).click();
     await page.getByRole("textbox", { name: "Message" }).fill("hello there");
@@ -122,7 +122,7 @@ test("R2 (Q1): the first message in a project with no folder runs as a chat with
 test("R5, R6, R7: the permission picker's names, the model chip's effort, the + menu", async () => {
   const { page, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.getByRole("button", { name: /^Change permissions/ }).click();
     const options = page.getByRole("menu", { name: "Change permissions" }).getByRole("menuitemradio");
     await expect(options).toHaveText([/^Ask for approval/, /^Approve for me/, /^Full access/, /^Read only/]);
@@ -152,11 +152,11 @@ test("R5, R6, R7: the permission picker's names, the model chip's effort, the + 
 test("R9: the top holds no chips; the header is one row with or without a chat open", async () => {
   const { page, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     const header = page.locator("main > header.bar");
     const empty = (await header.boundingBox())?.height ?? 0;
     await expect(page.locator(".bar .chip")).toHaveCount(0);
-    await page.locator(".thread", { hasText: "flaky retry" }).click();
+    await page.locator(".thread", { hasText: "flaky retry" }).first().click();
     await expect(page.locator(".turns .item").first()).toBeVisible();
     const open = (await header.boundingBox())?.height ?? 0;
     expect(open).toBe(empty);
@@ -173,10 +173,8 @@ test("A16: the app opens Light, and dark is one click away", async () => {
   try {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await shoot("light-home.png");
-    await page.getByRole("button", { name: "Dark theme" }).or(page.getByRole("menuitem", { name: "Dark theme" })).first().click().catch(async () => {
-      await page.getByRole("button", { name: /^Account/ }).click();
-      await page.getByRole("menuitem", { name: "Dark theme" }).click();
-    });
+    await page.getByRole("button", { name: "Account" }).click();
+    await page.getByRole("menuitem", { name: "Dark theme" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   } finally {
     await close();
@@ -186,8 +184,8 @@ test("A16: the app opens Light, and dark is one click away", async () => {
 test("A8, A12: Customize holds Skills and Plugins (MCP servers and Apps under Plugins); Hooks, Import, Notifications and Connections are Settings pages", async () => {
   const { page, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
+    await mode(page, "Work");
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
     const kinds = view.getByRole("navigation", { name: "Kinds" });
     await expect(kinds.getByRole("button")).toHaveText(["Skills", "Plugins"]);

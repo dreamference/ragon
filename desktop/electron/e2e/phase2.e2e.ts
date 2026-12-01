@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 
 import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 
@@ -64,7 +64,7 @@ const appServers = (home: string) => runs(home).filter((args) => args.includes("
 test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approval keys, fork", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await page.locator(".approval").waitFor();
@@ -159,7 +159,7 @@ test("6 review pane across threads: nothing of the last repository, and no Rever
   const { page, home, close } = await open({ RAGON_TEST_GIT_REPOS_DELAY_MS: "3000" });
   scratchRepo(home);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -207,7 +207,7 @@ test("item 16: a hunk edited in place in the Unstaged scope, and an edit git ref
   const root = scratchRepo(home);
   const client = path.join(root, "fetcher", "client.py");
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -246,7 +246,7 @@ test("6 Revert asks first, and keeps the thread whole when the turn's file chang
   const { page, home, close } = await open();
   scratchRepo(home);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -279,7 +279,7 @@ test("6 review pane: scopes, stage by hunk, comments, split view, a generated me
   const root = scratchRepo(home);
   const gitIn = (...args: string[]) => execFileSync("git", args, { cwd: root, env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -346,7 +346,7 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
   gitIn(root, "add", "-A");
   gitIn(root, "commit", "-q", "-m", "Work in progress");
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, root);
     const options = page.getByLabel("Where the new chat works");
     await expect(options).toBeVisible();
@@ -415,7 +415,7 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
   try {
     // Alt+2 and Alt+1 switch the view (Ctrl+1–9 are left for threads).
     await page.keyboard.press("Alt+2");
-    await expect(page.getByRole("button", { name: "Work", exact: true })).toHaveClass(/selected/);
+    await expect(page.getByRole("button", { name: "Mode", exact: true })).toHaveText("Work");
     // The command menu finds a thread and opens it.
     await page.keyboard.press("Control+k");
     const menu = page.getByRole("dialog", { name: "Command menu" });
@@ -445,6 +445,8 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
     await page.keyboard.press("Control+0");
     await expect.poll(() => page.evaluate(() => document.getElementById("root")?.style.zoom)).toBe("");
     // Archive, then Ctrl+Z brings the thread back.
+    // The open chat shows no Pin and Archive on its row (R27): start a new chat first.
+    await page.keyboard.press("Control+n");
     await page.locator(".thread-row", { hasText: "debug level" }).hover();
     await page.locator(".thread-row", { hasText: "debug level" }).getByRole("button", { name: "Archive" }).click();
     await expect(page.locator(".thread", { hasText: "debug level" })).toHaveCount(0);
@@ -482,7 +484,7 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
 test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a pop-out kept on top, keys", async () => {
   const { app, page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     // w1 has an approval waiting once it is opened: the attention mark shows in its row.
     await page.locator(".thread", { hasText: "flaky retry" }).first().click();
     await page.locator(".approval").waitFor();
@@ -501,19 +503,19 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
     // Mark another unread and put it in a new section.
     const other = page.locator(".thread-row", { hasText: "debug level" }).first();
     await other.hover();
-    await other.getByRole("button", { name: "More" }).click();
+    await other.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Mark unread" }).click();
     await expect(page.locator(".thread-row.unread", { hasText: "debug level" }).first()).toBeVisible();
     await other.hover();
-    await other.getByRole("button", { name: "More" }).click();
+    await other.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Move to a new section…" }).click();
     await page.getByRole("textbox", { name: "Section name" }).fill("Logging");
     await page.getByRole("textbox", { name: "Section name" }).press("Enter");
     await expect(page.locator(".user-section", { hasText: "Logging" }).locator(".thread-row")).toHaveCount(1);
-    await page.locator(".project.recents h2").click();
+    await page.locator(".project.recents h2 button").click();
     await expect(page.locator(".project.recents .thread-row")).toHaveCount(3);
     await shoot("3-sidebar-pins-sections-unread.png");
-    await page.locator(".project.recents h2").click();
+    await page.locator(".project.recents h2 button").click();
     await page.locator("body").click({ position: { x: 900, y: 500 } });
     await page.keyboard.press("Control+z");
     await expect(page.locator(".project.pinned")).toHaveCount(0);
@@ -553,7 +555,7 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
 test("5 plan mode: the Plan chip and /plan send the turn in Plan mode", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     // Opened to be read: thread/read, not thread/resume (which writes to the rollout, whose time the list shows).
     await expect.poll(() => received(home).some((m) => m.method === "thread/read" && m.params?.threadId === "w3")).toBe(true);
@@ -585,7 +587,7 @@ test("5 plan mode: the Plan chip and /plan send the turn in Plan mode", async ()
 test("9 layout: the review tab beside the thread, in full, hidden, and back", async () => {
   const { page, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
@@ -654,9 +656,9 @@ test("10 settings: Profile, General, Appearance, Personalization, Archived chats
 test("11 skills and tools: skills with their source, MCP servers (one added), apps (one turned off)", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
     await expect(view).toContainText("$release-notes");
     await expect(view).toContainText("from otheragent");
@@ -697,8 +699,8 @@ test("12 scheduled: Night Shift's inbox with an unread count, the queue, a task 
     // The app was started before the files: reopen Work so the count is read (the inbox is read on start).
     await page.reload();
     await page.locator(".thread", { hasText: "GB10" }).waitFor();
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(page.locator(".scheduled-button .count")).toHaveText("1");
+    await mode(page, "Work");
+    await expect(page.locator(".rail-badge")).toHaveText("1");
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("dialog", { name: "Scheduled" });
     await expect(view).toContainText("Add type hints to fetcher/client.py");
@@ -715,7 +717,7 @@ test("12 scheduled: Night Shift's inbox with an unread count, the queue, a task 
     // A finished run is unread until it is opened (DESKTOP §16 B41).
     await view.getByRole("button", { name: "Add type hints to fetcher/client.py" }).click();
     await page.keyboard.press("Escape");
-    await expect(page.locator(".scheduled-button .count")).toHaveCount(0);
+    await expect(page.locator(".rail-badge")).toHaveCount(0);
   } finally {
     await close();
   }
@@ -747,7 +749,7 @@ test("Settings › Node: the nodes on the network by name, the one in use marked
 test("13 subagents and memories: the panel of a thread's subagents with Stop, the working count, Settings › Memories", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     const panel = page.getByLabel("Subagents", { exact: true });
     await expect(panel).toContainText("Ada");
@@ -805,7 +807,7 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
     await shoot("14-settings-notifications.png");
     await page.keyboard.press("Escape");
     // A new thread's turn runs and finishes: sleep was held, and a notification names it.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).website);
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("Shrink the hero image.");
@@ -826,9 +828,9 @@ test("14 notifications and sleep: a finished turn notifies as Settings say, name
 test("11 plugins and hooks: a skill turned off, a plugin installed from a local marketplace, MCP servers read again, the hooks", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
     await view.locator("tr", { hasText: "$pdf-search" }).getByRole("button", { name: "Turn off" }).click();
     await expect.poll(() => received(home).find((m) => m.method === "skills/config/write")?.params).toEqual({ path: "/skills/pdf-search/SKILL.md", enabled: false });
@@ -875,7 +877,7 @@ test("11 plugins and hooks: a skill turned off, a plugin installed from a local 
 test("13 memories held half: /memories per thread, the status, Delete", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("/memories off");
@@ -898,7 +900,7 @@ test("13 memories held half: /memories per thread, the status, Delete", async ()
 test("5 goal: /goal sets the thread's goal, the row pauses, resumes and clears it", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("/goal The hero image is served in three sizes and the page test passes");
@@ -923,7 +925,7 @@ test("5 goal: /goal sets the thread's goal, the row pauses, resumes and clears i
 test("6 /review: the server reviews the uncommitted changes and the findings show in the thread", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -944,7 +946,7 @@ test("8 terminal: a tab in the thread's folder under its permissions, typing, an
   fs.mkdirSync(path.join(root, ".ragon", "environments"), { recursive: true });
   fs.writeFileSync(path.join(root, ".ragon", "environments", "default.toml"), 'name = "Fetcher"\n[[actions]]\nname = "Tests"\nicon = "test"\nscript = "echo ran the tests"\n');
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -953,7 +955,7 @@ test("8 terminal: a tab in the thread's folder under its permissions, typing, an
     await expect(panel.locator(".xterm-rows")).toContainText("stand-in shell in");
     // The panel fits in the window: the page never grows past it (it did, to 924 px in 860), and Settings stays on screen.
     expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
-    const settings = await page.getByRole("button", { name: "Settings" }).boundingBox();
+    const settings = await page.getByRole("button", { name: "Account" }).boundingBox();
     expect(settings && settings.y + settings.height <= (await page.evaluate(() => innerHeight))).toBe(true);
     const exec = received(home).find((m) => m.method === "command/exec");
     expect(exec?.params).toMatchObject({ tty: true, cwd: projectFolders(home).fetcher, permissionProfile: ":workspace", disableTimeout: true });
@@ -998,7 +1000,7 @@ test("decision 7: a finished run opens on its result, changes and transcript, a 
     JSON.stringify({ type: "item.completed", item: { id: "2", type: "agent_message", text: "Done: debug logging added." } }),
   ].join("\n"));
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("dialog", { name: "Scheduled" });
     await view.getByRole("button", { name: "Log every retry at debug level" }).click();

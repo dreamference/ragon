@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders } from "./stand-in";
 
@@ -21,7 +21,7 @@ test("B27: a CSV tab is a table, and an HTML file opens in the preview tab from 
     },
   });
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });

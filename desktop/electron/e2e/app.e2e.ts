@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -109,17 +109,10 @@ test("ragon app alone opens the one app window on Ask, and the menu switches it 
     expect(page.url()).toBe("app://-/index.html");
     await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => runs(home).some((args) => args.includes("app-server")), { timeout: 30_000 }).toBe(true);
-    // The application menu's Work, then Ask: the same window switches view; no second one opens.
-    const click = (label: string) =>
-      app.evaluate(({ Menu }, label) => {
-        const file = Menu.getApplicationMenu()?.items.find((item) => item.label === "File");
-        const item = file?.submenu?.items.find((entry) => entry.label === label);
-        if (!item) throw new Error(`no ${label} in the File menu`);
-        item.click();
-      }, label);
-    await click("Work");
+    // The sidebar's mode switch: Work, then Ask: the same window switches view; no second one opens.
+    await mode(page, "Work");
     await expect.poll(() => page.url()).toBe("app://-/index.html#work");
-    await click("Ask");
+    await mode(page, "Ask");
     await expect.poll(() => page.url()).toBe("app://-/index.html#");
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
     // One app-server, the window's own, and no `ragon web`: nothing else shares the home.
@@ -175,7 +168,7 @@ test("Ask in the app window: the main process composes the prompt, makes the fol
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(async () => page.evaluate(() => document.body.innerText), { timeout: 30_000 }).toContain("Work");
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await mode(page, "Ask");
     expect(page.url()).toBe("app://-/index.html#");
     await page.locator("input[type=file]").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
     await page.getByPlaceholder("Ask anything…").fill("What is in this picture?");

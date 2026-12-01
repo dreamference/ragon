@@ -30,7 +30,11 @@ export interface WorkTarget {
 
 /** What a link names (desktop/electron/src/args.ts). */
 /** What the main process asks of the window in front: the Window menu's panes, and File's New thread, Open folder and Settings (DESKTOP §16 B20). */
-export const WINDOW_COMMANDS = ["detachTerminal", "detachReview", "newChat", "openFolder", "settings"] as const;
+export const WINDOW_COMMANDS = [
+  "detachTerminal", "detachReview", "newChat", "temporaryChat", "openFolder", "closeTab", "settings", "logOut", "shortcuts",
+  "toggleSidebar", "bottomPanel", "terminal", "fileTree", "chatTabsToggle", "findInChat", "previousChat", "nextChat",
+  "back", "forward", "fontBigger", "fontSmaller", "fontReset",
+] as const;
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
 export interface LinkTarget extends WorkTarget {

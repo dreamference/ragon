@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -13,7 +13,7 @@ test.afterEach(closeLeftovers);
 test("B4: the Codex app's other commands run their actions, and enabled skills are in the / menu", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     const composer = page.locator(".composer textarea");
     // /pin pins the thread shown; /pin again unpins it.

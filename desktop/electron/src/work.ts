@@ -56,7 +56,8 @@ export function openWork(options: WorkOptions): BrowserWindow {
     show: options.show,
     center: true,
     ...windowColours(options.theme),
-    autoHideMenuBar: true,
+    // Always visible (APP_UI_MATCH R15): File, Edit, View, Help at the top, as in the Codex app.
+    autoHideMenuBar: false,
     titleBarStyle: "hidden",
     webPreferences: {
       preload: options.preload,

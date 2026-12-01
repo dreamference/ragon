@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, fromMore } from "./apps";
 import { main, open } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -21,7 +21,7 @@ test("B30: Files from answers lists what Ask's questions' folders hold, and open
     },
   });
   try {
-    await page.getByRole("button", { name: "Files from answers" }).click();
+    await fromMore(page, "Files from answers");
     const list = page.getByRole("dialog", { name: "Files from answers" });
     const question = list.getByRole("region", { name: /GB10 share memory/ });
     await expect(question.getByRole("button", { name: /memory\.md/ })).toBeVisible();

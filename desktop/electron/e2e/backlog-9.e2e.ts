@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { projectFolders, workIn } from "./stand-in";
 
@@ -17,7 +17,7 @@ test("B9: a second thread in a checkout where another is working is told which, 
     // A turn that runs a few seconds (the stand-in's plan) in the website project, where nothing else works
     // (in fetcher, the stand-in's flaky retry thread is always working).
     const { website } = projectFolders(home);
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, website);
     await page.locator(".composer textarea").fill("Fix the retry with a plan.");
     await page.keyboard.press("Enter");

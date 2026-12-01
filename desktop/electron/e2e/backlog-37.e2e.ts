@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
@@ -17,7 +17,7 @@ test("B37: Ctrl+Alt+S opens an unkept side chat beside the thread, its first mes
   const { page, home, close } = await open();
   try {
     const { fetcher } = projectFolders(home);
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Fix the flaky retry test" }).click();
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");
     // The recap is of the turns the thread has loaded: they arrive after the title does.
@@ -73,7 +73,7 @@ test("B37: Ctrl+Alt+S opens an unkept side chat beside the thread, its first mes
     // Today's saved recap stays on the thread's menu.
     const row = page.locator(".thread-row", { hasText: "Fix the flaky retry test" }).filter({ hasNotText: "Side chat" }).first();
     await row.hover();
-    await row.getByRole("button", { name: "More" }).click();
+    await row.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Recap in a saved copy" }).click();
     await expect.poll(() => received(home).some((line) => line.method === "thread/fork" && line.params?.threadId === "w1")).toBe(true);
   } finally {

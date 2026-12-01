@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, writeStandIn, workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -30,7 +30,7 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
     const composer = page.locator(".composer textarea");
 
     // Two turns in a new Work thread.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");

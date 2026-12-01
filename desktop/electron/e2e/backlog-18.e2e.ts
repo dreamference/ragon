@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -21,7 +21,7 @@ test("B18: the pet lists the threads that need you, opens one, and keeps its pla
     await expect.poll(() => app.windows().some((entry) => entry.url().endsWith("#pet")), { timeout: 15_000 }).toBe(true);
     const pet = app.windows().find((entry) => entry.url().endsWith("#pet"))!;
     // A thread with an approval waiting: the stand-in asks one when the flaky retry thread opens.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     // Another Work thread in front: the waiting one is left behind it.

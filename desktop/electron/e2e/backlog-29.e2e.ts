@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -20,7 +20,7 @@ test("B29: preview comments on an element and on a dragged area go to the compos
   const url = `127.0.0.1:${(server.address() as { port: number }).port}/`;
   const { app, page, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+t");
     const address = page.getByRole("combobox", { name: "Address" });

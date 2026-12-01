@@ -41,3 +41,17 @@ export async function closeApp(app: ElectronApplication, ms = 5_000): Promise<vo
 export async function closeLeftovers(): Promise<void> {
   await Promise.all([...open].map((app) => closeApp(app)));
 }
+
+/** Puts the window on Ask or Work through the sidebar's mode switch (APP_UI_MATCH Q3). */
+export async function mode(page: import("@playwright/test").Page, name: "Ask" | "Work"): Promise<void> {
+  const current = page.getByRole("button", { name: "Mode", exact: true });
+  if ((await current.innerText()).trim() === name) return;
+  await current.click();
+  await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+}
+
+/** Opens a space of the rail's More menu by its name (Activity, Files from answers, Message board, …). */
+export async function fromMore(page: import("@playwright/test").Page, name: string): Promise<void> {
+  await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name }).click();
+}

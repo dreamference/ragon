@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received, workIn } from "./stand-in";
 
@@ -20,7 +20,7 @@ test("B39: Edit and Edit in a new chat keep the message as sent; ‹ n / m › o
   try {
     const { fetcher } = projectFolders(home);
     const composer = page.locator(".composer textarea");
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");

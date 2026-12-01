@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -30,7 +30,7 @@ test("B7: Ctrl+Shift+V starts and stops dictation, and the word list in Settings
         return new Response(JSON.stringify({ text: "Check fetcher/client.py" }), { status: 200 });
       }) as unknown as typeof fetch;
     });
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".composer textarea").focus();
     await page.keyboard.press("Control+Shift+V");

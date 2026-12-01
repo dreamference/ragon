@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, runs, writeStandIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -59,7 +59,7 @@ const sendRaw = (page: Page, message: unknown) => page.evaluate(async (message) 
 }, message);
 
 async function openThread(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await mode(page, "Work");
   await page.locator(".thread", { hasText: name }).first().click();
   await expect(page.locator(".bar .title")).toHaveText(new RegExp(name));
 }
@@ -99,10 +99,10 @@ test("New Window opens more windows on the one app-server, each its own thread, 
     await expect.poll(() => received(home).filter((m) => m.method === "turn/start" && m.params?.threadId === "w3").length).toBe(1);
     expect(await sendRaw(page, { type: "work/send", message: { id: 902, method: "turn/interrupt", params: { threadId: "w3", turnId: "x" } } })).toContain("composer of this thread is in another window");
 
-    // Ctrl+Shift+N in a window: a third one.
+    // Ctrl+Alt+Shift+N in a window: a third one.
     const third = app.waitForEvent("window");
     await second.locator("body").click({ position: { x: 600, y: 300 } });
-    await second.keyboard.press("Control+Shift+N");
+    await second.keyboard.press("Control+Alt+Shift+N");
     const thirdPage = await third;
     await thirdPage.waitForLoadState("domcontentloaded");
     expect(await windowCount(app)).toBe(3);

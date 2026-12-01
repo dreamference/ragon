@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, writeStandIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -58,7 +58,7 @@ async function chooseTheme(page: Page, label: "System" | "Light" | "Dark"): Prom
   const dialog = page.getByRole("region", { name: "Settings" });
   await expect(dialog).toBeVisible();
   await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
-  await dialog.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: label }).click();
+  await dialog.getByRole("radiogroup", { name: "Mode", exact: true }).getByRole("radio", { name: label }).click();
   await expect(dialog.getByRole("radio", { name: label })).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -164,14 +164,14 @@ for (const theme of ["light", "dark"] as const) {
         await page.waitForTimeout(300);
         await page.screenshot({ path: path.join(out!, `${name}-${theme}.png`) });
       };
-      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      await mode(page, "Ask");
       await page.getByRole("button", { name: "New question" }).click();
       await shoot("ask-empty");
       await page.locator(".thread", { hasText: "GB10" }).click();
       await shoot("ask");
 
       // Work: a command, an edit opened onto its diff, an approval waiting.
-      await page.getByRole("button", { name: "Work", exact: true }).click();
+      await mode(page, "Work");
       await page.locator(".thread", { hasText: "flaky retry" }).click();
       await page.locator(".approval").waitFor();
       await page.locator(".item.files summary").first().click();

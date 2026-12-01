@@ -3,7 +3,8 @@
 // and a notification when a turn ends in a window that is not focused.
 
 import path from "node:path";
-import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, powerSaveBlocker } from "electron";
+import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, powerSaveBlocker, shell } from "electron";
+import KEYMAP from "../../ui/src/keymap.json";
 
 export interface ShellActions {
   /** The most recent window on Ask (the menu's former Chat, a window of its own until recently), or a new one when none is open. */
@@ -16,57 +17,116 @@ export interface ShellActions {
   pane?(kind: "terminal" | "review", from: BrowserWindow | null): void;
   /** Quick Entry's box (quick.ts). */
   quickQuestion?(): void;
-  /** File's New thread, Open folder… and Settings… in the window in front (DESKTOP §16 B20). */
-  command?(command: "newChat" | "openFolder" | "settings", from: BrowserWindow | null): void;
+  /** The menu's page commands (File, View, Help) in the window in front (DESKTOP §16 B20). */
+  command?(command: MenuCommand, from: BrowserWindow | null): void;
   /** Help › Show logs: the folder the app's and its agent's logs are in. */
   showLogs?(): void;
 }
 
-export function installMenu(actions: ShellActions): void {
-  // The page handles every shortcut itself, from its keymap (desktop/ui/src/keymap.json, rebindable
-  // in Settings), so the menu shows the keys without registering them (`registerAccelerator: false`):
-  // Ctrl+W closes a tab in the page, never the window; Alt+1/Alt+2 switch the view (DESKTOP_PARITY
-  // §2.19), leaving Ctrl+1–9 for threads; Ctrl+Shift+N (Cmd+Shift+N on a Mac) opens a new window.
-  const shown = (accelerator: string) => ({ accelerator, registerAccelerator: false });
-  const template: Electron.MenuItemConstructorOptions[] = [
+/** The page commands the application menu can ask for: ids of desktop/ui/src/keymap.json whose handler lives in the page. */
+export type MenuCommand =
+  | "newChat" | "temporaryChat" | "openFolder" | "closeTab" | "settings" | "logOut" | "shortcuts"
+  | "toggleSidebar" | "bottomPanel" | "terminal" | "fileTree" | "chatTabsToggle" | "findInChat"
+  | "previousChat" | "nextChat" | "back" | "forward" | "fontBigger" | "fontSmaller" | "fontReset";
+
+/** The docs the Help menu opens. */
+export const DOCS_URL = "https://ragon.dreamference.ai/docs/";
+export const WHATS_NEW_URL = `${DOCS_URL}releases/release-notes/`;
+
+interface KeyRow { id: string; keys: string[] }
+
+/** The menu's accelerator for a keymap action: its first binding, Ctrl as Cmd-or-Ctrl; undefined when it has none. */
+export function menuAccelerator(id: string, rows: readonly KeyRow[] = KEYMAP.actions): string | undefined {
+  const keys = rows.find((row) => row.id === id)?.keys.find((binding) => !binding.includes(" "));
+  return keys ? keys.replace(/^Ctrl\+/, "CmdOrCtrl+").replace(/\+Ctrl\+/g, "+CmdOrCtrl+") : undefined;
+}
+
+/**
+ * The application menu (spec 4.6): File, Edit, View, Window, Help. Every accelerator comes from the
+ * page's keymap, so the menu and the keys the page handles cannot drift; the page handles the keys
+ * itself, so the menu only shows them (`registerAccelerator: false`).
+ */
+export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KEYMAP.actions, platform: NodeJS.Platform = process.platform, packaged = app.isPackaged): Electron.MenuItemConstructorOptions[] {
+  const shown = (id: string) => {
+    const accelerator = menuAccelerator(id, rows);
+    return accelerator ? { accelerator, registerAccelerator: false } : {};
+  };
+  type From = Electron.BaseWindow | undefined;
+  const inWindow = (window: From) => (window instanceof BrowserWindow ? window : null);
+  const page = (label: string, id: MenuCommand): Electron.MenuItemConstructorOptions => ({
+    label, ...shown(id), click: (_item: Electron.MenuItem, window: From) => actions.command?.(id, inWindow(window)),
+  });
+  const link = (label: string, url: string): Electron.MenuItemConstructorOptions => ({ label, click: () => void shell.openExternal(url) });
+  const sep: Electron.MenuItemConstructorOptions = { type: "separator" };
+  return [
     // On a Mac the first menu is the application's (About, Hide, Quit), named after it.
-    ...(process.platform === "darwin" ? [{ role: "appMenu" } as const] : []),
+    ...(platform === "darwin" ? [{ role: "appMenu" } as const] : []),
     {
       label: "File",
       submenu: [
-        ...(actions.newWindow ? [{ label: "New Window", ...shown("CmdOrCtrl+Shift+N"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.newWindow?.(window instanceof BrowserWindow ? window : null) }, { type: "separator" } as const] : []),
-        ...(actions.command ? [
-          { label: "New Chat", ...shown("CmdOrCtrl+N"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.command?.("newChat", window instanceof BrowserWindow ? window : null) },
-          { label: "Open Folder…", ...shown("CmdOrCtrl+O"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.command?.("openFolder", window instanceof BrowserWindow ? window : null) },
-          { type: "separator" } as const,
-        ] : []),
-        { label: "Ask", ...shown("Alt+1"), click: () => actions.openAsk() },
-        { label: "Work", ...shown("Alt+2"), click: () => actions.openWork() },
-        ...(actions.command ? [
-          { type: "separator" } as const,
-          { label: "Settings…", ...shown("CmdOrCtrl+,"), click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.command?.("settings", window instanceof BrowserWindow ? window : null) },
-        ] : []),
-        { type: "separator" },
-        { label: "Quit", ...shown("CmdOrCtrl+Q"), click: () => app.quit() },
+        ...(actions.newWindow ? [{ label: "New Window", ...shown("newWindow"), click: (_item: Electron.MenuItem, window: From) => actions.newWindow?.(inWindow(window)) }] : []),
+        page("New Chat", "newChat"),
+        page("New Temporary Chat", "temporaryChat"),
+        page("Open Folder…", "openFolder"),
+        sep,
+        page("Close", "closeTab"),
+        page("Settings…", "settings"),
+        page("Log Out", "logOut"),
+        sep,
+        { label: "Quit", ...shown("quit"), click: () => app.quit() },
       ],
     },
-    { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
-    { label: "View", submenu: [{ label: "Full screen", ...shown("F11"), click: (_item, window) => window?.setFullScreen(!window.isFullScreen()) }, ...(app.isPackaged ? [] : [{ role: "toggleDevTools" } as const])] },
+    { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, sep, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    {
+      label: "View",
+      submenu: [
+        page("Toggle Sidebar", "toggleSidebar"),
+        page("Toggle Bottom Panel", "bottomPanel"),
+        page("Open Terminal", "terminal"),
+        page("Toggle navigation panel", "fileTree"),
+        page("Switch between Chat and tabs", "chatTabsToggle"),
+        sep,
+        page("Find", "findInChat"),
+        page("Previous Chat", "previousChat"),
+        page("Next Chat", "nextChat"),
+        page("Back", "back"),
+        page("Forward", "forward"),
+        sep,
+        page("Zoom In", "fontBigger"),
+        page("Zoom Out", "fontSmaller"),
+        page("Actual Size", "fontReset"),
+        sep,
+        { label: "Toggle Full Screen", ...shown("fullScreen"), click: (_item, window) => window?.setFullScreen(!window.isFullScreen()) },
+        ...(packaged ? [] : [{ role: "toggleDevTools" } as const]),
+      ],
+    },
     {
       label: "Window",
       submenu: [
         { role: "minimize" },
         ...(actions.pane ? [
-          { type: "separator" } as const,
+          sep,
           // In the window it came from: into a window of its own; in the pane's own window, or once detached: back.
-          { label: "Terminal in Its Own Window", click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.pane?.("terminal", window instanceof BrowserWindow ? window : null) },
-          { label: "Diff in Its Own Window", click: (_item: Electron.MenuItem, window: Electron.BaseWindow | undefined) => actions.pane?.("review", window instanceof BrowserWindow ? window : null) },
+          { label: "Terminal in Its Own Window", click: (_item: Electron.MenuItem, window: From) => actions.pane?.("terminal", inWindow(window)) },
+          { label: "Diff in Its Own Window", click: (_item: Electron.MenuItem, window: From) => actions.pane?.("review", inWindow(window)) },
         ] : []),
       ],
     },
-    ...(actions.showLogs ? [{ label: "Help", submenu: [{ label: "Show Logs", click: () => actions.showLogs?.() }] }] : []),
+    {
+      label: "Help",
+      submenu: [
+        link("Documentation", DOCS_URL),
+        page("Keyboard Shortcuts", "shortcuts"),
+        link("What's New", WHATS_NEW_URL),
+        { label: "Troubleshooting", submenu: actions.showLogs ? [{ label: "Show Logs", click: () => actions.showLogs?.() }] : [link("Troubleshooting guide", `${DOCS_URL}`)] },
+        { label: "About", click: () => app.showAboutPanel() },
+      ],
+    },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+export function installMenu(actions: ShellActions): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(actions)));
 }
 
 /** The context menu the page asks for: edit items on an editable field, copy on a selection. */

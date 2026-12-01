@@ -255,7 +255,7 @@ export type ForView =
   /** A pane detached from this window asks for something (windows.ts `paneAction`). */
   | { channel: "pane://action"; payload: PaneAction }
   /** The Window menu's pane items, and File's New Thread, Open Folder… and Settings… (DESKTOP §16 B20), for the page in front. */
-  | { channel: "command"; payload: "detachTerminal" | "detachReview" | "newChat" | "openFolder" | "settings" }
+  | { channel: "command"; payload: "detachTerminal" | "detachReview" | import("./shell").MenuCommand }
   /** Another device acted on a thread here through the sync host (sync-host.ts): "Approved from the phone". */
   | { channel: "sync://notice"; payload: { text: string; thread: string | null } };
 

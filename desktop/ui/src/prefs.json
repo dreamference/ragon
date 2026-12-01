@@ -120,6 +120,14 @@
       "default": false,
       "type": "boolean"
     },
+    "pinnedSpaces": {
+      "default": [],
+      "type": "strings"
+    },
+    "activityHidden": {
+      "default": [],
+      "type": "strings"
+    },
     "layout": {
       "default": "split",
       "enum": [

@@ -39,10 +39,10 @@ describe("the keymap", () => {
     expect(keyAction("redoAction").keys).toEqual(["Ctrl+Shift+Z", "Ctrl+Y"]);
     expect(keyAction("closeTab").keys).toEqual(["Ctrl+W", "Ctrl+F4"]);
     expect(keyAction("newChat").keys).toEqual(["Ctrl+N", "Ctrl+Shift+O"]);
-    expect(keyAction("previousChat").keys).toEqual(["Ctrl+Shift+Tab", "Ctrl+PageUp", "Ctrl+Shift+["]);
-    expect(keyAction("nextChat").keys).toEqual(["Ctrl+Tab", "Ctrl+PageDown", "Ctrl+Shift+]"]);
+    expect(keyAction("previousChat").keys).toEqual(["Ctrl+Shift+[", "Ctrl+Shift+Tab", "Ctrl+PageUp"]);
+    expect(keyAction("nextChat").keys).toEqual(["Ctrl+Shift+]", "Ctrl+Tab", "Ctrl+PageDown"]);
     expect(keyAction("clearTerminal").keys).toEqual(["Ctrl+L", "Ctrl+K"]);
-    expect(keyAction("fontBigger").keys).toEqual(["Ctrl+=", "Ctrl++"]);
+    expect(keyAction("fontBigger").keys).toEqual(["Ctrl+Shift+=", "Ctrl+=", "Ctrl++"]);
     expect(keyAction("previewReloadHard")).toMatchObject({ keys: ["Ctrl+Shift+R"], context: "preview", status: "built" });
   });
 
@@ -103,8 +103,8 @@ describe("on a Mac", () => {
     expect(chordOf(key("Tab", { ctrlKey: true }))).toBe("Ctrl+Tab");
     expect(shortcutLabel("searchFiles")).toBe("Cmd+P");
     expect(shortcutLabel("togglePet")).toBe("Ctrl+Option+P");
-    expect(shortcutLabel("nextChat")).toBe("Ctrl+Tab");
-    expect(keyLabel(keyAction("previousChat").keys[1])).toBe("Ctrl+PageUp");
+    expect(keyLabel(keyAction("nextChat").keys[1])).toBe("Ctrl+Tab");
+    expect(keyLabel(keyAction("previousChat").keys[2])).toBe("Ctrl+PageUp");
     expect(matches(key("PageDown", { ctrlKey: true }), keyAction("nextChat"))).toBe(true);
     expect(keyLabel("Ctrl+L", "terminal")).toBe("Ctrl+L");
     setMacKeys(false);

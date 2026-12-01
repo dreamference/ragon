@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
@@ -152,12 +152,12 @@ test("the look", async () => {
     for (const theme of ["dark", "light"] as const) {
       await app.evaluate(({ nativeTheme }, source) => { nativeTheme.themeSource = source; }, theme);
       await page.waitForFunction((wanted) => document.documentElement.dataset.theme === wanted, theme);
-      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      await mode(page, "Ask");
       await page.getByRole("button", { name: "New question" }).click();
       await shoot(`ask-empty-${theme}.png`);
       await page.locator(".thread", { hasText: "GB10" }).click();
       await shoot(`ask-${theme}.png`);
-      await page.getByRole("button", { name: "Work", exact: true }).click();
+      await mode(page, "Work");
       await page.locator(".thread", { hasText: "flaky retry" }).click();
       await shoot(`work-${theme}.png`);
     }

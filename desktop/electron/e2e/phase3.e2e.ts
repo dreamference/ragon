@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode, fromMore } from "./apps";
 
 import { DIFF, projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 
@@ -111,7 +111,7 @@ test("1 file tree and file tabs: the folder read and followed, files highlighted
   const { app, page, home, shoot, close } = await open(website);
   const root = projectFolders(home).website;
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });
@@ -172,7 +172,7 @@ test("1 file tree and file tabs: the folder read and followed, files highlighted
 test("2 search files and go to line: Ctrl+P by name, name:line, and Ctrl+L in a file tab", async () => {
   const { page, home, shoot, close } = await open(website);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+p");
     const search = page.getByRole("dialog", { name: "Search files" });
@@ -245,7 +245,7 @@ function documents(home: string): void {
 test("3 artifacts viewer: Markdown with its picture, HTML without scripts, a PDF, an image, Source", async () => {
   const { page, home, shoot, close } = await open(documents);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+Shift+E");
     const tree = page.getByRole("navigation", { name: "Files" });
@@ -313,7 +313,7 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
   const site = await devServer();
   const { app, page, home, shoot, close } = await open(website);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.keyboard.press("Control+t");
     const address = page.getByRole("combobox", { name: "Address" });
@@ -388,8 +388,8 @@ test("4 preview tab: a local page, comment mode to the composer, a site out on t
 test("5 activity: what the agent did across threads, by kind and project, a row opening its thread", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.keyboard.press("Control+Alt+u");
+    await mode(page, "Work");
+    await fromMore(page, "Activity");
     const activity = page.getByRole("dialog", { name: "Activity" });
     // The timeline is Activity's second tab since item 17.
     await activity.getByRole("button", { name: "What the agent did" }).click();
@@ -424,7 +424,7 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
     const body = pet.locator(".pet-body");
     await expect(body).toHaveAttribute("aria-label", /Resting/);
     // A turn starts: the pet works.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await page.locator(".composer textarea").fill("Try WebP at 80% quality.");
     await page.keyboard.press("Enter");
@@ -456,7 +456,7 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
 test("7 suggested prompts: off by default; on, a finished turn brings the predicted next message, Tab takes it (DESKTOP_PARITY_CLAUDE §4.6)", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
@@ -492,7 +492,7 @@ test("7 suggested prompts: off by default; on, a finished turn brings the predic
 test("8 import: another agent's configuration found, plugins offered unticked, the ticked items imported through the server", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.keyboard.press("Control+,");
     const dialog = page.getByRole("region", { name: "Settings" });
     await dialog.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Import", exact: true }).click();
@@ -555,7 +555,7 @@ test("9 pull requests: off by default; through gh, an inbox, checks, Fix and Rev
     }
   };
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
     await page.getByRole("button", { name: "Decline" }).click();
@@ -611,8 +611,10 @@ function messageBoard(home: string): void {
 test("10 message board: off until Settings › Agents turns it on; the subagents' discussion, read only", async () => {
   const { page, home, shoot, close } = await open(messageBoard);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Message board" })).toHaveCount(0);
+    await mode(page, "Work");
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "More" }).click();
+    await expect(page.getByRole("menuitem", { name: "Message board" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.keyboard.press("Control+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Agents" }).click();
@@ -622,7 +624,7 @@ test("10 message board: off until Settings › Agents turns it on; the subagents
     const writes = received(home).filter((message) => message.method === "config/value/write").map((message) => (message.params as { keyPath: string }).keyPath);
     expect(writes).toEqual(expect.arrayContaining(["features.multi_agent_v2", "features.agent_message_board"]));
     const before = fs.readFileSync(path.join(home, ".ragon", "agent_message_board_1.sqlite"));
-    await page.getByRole("button", { name: "Message board" }).click();
+    await fromMore(page, "Message board");
     const board = page.getByRole("dialog", { name: "Message board" });
     await expect(board.getByRole("button", { name: "Fix the flaky retry test" })).toBeVisible();
     await expect(board.locator(".board-post")).toHaveCount(2);
@@ -640,7 +642,7 @@ test("10 message board: off until Settings › Agents turns it on; the subagents
 test("a finished turn keeps its question and its commands when ragon's turn/completed lists only the answer", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Run the tests with a command, then fix the retry.");
     await page.keyboard.press("Enter");
@@ -657,7 +659,7 @@ test("a finished turn keeps its question and its commands when ragon's turn/comp
 test("item 14: an MCP server's question shows in its thread, a form answered and a link declined", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("File the bug with a form, then with a link.");
     await page.keyboard.press("Enter");
@@ -686,7 +688,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
   const { page, home, close } = await open();
   const { fetcher, website } = projectFolders(home);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.getByRole("button", { name: "New project" }).click();
     const dialog = page.getByRole("dialog", { name: "New project" });
     await dialog.getByRole("textbox", { name: "Project name" }).fill("Launch");
@@ -736,7 +738,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
     // An older thread moved in from its row's menu.
     const row = page.locator(".thread-row", { hasText: "flaky retry" }).first();
     await row.hover();
-    await row.getByRole("button", { name: "More" }).click();
+    await row.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Move to project Launch" }).click();
     await expect.poll(() => received(home).find((m) => m.method === "thread/metadata/update")?.params).toEqual({ threadId: "w1", projectId: "proj-1" });
     await expect(page.locator(".server-project", { hasText: "Launch" })).toContainText("flaky retry");
@@ -792,7 +794,7 @@ test("item 13 in Ask: a project with no folder, a question asked in it with its 
 test("item 13's order: folders and projects keep their place as threads get busy, and a drag moves one before another, kept", async () => {
   const { page, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     const folders = page.locator(".sidebar section.project:not(.recents):not(.pinned):not(.server-project) > h2");
     // By when each folder was first used: the website's thread is the older one.
     await expect(folders).toHaveText([/website/, /fetcher/]);
@@ -808,7 +810,7 @@ test("item 13's order: folders and projects keep their place as threads get busy
     await folders.filter({ hasText: "fetcher" }).dragTo(folders.filter({ hasText: "website" }));
     await expect(folders).toHaveText([/fetcher/, /website/]);
     await page.reload();
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await expect(folders).toHaveText([/fetcher/, /website/]);
   } finally {
     await close();
@@ -818,7 +820,7 @@ test("item 13's order: folders and projects keep their place as threads get busy
 test("item 17: Activity opens on what needs you, a waiting thread first, filters, Mark all as read", async () => {
   const { page, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     // Opening the flaky retry thread makes its server ask for an approval; then another thread is shown.
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
@@ -827,10 +829,12 @@ test("item 17: Activity opens on what needs you, a waiting thread first, filters
     // A thread marked unread by hand.
     const logRow = page.locator(".thread-row", { hasText: "Log every retry" }).first();
     await logRow.hover();
-    await logRow.getByRole("button", { name: "More" }).click();
+    await logRow.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Mark unread" }).click();
-    await expect(page.locator(".activity-button .count")).toHaveText("2");
-    await page.keyboard.press("Control+Alt+u");
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "More" }).click();
+    await expect(page.locator(".menu-row .count")).toHaveText("2");
+    await page.keyboard.press("Escape");
+    await fromMore(page, "Activity");
     const activity = page.getByRole("dialog", { name: "Activity" });
     const rows = activity.getByRole("list", { name: "What needs you" }).getByRole("listitem");
     await expect(rows.first()).toContainText("Fix the flaky retry test");
@@ -854,7 +858,7 @@ test("item 17: Activity opens on what needs you, a waiting thread first, filters
 test("decision 5: a new thread may read its terminal tab and the preview's console when the agent asks, a secret masked", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Start the dev server.");
     await page.keyboard.press("Enter");
@@ -887,10 +891,10 @@ test("decision 6: a thread exported to Markdown, redacted, read before saving, w
   const { app, page, home, close } = await open();
   const file = path.join(home, "export.md");
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     const row = page.locator(".thread-row", { hasText: "flaky retry" }).first();
     await row.hover();
-    await row.getByRole("button", { name: "More" }).click();
+    await row.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Export…" }).click();
     const dialog = page.getByRole("dialog", { name: "Export the chat" });
     const preview = dialog.getByLabel("What will be saved");

@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
@@ -15,8 +15,8 @@ test("B34: Add server with environment, folder, headers and a token's variable; 
   const { page, home, close } = await open();
   try {
     const sent = (method: string) => received(home).filter((line) => line.method === method).map((line) => line.params as Record<string, unknown>);
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
+    await mode(page, "Work");
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
 
     // A command with arguments, environment and a working folder: only the fields filled are written.

@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { received } from "./stand-in";
 
@@ -14,8 +14,8 @@ test.afterEach(closeLeftovers);
 test("B16: each MCP tool can be always allowed, asked each time, or turned off, written as the keys ragon reads", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    await page.getByRole("button", { name: "Skills and tools" }).click();
+    await mode(page, "Work");
+    await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
     const view = page.getByRole("dialog", { name: "Skills and tools" });
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "MCP servers", exact: true }).click();

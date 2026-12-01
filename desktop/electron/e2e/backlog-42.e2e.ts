@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { runs } from "./stand-in";
 
@@ -16,7 +16,7 @@ test("B42: a task repeats on chosen weekdays, every N nights or on a day of the 
   const { page, home, close } = await open();
   const added = () => runs(home).filter((args) => args[0] === "night" && args[1] === "every" && args[2] === "add");
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.getByRole("button", { name: /Scheduled/ }).click();
     const view = page.getByRole("dialog", { name: "Scheduled" });
     const repeat = view.getByRole("button", { name: "Repeat", exact: true });

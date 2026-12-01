@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open, readPrefs } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
@@ -18,7 +18,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
   const { page, home, close } = await open();
   const { fetcher } = projectFolders(home);
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     const row = (text: string) => page.locator(".sidebar .thread-row", { hasText: text }).first();
     const bar = page.getByRole("toolbar", { name: "Chosen chats" });
 
@@ -95,7 +95,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
     await row("flaky retry").getByRole("button", { name: "Pin" }).click();
     await expect.poll(() => readPrefs(home).pinnedThreads).toEqual(["w1"]);
     await row("flaky retry").hover();
-    await row("flaky retry").getByRole("button", { name: "More" }).click();
+    await row("flaky retry").click({ button: "right" });
     page.once("dialog", (question) => {
       asked = question.message();
       void question.accept();
@@ -108,7 +108,7 @@ test("B36: Ctrl- and Shift-click choose threads; the bar archives, moves and del
     await expect.poll(() => readPrefs(home).pinnedThreads).toEqual([]);
 
     // Ask: a question chosen and archived from the bar; Ctrl+Z brings it back.
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await mode(page, "Ask");
     await page.locator(".sidebar .thread-row", { hasText: "GB10" }).locator(".thread").click({ modifiers: ["Control"] });
     await bar.getByRole("button", { name: "Archive" }).click();
     await expect.poll(() => sent(home, "thread/archive")).toEqual(["q1"]);

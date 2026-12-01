@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, runs, writeStandIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -80,10 +80,10 @@ test("4.1 Ask's files: a file an answer made is a card, opens beside the answer,
     await expect(tree.getByRole("button", { name: "report.md" })).toBeVisible();
     await shoot("4.1-ask-files.png");
     // Work does not show Ask's files, and Ask shows them again on return.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await expect(page.getByRole("tabpanel", { name: "report.md" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await mode(page, "Ask");
     await page.locator(".thread", { hasText: "with a report" }).click();
     await expect(page.getByRole("tabpanel", { name: "report.md" })).toBeVisible();
     // Another question shows none of them.

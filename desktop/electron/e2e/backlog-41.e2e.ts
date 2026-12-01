@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open, prefsFile, readPrefs } from "./backlog-session";
 import { projectFolders } from "./stand-in";
 
@@ -43,8 +43,8 @@ test("B41: finished runs unread until opened, Mark all as read, the count on Sch
     fs.writeFileSync(prefsFile(home), JSON.stringify({ nightThreads: { [OLD]: "s9", [RETRY]: "s1" } }));
   } });
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
-    const count = page.locator(".scheduled-button .count");
+    await mode(page, "Work");
+    const count = page.locator(".rail-badge");
     await expect(count).toHaveText("2");
     // The tie of the archived task is dropped; the other stays.
     await expect.poll(() => readPrefs(home).nightThreads).toEqual({ [RETRY]: "s1" });

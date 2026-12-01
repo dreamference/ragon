@@ -51,7 +51,7 @@ import { PANE_KINDS, WindowHub, paneAction, type PaneKind, type WindowKind } fro
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
-import { installMenu, installTray, keepAwake, notify, showContextMenu, updateTray } from "./shell";
+import { installMenu, installTray, type MenuCommand, keepAwake, notify, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
 import { SyncHost } from "./sync-host";
 import { transcribe } from "./voice";
@@ -311,7 +311,7 @@ export async function main(options: MainOptions): Promise<void> {
       if (target) send(target, { channel: "command", payload: kind === "terminal" ? "detachTerminal" : "detachReview" });
     },
     // File › New Thread, Open Folder…, Settings… (DESKTOP §16 B20): the window in front, or the most recent full one.
-    command: (command: "newChat" | "openFolder" | "settings", from: BrowserWindow | null) => {
+    command: (command: MenuCommand, from: BrowserWindow | null) => {
       const target = from && appWindows.has(from.webContents.id) ? from : recent(["full"]);
       if (!target) return showView("work");
       target.show();

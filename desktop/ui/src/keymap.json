@@ -17,7 +17,7 @@
    "group": "General",
    "label": "New window",
    "keys": [
-    "Ctrl+Shift+N"
+    "Ctrl+Alt+Shift+N"
    ],
    "context": "global",
    "status": "built"
@@ -77,6 +77,7 @@
    "group": "General",
    "label": "Font size bigger",
    "keys": [
+    "Ctrl+Shift+=",
     "Ctrl+=",
     "Ctrl++"
    ],
@@ -108,8 +109,8 @@
    "group": "General",
    "label": "Toggle sidebar",
    "keys": [
-    "Ctrl+B",
-    "Ctrl+Shift+S"
+    "Ctrl+Shift+S",
+    "Ctrl+B"
    ],
    "context": "global",
    "status": "built"
@@ -239,9 +240,29 @@
    "status": "built"
   },
   {
+   "id": "temporaryChat",
+   "group": "Chats",
+   "label": "New temporary chat",
+   "keys": [
+    "Ctrl+Shift+N"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "copyLastCodeBlock",
+   "group": "Chats",
+   "label": "Copy last code block",
+   "keys": [
+    "Ctrl+Shift+;"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
    "id": "standaloneChat",
    "group": "Chats",
-   "label": "Chat with no project",
+   "label": "New standalone chat",
    "keys": [
     "Ctrl+Alt+O"
    ],
@@ -251,7 +272,7 @@
   {
    "id": "quickChat",
    "group": "Chats",
-   "label": "New question (Ask)",
+   "label": "Quick chat",
    "keys": [
     "Ctrl+Alt+N"
    ],
@@ -351,9 +372,9 @@
    "group": "Chats",
    "label": "Previous chat",
    "keys": [
+    "Ctrl+Shift+[",
     "Ctrl+Shift+Tab",
-    "Ctrl+PageUp",
-    "Ctrl+Shift+["
+    "Ctrl+PageUp"
    ],
    "context": "global",
    "status": "built"
@@ -363,9 +384,9 @@
    "group": "Chats",
    "label": "Next chat",
    "keys": [
+    "Ctrl+Shift+]",
     "Ctrl+Tab",
-    "Ctrl+PageDown",
-    "Ctrl+Shift+]"
+    "Ctrl+PageDown"
    ],
    "context": "global",
    "status": "built"
@@ -713,7 +734,7 @@
   {
    "id": "fileTree",
    "group": "Workspace",
-   "label": "File tree",
+   "label": "Toggle navigation panel",
    "keys": [
     "Ctrl+Shift+E"
    ],

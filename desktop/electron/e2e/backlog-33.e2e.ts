@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received } from "./stand-in";
 
@@ -34,7 +34,7 @@ test("B33: Continue in a project forks an Ask question into the project's folder
   const question = fs.realpathSync(path.join(home, ".ragon", "ask", "q-1a2b3c"));
   try {
     // Two projects: one whose folder is then removed.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     for (const [name, folder] of [["Launch", fetcher], ["Gone", path.join(home, "gone")]]) {
       await page.getByRole("button", { name: "New project" }).click();
       const dialog = page.getByRole("dialog", { name: "New project" });
@@ -50,7 +50,7 @@ test("B33: Continue in a project forks an Ask question into the project's folder
     fs.rmSync(path.join(home, "gone"), { recursive: true });
 
     // From the question's own bar: into the folder that is gone, the copy stays in the question's folder; deleted, and said.
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await mode(page, "Ask");
     await page.locator(".sidebar .thread-row", { hasText: "GB10" }).locator(".thread").click();
     await page.getByRole("button", { name: "Continue in a project" }).click();
     const picker = page.getByRole("dialog", { name: "Continue in a project" });
@@ -65,7 +65,7 @@ test("B33: Continue in a project forks an Ask question into the project's folder
     // From the row's menu: into Launch's folder, a Work thread there, in the project, opened in Work.
     const row = page.locator(".sidebar .thread-row", { hasText: "GB10" }).first();
     await row.hover();
-    await row.getByRole("button", { name: "More" }).click();
+    await row.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Continue in a project…" }).click();
     await picker.getByRole("button", { name: "Continue in Launch" }).click();
     await expect.poll(() => sent(home, "thread/fork").length).toBe(2);
@@ -75,7 +75,7 @@ test("B33: Continue in a project forks an Ask question into the project's folder
     await expect(page.locator(".server-project", { hasText: "Launch" }).locator('.thread-row[data-thread-id="q1-fork"]')).toBeVisible();
 
     // The question itself stays in Ask.
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await mode(page, "Ask");
     await expect(page.locator(".sidebar .thread-row", { hasText: "GB10" })).toHaveCount(1);
   } finally {
     await close();

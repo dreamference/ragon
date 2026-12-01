@@ -113,7 +113,7 @@ function keyName(event: KeyLike): string {
 }
 
 /** Shifted punctuation: with Shift held the event reports `?` for `/`, `>` for `.`, `+` for `=`. */
-const UNSHIFTED: Record<string, string> = { "?": "/", ">": ".", "+": "=", "_": "-", "{": "[", "}": "]", "~": "`", ")": "0", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9" };
+const UNSHIFTED: Record<string, string> = { ":": ";", "?": "/", ">": ".", "+": "=", "_": "-", "{": "[", "}": "]", "~": "`", ")": "0", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9" };
 
 /** Whether `event` is the chord `binding` (one chord; a sequence's chords are matched one by one), in `context`. */
 export function matchesChord(event: KeyLike, binding: string, context?: KeyContext): boolean {

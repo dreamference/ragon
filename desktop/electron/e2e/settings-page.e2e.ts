@@ -59,7 +59,7 @@ test("R30: Appearance has Mode, Theme, Accent, Background, Foreground, Font in t
     await page.keyboard.press("Control+,");
     await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Appearance" }).click();
     const settings = page.getByRole("region", { name: "Settings" });
-    await expect(settings.getByRole("radiogroup", { name: "Mode" }).getByRole("radio")).toHaveText([/System/, /Light/, /Dark/]);
+    await expect(settings.getByRole("radiogroup", { name: "Mode", exact: true }).getByRole("radio")).toHaveText([/System/, /Light/, /Dark/]);
     const legends = await settings.locator("legend").allTextContents();
     expect(legends.slice(0, 6)).toEqual(["Mode", "Theme", "Accent", "Background", "Foreground", "Font"]);
     await expect(settings.getByLabel("Text colour")).toHaveCount(0);
@@ -122,9 +122,10 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await expect(sidebar.getByRole("button", { name: "Edit" }).first()).toBeVisible();
     await expect(sidebar.getByRole("button", { name: "Delete" }).first()).toBeVisible();
     await sidebar.getByRole("button", { name: "Add a key" }).click();
-    await page.keyboard.press("Control+Alt+B");
-    await expect(sidebar.locator("kbd")).toHaveCount(2);
-    await expect.poll(() => (readPrefs(home).keyOverrides as Record<string, string[]>).toggleSidebar?.length).toBe(2);
+    await page.keyboard.press("Control+Alt+Y");
+    await expect(sidebar.locator("kbd")).toHaveCount(3);
+    // The preferences file is written a moment after the key is recorded.
+    await expect.poll(() => { try { return (readPrefs(home).keyOverrides as Record<string, string[]>).toggleSidebar?.length; } catch { return -1; } }).toBe(3);
   } finally {
     await close();
   }

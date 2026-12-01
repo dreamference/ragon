@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 import { projectFolders, received, workIn } from "./stand-in";
 
@@ -19,7 +19,7 @@ test("B22: Enter sends a one-line prompt and, once it has several lines, starts 
     await settings.getByLabel(/Enter sends a one-line prompt/).check();
     await expect.poll(() => readPrefs(home).enterBehaviour).toBe("multiline");
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, projectFolders(home).fetcher);
     const composer = page.locator(".composer textarea");
     await composer.fill("First line\nsecond line");

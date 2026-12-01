@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 
 test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
@@ -24,7 +24,7 @@ test("B20: File › New Thread, Open Folder… and Settings…, and Help › Sho
     await clickMenu(app, "File", "Settings…");
     await expect(page.getByRole("region", { name: "Settings" })).toBeVisible();
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     await clickMenu(app, "File", "New Chat");
     await expect(page.locator(".start-row")).toBeVisible();
@@ -33,7 +33,11 @@ test("B20: File › New Thread, Open Folder… and Settings…, and Help › Sho
       g.opened = [];
       shell.openPath = async (where: string) => { g.opened.push(where); return ""; };
     });
-    await clickMenu(app, "Help", "Show Logs");
+    await app.evaluate(({ Menu }) => {
+      const help = Menu.getApplicationMenu()?.items.find((item) => item.label === "Help");
+      const trouble = help?.submenu?.items.find((item) => item.label === "Troubleshooting");
+      trouble?.submenu?.items.find((item) => item.label === "Show Logs")?.click();
+    });
     await expect.poll(() => app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual([path.join(home, ".ragon", "log")]);
     expect(appServers(home)).toBe(1);
   } finally {

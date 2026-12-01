@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open, prefsFile, readPrefs } from "./backlog-session";
 import { received } from "./stand-in";
 
@@ -39,17 +39,17 @@ test("B43: a chat idle for a day gets a two-line summary from the served model, 
     expect(Object.keys(summaries(home))).toEqual(["w5"]);
 
     // Under its title on hover (the row's tooltip), in Work's list.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     const row = page.locator(".thread", { hasText: "Speed up the CSV import" });
     await expect(row).toHaveAttribute("title", `Speed up the CSV import\n${SUMMARY}`);
 
     // In Search chats: found by a word only its summary has, the summary under its title.
+    await page.getByRole("button", { name: "Search", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search chats" }).fill("batches");
-    const found = page.locator(".project", { has: page.getByRole("heading", { name: "Found" }) });
-    await expect(found.locator(".thread", { hasText: "Speed up the CSV import" })).toBeVisible();
-    await expect(found.locator(".thread-summary")).toHaveText(SUMMARY);
-    expect(received(home).some((line) => line.method === "thread/search")).toBe(true);
-    await page.getByRole("searchbox", { name: "Search chats" }).fill("");
+    const found = page.getByRole("dialog", { name: "Search" }).getByRole("option", { name: /Speed up the CSV import/ });
+    await expect(found).toBeVisible();
+    await expect(found.locator(".palette-summary")).toHaveText(SUMMARY);
+    await page.keyboard.press("Escape");
 
     // Settings › Suggested prompts turns it off (on by default): the summary is no longer shown.
     await page.keyboard.press("Control+,");

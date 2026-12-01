@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
 import { projectFolders, received, workIn } from "./stand-in";
 
@@ -19,7 +19,7 @@ test("B38: /init writes AGENTS.md as the turn's change, and with one there propo
   try {
     const { fetcher } = projectFolders(home);
     const agents = path.join(fetcher, "AGENTS.md");
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, fetcher);
     const composer = page.locator(".composer textarea");
     // In Work's / menu.
@@ -52,7 +52,7 @@ test("B38: /init writes AGENTS.md as the turn's change, and with one there propo
     await expect(page.locator(".item.files details", { hasText: "AGENTS.md" }).nth(1)).toContainText("Edited");
 
     // Not in Ask's / menu.
-    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await mode(page, "Ask");
     await composer.fill("/ini");
     await expect(page.getByRole("listbox", { name: "Commands" }).locator("li", { hasText: "AGENTS.md" })).toHaveCount(0);
   } finally {

@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { closeLeftovers } from "./apps";
+import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open, readPrefs } from "./backlog-session";
 import { received } from "./stand-in";
 
@@ -14,7 +14,7 @@ test.afterEach(closeLeftovers);
 test("B10: the sidebar reads every page of threads, so an old project is listed; by date across projects", async () => {
   const { page, home, close } = await open({ env: { RAGON_STAND_IN_PAGES: "1" } });
   try {
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     // The thread on the second page, in a project seen nowhere else.
     await expect(page.locator(".project h2", { hasText: "quiet" })).toBeVisible();
     await expect(page.locator(".thread", { hasText: "Rename the old config keys" })).toBeVisible();

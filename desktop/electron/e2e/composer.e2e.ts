@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -59,7 +59,7 @@ test("a long paste is an attachment: a file in the question's folder in Ask, a b
     await expect(page.locator(".attachment")).toHaveCount(0);
 
     // Work: the same chip; the text goes into the message, fenced, after the words.
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await workIn(page, fetcher);
     await composer.fill("");
     await paste(page, LOG);
@@ -87,7 +87,7 @@ test("a ! command runs in the user's shell at /airgapped off with its output in 
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
     await page.locator(".thread", { hasText: "GB10" }).waitFor({ timeout: 30_000 });
-    await page.getByRole("button", { name: "Work", exact: true }).click();
+    await mode(page, "Work");
     await page.locator(".thread", { hasText: "Compress the hero" }).click();
     const composer = page.locator(".composer textarea");
 

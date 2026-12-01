@@ -78,7 +78,7 @@ test("on: the shortcut taken, the box asks a new question in Ask at once, the wi
     if (out) await box.screenshot({ path: path.join(out, "4.2-quick-entry.png") });
     await field.press("Enter");
     // The app window on Ask, a new question asked with that text, its answer streamed in.
-    await expect(page.getByRole("button", { name: "Ask", exact: true })).toHaveClass(/selected/);
+    await expect(page.getByRole("button", { name: "Mode", exact: true })).toHaveText("Ask");
     await expect(page.locator(".thread", { hasText: "What is NVFP4?" })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".item.user", { hasText: "What is NVFP4?" })).toBeVisible();
     await expect(page.locator(".item.agent").last()).toContainText("Done");
@@ -92,7 +92,7 @@ test("on: the shortcut taken, the box asks a new question in Ask at once, the wi
     await app.evaluate(({ app: electronApp }) => {
       electronApp.emit("open-url", { preventDefault: () => {} }, "ragon://ask");
     });
-    await expect(page.getByRole("button", { name: "Ask", exact: true })).toHaveClass(/selected/);
+    await expect(page.getByRole("button", { name: "Mode", exact: true })).toHaveText("Ask");
     // Settings › General turns the shortcut off, and the main process lets it go.
     await page.keyboard.press("Control+,");
     const quick = page.locator("fieldset.quick-entry");

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
 
-import { closeApp, launch } from "./apps";
+import { closeApp, launch, mode } from "./apps";
 
 import { projectFolders, runs, writeStandIn, workIn } from "./stand-in";
 
@@ -67,7 +67,7 @@ export const readPrefs = (home: string): Record<string, unknown> => JSON.parse(f
 
 /** Starts a new Work thread in the fetcher project with `text` as its first message. */
 export async function startWork(page: Page, home: string, text: string): Promise<void> {
-  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await mode(page, "Work");
   await workIn(page, projectFolders(home).fetcher);
   await page.locator(".composer textarea").fill(text);
   await page.keyboard.press("Enter");
