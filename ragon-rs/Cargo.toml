@@ -21,7 +21,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 codex-extension-api = { workspace = true }
-# The name-to-address binding and pin-only roots of a session over the overlay (patch 0044).
+# The name-to-address binding and pin-only roots of a session over the overlay (patch 0047).
 codex-http-client = { workspace = true }
 codex-models-manager = { workspace = true }
 # Codex's compaction prompt, which summary_cap.rs bounds in length.

@@ -147,7 +147,7 @@ static OVERLAY: std::sync::Mutex<Option<OverlayBinding>> = std::sync::Mutex::new
 
 /// Binds this process's launcher clients to the proven overlay node (`None` removes the binding).
 pub fn bind_overlay(binding: Option<OverlayBinding>) {
-    // Codex's own HTTP clients (patch 0044) get the same name-to-address binding, trust the pin alone
+    // Codex's own HTTP clients (patch 0047) get the same name-to-address binding, trust the pin alone
     // and follow no redirect, so the process that carries the session is held to the same proof.
     match &binding {
         Some(bound) => codex_http_client::ragon_bind_host(&bound.name, bound.addresses.clone()),
