@@ -264,3 +264,4 @@
 /website/src/next/js/live-views.js                                  @dreamference/docs
 /website/src/next/pending/surfaces.json                             @dreamference/docs
 /tests/fixtures/site_live_browser.mjs                               @dreamference/docs
+/site-quality/                                   @dreamference/docs
