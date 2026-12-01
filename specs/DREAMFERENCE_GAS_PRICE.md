@@ -30,7 +30,7 @@ There is no waiting bonus (no aging) and no decode floor beyond what these rules
 | Codex turn metadata | `client_metadata["x-codex-turn-metadata"]`, a JSON string with `ragon_gas_price` at its top level, beside `ragon_workload` | how the `ragon` client sends it (§3) |
 | Absent | price 1 | rule 1 |
 
-- **The value** is a JSON integer from 1 to the node's `max_gas_price` (§10, default 100). An integer keeps "the same price" exact for rule 4 and matches Ethereum's integer `gasPrice`. A value that is not such an integer is a 400 naming `ragon.gas_price` (the API's rule for a malformed known key); the turn metadata's value is checked the same way, because a price changes what the quota is charged. Prices below 1 are not offered (questions file, Q3).
+- **The value** is a JSON integer of at least 1 (and below 2^31, a parse bound, not a price limit). An integer keeps "the same price" exact for rule 4 and matches Ethereum's integer `gasPrice`. A value that is not such an integer is a 400 naming `ragon.gas_price` (the API's rule for a malformed known key); the turn metadata's value is checked the same way, because a price changes what the quota is charged. Prices below 1 are not offered, and no maximum price is a rule: whether an account may be capped is the owner's question (§13, Q3).
 - **Output-neutral.** The price changes the order of service and the quota charged, never the tokens, logprobs or usage of a response: the API's guarantee for the `ragon` object stands. The API text "arguments that only make a request faster" becomes "arguments that change only speed and order".
 - **Echo.** Every response carries `x-ragon-gas-price: <price served>`; a stream carries it in its headers.
 - **The gate passes it through.** The model gate on port 8000 reads the price (for the quota, §4) and forwards the body unchanged; the primary of a group (SINGLE_ENDPOINT) does the same and orders its own waiting queue by the key of §5.1.
@@ -52,12 +52,12 @@ Forks inherit the price (§5.6).
 
 ### 4.1 Units
 
-- A request's **charge** is `tokens × price`, in units called **gas**. Rule 2 fixes the multiplication; the tokens counted are the prompt tokens the server computed (prompt tokens minus `cached_tokens`) plus the output tokens. Cached tokens cost the node little, and a coding agent re-sends its whole conversation on every turn, so counting them would charge context size rather than work (questions file, Q4, has the other options).
+- A request's **charge** is `tokens × price`, in units called **gas**. Rule 2 fixes the multiplication; the tokens counted are the prompt tokens the server computed (prompt tokens minus `cached_tokens`) plus the output tokens. Cached tokens cost the node little, and a coding agent re-sends its whole conversation on every turn, so counting them would charge context size rather than work (§13, Q4).
 - The charge is taken as the request runs: the prompt's computed tokens when its prefill ends, the output as it streams. A cancelled request is charged for what it computed.
 
 ### 4.2 Periods
 
-Two windows per account, the ones Codex's status line already shows: a **5-hour** window and a **weekly** window, each with its own limit in gas. The gate fills Codex's headers (`x-codex-primary-used-percent`, `x-codex-secondary-used-percent`, the window lengths and reset times), which it answers with 0 today (AUTH §5.9), so the `ragon` client shows the quota with no new screen. A limit of 0 means no limit.
+Two windows per account, because Codex's headers carry two: a primary and a secondary window, each with its used percentage, its length in minutes and its reset time (`codex-api/src/rate_limits.rs`), which the gate answers with 0 today (AUTH §5.9). This spec gives them 5 hours and 7 days, each with its own limit in gas; the `ragon` client then shows the quota on its status line with no new screen. A limit of 0 means no limit.
 
 ### 4.3 Who has a quota
 
@@ -68,14 +68,14 @@ Two windows per account, the ones Codex's status line already shows: a **5-hour*
 
 ### 4.4 At zero
 
-- A new request from an account whose window is used up is refused with HTTP 429 in the shape Codex already handles as a usage limit (`usage_limit_reached`, with the reset time), so the client says "limit reached, try again at …".
+- A new request from an account whose window is used up is refused with HTTP 429 and the body `{"error": {"type": "usage_limit_reached", "resets_at": <unix seconds>}}`, which Codex maps to its usage-limit error with the reset time (`codex-api/src/api_bridge.rs`), so the client says the limit is reached and when it resets.
 - A request already running when the window runs out finishes and is charged in full; the balance may go below zero, and the overdraft is carried into the next window.
 - Lowering the price is the way to make a quota last longer; the price never goes below 1.
 
 ### 4.5 Edges
 
 - **A secondary's check cache.** A secondary keeps no accounts and checks credentials through a 60 s answer cache (AUTH). It sends each request's charge to the primary when the request ends and reads the balance through the same cache, so an account can overrun its window by up to 60 s of use on a secondary. Stated, not fixed: a tighter check would put the primary on every request's path.
-- **Unauthenticated loopback** can name any price up to `max_gas_price` and is charged nothing. On a 0.9.x node anyone with a shell on the node can therefore outbid every account. From 1.0 the gate refuses unauthenticated model requests (AUTH §10) and the gap closes. Whether an account (or unauthenticated use) may be capped below `max_gas_price` is the owner's question Q3, not a rule.
+- **Unauthenticated loopback** can name any price and is charged nothing. On a 0.9.x node anyone with a shell on the node can therefore outbid every account. From 1.0 the gate refuses unauthenticated model requests (AUTH §10) and the gap closes. Whether an account (or unauthenticated use) may be capped at a maximum price is the owner's question (§13, Q3), not a rule.
 
 ## 5. The scheduler, step by step
 
@@ -94,7 +94,7 @@ Every unfinished request has a key **K = (price, highest first; then arrival, ea
 - **The step's price** is the highest price among admitted requests that have a unit ready (a decode pass or a prefill chunk). **Only that price's units run in the step.** A lower price runs only in a step where no higher-priced unit is ready: between a higher-priced client's turns, or while its requests wait for pages held by still higher ones.
 - **Decode seats:** every decoding request at the step's price, in K order, up to `--batch`.
 - **Prefill:** the earliest-arrived waiting prefill at the step's price takes the next chunk, beside the decode pass on the side stream; when nothing at that price decodes, it reads alone at the full rate. It is never held: the decode floor is deleted (§5.8). One prefill at a time: the next one starts when the earlier one has read its prompt.
-- **Within one price the decoders and the one prefill share the step** (rule 4 read as the order in which requests start and read, each request once admitted kept running). The stricter reading, in which a later request's prefill also waits until every earlier request at its price has finished writing, was modelled (`gas-serial`, §9) and is in the questions file (Q1).
+- **Within one price the decoders and the one prefill share the step** (rule 4 read as the order in which requests start and read, each request once admitted kept running). The stricter reading, in which a later request's prefill also waits until every earlier request at its price has finished writing, was modelled (`gas-serial`, §9) and is open (§13, Q1).
 
 ### 5.4 Preemption
 
@@ -121,7 +121,7 @@ Drafters, speculation and the output are untouched: a request's tokens are the s
 | Several arrivals' short prefills forced ahead of the decode passes as one gang | the same; the earliest prefill at the step's price reads, alone when nothing at its price decodes |
 | The 1,024-page overtake allowance at admission | rule 4 |
 | Least-recently-used order of idle sessions in reclaim, and `--session-protect-seconds` | reclaim goes by K (§5.2) |
-| SINGLE_ENDPOINT §2.3's round robin by user, the batch and interactive split, the one reserved typing seat and the 60 s promotion of batch work | K orders the primary's queue too; the promotion is aging. These were the owner's decisions of 2026-11-24, so their replacement is the owner's question Q6 |
+| SINGLE_ENDPOINT §2.3's round robin by user, the batch and interactive split, the one reserved typing seat and the 60 s promotion of batch work | K orders the primary's queue too; the promotion is aging. These were the owner's decisions of 2026-11-24, so their replacement is open (§13, Q6) |
 
 ## 6. The two mixes, worked through
 
@@ -130,7 +130,7 @@ HEAVY: 3 conversations of 2K, 3 of 30K, 2 of 100K, 2 of 180K, started one second
 ### 6.1 Both 180K first turns, HEAVY at one price (1/1)
 
 - **Today (measured):** the second 180K's first token at 2,948 and 2,969 s in two repetitions and none in 2,991 s in the third; HEAVY output 52.1 to 52.8 tokens/s over the first 1,200 s.
-- **Gas price, everything at 1:** rule 4 serves the ten first turns in arrival order, so the 180K turns, sent eighth and ninth, read before any later turn. *Model:* their first tokens at about 270 and 365 s. The cost: no floor holds the side stream, which is busy about 92 % of the time, and each decode pass beside a chunk takes 2.5 times as long; the ten conversations then go round in turn, and with a working set larger than the pool each round reads again what the round before evicted. *Model:* HEAVY output about 12 tokens/s against the 45.6 gate, and a 2K conversation's later turn waits about 190 s for its first token (today about 8 s measured), because it queues behind every earlier request's read. This is what rule 4 gives in this mix; it is the first question to the owner (Q1).
+- **Gas price, everything at 1:** rule 4 serves the ten first turns in arrival order, so the 180K turns, sent eighth and ninth, read before any later turn. *Model:* their first tokens at about 270 and 365 s. The cost: no floor holds the side stream, which is busy about 92 % of the time, and each decode pass beside a chunk takes 2.5 times as long; the ten conversations then go round in turn, and with a working set larger than the pool each round reads again what the round before evicted. *Model:* HEAVY output about 12 tokens/s against the 45.6 gate, and a 2K conversation's later turn waits about 190 s for its first token (today about 8 s measured), because it queues behind every earlier request's read. *Model,* with the second-turn re-read switched off or whole sessions evicted instead of tails (`gas_price_sim.py sensitivity`): output 10.8 to 12.4 tokens/s and the 2K later turns 188 to 275 s, so the drop comes from the round-robin re-reads of a working set larger than the pool and from the unheld side stream, not from the re-read. The model is calibrated on today's regime (side stream about 40 % busy, long conversations at one turn or fewer), so these figures are an extrapolation to be measured (§12). This is what rule 4 gives in this mix (§13, Q1).
 
 ### 6.2 HEAVY with the 180K conversations at price 2 (1/2)
 
@@ -150,7 +150,7 @@ The two 180K turns outrank everything: they take seats and pages from the price-
 ## 8. Consequences, stated plainly
 
 1. **One price, a full pool: everybody waits in turn.** In HEAVY at price 1 the rules serve all ten conversations in turn, so the long first turns come in minutes instead of not at all, while output and the short later turns lose most of what the floor gave them (§6.1).
-2. **Steady higher-price load stops lower prices.** Price-1 work gets nothing while price-2 work is always ready; nothing promotes a waiting request. A client that keeps a price-2 conversation busy can hold a node.
+2. **Steady higher-price load stops lower prices.** Price-1 work gets nothing while price-2 work is always ready; nothing promotes a waiting request. A client that keeps a price-2 conversation busy can hold a node, and one price-2 stream decoding alone leaves the other seven decode seats idle, because a step runs only the top price (the `gas-fill` variant, §13 Q2, would fill them with lower-priced streams already writing).
 3. **A later turn is a new arrival.** A conversation's next turn queues behind every earlier request at its price, however short its own read.
 4. **Streams already writing are not protected at their own price.** A later request's prefill shares every step with them and slows each pass about 2.5 times while it reads; at a higher price it stops them until it has read and written.
 5. **Price is a lever only with a quota behind it.** Unauthenticated loopback on 0.9.x and the service account pay nothing, so on those a high price costs nothing.
@@ -159,7 +159,7 @@ The two 180K turns outrank everything: they take seats and pages from the price-
 
 ### 9.1 What it is
 
-`scripts/gas_price_sim.py` steps the scheduler in 50 ms ticks on the CPU, with no model and no GPU. `table` prints every mix (HEAVY, ORDINARY, both 180K conversations alone) at prices 1/1, 1/2 (the largest size at 2) and mixed (alternating within each size) under four rule sets: `today` (to check the model), `gas` (this spec), `gas-fill` (lower prices fill decode seats the step's price leaves empty) and `gas-serial` (the stricter reading of rule 4). `run MIX PRICES RULES` prints one run as JSON, with each conversation's first-token times and quota used.
+`scripts/gas_price_sim.py` steps the scheduler in 50 ms ticks on the CPU, with no model and no GPU. `table` prints every mix (HEAVY, ORDINARY, both 180K conversations alone) at prices 1/1, 1/2 (the largest size at 2) and mixed (alternating within each size) under four rule sets: `today` (to check the model), `gas` (this spec), `gas-fill` (lower prices fill decode seats the step's price leaves empty) and `gas-serial` (the stricter reading of rule 4). `run MIX PRICES RULES` prints one run as JSON, with each conversation's first-token times and quota used; `sensitivity` runs HEAVY at one price under the gas rules with the second-turn re-read and the eviction rule switched. The case of the brief's two 180K first turns is the 180K column of the HEAVY rows; `both180`, the two alone, is an extra (alone, neither starves today). The `today` rows evict whole idle sessions, as today's engine does; the gas rows take pages tail first, as 0.9.10's eviction will.
 
 Its inputs are measured costs of today's engine with the paged default: a decode pass of 66 ms plus 26 ms per stream and 60 ms per 100K tokens of context, 3.7 accepted tokens per stream per pass, 2.5 times as long beside a prefill chunk; a 1,024-token chunk in 0.8 s beside decode (0.4 s alone) plus 0.25 s per 100K tokens of depth; today's 3 s floor hold; the 30K, 100K and 180K conversations reading their whole history again on their second turn, as the engine's state checkpoints make them do. It does not model the time clients spend between turns, the prefix store or drafter switches.
 
@@ -179,13 +179,12 @@ ORDINARY: output 48.5 to 51.7 measured, 51.7 model; 2K later-turn median 16.6 to
 
 | Key | Where | Default | Meaning |
 |---|---|---|---|
-| `max_gas_price` | node config (`[gas]`), read by the gate and passed to the engine as `--max-gas-price` | 100 | the highest price a request may name; above it, 400 |
 | `default_quota_5h`, `default_quota_week` | node config (`[quota]`), on the primary | 0 (no limit) | the limits a new account gets, in gas |
 | per-account `quota_5h`, `quota_week` | accounts store on the primary | the defaults | set by admins |
 | `gas_price` | the `ragon` client's config; `DREAMFERENCE_RAGON_GAS_PRICE` | 1 | the session's price |
 | `gas_price` | a Night Shift task's settings | 1 | the task's price |
 
-The default price 1 is a rule, not a setting. The engine flags of §5.8 are deleted.
+The default price 1 is a rule, not a setting; a maximum price per account or per node would come with the owner's answer to Q3. The engine flags of §5.8 are deleted.
 
 ## 11. Build rows
 
@@ -207,3 +206,12 @@ Each row has one test that must pass; none is built yet.
 - **With the real model (before a default changes):** HEAVY and ORDINARY at 1/1, 1/2 and mixed on a GB10, 3,000 s, three repetitions: output over the first 1,200 s, every conversation's first-token times, gas charged per conversation against tokens times price, 0 errors; greedy output per request identical to today's; the same under the small pool (8,192 MB), where a 180K prompt is still refused at once.
 - **Memory pressure:** pause and resume under a full pool: no running request is lost, every paused request finishes, and pages held by higher ranks are never taken.
 - **Quota:** the gate's tests with a fake engine (G4), and one end-to-end run of `ragon` at price 2 that shows the quota in Codex's status line.
+
+## 13. Open questions (asked of the owner 2026-12-01)
+
+1. **Q1, one price under a full pool:** build as ruled and measure first (recommended), accept the drop and gate by price, let short follow-up turns go ahead within a price, or the stricter one-at-a-time reading (§6.1, §5.3).
+2. **Q2, steady higher-price load:** keep price 1 waiting (recommended, with caps from Q3), or let lower-priced streams already writing fill the decode seats the top price leaves empty (`gas-fill`).
+3. **Q3, caps:** a per-account maximum price set by admins with unauthenticated loopback capped at 1 and no prices below 1 (recommended), no caps, or prices below 1 for background work.
+4. **Q4, tokens counted:** computed prompt tokens plus output (recommended), all prompt tokens plus output, or output only.
+5. **Q5, periods and zero:** 5-hour and weekly windows with Codex's usage-limit refusal at zero (recommended), one daily window, or serving at zero only when nothing else waits.
+6. **Q6, the one endpoint:** the gas price replaces SINGLE_ENDPOINT §2.3's fairness rules and quotas ship in version 1.0 (recommended), the primary keeps round robin by user, or quotas after version 1.0.
