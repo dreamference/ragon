@@ -101,11 +101,13 @@ Opening our app at 1440x900 beside Codex (C02 vs `O:work-empty`), the first diff
 3. **Ask / Work** tabs at the top of the sidebar and a "/path/to/project" text field (Codex: a
    product switch "Codex ▾" with a bell and a search icon; no path field anywhere).
 4. **No icon rail** at the far left (Codex: Home, Scheduled, Customize, More, code review; avatar at
-   the bottom).
+   the bottom), and no back / forward arrows or sidebar toggle in the title row.
 5. Composer differences: no project / location row above the box, a paperclip instead of "+",
    "Workspace" instead of "Ask for approval", a model chip that hides the effort.
 6. "thread" everywhere (Codex: "chat").
 7. Settings is a modal (Codex: a full page with its own navigation and search).
+8. First run is a modal over the app (Codex: a window of its own with steps before the app, then a
+   "Getting started" card in the sidebar).
 
 ---
 
@@ -246,8 +248,8 @@ Sketches are plain text; widths are not to scale. `[…]` is a button, `(…)` a
 │◷ │ [✎ New chat]         │                                                │
 │✦ │ Projects        +    │                                                │
 │… │   fetcher            │                  (logo)                        │
-│──│   website            │          (our heading)                         │
-│⎇ │ Recents              │                                                │
+│  │   website            │          (our heading)                         │
+│  │ Recents              │                                                │
 │  │   Fix the flaky …    │     ┌──────────────────────────────────────┐   │
 │  │   Log every retry …  │     │(Choose project ▾) (This computer ▾)  │   │
 │  │                      │     ├──────────────────────────────────────┤   │
@@ -258,8 +260,10 @@ Sketches are plain text; widths are not to scale. `[…]` is a button, `(…)` a
 └──┴──────────────────────┴────────────────────────────────────────────────┘
 ```
 
-- Left rail: Home, Scheduled, Customize, More, separator, code review; avatar at the bottom.
-  The vendor-only space is left out (§6).
+- Title row: back and forward arrows and the sidebar toggle left of the menu bar (D35); the toggle
+  is not shown on Settings.
+- Left rail: Home, Scheduled, Customize, More; avatar at the bottom. The vendor-only space is left
+  out (§6); code review stays off the rail (Q11, §6).
 - Sidebar header: our product switch "Ragon ▾" (§6, Q3) with bell and search icons.
 - Home shows the composer always. With a folderless project selected the composer stays and the
   row above it says "no folder" with **Add folder** (D2).
@@ -334,9 +338,7 @@ the terminal as a tab in it, with the location setting of S7.
 │  │ [🔍 Search        ]  │  …                               │
 │  │ Personal             │                                  │
 │  │   General            │                                  │
-│  │   Notifications      │                                  │
 │  │   Import             │                                  │
-│  │   Profile            │                                  │
 │  │   Appearance         │                                  │
 │  │   Configuration      │                                  │
 │  │   Personalization    │                                  │
@@ -347,7 +349,7 @@ the terminal as a tab in it, with the location setting of S7.
 │  │   Plugins            │                                  │
 │  │   Browser            │                                  │
 │  │ Coding               │                                  │
-│  │   Hooks · Connections│                                  │
+│  │   Hooks              │                                  │
 │  │   Git · Worktrees    │                                  │
 │  │ Archived             │                                  │
 │  │   Archived chats     │                                  │
@@ -358,10 +360,12 @@ the terminal as a tab in it, with the location setting of S7.
 └──┴──────────────────────┴──────────────────────────────────┘
 ```
 
-Pages they have and we do not (Passwords, Computer use, Cloud computer, Usage & billing, the
-vendor's cloud pages) are left out, not faked. Our pages without a Codex counterpart (Your
-documents, Memories, Suggested prompts, Agents) go in the group whose subject they share
-(Personal or Coding), and Node, air-gapped, Night Shift settings and messengers go in a last group
+Pages they have and we do not (Profile, Notifications as account delivery, Parental controls,
+Trusted contact, Usage & billing, Passwords, Computer use, Cloud computer, the vendor's cloud
+pages, Code Review, Connections) are left out, not faked (§6, D54, D55; Q12, Q13). Our pages without
+a Codex counterpart (Your documents, Suggested prompts, Agents) go in the group whose subject they
+share (Personal or Coding); Memories folds into Personalization (R33) and our Notifications page
+into General (R29), and Node, air-gapped, Night Shift settings and messengers go in a last group
 "Ragon", after Codex's "Archived", so every group above keeps Codex's order (§6). Our "Pets" page
 is renamed "Mini & Pets"; "Project and terminal" folds into General (where Codex keeps the
 terminal location, S7), and a Configuration page holds the approval policy and sandbox setting, as
@@ -373,8 +377,9 @@ in C60.
 File: New Window · New Chat Ctrl+N · Open Folder… Ctrl+O · Close Ctrl+W · Settings… Ctrl+, · Quit Ctrl+Q
 View: Toggle Sidebar Ctrl+Shift+S · Toggle Bottom Panel Ctrl+J · Open Terminal Ctrl+` ·
       Toggle navigation panel Ctrl+Shift+E · Switch between Chat and tabs Ctrl+Alt+B · Find Ctrl+F ·
-      Previous Chat Ctrl+Shift+[ · Next Chat Ctrl+Shift+] · Back Ctrl+[ · Forward Ctrl+] ·
-      Zoom In · Zoom Out · Actual Size · Toggle Full Screen F11
+      Previous Chat Ctrl+Shift+[ · Next Chat Ctrl+Shift+] · Back Ctrl+[ · Forward (no key shown; Ctrl+]
+      still works, C20, C67) · Zoom In Ctrl+Shift+= · Zoom Out Ctrl+- · Actual Size Ctrl+0 ·
+      Toggle Full Screen F11
 Edit: unchanged (standard roles; the same set as C19)
 Help: Documentation · Keyboard Shortcuts Ctrl+/ · What's New · Troubleshooting · Show Logs (ours) · About
 ```
@@ -468,11 +473,14 @@ accessible names, so the checks survive restyling.
 
 **Stage 2: navigation**
 
-- **R11** (D10) An icon rail left of the sidebar: Home, Scheduled, Customize, More, separator, code
-  review; the avatar at the bottom. Each icon has a tooltip with its name. More opens a menu of the spaces not on the rail, each with a pin (C34); ours lists Activity. *Check (e2e):*
-  `getByRole("navigation", { name: "Spaces" })` contains buttons named "Home", "Scheduled",
-  "Customize", "More", "Code review" in that order, then the avatar button; "More" opens a `menu`
-  holding "Activity".
+- **R11** (D10, D38) An icon rail left of the sidebar: Home, Scheduled, Customize, More; the avatar at
+  the bottom. Each icon has a tooltip with its name. More opens a menu of the spaces not on the
+  rail, each with a pin that puts it on the rail (C35); ours lists Activity. Codex's code-review
+  space (a set-up page for the vendor's hosted review, C99l) has no counterpart and stays off the
+  rail unless Q11 decides otherwise. *Check (e2e):* `getByRole("navigation", { name: "Spaces" })`
+  contains buttons named "Home", "Scheduled", "Customize", "More" in that order, then the avatar
+  button, and no "Code review"; "More" opens a `menu` holding "Activity" with a "Pin" button;
+  pinning it adds an "Activity" button to the rail.
 - **R12** (D11) Sidebar body order: New chat, Projects (with + and the project list), Recents.
   *Check (e2e):* the sidebar's headings, top to bottom, are "Projects", "Recents".
 - **R13** (D12, D13) A bell button in the sidebar header, and Ctrl+Alt+U, toggle the activity view
@@ -485,7 +493,9 @@ accessible names, so the checks survive restyling.
   area's content; click the bell; the sidebar holds a list region whose first heading is the
   attention list's, and the main area's content is unchanged; its "More" button opens a `menu` whose
   first items are "Priority section", "Pinned", "Scheduled", "Mark all as read", "Archive chats";
-  Ctrl+Alt+U restores the normal sidebar.
+  Ctrl+Alt+U restores the normal sidebar. The bell's tooltip names its action and the key, and
+  changes with the state (C11, C104): hovering it shows a `tooltip` holding "Ctrl+Alt+U", and the
+  bell has `aria-pressed="false"` before the click and `"true"` after it.
 - **R14** (D14) A search button in the sidebar header opens a centred palette with a **Search
   chats** field, the chats, a **Quick actions** group (New chat, Open folder, then ours: Activity) and **Settings**; the
   in-sidebar search field goes. The first nine chats show the key that opens them (Ctrl+1…9 in
@@ -501,6 +511,24 @@ accessible names, so the checks survive restyling.
   comes as a Number shortcuts setting together with a tab strip (Q3). *Check (e2e):* `Menu.getApplicationMenu()` read
   through the test hook lists the View and Help items of §4.6 in order with those accelerators;
   *(unit):* every menu item's accelerator equals its `keymap.json` entry.
+- **R25** (D35) The title row holds back and forward arrows and a sidebar toggle at its left, before
+  the menu bar (C02). Back is disabled at Home on start and turns active after leaving it (C30); the
+  sidebar toggle is not shown on the Settings page (C50). *Check (e2e):* on start
+  `getByRole("button", { name: "Back" })` is disabled; open Scheduled from the rail, Back is enabled
+  and returns to Home; `getByRole("button", { name: "Toggle sidebar" })` hides and shows the
+  sidebar, and is not visible after Ctrl+,.
+- **R26** (D29) The avatar menu holds, in order: the account line, Settings (Ctrl+,), Help ›, Log
+  out. Help › holds What's new, Keyboard shortcuts and our user guide. Usage, Show Mini, Invite a
+  friend and Help's entries for the vendor's phone app, browser extension and privacy center are
+  left out (§6). *Check (e2e):* the avatar button opens a `menu` whose items after the account
+  line are "Settings", "Help", "Log out" in that order, "Settings" showing "Ctrl+,"; "Help" opens
+  a submenu holding "What's new" and "Keyboard shortcuts".
+- **R27** (D40) Hovering a chat's row in Recents shows two buttons at its right, Pin and Archive,
+  and clips the title; the selected row shows none (C120–C122). The row's "…" button goes; its
+  menu opens on right-click (R23). *Check (e2e):* hover a row that is not selected; inside it
+  `getByRole("button", { name: "Pin" })` and `getByRole("button", { name: "Archive" })` are
+  visible; the selected row shows neither; clicking Archive removes the row from Recents and lists
+  the chat under Settings › Archived chats.
 
 **Stage 3: pages**
 
@@ -522,10 +550,77 @@ accessible names, so the checks survive restyling.
   Night Shift. The scheduling model (DESKTOP_PARITY §9.5 item 7) does not change. *Check (e2e):*
   rail "Scheduled" shows `getByRole("button", { name: "New task" })` and heading "Upcoming" in the
   sidebar.
-- **R20** (D27) First run shows no modal; a "Getting started" card with our own steps (for example:
-  pick a model node, open a folder, start a chat, try Ask, set up Night Shift) sits at the bottom of
-  the sidebar and can be dismissed. *Check (e2e):* first-run stand-in; no `role="dialog"` is open;
-  `getByRole("region", { name: "Getting started" })` shows "0 of 5".
+- **R20** (D27, D36) First run opens a screen of its own that fills the window before the app,
+  not a dialog over it (C01): one question per step with a list of choices, a progress mark of the
+  steps, and **Continue**, disabled until a choice is made. The questions and choices are ours
+  (today's welcome choices fit the first step; Q14). After it, a "Getting started" card with our
+  own steps (for example: pick a model node, open a folder, start a chat, try Ask, set up Night
+  Shift) sits at the bottom of the sidebar with a count; on hover the count gives way to a "…"
+  button (dismiss) and a collapse chevron (C02, C10, C40, C138, C139). *Check (e2e):* first-run
+  stand-in; no `role="dialog"` is open; `getByRole("button", { name: "Continue" })` is disabled,
+  choosing a `radio` enables it; after the last step the main window shows
+  `getByRole("region", { name: "Getting started" })` with text matching `/^0 of \d+$/`; hovering
+  the card shows buttons "More" and "Collapse".
+- **R28** (D41, D42) Customize's pages take Codex's shape. Plugins: a header that stays at the top
+  (title, search, refresh, **Add ▾** holding our Add marketplace), tabs **Public** (plugins from
+  marketplaces) and **Personal** (plugins from folders, with an empty state), the plugins in
+  sections, one per marketplace, each row with a "+" that installs it; a plugin opens a page of its
+  own with a back path and **Install plugin** (C34, C96, C98, C99, C99e). Skills: the same header
+  with **Add**, tabs **Personal** and **System**, the installed skills as a grid each with a check;
+  a skill opens a dialog with an on/off switch, its text rendered, **Uninstall** and **Try now**,
+  which puts the skill into the composer (C99b, C99c, C99h, C99j, C99k). *Check (e2e):* rail
+  "Customize" › Plugins shows tabs "Public" and "Personal"; a stand-in plugin's row has a button
+  named "Install"; clicking the plugin's name shows a heading with its name and a button "Install
+  plugin"; Customize › Skills shows tabs "Personal" and "System"; clicking a stand-in skill opens a
+  `dialog` with buttons "Uninstall" and "Try now"; "Try now" closes it and the Message textbox
+  holds the skill's mention.
+- **R29** (D43, D44) Settings › General takes Codex's order (C50, C86g, C51-bottom): the default
+  permissions stay with Configuration (R32); first the folder for chats without a project with **Change** (once Q1 gives
+  such chats a folder), Default file open destination (our "Where files open"), Language, Confirm
+  before closing a window, then the Default terminal location (from our "Project and terminal"
+  page, S7), then a **Notifications** block holding our notification settings (when a turn ends,
+  approval and question notifications, the test notification), then our other General rows. Our
+  Notifications page and our "Project and terminal" page go; a Notifications page comes back only
+  if Q12 gives it messenger delivery. *Check (e2e):* Settings › General holds controls named
+  "Default file open destination" and "Default terminal location", and a group named
+  "Notifications" holding "Turn completion notifications"; the Settings navigation has no
+  "Project and terminal" and no "Notifications" item.
+- **R30** (D24) Settings › Appearance in Codex's order (C55, C56): Mode as three thumbnails (System,
+  Light, Dark, by accessible name; no visible label needed), Theme (import, copy to a file, the
+  choice of theme), Accent, Background, Foreground (our "Text"), Font (interface and code font),
+  then an Advanced section for what remains. *Check (e2e):* `getByRole("radiogroup", { name: "Mode" })`
+  holds radios "System", "Light", "Dark"; the page's labels "Theme", "Accent", "Background",
+  "Foreground", "Font" come in that order; no control is labelled "Text".
+- **R31** (D45) Settings › Voice gains a Microphone choice (the system's input devices) and a
+  Language choice for dictation above our dictation settings and word list (C59). Voice chat, its
+  hotkey and recent recordings are left out (§6). *Check (e2e):* Settings › Voice shows comboboxes
+  "Microphone" and "Language" before the dictation switch.
+- **R32** (D46) A Settings › Configuration page (C60, C61): **Open config.toml**, Approval policy
+  (the default for the composer's picker, R5), Sandbox settings with Read only among its choices
+  (Q6), Web search; further C60 rows only where our config.toml has the key. *Check (e2e):*
+  Settings › Configuration has a button "Open config.toml" (the bridge stub records the call), a
+  combobox "Approval policy" whose options are those of R5, and a combobox "Sandbox settings" with
+  an option "Read only"; changing Approval policy changes the picker's choice in a new chat.
+- **R33** (D47) Memories fold into Personalization: a Memory block first (on/off, read by new
+  chats, written by chats, the remembered items, delete), then **Custom instructions** with our
+  instructions text (C63). *Check (e2e):* the Settings navigation has "Personalization" and no
+  "Memories"; Personalization holds the headings "Memory" and "Custom instructions" in that order.
+- **R34** (D49) Settings › Keyboard shortcuts lists by action: a search field that stays at the top
+  with a record-keys button, the Number shortcuts choice (Q3), and per row the keys as chips, each
+  with edit and delete, several keys per row (C51-top, C66, C67). *Check (e2e):* typing "sidebar" in
+  `getByRole("searchbox", { name: "Search shortcuts" })` leaves only rows whose action names the
+  sidebar; "Record keys" then Ctrl+Shift+S leaves the "Toggle Sidebar" row; a key chip has buttons
+  "Edit" and "Delete"; adding a second key to a row shows two chips; *(unit):* the keymap model
+  stores several keys for one action and both trigger it.
+- **R35** (D51) Settings › Git and Settings › Worktrees use Codex's names and order for the settings
+  we have (C90, C90b, C91, C91b): Git: Branch prefix, Always force push (ours keeps
+  force-with-lease and says so in its line), review delivery Inline / Detached, Commit
+  instructions, Pull request instructions. Worktrees: the worktree root, Automatically delete,
+  Auto-delete limit. Functions we lack (merge method, draft pull requests, watch and fix, fetch
+  upstream, the worktree list, Environments) are not shown (§6). *Check (e2e):* Settings › Git
+  shows the labels "Branch prefix", "Always force push", "Commit instructions", "Pull request
+  instructions" in that order; Settings › Worktrees shows "Automatically delete" before
+  "Auto-delete limit".
 
 **Stage 4: inside a chat**
 
@@ -540,7 +635,7 @@ accessible names, so the checks survive restyling.
   Add scheduled task…, Copy ›, Open in new window, Archive Ctrl+Shift+A, in that order; our extra
   entries (Mark unread, Recap in a saved copy, Export…, Move to a new section…, Delete for good…)
   follow after a separator. Share and Open in › are left out until we have them. Ours, not captured
-  in Codex: the sidebar row's "…" shows the same list. *Check (e2e):* open a thread; the header's
+  in Codex: right-clicking the chat's sidebar row shows the same list (the row's "…" goes, R27). *Check (e2e):* open a thread; the header's
   `getByRole("button", { name: "More" })` opens a `menu` whose first eight items are those names in
   order; Ctrl+Alt+R starts renaming the open chat.
 - **R24** (D30) A step's commands show as one collapsed row; opening it shows our per-command rows
@@ -549,6 +644,12 @@ accessible names, so the checks survive restyling.
   follow them. *Check (e2e):* a stand-in turn that runs two commands shows one button with
   `aria-expanded="false"` and no command row; under the reply, buttons "Copy" and "Fork from here"
   precede a `time` element.
+- **R36** (D57) A thin rail of ticks at the left of the message column, one per user message; the
+  tick of the part on screen is bright and follows the scrolling (C121–C123). Clicking a tick
+  scrolls to its message (ours; not captured). *Check (e2e):* a stand-in chat with twelve user
+  messages shows `getByRole("navigation", { name: "Chat position" })` holding twelve buttons;
+  scrolled to the end, the last has `aria-current="true"`; clicking the first brings the first
+  user message into view.
 
 **Pending** (on inferred rows; written now so the check is ready, binding once the row is
 established):
@@ -557,7 +658,9 @@ established):
   the full error page stays only for "the server cannot start". *Check (e2e):* stand-in makes
   `turn/start` fail once; a `role="status"` toast appears and the chat stays on screen.
 
-Rows D24 and D31, and the inferred parts of D7 and D30, get requirements once their captures are taken or read (§9).
+The rows and parts still open in §9 (D3's New project, the effort choice of D7, D28, the expanded
+commands and file changes of D30, D31, the connected state of D38) get requirements once their
+captures are taken.
 
 ---
 
@@ -577,7 +680,13 @@ Rows D24 and D31, and the inferred parts of D7 and D30, get requirements once th
 | Messengers | Ragon-only | Settings › Ragon |
 | Sign-in with username and password | Owner decision 2026-11-19: auth exactly as Codex except that the credentials are typed in the app and the sign-in screen also offers creating an account | Unchanged |
 | Read only permission | We have it; Codex's picker does not | Q6 |
-| Vendor-only places (the vendor's space, cloud computer, passwords, billing, the cloud pages) | We have no such service | Left out, not faked |
+| Vendor-only places: the vendor's space (D39), Usage & billing, Passwords, Computer use, Cloud computer, the two cloud pages, Code Review settings, Parental controls, Trusted contact, Profile ↗ and Account ↗ (D55), Connections (D54), Help's phone-app, browser-extension and privacy-center entries (D29) | We have no such service | Left out, not faked; Connections waits for Q13 |
+| Code-review space on the rail (D38) | Codex's space sets up the vendor's hosted review (C99l, C89); our review is a pane inside a chat | Off the rail (R11); Q11 |
+| Per-feature push and e-mail delivery (D44) | It needs the vendor's account; our notifications are desktop ones | Desktop notifications in General (R29); messenger delivery only if Q12 asks for it |
+| Voice chat, its hotkey and recent recordings (D45) | We have local dictation only | Settings › Voice keeps dictation (R31) |
+| Usage, Show Mini, Invite a friend in the avatar menu (D29) | No usage metering, no mini window yet, no referral | Left out of the avatar menu (R26); "Mini & Pets" keeps its name for the pet (D48) |
+| Git and Worktrees functions we lack: merge method, draft pull requests, watch and fix, fetch upstream, the worktree list, Environments (D51) | Not built | Not shown until the function exists (R35) |
+| Our pages with no Codex counterpart: Your documents, Suggested prompts, Agents, Node, Air-gapped, Night Shift, Messengers | Ragon functions | Personal or Coding, and the last group "Ragon" (§4.5); Memories, Notifications and Project and terminal fold into Codex's pages (R29, R33) |
 | Approve for me | DESKTOP_PARITY §9.5: runs with a local reviewer | Same name and place as Codex |
 
 ---
@@ -588,11 +697,15 @@ Ordered by what a Codex user notices first; each stage is shippable on its own.
 
 1. **First look** (R1–R10): composer always, project and location row, composer
    chips and names, empty top bar, "chat". About 2 weeks. Closes the owner's finding (D1, D2) first.
-2. **Navigation** (R11–R16): rail, sidebar order, bell, search palette, visible menus with the full
-   View and Help menus, number shortcuts. About 1–2 weeks.
-3. **Pages** (R17–R20): Settings page, Customize, Scheduled, Getting started. About 2 weeks.
-4. **Inside a chat** (R21, R23, R24, then R22 and the rows still inferred once captured): side
-   panel, chat header menu, chat rendering, then toasts and review. About 2 weeks plus the browser work in DESKTOP_PARITY.
+2. **Navigation** (R11–R16, R25–R27): rail, sidebar order, bell, search palette, visible menus with
+   the full View and Help menus, number shortcuts, title-row arrows, avatar menu, row hover buttons.
+   About 2 weeks.
+3. **Pages** (R17–R20, R28–R35): Settings page, Customize, Scheduled, first run and Getting
+   started, Customize's Plugins and Skills pages, then the Settings pages one by one (General,
+   Appearance, Voice, Configuration, Personalization, Keyboard shortcuts, Git and Worktrees). About
+   3–4 weeks.
+4. **Inside a chat** (R21, R23, R24, R36, then R22 and the rows still open once captured): side
+   panel, chat header menu, chat rendering, position rail, then toasts and review. About 2 weeks plus the browser work in DESKTOP_PARITY.
 
 ---
 
@@ -622,10 +735,14 @@ Ordered by what a Codex user notices first; each stage is shippable on its own.
 | The review / diff pane and its buttons (D31) | Open a chat with changes, click Review |
 | Recoverable errors (D28) | Not capturable without causing one; leave inferred |
 | Where effort is chosen (D7; C110 shows only the model list with one model installed) | Open the model chip on a box with two models, then the effort word on the chip |
-| Their Appearance page row by row against ours (D24) | C55, C56 are taken; compare them with `O:settings-appearance` |
 | What a step's commands row shows when opened (D30) | Click the commands row in a chat that ran commands |
 | The Fork › and Copy › submenus and Open in › of the chat's "…" menu (D34) | Hover each entry in that menu |
 | A project row's "…" menu in the sidebar | Hover a project, click "…" (needs a project) |
+| What the code-review space shows once a repository is connected (D38; C99l shows the set-up page only) | Connect a test repository in that space, then open it (owner's choice; Q11 may make it moot) |
+| Why More opened no menu on a later click (D10; C97, C97m) | Click More from Home, then from an open chat, then twice in a row |
+| The Getting started card's steps (D36; C40, C138, C139 show it closed) | Click the card |
+| The first-run window's steps after the first (D27; C01 shows step 1 of 3) | Choose an answer on a fresh profile, Continue, capture each step |
+| Personalization once loaded (D47; C62 is a loading state, C63 shows the instructions file) | Open Personalization and wait for the memory block |
 
 ---
 
