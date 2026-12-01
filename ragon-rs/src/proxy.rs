@@ -73,6 +73,16 @@ pub fn direct_client(timeout: std::time::Duration) -> reqwest::Result<reqwest::C
     builder.build()
 }
 
+/// The host of `url` as the URL standard reads it, the reading `reqwest` connects by: percent
+/// escapes, an ideographic full stop and a backslash cannot make a host look like another. A
+/// scheme-less `host:port` is read as `http://host:port`; what no parser reads falls back to
+/// [`host_name`].
+fn parsed_host(url: &str) -> Option<String> {
+    let text = url.trim();
+    let parsed = reqwest::Url::parse(text).ok().filter(|url| url.host_str().is_some()).or_else(|| reqwest::Url::parse(&format!("http://{text}")).ok());
+    parsed.and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| host_name(text))
+}
+
 /// The domain NetBird gives the peers of a Ragon network (REMOTE_ACCESS §4.1).
 const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
 
@@ -81,7 +91,7 @@ const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
 /// pin and never plain HTTP. Only the name is judged here; an address inside NetBird's network is
 /// recognised by the destination rule's other half (row R2, D1), which needs NetBird's own report.
 pub fn is_overlay_host(url: &str) -> bool {
-    host_name(url).is_some_and(|host| {
+    parsed_host(url).is_some_and(|host| {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         host.strip_suffix(OVERLAY_DOMAIN).is_some_and(|rest| rest.ends_with('.'))
     })
@@ -115,7 +125,17 @@ impl OverlayBinding {
     /// Whether `url` is at the bound name.
     #[must_use]
     pub fn covers(&self, url: &str) -> bool {
-        host_name(url).is_some_and(|host| host.eq_ignore_ascii_case(&self.name))
+        parsed_host(url).is_some_and(|host| host.trim_end_matches('.').eq_ignore_ascii_case(self.name.trim_end_matches('.')))
+    }
+
+    /// The URL of the node's gate, as a child process that has no binding of its own is given it:
+    /// https, so a helper that speaks plain HTTP only sends nothing.
+    #[must_use]
+    pub fn base_url(&self) -> String {
+        match self.addresses.first() {
+            Some(address) => format!("https://{}:{}", self.name, address.port()),
+            None => format!("https://{}", self.name),
+        }
     }
 }
 
