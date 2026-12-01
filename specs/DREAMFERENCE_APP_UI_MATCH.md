@@ -66,9 +66,12 @@ taken with the e2e stand-in data and the UI dev server (no build). Screenshots a
 name (`O:work-empty`); the set lives in the job's scratch folder, not in the repository.
 **Y###** are screens of our installed desktop app (0.9.9) taken with the same tool on 2026-12-01:
 33 screens, Ask's start screen and everything reachable from it (one question, its menu, every
-Settings page, Skills and tools, Activity, Scheduled, the model menu). Our Work view could not be
-taken with the tool (the app stopped starting without a display during the second run), so Work
-rows cite `O:` scenarios and the code. Where a Y### screen and `origin/main` differ, the row says
+Settings page, Skills and tools, Activity, Scheduled, the model menu). **Y034–Y039** are our Work
+view in the same installed app, taken afterwards on a private headless compositor (nothing on the
+owner's display): Work with its project rows (Y034), a thread with its header and composer (Y035),
+the Review pane beside the thread with a real diff (Y036), the pane's New tab menu (Y037), a
+terminal tab in the right pane (Y038) and the thread view with the pane closed (Y039). Work rows
+cite these where a row named a stand-in scenario, and the code otherwise. Where a Y### screen and `origin/main` differ, the row says
 so; none of the rows in §3 found such a difference.
 
 **How sure.**
@@ -186,14 +189,14 @@ established"; those rows point to §9.
 
 | # | was | element | Codex shows | ours shows | change | goes to | size |
 |---|---|---|---|---|---|---|---|
-| U29 | D34 | chat header | The title on the left; at the right **Chat actions** "…", **Toggle summary**, the side-panel icon (KC3, C120) | Title and path, then Pin, Archive, More, Fork, Continue in a project, Pop out, Files, Open the folder (Y005); in Work also branch, Hand off, notes, working count, node (`O:work-thread`) | Title, then Chat actions "…" (U63), Toggle summary, the side-panel icon; the rest moves into Chat actions or U6's places | R23 | M |
+| U29 | D34 | chat header | The title on the left; at the right **Chat actions** "…", **Toggle summary**, the side-panel icon (KC3, C120) | Title and path, then Pin, Archive, More, Fork, Continue in a project, Pop out, Files, Open the folder (Y005); in Work the real thread (Y035) shows the title cut short, the path, then Fork, Pop out, Open and Review; branch, Hand off, notes, working count and node are in the code only (`O:work-thread`) | Title, then Chat actions "…" (U63), Toggle summary, the side-panel icon; the rest moves into Chat actions or U6's places | R23 | M |
 | U30 | — | pinned summary | Toggle summary in the chat header and View › Toggle Pinned Summary (KC3, K004) | None (a saved recap copy exists as a menu entry, Y006) | Add a summary that pins at the top of the chat, toggled from the header; what Codex's summary shows is not established (§9) | — | M |
 | U31 | D30 | message rendering | A date line; the user's message as a bubble on the right; a step's commands as one collapsed row; plain-text answer; code blocks with a language label (C120–C123) | User bubble on the right; every command is its own row with Open output; edited files as rows; a "Changes in this turn" row (`O:work-thread`) | One collapsed row per step; the rest as §4.7 | R24; §9 | M |
 | U32 | — | per-message actions | Copy message and Fork chat from here under replies; Edit message on the user's last message; on code blocks Copy and Enable word wrap (KC3) | Fork from here, Edit in a new thread, Revert, Edit under the turn's changes row (Y005); no word-wrap button on code blocks | Codex's names (Copy message, Fork chat from here, Edit message) at Codex's places; add word wrap on code blocks; Revert stays ours | — | S |
 | U33 | D57 | position in a long chat | A thin rail of ticks at the left of the message column, one per user message, each a "Jump to user message N" button (KC4, C121) | None (Y005) | Add the rail | R36 | S |
-| U34 | D22 | side panel | The top-right icon splits the window: a narrow chat column and a right panel with tabs (New tab, +, expand, close), a browser-like tab, Tools (Terminal, New page) (C38, C100; the tool's probe picture of New tab) | The terminal opens in a bottom panel; a setting opens terminals as tabs beside the thread; a preview tab opens with Ctrl+T; Review opens a right pane (`O:settings-project-and-terminal`, `O:work-review`) | One right panel with tabs, opened from the top-right icon | R21 | M |
+| U34 | D22 | side panel | The top-right icon splits the window: a narrow chat column and a right panel with tabs (New tab, +, expand, close), a browser-like tab, Tools (Terminal, New page) (C38, C100; the tool's probe picture of New tab) | The Review icon opens a right pane beside the thread with its own tabs row (a tabs icon, +, Split / Full / Hide); its "New tab" menu offers Terminal and Preview, and a terminal opened there sits in that pane (Y036–Y038); the bottom panel and the Ctrl+T preview are in the code (`O:settings-project-and-terminal`) | One right panel with tabs, opened from the top-right icon | R21 | M |
 | U35 | D56 | side panel's "…" menu | Find in page; Print; zoom; device toolbar; screenshot; passwords and autofill ›; Downloads; History; Clear browsing data; Browser settings (C101) | None | Follows the browser work | DESKTOP_PARITY §9.3 | M |
-| U36 | D31 | review pane | Commit or push from the review area (S9, S1); no capture of the pane | GitBar and a Review pane with Split / Full / Hide, Unstaged / Staged, Commit, Push, Pull request (`O:work-review`) | Not established (§9) | §9 | — |
+| U36 | D31 | review pane | Commit or push from the review area (S9, S1); no capture of the pane | The pane (Y036) shows a branch and changes chooser, Side by side, Unstaged / Staged / Commit / Branch / Last turn tabs, a branch line, Stage all and Revert all, per file Stage, Revert and Viewed, per hunk Edit, Stage hunk and Revert hunk, a commit message box with Write a message, Include unstaged, Commit, Push, Force, Pull request and an Open files in chooser | Not established (§9) | §9 | — |
 
 ### 3.5 Composer
 
