@@ -116,6 +116,26 @@ class AccountsBindings:
         if user is None:
             raise AccountsError("That pairing code is not valid.")
         db.execute("UPDATE pairing_codes SET consumed = 1 WHERE code = ?", (row["code"],))
+        return self.bind(user, kind, identity)
+
+    def bind(self, user: dict[str, Any], kind: str, identity: str) -> dict[str, Any]:
+        """Binds the chat identity to the user and mints the binding's bridge key.
+
+        What a redeemed code does, and what `ragon-admin node user bind` does on the primary for a
+        bridge set up before accounts (the owner's Signal bridges, moved without a new link).
+
+        Args:
+            user: The user (a store row as `user_by_id` answers it).
+            kind: The chat kind.
+            identity: The chat identity.
+
+        Returns:
+            dict[str, Any]: The binding, the user's name and the bridge key (shown once).
+        """
+        kind = self.check_kind(kind)
+        if not identity or len(identity) > MAX_IDENTITY:
+            raise AccountsError("The chat identity is missing or too long.")
+        db = self.store.db
         previous = db.execute(
             "SELECT user_id FROM bindings WHERE chat_kind = ? AND chat_identity = ?",
             (kind, identity),
