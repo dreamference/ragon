@@ -586,7 +586,14 @@ fn run_probe(args: &[String]) -> i32 {
         }
     };
     let port = flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(config.port);
-    let thread = state::Conversation::load(&state_dir).current;
+    // A bound bridge's conversation is in the account's home (serve.rs open_conversation).
+    let thread = state::Conversation::load(&state_dir).current.or_else(|| {
+        runtime()
+            .block_on(crate::agent::stored_conversation(port, &binding.credential()))
+            .ok()
+            .flatten()
+            .and_then(|stored| state::Conversation::from_json(&stored).current)
+    });
     match runtime().block_on(crate::agent::probe(port, &binding.credential(), thread.as_deref(), Duration::from_secs(60))) {
         Ok(answer) => {
             println!("{answer}");

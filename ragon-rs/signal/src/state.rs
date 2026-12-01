@@ -149,6 +149,9 @@ impl Config {
     }
 }
 
+/// The file of an unbound bridge's conversation, in its state folder.
+pub const CONVERSATION_FILE: &str = "conversation.json";
+
 /// `conversation.json`: the thread in use, the recent ones, and what the gate remembers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Conversation {
@@ -198,7 +201,7 @@ impl Conversation {
 
     /// A missing or unreadable file is an empty conversation: nothing in it is worth refusing to start.
     pub fn load(state: &Path) -> Conversation {
-        std::fs::read_to_string(state.join("conversation.json"))
+        std::fs::read_to_string(state.join(CONVERSATION_FILE))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .map(|value| Conversation::from_json(&value))
@@ -206,7 +209,21 @@ impl Conversation {
     }
 
     pub fn save(&self, state: &Path) -> std::io::Result<()> {
-        write_private(&state.join("conversation.json"), self.to_json().to_string().as_bytes())
+        write_private(&state.join(CONVERSATION_FILE), self.to_json().to_string().as_bytes())
+    }
+
+    /// Whether the bridge's folder still holds a conversation of its own (one from before the
+    /// binding: a bound bridge keeps it in the account's home, through `ragon web`).
+    pub fn on_disk(state: &Path) -> bool {
+        state.join(CONVERSATION_FILE).exists()
+    }
+
+    /// Removes the folder's own copy once `ragon web` holds it.
+    pub fn remove_from_disk(state: &Path) -> std::io::Result<()> {
+        match std::fs::remove_file(state.join(CONVERSATION_FILE)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
     }
 }
 
