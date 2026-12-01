@@ -377,7 +377,8 @@ pub(crate) fn hint_trust_ca(info: &Info, pem: &Path) {
 /// [`start`] does at first contact; the gate is then asked again by name, trusting only that CA,
 /// and the CA is pinned only once that works. A node pinned before is never used over plain HTTP
 /// again (a stored token would cross the network in the clear): while it does not answer (not up
-/// yet) its HTTPS gate is used with the pinned CA, and the model wait says so. A node never pinned
+/// yet) its HTTPS gate is used with the pinned CA, and the model wait says so; at its overlay name
+/// it is refused instead ([`when_unanswered`]). A node never pinned
 /// whose HTTPS gate cannot be reached by name falls back to plain HTTP without sign-in, and
 /// [`start`] says why.
 ///
@@ -387,14 +388,16 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
     secure_gate_at(host, codex_home, node_id, node_name, false).await
 }
 
-/// [`secure_gate`], where `overlay` says that `host` is the node's overlay name: any peer of the
-/// network may hold that name, so a refusal there never advises dropping the pin
-/// ([`not_the_pinned_node_line`]; specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §5).
+/// [`secure_gate`], where `overlay` says that `host` is the node's overlay name (the host itself
+/// says so too, [`at_overlay_host`]): any peer of the network may hold that name, so a refusal
+/// there never advises dropping the pin ([`not_the_pinned_node_line`]), and a pinned node that does
+/// not answer there is refused ([`when_unanswered`]; specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §5).
 ///
 /// # Errors
 /// As [`secure_gate`].
 pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_name: &str, overlay: bool) -> anyhow::Result<Secured> {
     let host = host.trim().trim_end_matches('/');
+    let overlay = at_overlay_host(host, overlay);
     let Some(tls) = same_authority_https(host).filter(|_| !crate::host_is_local(host)) else {
         return Ok(Secured::AsIs);
     };
@@ -410,14 +413,17 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
         // An older node (no TLS on its port), or one that is not up yet.
         // A pinned node stays on HTTPS whatever the advert says: a name that gives no gate, or a pin
         // that cannot be read, is a refusal, never plain HTTP.
-        let Some(path) = pin_of(node_id) else { return Ok(Secured::AsIs) };
-        let gate = https_gate_for(host, node_name);
-        return match (&gate, std::fs::read(&path)) {
-            (Some(gate), Ok(pem)) => {
-                crate::proxy::trust_node_ca(&pem);
-                Ok(Secured::Https(gate.clone()))
-            }
-            _ => bail!("{}", no_downgrade_line(node_name, gate.as_deref())),
+        let pin = pin_of(node_id);
+        return match when_unanswered(host, node_name, overlay, pin.is_some(), https_gate_for(host, node_name)) {
+            Unanswered::AsIs => Ok(Secured::AsIs),
+            Unanswered::Refuse(line) => bail!("{line}"),
+            Unanswered::Gate(gate) => match pin.map(std::fs::read) {
+                Some(Ok(pem)) => {
+                    crate::proxy::trust_node_ca(&pem);
+                    Ok(Secured::Https(gate))
+                }
+                _ => bail!("{}", no_downgrade_line(node_name, Some(&gate))),
+            },
         };
     };
     let advert_pinned = pin_of(node_id).is_some();
@@ -453,6 +459,48 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     }
     crate::proxy::trust_node_ca(presented.as_bytes());
     Ok(Secured::Https(gate))
+}
+
+/// Whether `host` is a node's overlay name: the caller says so (`said`), or the host itself is one
+/// by the locator's own test (prefix, node id, domain; case and a trailing dot do not matter). The
+/// host's own test covers a node remembered by its overlay name as an address (`node use
+/// ragon-<id>.<domain>:8000`), whose remote is empty.
+pub fn at_overlay_host(host: &str, said: bool) -> bool {
+    said || reqwest::Url::parse(host.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|name| ragon_node_locator::node_peer(&name).is_some())
+}
+
+/// What [`secure_gate_at`] does with a node that gave no answer over TLS at `host`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unanswered {
+    /// Use the host as it is (a node never pinned here: an older node, or one not up yet).
+    AsIs,
+    /// Use this HTTPS gate with the pinned CA (the node is not up yet).
+    Gate(String),
+    /// Refuse with this line.
+    Refuse(String),
+}
+
+/// A node never pinned here is used as it is. A pinned node keeps its HTTPS gate on the LAN, but at
+/// its overlay name (`overlay`) it is refused: any peer of the network may hold the name, and one
+/// that withholds this answer would meet the next client at the gate with its own CA. Its
+/// certificate never names the overlay name anyway, so that gate carries no session.
+pub fn when_unanswered(host: &str, node_name: &str, overlay: bool, pinned: bool, gate: Option<String>) -> Unanswered {
+    if !pinned {
+        return Unanswered::AsIs;
+    }
+    if overlay {
+        return Unanswered::Refuse(format!(
+            "Not used: {host} did not answer over https as node {node_name}; another peer of the network may hold \
+             the name. Ragon does not use plain http for it."
+        ));
+    }
+    match gate {
+        Some(gate) => Unanswered::Gate(gate),
+        None => Unanswered::Refuse(no_downgrade_line(node_name, None)),
+    }
 }
 
 /// Refuses a pinned node whose machine at `host` did not answer with the pinned identity: it
@@ -737,5 +785,52 @@ mod tests {
             not_the_pinned_node_line("spark-1", "http://192.0.2.7:8000", false, false),
             "The certificate of spark-1 has changed. If the node was set up again, run ragon login --reset-pin."
         );
+    }
+
+    /// R-3(b): `node use ragon-<id>.<domain>:8000` (or `http://…`) remembers the overlay name as an
+    /// address with no remote, so the caller's flag is false: the host itself says it.
+    #[test]
+    fn an_overlay_name_given_as_an_address_is_an_overlay_host() {
+        for host in [
+            "http://ragon-11111111-aaaa.netbird.selfhosted:8000",
+            "HTTP://RAGON-11111111-AAAA.NETBIRD.SELFHOSTED:8000",
+            "http://ragon-11111111-aaaa.netbird.selfhosted.:8000",
+        ] {
+            assert!(at_overlay_host(host, false), "{host}");
+        }
+        for host in ["http://192.0.2.7:8000", "http://spark-1.local:8000"] {
+            assert!(!at_overlay_host(host, false), "{host}");
+            assert!(at_overlay_host(host, true), "the caller's flag still counts: {host}");
+        }
+    }
+
+    /// R-3(a): a peer holding a pinned node's overlay name withholds the first probe. The overlay
+    /// gate it would get must not be handed out: the next client there would meet the peer's CA
+    /// and print the reset-pin advice (commands.rs `connect`, `start`).
+    #[test]
+    fn a_pinned_node_silent_at_its_overlay_name_is_refused_without_reset_advice() {
+        let overlay = "http://ragon-11111111-aaaa.netbird.selfhosted:8000";
+        let gate = || Some("https://ragon-11111111-aaaa.netbird.selfhosted:8000".to_string());
+        let Unanswered::Refuse(text) = when_unanswered(overlay, "spark-1", true, true, gate()) else {
+            panic!("a pinned node silent at its overlay name was not refused");
+        };
+        assert!(!text.contains("reset-pin") && !text.contains("set up again"), "{text}");
+        assert!(text.contains("did not answer over https as node spark-1"), "{text}");
+        assert!(text.contains("another peer of the network may hold the name"), "{text}");
+        assert!(text.contains("Ragon does not use plain http for it"), "{text}");
+        // On the LAN a pinned node that is not up yet keeps its gate.
+        let lan = "http://192.0.2.7:8000";
+        let lan_gate = Some("https://spark-1.local:8000".to_string());
+        assert_eq!(
+            when_unanswered(lan, "spark-1", false, true, lan_gate.clone()),
+            Unanswered::Gate(lan_gate.unwrap())
+        );
+        assert_eq!(
+            when_unanswered(lan, "spark-1", false, true, None),
+            Unanswered::Refuse(no_downgrade_line("spark-1", None))
+        );
+        // A node never pinned here is used as it is, at the overlay name too.
+        assert_eq!(when_unanswered(overlay, "spark-1", true, false, gate()), Unanswered::AsIs);
+        assert_eq!(when_unanswered(lan, "spark-1", false, false, None), Unanswered::AsIs);
     }
 }
