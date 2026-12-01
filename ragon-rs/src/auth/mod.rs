@@ -503,6 +503,16 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> Option<PathBuf> {
     if !wants_pin(gate) {
         return None;
     }
+    // At the proven overlay name the CA is the one the proof used: nothing is asked of the name
+    // again, with the system resolver or without a certificate check (REMOTE_ACCESS §16.4.1).
+    if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(gate)) {
+        crate::proxy::trust_node_ca(&bound.ca_pem);
+        // SAFETY: as below, before the Codex session spawns threads of its own.
+        unsafe {
+            std::env::set_var(CA_ENV, &bound.ca_path);
+        }
+        return Some(bound.ca_path);
+    }
     let pin_of = |id: &str| Some(pin::path(codex_home, id)).filter(|path| !id.trim().is_empty() && path.is_file());
     let named = match reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
         Ok(lenient) => fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).map(|info| info.node_id),
