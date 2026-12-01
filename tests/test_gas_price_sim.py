@@ -14,7 +14,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def load():
-    spec = importlib.util.spec_from_file_location("gas_price_sim", ROOT / "scripts" / "gas_price_sim.py")
+    spec = importlib.util.spec_from_file_location(
+        "gas_price_sim", ROOT / "scripts" / "gas_price_sim.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

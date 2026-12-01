@@ -9,6 +9,7 @@ constants below, taken from the measured runs the spec names, so every output is
 not a measurement.
 
     gas_price_sim.py table                  the spec's table: every mix and price set, all rule sets
+    gas_price_sim.py sensitivity            HEAVY at one price, gas rules, with the re-read and eviction switched
     gas_price_sim.py run MIX PRICES RULES   one run, as JSON (MIX heavy|ordinary|both180,
                                             PRICES 1/1|1/2|mixed, RULES today|gas|gas-fill|gas-serial)
 
@@ -38,12 +39,16 @@ TURN_OUT: Final[int] = 384  # output tokens per turn (the fair test's max_tokens
 APPEND: Final[int] = 60  # a later turn's new instruction, tokens
 CHUNK: Final[int] = 1024  # prefill chunk, tokens
 TICK: Final[float] = 0.05  # seconds per model step
-TOKENS_PER_PASS: Final[float] = 3.7  # accepted tokens per stream per decode pass (width 4: 87 tok/s at 170 ms)
+TOKENS_PER_PASS: Final[float] = (
+    3.7  # accepted tokens per stream per decode pass (width 4: 87 tok/s at 170 ms)
+)
 PASS_BASE_S: Final[float] = 0.066  # decode pass time = PASS_BASE_S + PASS_PER_STREAM_S * width
 PASS_PER_STREAM_S: Final[float] = 0.026
 PASS_PER_100K_S: Final[float] = 0.06  # each decoder's context adds this per 100K tokens
 PASS_SLOWDOWN_BESIDE_CHUNK: Final[float] = 2.5  # width 4: 170 -> 428 ms with a side chunk in flight
-CHUNK_BESIDE_S: Final[float] = 0.8  # one 1024-token chunk beside decode, plus CHUNK_DEPTH_S per 100K of depth
+CHUNK_BESIDE_S: Final[float] = (
+    0.8  # one 1024-token chunk beside decode, plus CHUNK_DEPTH_S per 100K of depth
+)
 CHUNK_ALONE_S: Final[float] = 0.4  # the same chunk with no decode beside it (about 2.6K tokens/s)
 CHUNK_DEPTH_S: Final[float] = 0.25
 HOLD_S: Final[float] = 3.0  # today: --prefill-max-hold
@@ -68,7 +73,7 @@ def prices_for(mix: str, price_set: str) -> list[int]:
     Args:
         mix: A key of MIXES.
         price_set: "1/1" every conversation at 1; "1/2" the longest size at 2, the rest at 1 (both180: the
-            second conversation at 2); "mixed" alternating 1 and 2 within each size, the first at 1.
+            second conversation at 2); "mixed" alternating 1 and 2 within each size, the first at 1 (both180: the first at 2).
 
     Returns:
         One price per conversation, in the mix's order.
@@ -80,6 +85,8 @@ def prices_for(mix: str, price_set: str) -> list[int]:
         if mix == "both180":
             return [1, 2]
         return [2 if s == max(sizes) else 1 for s in sizes]
+    if price_set == "mixed" and mix == "both180":
+        return [2, 1]
     if price_set == "mixed":
         out, seen = [], {}
         for s in sizes:
@@ -121,7 +128,9 @@ class Conversation:
     tail: int = 0  # pages of the running turn (instruction, output, growth); 0 between turns
     turns_done: int = 0
     last_used: float = 0.0
-    reread_turn1: bool = True  # turn 1 of a >= 30K conversation reads again from the start (state checkpoints)
+    reread_turn1: bool = (
+        True  # turn 1 of a >= 30K conversation reads again from the start (state checkpoints)
+    )
 
     def pages(self) -> int:
         """The KV pages its session holds."""
@@ -130,6 +139,7 @@ class Conversation:
 
 TAIL_PAGES: Final[int] = math.ceil((APPEND + TURN_OUT) / PAGE) + 2
 
+
 @dataclass
 class Sim:
     """The model: conversations, the request queue, the running set and the clock."""
@@ -137,6 +147,8 @@ class Sim:
     mix: str
     price_set: str
     rules: str
+    reread: bool = True  # the second turn of a >= 30K conversation reads its history again
+    tail_first: bool = True  # gas rules take pages tail first; False: whole sessions, as today
     convs: list[Conversation] = field(default_factory=list)
     queue: list[Request] = field(default_factory=list)
     running: list[Request] = field(default_factory=list)
@@ -153,7 +165,9 @@ class Sim:
     def __post_init__(self) -> None:
         """Builds the conversations and sends each one's first turn, one second apart as the fair test does."""
         for size, price in zip(MIXES[self.mix], prices_for(self.mix, self.price_set), strict=True):
-            self.convs.append(Conversation(size=size, price=price, reread_turn1=size >= 30000))
+            self.convs.append(
+                Conversation(size=size, price=price, reread_turn1=self.reread and size >= 30000)
+            )
         self.starts = [float(i) for i in range(len(self.convs))]
 
     def send(self, conv: int, turn: int) -> None:
@@ -233,7 +247,11 @@ class Sim:
                 continue
             busy = {x.conv for x in self.running}
             idle = sorted(
-                (i for i, c in enumerate(self.convs) if c.pages() and i not in busy and i != r.conv),
+                (
+                    i
+                    for i, c in enumerate(self.convs)
+                    if c.pages() and i not in busy and i != r.conv
+                ),
                 key=lambda i: self.convs[i].last_used,
             )
             if self.free_pages() + sum(self.convs[i].pages() for i in idle) < need:
@@ -257,10 +275,17 @@ class Sim:
             idle = []
             for i, c in enumerate(self.convs):
                 o = self.owner(i)
-                if c.pages() and i not in busy and i != r.conv and (o is None or o.rank() > r.rank()):
+                if (
+                    c.pages()
+                    and i not in busy
+                    and i != r.conv
+                    and (o is None or o.rank() > r.rank())
+                ):
                     idle.append(i)
             # The lowest-ranked holder gives first: a session whose next turn is served last (or has none).
-            idle.sort(key=lambda i: (o.rank() if (o := self.owner(i)) else (0, 1 << 62)), reverse=True)
+            idle.sort(
+                key=lambda i: o.rank() if (o := self.owner(i)) else (0, 1 << 62), reverse=True
+            )
             victims = idle + [x.conv for x in reversed(lower)]
             if self.free_pages() + sum(self.convs[i].pages() for i in victims) < need:
                 return  # it waits for higher-ranked requests to finish; nothing behind it goes first
@@ -268,7 +293,7 @@ class Sim:
                 short = need - self.free_pages()
                 if short <= 0:
                     break
-                self.take(i, short)
+                self.take(i, short if self.tail_first else self.convs[i].pages())
             if len(self.running) >= SEATS:
                 lower = sorted((x for x in self.running if x.rank() > r.rank()), key=Request.rank)
                 if not lower:
@@ -324,7 +349,9 @@ class Sim:
         pick = shortest if self.last_oldest else oldest
         held = decoding and pick.to_read > WARM_APPEND and pick.hold_until > self.t
         if held:
-            free = [p for p in waiting if p.to_read <= ARRIVAL_SHORT and not (p.hold_until > self.t)]
+            free = [
+                p for p in waiting if p.to_read <= ARRIVAL_SHORT and not (p.hold_until > self.t)
+            ]
             if free:
                 return min(free, key=lambda p: (p.to_read, p.seq))
             return None
@@ -341,9 +368,16 @@ class Sim:
         self.admit()
         decoders, prefills = self.units()
         if self.chunk_of is not None and self.chunk_of not in prefills and self.rules != "today":
-            self.chunk_of, self.chunk_left = None, 0.0  # a lower price yields its chunk slot at once
+            self.chunk_of, self.chunk_left = (
+                None,
+                0.0,
+            )  # a lower price yields its chunk slot at once
         if self.chunk_of is None:
-            nxt = self.pick_today(prefills, bool(decoders)) if self.rules == "today" else (prefills or [None])[0]
+            nxt = (
+                self.pick_today(prefills, bool(decoders))
+                if self.rules == "today"
+                else (prefills or [None])[0]
+            )
             if nxt is not None:
                 self.chunk_of, self.chunk_left = nxt, self.chunk_seconds(nxt, bool(decoders))
         made = 0.0
@@ -396,7 +430,9 @@ class Sim:
                 {
                     "size": c.size,
                     "price": c.price,
-                    "cold_first_token_s": round(first - self.starts[i], 1) if first is not None else None,
+                    "cold_first_token_s": round(first - self.starts[i], 1)
+                    if first is not None
+                    else None,
                     "turns": c.turns_done,
                     "later_median_s": round(statistics.median(later), 1) if later else None,
                     "tokens": tokens,
@@ -414,7 +450,14 @@ class Sim:
         }
 
 
-def simulate(mix: str, price_set: str, rules: str, window: float = WINDOW_S) -> dict[str, object]:
+def simulate(
+    mix: str,
+    price_set: str,
+    rules: str,
+    window: float = WINDOW_S,
+    reread: bool = True,
+    tail_first: bool = True,
+) -> dict[str, object]:
     """Runs one mix at one price set under one rule set.
 
     Args:
@@ -422,6 +465,8 @@ def simulate(mix: str, price_set: str, rules: str, window: float = WINDOW_S) -> 
         price_set: One of PRICE_SETS.
         rules: One of RULES.
         window: Simulated seconds.
+        reread: Whether the second turn of a >= 30K conversation reads its history again (measured: it does).
+        tail_first: Whether the gas rules take pages tail first (0.9.10's eviction) or whole sessions.
 
     Returns:
         The summary: output over the first 1200 s, and per conversation its price, cold first token,
@@ -429,7 +474,9 @@ def simulate(mix: str, price_set: str, rules: str, window: float = WINDOW_S) -> 
     """
     if rules not in RULES:
         raise ValueError(f"unknown rules {rules}")
-    return Sim(mix=mix, price_set=price_set, rules=rules).run(window)
+    return Sim(mix=mix, price_set=price_set, rules=rules, reread=reread, tail_first=tail_first).run(
+        window
+    )
 
 
 def cell(conv: list[dict[str, object]], size: int, key: str) -> str:
@@ -458,17 +505,42 @@ def table() -> str:
                 conv = s["conversations"]
                 assert isinstance(conv, list)
                 firsts = "; ".join(
-                    f"{size // 1000}K: {cell(conv, size, 'cold_first_token_s')}" for size in sorted(set(MIXES[mix]))
+                    f"{size // 1000}K: {cell(conv, size, 'cold_first_token_s')}"
+                    for size in sorted(set(MIXES[mix]))
                 )
                 later = " / ".join(cell(conv, size, "later_median_s") for size in (2000, 30000))
-                rows.append(f"| {mix} | {ps} | {rules} | {s['output_tok_s_first_1200']} | {firsts} | {later} |")
+                rows.append(
+                    f"| {mix} | {ps} | {rules} | {s['output_tok_s_first_1200']} | {firsts} | {later} |"
+                )
     return head + "\n".join(rows) + "\n"
+
+
+def sensitivity() -> str:
+    """HEAVY at one price under the gas rules with the model's two uncertain inputs switched, as Markdown."""
+    rows = [
+        "| second-turn re-read | eviction | output tok/s (first 1200 s) | 180K first tokens s | 2K later median s |",
+        "|---|---|---|---|---|",
+    ]
+    for reread in (True, False):
+        for tail_first in (True, False):
+            s = simulate("heavy", "1/1", "gas", reread=reread, tail_first=tail_first)
+            conv = s["conversations"]
+            assert isinstance(conv, list)
+            rows.append(
+                f"| {'on' if reread else 'off'} | {'tail first' if tail_first else 'whole session'} "
+                f"| {s['output_tok_s_first_1200']} | {cell(conv, 180000, 'cold_first_token_s')} "
+                f"| {cell(conv, 2000, 'later_median_s')} |"
+            )
+    return "\n".join(rows) + "\n"
 
 
 def main(argv: list[str]) -> int:
     """The command line (see the module docstring)."""
     if argv[:1] == ["table"]:
         print(table(), end="")
+        return 0
+    if argv[:1] == ["sensitivity"]:
+        print(sensitivity(), end="")
         return 0
     if argv[:1] == ["run"] and len(argv) == 4:
         print(json.dumps(simulate(argv[1], argv[2], argv[3]), indent=1))
