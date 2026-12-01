@@ -1345,7 +1345,8 @@ async fn wait_for_model_within(
     poll: Duration,
 ) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
     let url = reqwest::Url::parse(host)?;
-    let client = if let Some(name) = url.domain() {
+    let bound = proxy::overlay_binding().is_some_and(|bound| bound.covers(host));
+    let client = if let (Some(name), false) = (url.domain(), bound) {
         let port = url.port_or_known_default().context("model server URL has no port")?;
         resolved_probe_client(name, Duration::from_secs(15), tokio::net::lookup_host((name, port))).await?
     } else {

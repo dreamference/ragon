@@ -90,14 +90,15 @@ fn parsed_host(url: &str) -> Option<String> {
 /// The domain NetBird gives the peers of a Ragon network (REMOTE_ACCESS §4.1).
 const OVERLAY_DOMAIN: &str = "netbird.selfhosted";
 
-/// Whether the host of `url` is a name under the overlay's domain: such a host follows the rule of
+/// Whether the host of `url` is a name under the overlay's domain, or a node's overlay name under
+/// another domain (`ragon-<id>.<domain>`, as the locator reads it): such a host follows the rule of
 /// REMOTE_ACCESS §16.4.1 whatever its source, TLS under the node's pin or a refusal, never a first-use
 /// pin and never plain HTTP. Only the name is judged here; an address inside NetBird's network is
 /// recognised by the destination rule's other half (row R2, D1), which needs NetBird's own report.
 pub fn is_overlay_host(url: &str) -> bool {
     parsed_host(url).is_some_and(|host| {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        host.strip_suffix(OVERLAY_DOMAIN).is_some_and(|rest| rest.ends_with('.'))
+        host.strip_suffix(OVERLAY_DOMAIN).is_some_and(|rest| rest.ends_with('.')) || ragon_node_locator::node_peer(&host).is_some()
     })
 }
 
@@ -222,6 +223,14 @@ mod tests {
         assert_eq!(host_name("gb10:8000").as_deref(), Some("gb10"));
         assert_eq!(host_name("http://user:secret@host:1/").as_deref(), Some("host"));
         assert_eq!(host_name(""), None);
+    }
+
+    #[test]
+    fn a_node_overlay_name_under_another_domain_is_an_overlay_host() {
+        for url in ["http://ragon-0123abcd-ef01.netbird.selfhosted:8000", "http://ragon-0123abcd-ef01.corp.example:8000", "https://RAGON-0123ABCD-EF01.corp.example.:8000/v1"] {
+            assert!(is_overlay_host(url), "{url}");
+        }
+        assert!(!is_overlay_host("http://spark.local:8000") && !is_overlay_host("http://ragon-nothex.corp.example:8000"));
     }
 
     #[test]
