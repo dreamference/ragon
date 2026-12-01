@@ -1004,6 +1004,7 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
     let os = os_name();
     // A node id is a random UUID bound to no key: a second node that claims an id this client holds
     // a web CA for is refused before anything is installed (finding 13b).
+    single_node_refusal(os, &folder, &bundle.node)?;
     let web_claim = folder.join(format!("web-ca-{}.pem", bundle.node));
     if !bundle.web_ca.is_empty() {
         claim_web_ca(&web_claim, &bundle.web_ca, &advert.node.name)?;
@@ -1065,6 +1066,47 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
         format!("✅ Enrolled. Off this LAN, ragon reaches {} as {} while NetBird is connected.", advert.node.name, bundle.overlay_name),
         "   `netbird status` shows the overlay; on the node, `ragon-admin remote peers` lists this machine.".to_string(),
     ])
+}
+
+/// Whether the platform's certificate verifier enforces a root's name constraints (T15b, re-check 3
+/// M2): the compiled-in table, filled from the runners' results. Linux is measured here with
+/// OpenSSL's verifier; macOS and Windows stay `false` until T15b has run on their runners, and an
+/// unknown platform counts as not enforcing.
+pub fn platform_enforces_name_constraints(os: &str) -> bool {
+    matches!(os, "linux")
+}
+
+/// The ids (first eight characters) of the nodes whose CAs, web or remote-access, this client's
+/// folder holds, counted together (re-check 4 F2).
+fn held_node_ids(folder: &Path) -> std::collections::BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Default::default() };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let id = name.strip_prefix("web-ca-").and_then(|rest| rest.strip_suffix(".pem")).or_else(|| name.strip_prefix("node-ca-").and_then(|rest| rest.strip_suffix(".crt")))?;
+            Some(id.chars().take(8).collect::<String>())
+        })
+        .collect()
+}
+
+/// Where the verifier ignores name constraints every joined node's CA is effectively unconstrained,
+/// so the system store may hold one node's CAs only (re-check 4 F2): a join of another node there is
+/// refused before anything is installed. Always fine where the platform enforces them.
+pub fn single_node_refusal(os: &str, folder: &Path, node_id: &str) -> Result<(), String> {
+    if platform_enforces_name_constraints(os) {
+        return Ok(());
+    }
+    let own: String = node_id.chars().take(8).collect();
+    let others: Vec<String> = held_node_ids(folder).into_iter().filter(|id| *id != own).collect();
+    if others.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "this {os} does not enforce a root's name constraints, so its system store may hold one node's CAs only; node {} is already joined here (nothing was installed)",
+            others.join(", ")
+        ))
+    }
 }
 
 /// Whether this client already holds a web CA for the id: the same CA is fine (a rejoin); another
@@ -1409,6 +1451,27 @@ mod tests {
         assert_eq!(claim_web_ca(&held, "CA-A", "first"), Ok(()), "the same CA");
         assert!(claim_web_ca(&held, "CA-B", "impostor").unwrap_err().contains("impostor"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn where_constraints_are_not_enforced_the_store_holds_one_nodes_cas_only() {
+        let folder = std::env::temp_dir().join(format!("ragon-single-node-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(platform_enforces_name_constraints("linux"));
+        assert!(!platform_enforces_name_constraints("some-new-os"), "unknown counts as not enforcing");
+        assert_eq!(single_node_refusal("windows", &folder, NODE_ID), Ok(()), "the first node");
+        std::fs::write(folder.join(format!("web-ca-{NODE_ID}.pem")), "x").unwrap();
+        assert_eq!(single_node_refusal("windows", &folder, NODE_ID), Ok(()), "a rejoin of the same node");
+        let other = "99999999-0000-0000-0000-000000000000";
+        assert!(single_node_refusal("darwin", &folder, other).unwrap_err().contains("7c1e0c7a"));
+        assert_eq!(single_node_refusal("linux", &folder, other), Ok(()), "enforced here");
+        // The remote-access CA of a node counts as that node (web and remote-access together).
+        let lone = std::env::temp_dir().join(format!("ragon-single-node-ra-{}", std::process::id()));
+        std::fs::create_dir_all(&lone).unwrap();
+        std::fs::write(lone.join("node-ca-99999999.crt"), "x").unwrap();
+        assert!(single_node_refusal("windows", &lone, NODE_ID).is_err());
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(&lone);
     }
 
     #[test]
