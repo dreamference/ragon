@@ -26,6 +26,16 @@ use crate::bridge::ApprovalKind;
 
 /// `ragon web`'s device cookie name (ragon-rs/web/src/auth.rs).
 pub const DEVICE_COOKIE: &str = "ragon_device";
+/// How a binding key travels in the credential string the bridge passes around: the whole
+/// `Authorization` value. Anything else is the device cookie (`ragon_device=…`).
+pub const BEARER: &str = "Bearer ";
+
+/// The header line that carries the bridge's credential to `ragon web`: the binding key the primary
+/// minted for this Signal account (AUTH §14.1) as a Bearer, or the 0.9.8 device cookie.
+pub fn credential_line(credential: &str) -> String {
+    if credential.starts_with(BEARER) { format!("Authorization: {credential}") } else { format!("Cookie: {credential}") }
+}
+
 /// The name the first bridge's device gets in `ragon web devices`.
 pub const DEVICE_NAME: &str = "signal-bridge";
 
@@ -265,9 +275,10 @@ pub fn saved_from(body: &str) -> Saved {
 /// Puts one attachment into an Ask thread's folder (`/api/upload`, with `read=1` so an image's text
 /// is read and the model's image support reported; specs/DREAMFERENCE_RAGON_SIGNAL.md §19.1).
 pub async fn upload(port: u16, cookie: &str, thread: &str, name: &str, image: bool, bytes: &[u8]) -> Result<Saved, String> {
+    let auth = credential_line(cookie);
     let kind = if image { "image" } else { "file" };
     let mut request = format!(
-        "POST /api/upload?thread={}&kind={kind}&name={}&read=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /api/upload?thread={}&kind={kind}&name={}&read=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         form_escape(thread),
         form_escape(name),
         bytes.len()
@@ -285,9 +296,10 @@ pub async fn upload(port: u16, cookie: &str, thread: &str, name: &str, image: bo
 /// A voice note as text, through `ragon web`'s `/api/transcribe` (the speech-to-text service on
 /// the node): the text, or what went wrong (specs/DREAMFERENCE_RAGON_SIGNAL.md §19.5).
 pub async fn transcribe(port: u16, cookie: &str, media: &str, bytes: &[u8]) -> Result<String, String> {
+    let auth = credential_line(cookie);
     let media: String = media.split(';').next().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || "/-.+".contains(*c)).collect();
     let mut request = format!(
-        "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /api/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     )
     .into_bytes();
@@ -308,7 +320,8 @@ pub fn heard_from(body: &[u8]) -> Result<String, String> {
 
 /// The files `thread`'s agent changed since `since_ms` (`/api/ask/files`): (name, bytes).
 pub async fn made_files(port: u16, cookie: &str, thread: &str, since_ms: u64) -> Result<Vec<(String, u64)>, String> {
-    let request = format!("GET /api/ask/files?thread={}&since={since_ms} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n", form_escape(thread));
+    let auth = credential_line(cookie);
+    let request = format!("GET /api/ask/files?thread={}&since={since_ms} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n", form_escape(thread));
     let (status, _, body) = http(port, request.as_bytes()).await?;
     if status != 200 {
         return Err(format!("ragon web did not list the thread's files (HTTP {status})"));
@@ -328,8 +341,9 @@ pub fn made_from(value: &Value) -> Vec<(String, u64)> {
 
 /// One file of `thread`'s folder (`/api/ask/file`), which `ragon web` refuses at `/airgapped on`.
 pub async fn made_file(port: u16, cookie: &str, thread: &str, name: &str) -> Result<Vec<u8>, String> {
+    let auth = credential_line(cookie);
     let request = format!(
-        "GET /api/ask/file?thread={}&name={} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+        "GET /api/ask/file?thread={}&name={} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n",
         form_escape(thread),
         form_escape(name)
     );
@@ -343,12 +357,13 @@ pub async fn made_file(port: u16, cookie: &str, thread: &str, name: &str) -> Res
 
 /// A JSON request to one of `ragon web`'s routes (Night Shift's, §19.7): GET, or POST with a body.
 pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let auth = credential_line(cookie);
     let request = match body {
-        None => format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"),
+        None => format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n"),
         Some(body) => {
             let body = body.to_string();
             format!(
-                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
         }
@@ -409,7 +424,8 @@ impl ChatSettings {
 }
 
 pub async fn chat_settings(port: u16, cookie: &str) -> Result<ChatSettings, String> {
-    let request = format!("GET /api/chat/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n");
+    let auth = credential_line(cookie);
+    let request = format!("GET /api/chat/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
     let (status, _, body) = http(port, request.as_bytes()).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the chat settings (HTTP {status})"));
@@ -438,7 +454,8 @@ pub async fn thread_airgap(port: u16, cookie: &str, thread: &str) -> Result<bool
 }
 
 async fn airgapped(port: u16, cookie: &str, path: &str) -> Result<Value, String> {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n");
+    let auth = credential_line(cookie);
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
     let (status, _, body) = http(port, request.as_bytes()).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the air-gap level (HTTP {status})"));
@@ -481,7 +498,10 @@ impl Connection {
         let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
         let headers = request.headers_mut();
         headers.insert(header::ORIGIN, HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?);
-        headers.insert(header::COOKIE, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?);
+        match cookie.strip_prefix(BEARER) {
+            Some(_) => headers.insert(header::AUTHORIZATION, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
+            None => headers.insert(header::COOKIE, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
+        };
         let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))?;
         let (sink, mut stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -532,6 +552,48 @@ impl Connection {
         self.send(json!({ "id": id, "method": method, "params": params })).await?;
         Ok(id)
     }
+}
+
+/// What `ragon signal migrate` checks before it switches a bridge (`ragon-signal probe`): `ragon web`
+/// takes `credential` on `/ws` as a phone bridge, the tab connects and initializes, and, when the
+/// conversation has a thread, that thread's latest turn is listed (`thread/turns/list`, read only:
+/// nothing is written to the thread). Answers `{"thread", "turns"}` or why it failed.
+///
+/// # Errors
+/// `ragon web` refused the credential, the app-server failed, or nothing answered within `wait`.
+pub async fn probe(port: u16, credential: &str, thread: Option<&str>, wait: std::time::Duration) -> Result<Value, String> {
+    let (mut connection, mut incoming) = Connection::open(port, credential).await?;
+    let mut calls = Vec::new();
+    for message in handshake() {
+        calls.push(connection.call(message).await?);
+    }
+    let asked = match thread {
+        Some(thread) => Some(connection.request("thread/turns/list", json!({ "threadId": thread, "limit": 1 })).await?),
+        None => None,
+    };
+    let reading = async {
+        loop {
+            match incoming.recv().await {
+                Some(Incoming::Answer { error: Some(error), .. }) => return Err(format!("ragon web refused a call: {error}")),
+                Some(Incoming::Answer { call, error: None }) => {
+                    calls.retain(|c| *c != call);
+                    if asked.is_none() && calls.is_empty() {
+                        return Ok(json!({ "thread": Value::Null, "turns": 0 }));
+                    }
+                }
+                Some(Incoming::Message(message)) if asked.as_ref().is_some_and(|id| message.get("id") == Some(id)) => {
+                    if let Some(error) = message.get("error") {
+                        return Err(format!("the thread could not be read: {error}"));
+                    }
+                    let turns = message.pointer("/result/data").and_then(Value::as_array).map_or(0, Vec::len);
+                    return Ok(json!({ "thread": thread, "turns": turns }));
+                }
+                Some(Incoming::Message(_)) => {}
+                Some(Incoming::Closed) | None => return Err("ragon web closed the connection".to_string()),
+            }
+        }
+    };
+    tokio::time::timeout(wait, reading).await.map_err(|_| "ragon web did not answer in time".to_string())?
 }
 
 /// The opening of every connection: connect the tab to the app-server, `initialize`, `initialized`.

@@ -210,6 +210,64 @@ impl Conversation {
     }
 }
 
+/// `binding.json`: the Ragon account this Signal account is bound to (specs/DREAMFERENCE_AUTH.md
+/// §14.1) and the key the primary minted for the binding. With it the bridge reaches `ragon web`
+/// as that account (`Authorization: Bearer`), not with the device cookie, which stays beside it
+/// until `ragon signal migrate` has seen the binding answer a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountBinding {
+    /// The node user's name.
+    pub username: String,
+    /// The binding's key (`sk-ragon-…`, named `bridge-…` at the primary).
+    pub key: String,
+    /// The chat identity the primary bound: this bridge's Signal account (E.164).
+    pub identity: String,
+}
+
+impl AccountBinding {
+    pub fn to_json(&self) -> Value {
+        json!({ "username": self.username, "key": self.key, "identity": self.identity })
+    }
+
+    pub fn from_json(value: &Value) -> Option<AccountBinding> {
+        let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        Some(AccountBinding { username: field("username")?, key: field("key")?, identity: field("identity")? })
+    }
+
+    /// The credential string the agent calls take (agent::credential_line).
+    pub fn credential(&self) -> String {
+        format!("{}{}", crate::agent::BEARER, self.key)
+    }
+}
+
+/// The account binding, when the bridge has one.
+pub fn load_binding(state: &Path) -> Option<AccountBinding> {
+    let text = std::fs::read_to_string(state.join("binding.json")).ok()?;
+    AccountBinding::from_json(&serde_json::from_str(&text).ok()?)
+}
+
+pub fn save_binding(state: &Path, binding: &AccountBinding) -> std::io::Result<()> {
+    write_private(&state.join("binding.json"), binding.to_json().to_string().as_bytes())
+}
+
+/// Removes the account binding (a migration rolled back); true when there was one.
+pub fn remove_binding(state: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(state.join("binding.json")) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Removes the device cookie, once the old device is revoked in `ragon web`; true when there was one.
+pub fn remove_cookie(state: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(state.join("device-cookie")) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 /// The `ragon web` device cookie (`ragon_device=…`).
 pub fn load_cookie(state: &Path) -> Option<String> {
     std::fs::read_to_string(state.join("device-cookie")).ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())

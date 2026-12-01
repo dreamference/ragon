@@ -35,6 +35,13 @@
 //! - `account --state DIR`: the number, the mode, the user served and the account id (§18.4)
 //! - `bind --state DIR`: a fresh six-digit code that makes its first sender the owner
 //! - `trust-owner --state DIR`: §5.3 on the bridge's data, with the unit stopped
+//! - `account-bind --state DIR`: keep the account binding `{username, key, identity}` read from stdin
+//!   (`binding.json`, AUTH §14.1); the bridge then reaches `ragon web` with the key, not the cookie
+//! - `account-unbind --state DIR`: drop the binding again (a migration rolled back)
+//! - `forget-cookie --state DIR`: delete the device cookie once the old device is revoked
+//! - `probe --state DIR [--port N]`: what `ragon signal migrate` checks first (agent::probe), with the
+//!   binding's key, against `ragon web` on the bridge's port (or `--port`)
+//! - `set-port --state DIR --port N`: point the bridge at another `ragon web` (its account's own)
 
 use std::io::BufRead;
 use std::io::Write;
@@ -59,7 +66,9 @@ const USAGE: &str = "Usage: ragon signal setup [--name NAME] [--number +NUMBER [
 const BRIDGE_USAGE: &str = "       ragon-signal serve --state DIR [--runtime DIR]   (what the system unit runs; nobody types it)";
 
 /// The commands only the bridge's own account runs, through the `ragon-signal` binary.
-pub const BRIDGE_COMMANDS: &[&str] = &["serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set"];
+pub const BRIDGE_COMMANDS: &[&str] = &[
+    "serve", "init", "retool", "pair", "bind", "trust-owner", "account", "delivery-set", "account-bind", "account-unbind", "forget-cookie", "probe", "set-port",
+];
 
 /// How `run` was reached.
 #[derive(Clone, Debug)]
@@ -219,7 +228,8 @@ fn unexpected_argument(command: &str, rest: &[String]) -> Option<String> {
         ),
         "retool" => (&[], &["--state", "--signal-cli", "--version", "--env"]),
         "pair" => (&[], &["--state", "--code", "--port", "--device"]),
-        "bind" | "trust-owner" | "account" => (&[], &["--state"]),
+        "bind" | "trust-owner" | "account" | "account-bind" | "account-unbind" | "forget-cookie" => (&[], &["--state"]),
+        "probe" | "set-port" => (&[], &["--state", "--port"]),
         "verify-signal-cli" => (&[], &["--file", "--signature"]),
         "trust" | "start" | "stop" | "unit" => (&[], &["--name"]),
         "delivery" => (&[], &["--name"]),
@@ -261,6 +271,26 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
         Some("retool") => run_retool(&args[1..]),
         Some("pair") => run_pair(&args[1..]),
         Some("bind") => run_bind(&args[1..]),
+        Some("account-bind") => run_account_bind(&args[1..], std::io::stdin().lock()),
+        Some("account-unbind") => match state::remove_binding(&state_flag(&args[1..])) {
+            Ok(had) => {
+                println!("{}", if had { "✅ The account binding is gone; the bridge answers with its device cookie again." } else { "No account binding to remove." });
+                0
+            }
+            Err(err) => {
+                eprintln!("❌ {err}");
+                1
+            }
+        },
+        Some("forget-cookie") => match state::remove_cookie(&state_flag(&args[1..])) {
+            Ok(_) => 0,
+            Err(err) => {
+                eprintln!("❌ {err}");
+                1
+            }
+        },
+        Some("probe") => run_probe(&args[1..]),
+        Some("set-port") => run_set_port(&args[1..]),
         Some("trust-owner") => run_trust_owner(&args[1..]),
         Some("account") => match Config::load(Path::new(&flag(&args[1..], "--state").unwrap_or_else(|| unit::STATE_DIR.to_string()))) {
             Ok(config) => {
@@ -502,6 +532,89 @@ fn run_verify_signal_cli(args: &[String]) -> i32 {
         }
         Err(err) => {
             eprintln!("❌ signal-cli's signature check failed, so nothing is unpacked: {err}");
+            1
+        }
+    }
+}
+
+fn state_flag(args: &[String]) -> PathBuf {
+    PathBuf::from(flag(args, "--state").unwrap_or_else(|| unit::STATE_DIR.to_string()))
+}
+
+/// `account-bind`: the binding arrives on stdin (a command line is public), as JSON.
+fn run_account_bind(args: &[String], mut input: impl std::io::Read) -> i32 {
+    let state_dir = state_flag(args);
+    let mut text = String::new();
+    let binding = input.read_to_string(&mut text).ok().and_then(|_| serde_json::from_str(&text).ok()).and_then(|value| state::AccountBinding::from_json(&value));
+    let Some(binding) = binding else {
+        eprintln!("❌ account-bind reads {{\"username\", \"key\", \"identity\"}} from stdin");
+        return 2;
+    };
+    if let Ok(config) = Config::load(&state_dir)
+        && config.account != binding.identity
+    {
+        eprintln!("❌ The binding is for {}, but this bridge runs {}.", binding.identity, config.account);
+        return 1;
+    }
+    match state::save_binding(&state_dir, &binding) {
+        Ok(()) => {
+            println!("✅ Bound to the Ragon account {}; the bridge uses it from its next start.", binding.username);
+            0
+        }
+        Err(err) => {
+            eprintln!("❌ Could not keep the binding: {err}");
+            1
+        }
+    }
+}
+
+/// `probe`: prints agent::probe's answer as one JSON line; exit 0 only when it succeeded.
+fn run_probe(args: &[String]) -> i32 {
+    let state_dir = state_flag(args);
+    let Some(binding) = state::load_binding(&state_dir) else {
+        eprintln!("❌ This bridge has no account binding to probe with.");
+        return 1;
+    };
+    let config = match Config::load(&state_dir) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("❌ {err}");
+            return 1;
+        }
+    };
+    let port = flag(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(config.port);
+    let thread = state::Conversation::load(&state_dir).current;
+    match runtime().block_on(crate::agent::probe(port, &binding.credential(), thread.as_deref(), Duration::from_secs(60))) {
+        Ok(answer) => {
+            println!("{answer}");
+            0
+        }
+        Err(err) => {
+            eprintln!("❌ {err}");
+            1
+        }
+    }
+}
+
+/// `set-port`: the `ragon web` the bridge answers with (another account's own, §14.1).
+fn run_set_port(args: &[String]) -> i32 {
+    let state_dir = state_flag(args);
+    let Some(port) = flag(args, "--port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p > 0) else {
+        eprintln!("❌ set-port needs --port N");
+        return 2;
+    };
+    let mut config = match Config::load(&state_dir) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("❌ {err}");
+            return 1;
+        }
+    };
+    config.port = port;
+    match config.save(&state_dir) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("❌ {err}");
             1
         }
     }

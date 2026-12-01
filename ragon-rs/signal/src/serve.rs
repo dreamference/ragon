@@ -76,7 +76,15 @@ struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
     config: Config,
+    /// The credential sent to `ragon web`: the binding's `Bearer …`, or the device cookie.
     cookie: String,
+    /// The device cookie kept while a binding is new: used only when `ragon web` refuses the key.
+    /// A refused key never unlinks the device or deletes Signal state (AUTH §14.1's unlink on a
+    /// revoked binding is not built: a refusal must never lose the owner's Signal link).
+    fallback_cookie: Option<String>,
+    /// When the bridge last delivered an answer to the owner over the binding (status.json, for
+    /// `ragon signal migrate`, which revokes the old device only after that).
+    binding_answered_ms: Option<u64>,
     signal: SignalCli,
     gate: Gate,
     bridge: Bridge,
@@ -129,7 +137,12 @@ Its keys are still in the bridge's state: `ragon signal remove` deletes them; `r
 /// except [`Stop::Unlinked`].
 pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), Stop> {
     let config = Config::load(state_dir)?;
-    let cookie = state::load_cookie(state_dir).ok_or_else(|| "the bridge is not paired with `ragon web` (run `ragon signal setup`)".to_string())?;
+    // The account binding wins (AUTH §14.1); the device cookie stays as the fallback until the
+    // migration has seen the binding answer and revoked the old device.
+    let (cookie, fallback_cookie) = match state::load_binding(state_dir) {
+        Some(binding) => (binding.credential(), state::load_cookie(state_dir)),
+        None => (state::load_cookie(state_dir).ok_or_else(|| "the bridge is not paired with `ragon web` (run `ragon signal setup`)".to_string())?, None),
+    };
     let conversation = Conversation::load(state_dir);
     let launch = Launch::json_rpc(
         config.signal_cli.clone(),
@@ -154,6 +167,8 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         runtime_dir: runtime_dir.map(Path::to_path_buf),
         config,
         cookie,
+        fallback_cookie,
+        binding_answered_ms: None,
         signal,
         gate,
         bridge,
@@ -342,6 +357,16 @@ impl Daemon {
                 self.attempts = 0;
             }
             Err(err) => {
+                if self.cookie.starts_with(agent::BEARER)
+                    && err.contains("401")
+                    && let Some(cookie) = self.fallback_cookie.take()
+                {
+                    // The binding key was refused: answer with the old device cookie, change nothing
+                    // on disk, and say so in status.json; the next connection try is at once.
+                    self.cookie = cookie;
+                    self.note_error("ragon web refused the binding key; answering with the device cookie until the binding is fixed".to_string());
+                    return;
+                }
                 self.note_error(err);
                 let wait = BACKOFF_S[self.attempts.min(BACKOFF_S.len() - 1)];
                 self.attempts += 1;
@@ -622,6 +647,9 @@ impl Daemon {
                     let sent = self.send_with(part, &[]).await;
                     acked = acked.or(sent);
                 }
+                if acked.is_some() && self.cookie.starts_with(agent::BEARER) && self.last_owner_message_ms.is_some() {
+                    self.binding_answered_ms = Some(now_ms());
+                }
                 self.timed_send(acked);
                 if let Some(markdown) = reply.attachment {
                     let path = self.state_dir.join("outbox").join("answer.md");
@@ -869,6 +897,10 @@ impl Daemon {
             "strangersIgnored": if self.linked() { Value::Null } else { json!(self.gate.ignored) },
             "identityRefusals": self.gate.identity_refusals,
             "lastError": self.last_error,
+            // How the bridge reaches `ragon web`: `binding` (the account's key) or `device` (the
+            // 0.9.8 device cookie), and when it last answered the owner over the binding.
+            "credential": if self.cookie.starts_with(agent::BEARER) { "binding" } else { "device" },
+            "bindingAnsweredMs": self.binding_answered_ms,
             "bridgeVersion": env!("CARGO_PKG_VERSION"),
             "signalCliVersion": self.config.signal_cli_version,
             "updatedMs": now_ms(),
