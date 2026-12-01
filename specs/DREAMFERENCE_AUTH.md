@@ -627,6 +627,14 @@ A phone or chat identity binds to an **existing** node user (owner 2026-11-19, r
 
 **At the upgrade** every existing pairing is dropped, the owner's Signal link included; every phone pairs again. The release notes, the upgrade screen (§8) and the first-admin line say so.
 
+**What was built for Signal (2026-12-02, branch `signal-to-account`; `DREAMFERENCE_RAGON_SIGNAL.md` §20).**
+- The drop above did not happen. The bindings lane landed in the chat crate only, the Signal bridge had no accounts code, and `ragon web` still takes device cookies. So 0.9.9.1 kept both Signal bridges on their 0.9.8 cookies, bound to no account.
+- The owner chose a move without loss over a fresh pairing: the same linked device and signal-cli store, each Note to Self on the same thread.
+- A new `ragon signal setup` with accounts on now binds through `ragon pair signal` (password again, code redeemed with the service key). With accounts off it pairs a device as before.
+- A running bridge moves with `ragon signal migrate`. It backs up first, binds through `ragon-admin node user bind`, and rolls back on failure. The old device is revoked only after an answer has gone through the binding.
+- A bridge of another person on the same node moves to that person's own account and root, with their threads (`ragon-admin node user move-threads`).
+- Not built: unlinking the Signal device when a binding is revoked (the rules above). Revoking a binding falls back to the cookie, or stops the bridge with an error. Phone data sits under the bound user's id only for a person with their own root.
+
 ### 14.2 Forgejo
 
 Forgejo uses the gate as its OAuth2 provider in 0.9.9 (owner 2026-11-19). Today each node's Forgejo (`ragon-forge`, `dreamference/forge/forge_settings.py:21`) has no OAuth source, and `ragon web` signs in to it as `owner` with a password (`docs/dev/forge.md:23`).
