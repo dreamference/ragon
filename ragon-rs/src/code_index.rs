@@ -199,6 +199,12 @@ pub fn start_and_prompt_block(tools: bool, dir: &std::path::Path) -> String {
     if let Some((name, value)) = crate::auth::child_env() {
         command.env(name, value);
     }
+    // A node at its overlay name was proven by this process and is bound here; the helper has no
+    // binding of its own and speaks plain HTTP to what it is given, so it gets the https URL (which
+    // it does not use) instead of the name it would reach as it is (REMOTE_ACCESS §16.4.1).
+    if let Some(bound) = crate::proxy::overlay_binding() {
+        command.env("DREAMFERENCE_VLLM_HOST", bound.base_url());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
