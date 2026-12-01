@@ -203,8 +203,14 @@ def render(document: dict) -> str:
     Returns:
         str: The page's Markdown.
     """
+    title = "How have Ragon's SWE-bench results changed by release?"
     lines = [
-        "# SWE-bench: history of every published number",
+        "---",
+        f"title: {title}",
+        f"description: {title}",
+        "---",
+        "",
+        f"# {title}",
         "",
         "Every published SWE-bench number, with its history and its spread, on one page: one table "
         "per slice, every run on it in date order, and the spread between the runs.",

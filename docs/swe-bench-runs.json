@@ -85,6 +85,16 @@
           "resolved": 28,
           "timeouts": 0,
           "starved": 0
+        },
+        {
+          "date": "2026-11-30",
+          "run": "0.9.9 release full run",
+          "build": "0.9.9",
+          "engine": "ragon-serve",
+          "recipe": "two session slots (--sessions 2), sparse drafter head, 60-minute task limit",
+          "resolved": 28,
+          "timeouts": 0,
+          "starved": null
         }
       ]
     },
@@ -121,6 +131,16 @@
           "recipe": "one engine session per agent, 60-minute task limit",
           "resolved": 69,
           "timeouts": 4,
+          "starved": null
+        },
+        {
+          "date": "2026-11-30",
+          "run": "0.9.9 release full run",
+          "build": "0.9.9",
+          "engine": "ragon-serve",
+          "recipe": "two session slots (--sessions 2), sparse drafter head, 60-minute task limit",
+          "resolved": 71,
+          "timeouts": 2,
           "starved": null
         }
       ]
@@ -169,6 +189,16 @@
           "resolved": 69,
           "timeouts": 0,
           "starved": 0
+        },
+        {
+          "date": "2026-11-30",
+          "run": "0.9.9 release full run",
+          "build": "0.9.9",
+          "engine": "ragon-serve",
+          "recipe": "two session slots (--sessions 2), sparse drafter head, 60-minute task limit",
+          "resolved": 67,
+          "timeouts": 2,
+          "starved": null
         }
       ]
     },
@@ -216,6 +246,16 @@
           "resolved": 69,
           "timeouts": 0,
           "starved": 0
+        },
+        {
+          "date": "2026-11-30",
+          "run": "0.9.9 release full run",
+          "build": "0.9.9",
+          "engine": "ragon-serve",
+          "recipe": "two session slots (--sessions 2), sparse drafter head, 60-minute task limit",
+          "resolved": 72,
+          "timeouts": 3,
+          "starved": null
         }
       ]
     }
