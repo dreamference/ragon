@@ -274,3 +274,7 @@
 /website/src/next/pending/surfaces.json                             @dreamference/docs
 /tests/fixtures/site_live_browser.mjs                               @dreamference/docs
 /site-quality/                                   @dreamference/docs
+/scripts/fresh_machine_check.py                  @dreamference/quality
+/tests/test_fresh_machine_check.py               @dreamference/quality
+/tests/test_signin_area_addresses.py             @dreamference/quality
+/ragon-rs/src/signin_area_tests.rs               @dreamference/quality
