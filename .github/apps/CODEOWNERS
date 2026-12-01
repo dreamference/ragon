@@ -38,6 +38,7 @@
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
+/specs/DREAMFERENCE_PLATFORMS_PAGE.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_UI.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_REST_API.md             @dreamference/docs
