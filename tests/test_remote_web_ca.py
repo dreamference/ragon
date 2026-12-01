@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.remote.remote_web_certificate_authority import RemoteWebCertificateAuthority as Web
+from dreamference.remote.remote_web_certificate_authority import (
+    RemoteWebCertificateAuthority as Web,
+)
 
 needs_openssl = pytest.mark.skipif(shutil.which("openssl") is None, reason="no openssl")
 NODE_A = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"

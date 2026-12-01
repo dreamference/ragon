@@ -29,7 +29,6 @@ from typing import Any
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
-from dreamference.remote.remote_web_certificate_authority import RemoteWebCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import RemoteEnrolment
 from dreamference.remote.remote_join_script import RemoteJoinScript
@@ -53,6 +52,7 @@ from dreamference.remote.remote_settings import (
     RemoteSettings,
 )
 from dreamference.remote.remote_tunnel import RemoteTunnel
+from dreamference.remote.remote_web_certificate_authority import RemoteWebCertificateAuthority
 
 STORE_KEY_BYTES = 32
 RENEW_DAYS = 30

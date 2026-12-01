@@ -19,7 +19,7 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
-from dreamference.remote.remote_settings import OVERLAY_DOMAIN, RemoteSettings
+from dreamference.remote.remote_settings import RemoteSettings
 
 # Failures go to standard error through this logger; the console-facing `RemoteAccess` prints
 # the rest (specs/DREAMFERENCE_PYTHON_QUALITY.md §3.9).
@@ -82,7 +82,15 @@ class RemoteCertificateAuthority:
             Optional[List[str]]: Them, lowercase, or None when there is no readable CA.
         """
         result = cls._run(
-            ["openssl", "x509", "-in", str(cls.ca_certificate()), "-noout", "-ext", "nameConstraints"]
+            [
+                "openssl",
+                "x509",
+                "-in",
+                str(cls.ca_certificate()),
+                "-noout",
+                "-ext",
+                "nameConstraints",
+            ]
         )
         if result.returncode != 0:
             return None

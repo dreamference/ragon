@@ -202,6 +202,7 @@ def test_an_existing_ca_is_kept(monkeypatch):
     RemoteCertificateAuthority.ca_key().parent.mkdir(parents=True)
     RemoteCertificateAuthority.ca_key().write_text("key")
     RemoteCertificateAuthority.ca_certificate().write_text("cert")
+
     def run(cls, argv, input_text=None):
         if argv[1] != "x509":
             pytest.fail("openssl made a CA")

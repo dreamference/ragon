@@ -2268,12 +2268,16 @@ fn only_a_nodes_overlay_names_and_the_overlay_range_are_the_overlays() {
     for name in ["localhost", "spark.local", "netbird.selfhosted", "evil.ragon-abc.netbird.selfhosted", "ragon-abc.netbird.selfhosted.evil.org", "ragon-abc.example.org", "a.b.netbird.selfhosted"] {
         assert!(!is_overlay_name(name), "{name}");
     }
-    for ip in ["100.64.0.1", "100.100.3.4", "100.127.255.255", "::ffff:100.64.9.9"] {
-        assert!(in_overlay_range(ip.parse().unwrap()), "{ip}");
+    for octets in [[100, 64, 0, 1], [100, 100, 3, 4], [100, 127, 255, 255]] {
+        let ip = std::net::Ipv4Addr::from(octets);
+        assert!(in_overlay_range(ip.into()), "{ip}");
+        assert!(in_overlay_range(ip.to_ipv6_mapped().into()), "{ip} mapped");
     }
-    for ip in ["100.63.255.255", "100.128.0.0", "192.168.1.5", "127.0.0.1", "::1", "10.0.0.1"] {
-        assert!(!in_overlay_range(ip.parse().unwrap()), "{ip}");
+    for octets in [[100, 63, 255, 255], [100, 128, 0, 0], [192, 168, 1, 5], [127, 0, 0, 1], [10, 0, 0, 1]] {
+        let ip = std::net::Ipv4Addr::from(octets);
+        assert!(!in_overlay_range(ip.into()), "{ip}");
     }
+    assert!(!in_overlay_range(std::net::Ipv6Addr::LOCALHOST.into()));
 }
 
 #[tokio::test]

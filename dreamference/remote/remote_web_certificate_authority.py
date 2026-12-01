@@ -16,8 +16,11 @@ import logging
 from pathlib import Path
 from typing import Final
 
-from dreamference.remote.remote_certificate_authority import LEAF_DAYS, CA_DAYS
-from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.remote.remote_certificate_authority import (
+    CA_DAYS,
+    LEAF_DAYS,
+    RemoteCertificateAuthority,
+)
 from dreamference.remote.remote_settings import NODE_PEER_PREFIX, OVERLAY_DOMAIN
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -135,7 +138,11 @@ class RemoteWebCertificateAuthority:
     @classmethod
     def _issue(cls, names: list[str], ca: Path, ca_key: Path) -> bool:
         folder = ca.parent
-        key, request, certificate = folder / SERVER_KEY, folder / "web-server.csr", folder / SERVER_CERT
+        key, request, certificate = (
+            folder / SERVER_KEY,
+            folder / "web-server.csr",
+            folder / SERVER_CERT,
+        )
         new_key, new_certificate = folder / f"{SERVER_KEY}.new", folder / f"{SERVER_CERT}.new"
         made = RemoteCertificateAuthority._run(
             [
@@ -167,7 +174,9 @@ class RemoteWebCertificateAuthority:
             ]
         )  # fmt: skip
         if signed.returncode != 0:
-            LOG.error(f"❌ openssl could not sign the web certificate: {signed.stderr.strip()[:300]}")
+            LOG.error(
+                f"❌ openssl could not sign the web certificate: {signed.stderr.strip()[:300]}"
+            )
             return False
         new_key.replace(key)
         new_certificate.replace(certificate)
