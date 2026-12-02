@@ -54,17 +54,18 @@
   </div>
   <div class="hero-actions">
     <p class="lede">Ragon runs AI on your own machine, with no cloud account.</p>
-    <p class="hero-hardware">DGX Spark と互換マシンで動作</p>
+    <p class="hero-hardware">AI を動かせるあらゆるマシンで動作</p>
     <a class="hero-install-btn" id="install" href="/docs/get-started/installation/">インストール</a>
     <a class="hero-demo-link" href="#hero-demo">ライブデモ</a>
   </div>
 </section>
-<section id="hero-machines" aria-label="DGX Spark と互換マシンで動作">
+<section id="hero-machines" aria-label="AI を動かせるあらゆるマシンで動作">
   <ul class="machines-logos">
-<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/linux/tux.png" alt="Linux" width="42" height="48"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"><span class="maker-note">DGX Spark</span></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/amd/amd-logo-black.svg" alt="AMD" width="109" height="26"></li>
   </ul>
+  <p class="machines-reach">Mac、Windows、Linux · 64 GB 以上</p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
@@ -458,6 +459,11 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">インストール</a>
 </li>
 </ul>
+<div class="hardware-list"><h3>Mac、Windows、Linux のマシン</h3><p>64 GB 以上のユニファイドメモリまたは共有メモリを備えたマシンなら動作します。</p><ul>
+<li>Apple シリコン搭載の Mac</li>
+<li>ユニファイドメモリまたは共有メモリを備えた Windows PC</li>
+<li>Linux PC またはワークステーション</li>
+</ul></div>
 <div class="hardware-list"><h3>DGX Spark and compatible machines</h3><p>These machines share the DGX Spark design: the same chip and 128 GB of unified memory.</p><ul>
 <li>NVIDIA DGX Spark</li>
 <li>Acer Veriton GN100</li>
@@ -539,7 +545,7 @@ ragon</code></pre>
 <tr><th scope="row">費用の形態</th><td>トークンごとの課金はありません。費用はマシンとその電力です。</td><td>APIトークンの消費量に応じて課金されます。サブスクリプションプランは出典に記載があります。 <a href="https://code.claude.com/docs/en/costs">出典</a></td><td>ChatGPTのプランに含まれます。APIキーを使う場合はAPI料金です。出典を参照してください。 <a href="https://developers.openai.com/codex/pricing">出典</a></td></tr>
 <tr><th scope="row">オフラインでの動作</th><td>はい。すべてお使いのマシン上で動作します。</td><td>いいえ。インターネット接続が必要です。 <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>出典を参照。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
 <tr><th scope="row">オープンソース</th><td>はい。GNU Affero General Public License v3 以降です。 <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">出典</a></td><td>出典を参照。 <a href="https://github.com/anthropics/claude-code">出典</a></td><td>リポジトリはApache-2.0でライセンスされています。 <a href="https://github.com/openai/codex">出典</a></td></tr>
-<tr><th scope="row">プラットフォーム</th><td>DGX Sparkおよび互換マシン。クライアントはLinux、Mac、Windows 11(プレビュー)に対応します。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>macOS、Linux、Windows向けのインストール手順があります。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
+<tr><th scope="row">プラットフォーム</th><td>64 GB 以上のユニファイドメモリまたは共有メモリを備えた Mac、Windows、Linux のマシン（DGX Spark と互換マシンを含む）。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">出典</a></td><td>macOS、Linux、Windows向けのインストール手順があります。 <a href="https://developers.openai.com/codex/cli">出典</a></td></tr>
 </tbody>
 </table>
 </div>

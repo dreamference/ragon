@@ -125,11 +125,20 @@ def _media_block(css: str, width: str) -> str:
     return match.group(1)
 
 
-def test_machines_strip_caption_is_runs_on_dgx_spark_and_compatible_machines() -> None:
-    assert (
-        _machines_strings()["hero-machines.caption"] == "Runs on DGX Spark and compatible machines"
-    )
+def test_machines_strip_caption_is_runs_on_any_ai_capable_machine() -> None:
+    assert _machines_strings()["hero-machines.caption"] == "Runs on any AI-capable machine"
     assert "{{hero-machines.caption}}" in MACHINES_HTML.read_text(encoding="utf-8")
+    assert _machines_strings()["hero-machines.reach"] == "Mac, Windows and Linux · 64 GB and up"
+
+
+def test_hero_reach_caption_has_exactly_one_memory_number_in_every_language() -> None:
+    """The memory tier is one number in one string, so moving to 32 GB is a one-word change."""
+    html = MACHINES_HTML.read_text(encoding="utf-8")
+    assert html.count("{{hero-machines.reach}}") == 1
+    for path in sorted(MACHINES_EN.parent.glob("*.json")):
+        text = json.loads(path.read_text(encoding="utf-8"))["hero-machines.reach"]
+        numbers = re.findall(r"[0-9\u09e6-\u09ef\u0966-\u096f]+", text)
+        assert len(numbers) == 1, (path.name, text)
 
 
 def test_machines_strings_are_prefixed_with_the_section_id() -> None:

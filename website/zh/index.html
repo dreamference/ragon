@@ -54,17 +54,18 @@
   </div>
   <div class="hero-actions">
     <p class="lede">Ragon runs AI on your own machine, with no cloud account.</p>
-    <p class="hero-hardware">可在 DGX Spark 和兼容机器上运行</p>
+    <p class="hero-hardware">可在任何支持 AI 的机器上运行</p>
     <a class="hero-install-btn" id="install" href="/docs/get-started/installation/">安装</a>
     <a class="hero-demo-link" href="#hero-demo">在线演示</a>
   </div>
 </section>
-<section id="hero-machines" aria-label="可在 DGX Spark 和兼容机器上运行">
+<section id="hero-machines" aria-label="可在任何支持 AI 的机器上运行">
   <ul class="machines-logos">
-<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/linux/tux.png" alt="Linux" width="42" height="48"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"><span class="maker-note">DGX Spark</span></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/amd/amd-logo-black.svg" alt="AMD" width="109" height="26"></li>
   </ul>
+  <p class="machines-reach">Mac、Windows 和 Linux · 64 GB 起</p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
@@ -458,6 +459,11 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">安装</a>
 </li>
 </ul>
+<div class="hardware-list"><h3>Mac、Windows 和 Linux 机器</h3><p>任何拥有 64 GB 或以上统一内存或共享内存的机器。</p><ul>
+<li>搭载 Apple 芯片的 Mac</li>
+<li>具有统一内存或共享内存的 Windows 电脑</li>
+<li>Linux 电脑或工作站</li>
+</ul></div>
 <div class="hardware-list"><h3>DGX Spark and compatible machines</h3><p>These machines share the DGX Spark design: the same chip and 128 GB of unified memory.</p><ul>
 <li>NVIDIA DGX Spark</li>
 <li>Acer Veriton GN100</li>
@@ -539,7 +545,7 @@ ragon</code></pre>
 <tr><th scope="row">费用模式</th><td>不按 token 收费;成本是机器及其电力。</td><td>按 API token 用量计费;订阅套餐列于来源中。 <a href="https://code.claude.com/docs/en/costs">来源</a></td><td>包含在 ChatGPT 套餐中,使用 API 密钥时按 API 价格计费;见来源。 <a href="https://developers.openai.com/codex/pricing">来源</a></td></tr>
 <tr><th scope="row">可离线使用</th><td>是,完全在您的机器上运行。</td><td>否:需要互联网连接。 <a href="https://code.claude.com/docs/en/setup">来源</a></td><td>见来源。 <a href="https://developers.openai.com/codex/cli">来源</a></td></tr>
 <tr><th scope="row">开源</th><td>是,GNU Affero General Public License v3 或更高版本。 <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">来源</a></td><td>见来源。 <a href="https://github.com/anthropics/claude-code">来源</a></td><td>该仓库采用 Apache-2.0 许可。 <a href="https://github.com/openai/codex">来源</a></td></tr>
-<tr><th scope="row">平台</th><td>DGX Spark 及兼容机器;客户端支持 Linux、Mac 和 Windows 11(预览版)。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">来源</a></td><td>提供 macOS、Linux 和 Windows 的安装说明。 <a href="https://developers.openai.com/codex/cli">来源</a></td></tr>
+<tr><th scope="row">平台</th><td>拥有 64 GB 或以上统一内存或共享内存的 Mac、Windows 和 Linux 机器，包括 DGX Spark 及兼容机器。</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">来源</a></td><td>提供 macOS、Linux 和 Windows 的安装说明。 <a href="https://developers.openai.com/codex/cli">来源</a></td></tr>
 </tbody>
 </table>
 </div>

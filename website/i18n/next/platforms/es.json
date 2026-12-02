@@ -4,5 +4,10 @@
   "platforms.tile_node": "Nodo NVIDIA DGX Spark",
   "platforms.tile_linux": "Portátil Linux como cliente",
   "platforms.tile_mac": "Mac como cliente",
-  "platforms.tile_windows": "Cliente Windows 11 (vista previa)"
+  "platforms.tile_windows": "Cliente Windows 11 (vista previa)",
+  "platforms.any_heading": "Equipos Mac, Windows y Linux",
+  "platforms.any_note": "Cualquier equipo con 64 GB o más de memoria unificada o compartida.",
+  "platforms.type0": "Mac con chip Apple",
+  "platforms.type1": "PC con Windows y memoria unificada o compartida",
+  "platforms.type2": "PC o estación de trabajo con Linux"
 }

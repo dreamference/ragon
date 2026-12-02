@@ -54,17 +54,18 @@
   </div>
   <div class="hero-actions">
     <p class="lede">Ragon runs AI on your own machine, with no cloud account.</p>
-    <p class="hero-hardware">DGX Spark ও সামঞ্জস্যপূর্ণ মেশিনে চলে</p>
+    <p class="hero-hardware">যেকোনো AI-সক্ষম মেশিনে চলে</p>
     <a class="hero-install-btn" id="install" href="/docs/get-started/installation/">ইনস্টল</a>
     <a class="hero-demo-link" href="#hero-demo">লাইভ ডেমো</a>
   </div>
 </section>
-<section id="hero-machines" aria-label="DGX Spark ও সামঞ্জস্যপূর্ণ মেশিনে চলে">
+<section id="hero-machines" aria-label="যেকোনো AI-সক্ষম মেশিনে চলে">
   <ul class="machines-logos">
-<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/linux/tux.png" alt="Linux" width="42" height="48"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"><span class="maker-note">DGX Spark</span></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/amd/amd-logo-black.svg" alt="AMD" width="109" height="26"></li>
   </ul>
+  <p class="machines-reach">Mac, Windows ও Linux · 64 GB থেকে</p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
@@ -458,6 +459,11 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">ইনস্টল</a>
 </li>
 </ul>
+<div class="hardware-list"><h3>Mac, Windows ও Linux মেশিন</h3><p>64 GB বা তার বেশি ইউনিফাইড বা শেয়ার্ড মেমরির যেকোনো মেশিন।</p><ul>
+<li>Apple সিলিকনের Mac</li>
+<li>ইউনিফাইড বা শেয়ার্ড মেমরির Windows PC</li>
+<li>Linux PC বা ওয়ার্কস্টেশন</li>
+</ul></div>
 <div class="hardware-list"><h3>DGX Spark and compatible machines</h3><p>These machines share the DGX Spark design: the same chip and 128 GB of unified memory.</p><ul>
 <li>NVIDIA DGX Spark</li>
 <li>Acer Veriton GN100</li>
@@ -539,7 +545,7 @@ ragon</code></pre>
 <tr><th scope="row">খরচের মডেল</th><td>প্রতি টোকেনে কোনো চার্জ নেই; খরচ হলো মেশিন ও তার বিদ্যুৎ।</td><td>API টোকেন ব্যবহার অনুযায়ী চার্জ; সাবস্ক্রিপশন প্ল্যান সূত্রে তালিকাভুক্ত। <a href="https://code.claude.com/docs/en/costs">সূত্র</a></td><td>ChatGPT প্ল্যানে অন্তর্ভুক্ত, API কী ব্যবহারে API মূল্য প্রযোজ্য; সূত্র দেখুন। <a href="https://developers.openai.com/codex/pricing">সূত্র</a></td></tr>
 <tr><th scope="row">অফলাইনে কাজ করে</th><td>হ্যাঁ, এটি সম্পূর্ণভাবে আপনার মেশিনে চলে।</td><td>না: ইন্টারনেট সংযোগ প্রয়োজন। <a href="https://code.claude.com/docs/en/setup">সূত্র</a></td><td>সূত্র দেখুন। <a href="https://developers.openai.com/codex/cli">সূত্র</a></td></tr>
 <tr><th scope="row">ওপেন সোর্স</th><td>হ্যাঁ, GNU Affero General Public License v3 বা পরবর্তী। <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">সূত্র</a></td><td>সূত্র দেখুন। <a href="https://github.com/anthropics/claude-code">সূত্র</a></td><td>রিপজিটরি Apache-2.0 লাইসেন্সের অধীন। <a href="https://github.com/openai/codex">সূত্র</a></td></tr>
-<tr><th scope="row">প্ল্যাটফর্ম</th><td>DGX Spark ও সামঞ্জস্যপূর্ণ মেশিন; Linux, Mac ও Windows 11 (প্রিভিউ)-এ ক্লায়েন্ট।</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">সূত্র</a></td><td>macOS, Linux ও Windows-এর জন্য ইনস্টল নির্দেশনা। <a href="https://developers.openai.com/codex/cli">সূত্র</a></td></tr>
+<tr><th scope="row">প্ল্যাটফর্ম</th><td>64 GB বা তার বেশি ইউনিফাইড বা শেয়ার্ড মেমরির Mac, Windows ও Linux মেশিন, DGX Spark ও সামঞ্জস্যপূর্ণ মেশিন-সহ।</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">সূত্র</a></td><td>macOS, Linux ও Windows-এর জন্য ইনস্টল নির্দেশনা। <a href="https://developers.openai.com/codex/cli">সূত্র</a></td></tr>
 </tbody>
 </table>
 </div>

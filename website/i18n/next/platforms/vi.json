@@ -4,5 +4,10 @@
   "platforms.tile_node": "Nút NVIDIA DGX Spark",
   "platforms.tile_linux": "Máy tính xách tay Linux",
   "platforms.tile_mac": "Máy Mac",
-  "platforms.tile_windows": "Máy Windows 11 (bản xem trước)"
+  "platforms.tile_windows": "Máy Windows 11 (bản xem trước)",
+  "platforms.any_heading": "Máy Mac, Windows và Linux",
+  "platforms.any_note": "Mọi máy có từ 64 GB bộ nhớ hợp nhất hoặc dùng chung trở lên.",
+  "platforms.type0": "Mac dùng chip Apple",
+  "platforms.type1": "PC Windows có bộ nhớ hợp nhất hoặc dùng chung",
+  "platforms.type2": "PC hoặc máy trạm Linux"
 }

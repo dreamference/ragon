@@ -54,17 +54,18 @@
   </div>
   <div class="hero-actions">
     <p class="lede">Ragon runs AI on your own machine, with no cloud account.</p>
-    <p class="hero-hardware">Runs on DGX Spark and compatible machines</p>
+    <p class="hero-hardware">Runs on any AI-capable machine</p>
     <a class="hero-install-btn" id="install" href="/docs/get-started/installation/">Install</a>
     <a class="hero-demo-link" href="#hero-demo">Live demo</a>
   </div>
 </section>
-<section id="hero-machines" aria-label="Runs on DGX Spark and compatible machines">
+<section id="hero-machines" aria-label="Runs on any AI-capable machine">
   <ul class="machines-logos">
-<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/linux/tux.png" alt="Linux" width="42" height="48"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"><span class="maker-note">DGX Spark</span></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/amd/amd-logo-black.svg" alt="AMD" width="109" height="26"></li>
   </ul>
+  <p class="machines-reach">Mac, Windows and Linux · 64 GB and up</p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
@@ -458,6 +459,11 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">Install</a>
 </li>
 </ul>
+<div class="hardware-list"><h3>Mac, Windows and Linux machines</h3><p>Any machine with 64 GB or more of unified or shared memory.</p><ul>
+<li>Mac with Apple silicon</li>
+<li>Windows PC with unified or shared memory</li>
+<li>Linux PC or workstation</li>
+</ul></div>
 <div class="hardware-list"><h3>DGX Spark and compatible machines</h3><p>These machines share the DGX Spark design: the same chip and 128 GB of unified memory.</p><ul>
 <li>NVIDIA DGX Spark</li>
 <li>Acer Veriton GN100</li>
@@ -539,7 +545,7 @@ ragon</code></pre>
 <tr><th scope="row">Cost model</th><td>No per-token charge; the cost is the machine and its power.</td><td>Charged by API token consumption; subscription plans are listed in the source. <a href="https://code.claude.com/docs/en/costs">Source</a></td><td>Included in ChatGPT plans, with API-key use billed at API rates; see source. <a href="https://developers.openai.com/codex/pricing">Source</a></td></tr>
 <tr><th scope="row">Works offline</th><td>Yes, it runs entirely on your machine.</td><td>No: an internet connection is required. <a href="https://code.claude.com/docs/en/setup">Source</a></td><td>See source. <a href="https://developers.openai.com/codex/cli">Source</a></td></tr>
 <tr><th scope="row">Open source</th><td>Yes, GNU Affero General Public License v3 or later. <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">Source</a></td><td>See source. <a href="https://github.com/anthropics/claude-code">Source</a></td><td>The repository is licensed under Apache-2.0. <a href="https://github.com/openai/codex">Source</a></td></tr>
-<tr><th scope="row">Platforms</th><td>DGX Spark and compatible machines; clients on Linux, Mac and Windows 11 (preview).</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Source</a></td><td>Install instructions for macOS, Linux and Windows. <a href="https://developers.openai.com/codex/cli">Source</a></td></tr>
+<tr><th scope="row">Platforms</th><td>Mac, Windows and Linux machines with 64 GB or more of unified or shared memory, including DGX Spark and compatible machines.</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">Source</a></td><td>Install instructions for macOS, Linux and Windows. <a href="https://developers.openai.com/codex/cli">Source</a></td></tr>
 </tbody>
 </table>
 </div>

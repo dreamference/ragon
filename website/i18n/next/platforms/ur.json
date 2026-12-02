@@ -4,5 +4,10 @@
   "platforms.tile_node": "NVIDIA DGX Spark نوڈ",
   "platforms.tile_linux": "Linux لیپ ٹاپ کلائنٹ",
   "platforms.tile_mac": "Mac کلائنٹ",
-  "platforms.tile_windows": "Windows 11 کلائنٹ (پریویو)"
+  "platforms.tile_windows": "Windows 11 کلائنٹ (پریویو)",
+  "platforms.any_heading": "Mac، Windows اور Linux مشینیں",
+  "platforms.any_note": "64 GB یا اس سے زیادہ یونیفائیڈ یا مشترکہ میموری والی کوئی بھی مشین۔",
+  "platforms.type0": "Apple سیلیکون والا Mac",
+  "platforms.type1": "یونیفائیڈ یا مشترکہ میموری والا Windows PC",
+  "platforms.type2": "Linux PC یا ورک سٹیشن"
 }

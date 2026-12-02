@@ -4,5 +4,10 @@
   "platforms.tile_node": "Nodi ya NVIDIA DGX Spark",
   "platforms.tile_linux": "Mteja wa kompyuta ndogo ya Linux",
   "platforms.tile_mac": "Mteja wa Mac",
-  "platforms.tile_windows": "Mteja wa Windows 11 (onyesho la awali)"
+  "platforms.tile_windows": "Mteja wa Windows 11 (onyesho la awali)",
+  "platforms.any_heading": "Kompyuta za Mac, Windows na Linux",
+  "platforms.any_note": "Kompyuta yoyote yenye kumbukumbu ya pamoja au iliyounganishwa ya GB 64 au zaidi.",
+  "platforms.type0": "Mac yenye chipu ya Apple",
+  "platforms.type1": "Kompyuta ya Windows yenye kumbukumbu ya pamoja au iliyounganishwa",
+  "platforms.type2": "Kompyuta ya Linux au kituo cha kazi"
 }

@@ -4,5 +4,10 @@
   "platforms.tile_node": "Node NVIDIA DGX Spark",
   "platforms.tile_linux": "Klien laptop Linux",
   "platforms.tile_mac": "Klien Mac",
-  "platforms.tile_windows": "Klien Windows 11 (pratinjau)"
+  "platforms.tile_windows": "Klien Windows 11 (pratinjau)",
+  "platforms.any_heading": "Mesin Mac, Windows, dan Linux",
+  "platforms.any_note": "Mesin apa pun dengan memori terpadu atau bersama 64 GB atau lebih.",
+  "platforms.type0": "Mac dengan chip Apple",
+  "platforms.type1": "PC Windows dengan memori terpadu atau bersama",
+  "platforms.type2": "PC atau workstation Linux"
 }

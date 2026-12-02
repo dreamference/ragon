@@ -15,7 +15,7 @@
   "compare.ragon.cost": "प्रति टोकन कोई शुल्क नहीं; लागत मशीन और उसकी बिजली है।",
   "compare.ragon.offline": "हाँ, यह पूरी तरह आपकी मशीन पर चलता है।",
   "compare.ragon.open": "हाँ, GNU Affero General Public License v3 या उसके बाद का।",
-  "compare.ragon.platforms": "DGX Spark और संगत मशीनें; Linux, Mac और Windows 11 (प्रीव्यू) पर क्लाइंट।",
+  "compare.ragon.platforms": "64 GB या उससे अधिक यूनिफ़ाइड या साझा मेमोरी वाली Mac, Windows और Linux मशीनें, जिनमें DGX Spark और संगत मशीनें शामिल हैं।",
   "compare.claude.where": "ऐप स्थानीय रूप से चलता है और नेटवर्क के ज़रिए मॉडल को डेटा भेजता है।",
   "compare.claude.leaves": "सभी प्रॉम्प्ट और मॉडल आउटपुट, TLS के ज़रिए; उपयोग मेट्रिक्स और त्रुटि रिपोर्ट का वर्णन स्रोत में है।",
   "compare.claude.account": "Pro, Max, Ultra, Team, Enterprise या Console खाता।",

@@ -15,7 +15,7 @@
   "compare.ragon.cost": "టోకెన్‌కు రుసుము లేదు; ఖర్చు యంత్రం మరియు దాని విద్యుత్తు.",
   "compare.ragon.offline": "అవును, ఇది పూర్తిగా మీ యంత్రంపై నడుస్తుంది.",
   "compare.ragon.open": "అవును, GNU Affero General Public License v3 లేదా తరువాతిది.",
-  "compare.ragon.platforms": "DGX Spark మరియు అనుకూల యంత్రాలు; Linux, Mac మరియు Windows 11 (ప్రివ్యూ) పై క్లయింట్‌లు.",
+  "compare.ragon.platforms": "64 GB లేదా అంతకంటే ఎక్కువ యూనిఫైడ్ లేదా షేర్డ్ మెమరీ ఉన్న Mac, Windows మరియు Linux యంత్రాలు, DGX Spark మరియు అనుకూల యంత్రాలతో సహా.",
   "compare.claude.where": "యాప్ స్థానికంగా నడుస్తుంది మరియు నెట్‌వర్క్ ద్వారా మోడల్‌కు డేటాను పంపుతుంది.",
   "compare.claude.leaves": "అన్ని ప్రాంప్ట్‌లు మరియు మోడల్ అవుట్‌పుట్‌లు, TLS ద్వారా; వినియోగ మెట్రిక్‌లు మరియు ఎర్రర్ నివేదికలు మూలంలో వివరించబడ్డాయి.",
   "compare.claude.account": "Pro, Max, Ultra, Team, Enterprise లేదా Console ఖాతా.",

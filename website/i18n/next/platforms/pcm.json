@@ -4,5 +4,10 @@
   "platforms.tile_node": "Node NVIDIA DGX Spark",
   "platforms.tile_linux": "Client for Linux laptop",
   "platforms.tile_mac": "Client for Mac",
-  "platforms.tile_windows": "Client for Windows 11 (preview)"
+  "platforms.tile_windows": "Client for Windows 11 (preview)",
+  "platforms.any_heading": "Mac, Windows and Linux machine dem",
+  "platforms.any_note": "Any machine wey get 64 GB or more unified or shared memory.",
+  "platforms.type0": "Mac wey get Apple silicon",
+  "platforms.type1": "Windows PC wey get unified or shared memory",
+  "platforms.type2": "Linux PC or workstation wey you get"
 }

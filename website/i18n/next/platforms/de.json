@@ -4,5 +4,10 @@
   "platforms.tile_node": "NVIDIA-DGX Spark-Knoten",
   "platforms.tile_linux": "Linux-Laptop als Client",
   "platforms.tile_mac": "Mac als Client",
-  "platforms.tile_windows": "Windows-11-Client (Vorschau)"
+  "platforms.tile_windows": "Windows-11-Client (Vorschau)",
+  "platforms.any_heading": "Mac-, Windows- und Linux-Rechner",
+  "platforms.any_note": "Jeder Rechner mit mindestens 64 GB einheitlichem oder gemeinsam genutztem Speicher.",
+  "platforms.type0": "Mac mit Apple-Chip",
+  "platforms.type1": "Windows-PC mit einheitlichem oder gemeinsam genutztem Speicher",
+  "platforms.type2": "Linux-PC oder Workstation"
 }
