@@ -268,7 +268,7 @@ established"; those rows point to §9.
 | U68 | — | views opened as modal dialogs | Activity, Scheduled, Customize and Settings are views of the sidebar or full pages; nothing covers the app (K019, K022, K028, K085) | Activity, Scheduled, Skills and tools, Settings and Files from answers open as modal dialogs with a Close button over the app (Y004, Y007, Y008, Y010, Y015) | Pages and sidebar views, as U16, U18, U19, U43 | see those rows | — |
 | U69 | D3 | new project | Choose project opens a list with Search projects and New project (K089) | A New project modal (`O:work-new-project-dialog`) | Codex's list and its New project | R3, R4 | S |
 | U70 | — | colour, language and voice dialogs | A colour dialog with Color and Hue sliders (K036); a searchable language list (K081); Choose a voice with Cancel / Done (K043) | Text fields for colours (Y020); no language list; no voice choice | With U44, U48, U49 | see those rows | — |
-| U71 | D28 | non-fatal errors | Toasts (S8) | A full error page with Start again when the server exits (`O:error-server-exit`) | Inferred; R22 pending **12-01:** seen in Codex: a refused model shows as one notice line with an error mark in the chat, and a red mark on the chat's row (NC:CX-chat, NC:CP1w-01-idle); established for that case, owner rule 32. | R22; §9 | M |
+| U71 | D28 | non-fatal errors | Toasts (S8) | A full error page with Start again when the server exits (`O:error-server-exit`) | Inferred; R22 pending **12-01:** seen in Codex: a refused model shows as one notice line with an error mark in the chat, and a red mark on the chat's row (NC:CX-chat, NC:CP1w-01-idle); ours met no refusal in the eight prompts (NO:OX-chat); established for that case, owner rule 32. | R22; §9 | M |
 | U72 | D32 | sign-in | Sign-in in the browser (S4) | Username and password in the app (`O:signin-*`) | Keep (owner decision 2026-11-19) | §6 | — |
 
 ### 3.9 Empty states
@@ -329,7 +329,8 @@ Rows per group: 3.1: 8 · 3.2: 15 · 3.3: 5 · 3.4: 8 · 3.5: 6 · 3.6: 19 · 3.
 ### 3.13 Found in the 12-01 study
 
 Rows the overnight comparison of 2026-12-01/02 added (§0, study 12-01). Each row cites the Codex state (NC:) and ours (NO:)
-it was read from; the private review page has both pictures side by side. Size is a first guess.
+it was read from ("no such screen": the state where that app shows its absence); the private review page has both pictures side
+by side. Size is a first guess.
 
 #### 3.13.1 Home
 
@@ -370,7 +371,7 @@ it was read from; the private review page has both pictures side by side. Size i
 | U118 | — | wording | three levels, explained inline (NC:C0026, NC:CX-perm-chat) | control labelled "Workspace" with no explanation visible; levels unknown from the shot (NO:O-permissions-menu) | Use Codex's wording / order / key (rules 2, 14, 21) | see U38; owner rule 21 | S |
 | U119 | — | danger styling | Full access in warning orange with an alert icon (NC:C0026, NC:CX-perm-chat) | not shown (NO:O-permissions-menu) | Match Codex's value with our own drawing (rule 15) | see U38; owner rule 15 | S |
 | U120 | — | user bubble | user bubble in neutral grey rounded pill (seen in other shots) (NC:C0026, NC:CX-perm-chat) | user bubble in teal tint with teal border (NO:O-permissions-menu) | Match Codex's value with our own drawing (rule 15) | see U31; owner rule 4 | S |
-| U121 | — | features | Goal, Plan mode, Sketch, plugin shortcuts in the menu (NC:CX-addfiles-menu, NC:C0025) | "Plan" is a separate toggle in the composer bar; no Goal, Sketch or plugin shortcuts (none) | Build it as Codex has it, drawn by us (rule 21) | see U105; owner rule 14 | M |
+| U121 | — | features | Goal, Plan mode, Sketch, plugin shortcuts in the menu (NC:CX-addfiles-menu, NC:C0025) | "Plan" is a separate toggle in the composer bar; no Goal, Sketch or plugin shortcuts (NO:OX-chat, no such screen) | Build it as Codex has it, drawn by us (rule 21) | see U105; owner rule 14 | M |
 | U122 | — | icons | every command has a small line icon (NC:CC-slash) | none (NO:OC-slash) | Match Codex's value with our own drawing (rule 15) | owner rule 15 | S |
 | U123 | — | submenus | MCP, Model and Reasoning open sub-pages (chevron at right edge) (NC:CC-slash) | no chevrons; commands run or insert text (e.g. "/plan [what to plan]" shows an argument hint) (NO:OC-slash) | Behave as Codex does (rule 21) | owner rule 21 | M |
 | U124 | — | command set | feedback, goal, MCP, model, pet, plan, reasoning, sketch, status, usage, work in project (NC:CC-slash) | new, model, plan, status, skills, mcp, apps, resume, night (shorter, thread/tool oriented) (NO:OC-slash) | Use Codex's wording / order / key (rules 2, 14, 21) | owner rule 25 | S |
@@ -467,8 +468,8 @@ it was read from; the private review page has both pictures side by side. Size i
 | U190 | — | descriptions | one grey 12px description under every row title (NC:CS-git) | no per-option descriptions, but long notes in places (airgapped behaviour, CLI sign-in) (NO:OS-git) | Use Codex's wording / order / key (rules 2, 14, 21) | see U55; owner rule 21 | S |
 | U191 | — | tabs | tabs General / Environments at top (NC:CS-worktrees) | none (NO:OS-worktrees) | Build it as Codex has it, drawn by us (rule 21) | see U56; owner rule 21 | M |
 | U192 | — | worktree root | row with label, two-line description and text field (path) (NC:CS-worktrees) | label "Worktree root" with a field (placeholder path) full width below (NO:OS-worktrees) | Match Codex's value with our own drawing (rule 15) | see U56; owner rule 21 | M |
-| U193 | — | error state | none (none) | shows a "not installed" message with a build command inside settings (NO:OS-agents, NO:OS-suggested-prompts, NO:OS-your-documents) | Use Codex's wording / order / key (rules 2, 14, 21) | see U59; owner rule 21 | S |
-| U194 | — | style | card rows with toggles (none) | single checkbox and long grey paragraphs at 12px, no cards (NO:OS-agents, NO:OS-suggested-prompts, NO:OS-your-documents) | Build it as Codex has it, drawn by us (rule 21) | see U103; owner rule 21 | M |
+| U193 | — | error state | none (NC:CS-general, no such screen) | shows a "not installed" message with a build command inside settings (NO:OS-agents, NO:OS-suggested-prompts, NO:OS-your-documents) | Use Codex's wording / order / key (rules 2, 14, 21) | see U59; owner rule 21 | S |
+| U194 | — | style | card rows with toggles (NC:CS-general, no such screen) | single checkbox and long grey paragraphs at 12px, no cards (NO:OS-agents, NO:OS-suggested-prompts, NO:OS-your-documents) | Build it as Codex has it, drawn by us (rule 21) | see U103; owner rule 21 | M |
 
 #### 3.13.11 Keyboard shortcuts
 
@@ -486,15 +487,15 @@ it was read from; the private review page has both pictures side by side. Size i
 
 | # | was | element | Codex shows | ours shows | change | goes to | size |
 |---|---|---|---|---|---|---|---|
-| U197 | — | right panel | summary popover (Outputs, Sources) overlays chat top right and covers part of the user bubble; chat column is not resized, 270px wide popover (NC:CX-chat-summary) | review pane opens as a third column about 395px wide docked right, squeezing the chat column to about 340px (pane 395px vs overlay 295px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
-| U198 | — | chat column squeezed | no squeeze, overlay only (NC:CX-chat-summary) | chat column about 360px; header chips stack in three rows; tool-call buttons wrap their labels, commands cut with an ellipsis, the placeholder wraps to two lines and the model name is truncated (chat col 340px vs 715px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U197 | — | right panel | summary popover (Outputs, Sources) overlays chat top right and covers part of the user bubble; chat column is not resized, 270px wide popover (NC:CX-chat-summary) | review pane opens as a third column about 395px wide docked right, squeezing the chat column to about 340px (pane 395px vs popover 270px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U198 | — | chat column squeezed | no squeeze, overlay only (NC:CX-chat-summary) | chat column about 360px; header chips stack in three rows; tool-call buttons wrap their labels, commands cut with an ellipsis, the placeholder wraps to two lines and the model name is truncated (chat column about 360px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
 | U199 | — | review pane contents | none (NC:CX-chat-summary) | diff view in two panes at about 120px each, code lines wrap every few words (e.g. "# bug: should average the two middle values" over 5 lines), line numbers 16/16 gutters, Stage hunk and Revert hunk buttons wrap their labels (code wrap) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 28 | M |
 | U200 | — | review pane clipping | nothing clipped (NC:CX-chat-summary) | right edge of pane is cut off by the window: the "One column" button row loses its icon, the Commit message box and the Commit and Pull request buttons run to or past x=1024; vertical scroll also cuts the diff at the bottom; Hide/Full/Split tab bar touches the edge (overflow at right) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 28 | M |
 | U201 | — | terminal | bottom terminal below the composer, hero shifts up, terminal tab row and a command line that wraps at the right edge (path split mid-word) (NC:C-terminal-bottom) | terminal opens as a third column (right pane) about 395px wide beside the chat; terminal text wraps at width (path cut off at right edge with caret), the chat column about 340px (395px column) (NO:O-terminal-tab) | Match Codex's value with our own drawing (rule 15) | owner rule 18 | M |
 | U202 | — | chat column | chat stays full width and the main pane keeps normal composer (NC:C-terminal-bottom) | header chips stack in three rows; the placeholder wraps to two lines, the model name is truncated and the Open output button wraps (340px) (NO:O-terminal-tab) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
 | U203 | — | sidebar width | icon rail 50px plus 280px list panel, about 330px total, main pane shrinks to about 335px-1000 wide; panel keeps its collapsed Projects and Recents rows and the Getting started card (NC:Chome) | one sidebar about 260px wide; main area about 765px, composer about 731px (sidebar 330px vs 260px) (NO:OX-ask-home) | Match Codex's value with our own drawing (rule 15) | owner rule 5 | M |
 | U204 | — | chat header | header shows title and three icon buttons (more, summary, new pane) all visible (NC:CX-chat) | title is truncated ("sente...") and the path line, branch chip, Hand off chip and airgapped chip occupy two header rows; the 1440 shot has them on fewer rows (2 header rows) (NO:OX-chat) | Match Codex's value with our own drawing (rule 15) | owner rule 15 | M |
-| U205 | — | sidebar rows | sidebar text left-aligned, no wrapping of chat titles (NC:CX-chat) | auto-named chat folder names wrap onto two lines at 260px, making each group taller than at 1440 (wraps in 260px) (NO:OX-chat) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U205 | — | sidebar rows | sidebar text left-aligned, no wrapping of chat titles (NC:CX-chat) | auto-named chat folder names wrap onto two lines in the 260px sidebar, at 1024 as at 1440 (the sidebar keeps its width) (wraps in 260px) (NO:OX-chat) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
 | U206 | — | settings container | full-page settings, 280px nav left (Personal list with about 12 items visible, scroll) and content column about 620px wide, section cards at about 615px; content slides left compared with the centred 1440 layout, cards shorter, descriptions wrap to 2 to 3 lines (NC:CS-general) | modal dialog about 840px wide (of 1024) with 175px nav and the content column about 600px; dialog covers the sidebar and part of the header; behind-modal chrome shows through (modal 840px) (NO:OS-general) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
 | U207 | — | shortcuts list | 280px nav plus 620px content; each row has description, a key chip, edit pencil and delete icon; entries wrap description to 2 lines (e.g. (wording not quoted)) (NC:CS-keyboard-shortcuts) | compact table rows (30px), key chips and "Change" link on one line, labels not wrapped; shows 15 rows in modal (row 30px vs 75px) (NO:OS-keyboard-shortcuts) | Match Codex's value with our own drawing (rule 15) | owner rule 14 | M |
 | U208 | — | shortcuts dialog | standalone "Keyboard shortcuts" dialog about 590px wide with search and chat section, fits with scroll (NC:C0055) | opens the full Settings modal (about 840px) on the Keyboard shortcuts tab; Settings modal covers more of the window; shows rows at Change links (590px vs 840px) (NO:OX-shortcuts) | Match Codex's value with our own drawing (rule 15) | owner rule 14 | M |
@@ -505,15 +506,16 @@ it was read from; the private review page has both pictures side by side. Size i
 ### 3.14 Rows re-checked in the 12-01 study
 
 Earlier rows the study saw again, with the states that show them and the review cards that discuss them. Where the study
-found the row out of date, the row itself carries a **12-01** note.
+found the row out of date, the row itself carries a **12-01** note. "no such screen" cites the state where that app shows its
+absence (its home, composer or settings list).
 
 | row | Codex states | our states | review cards |
 |---|---|---|---|
 | U1 | NC:C0004, NC:C0006, NC:C0007, NC:CX-sidebar-hidden | NO:OX-sidebar-hidden, NO:OX-tip-hide-sidebar | F020, F021, F025, F026, F027, F028 |
-| U2 | NC:C0008 |  | F036, F039, F046 |
-| U3 | NC:C0009 |  | F037, F047 |
-| U4 | NC:C0008 |  | F036, F039, F046 |
-| U5 | NC:C0010, NC:C0011 |  | F040, F041, F313 |
+| U2 | NC:C0008 | NO:OX-ask-home, no such screen | F036, F039, F046 |
+| U3 | NC:C0009 | NO:OX-ask-home, no such screen | F037, F047 |
+| U4 | NC:C0008 | NO:OX-ask-home, no such screen | F036, F039, F046 |
+| U5 | NC:C0010, NC:C0011 | NO:Yask | F040, F041, F313 |
 | U6 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
 | U8 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048, F333 |
 | U9 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
@@ -529,7 +531,7 @@ found the row out of date, the row itself carries a **12-01** note.
 | U22 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
 | U24 | NC:C-project-added, NC:CP1-00-composed, NC:Chome | NO:OP1-00-composed, NO:OX-ask-home, NO:OX-work-home | F001, F002, F003, F006, F007, F008 |
 | U25 | NC:C-project-added | NO:O-project-added | F004, F005, F013, F014, F015, F016 |
-| U26 | NC:C0023, NC:C0024, NC:C0074 |  | F064, F078, F090, F091 |
+| U26 | NC:C0023, NC:C0024, NC:C0074 | NO:OX-chat, no such screen | F064, F078, F090, F091 |
 | U28 | NC:C-project-added, NC:C-trust-dialog | NO:O-newproject-filled, NO:O-project-added, NO:O0005 | F004, F005, F013, F014, F015, F016 |
 | U29 | NC:CP1w-01-idle, NC:CX-chat, NC:CX-tip-chat-actions, NC:CX-tip-summary | NO:OP1-03-idle, NO:OX-chat | F097, F103, F104, F105, F106, F121 |
 | U30 | NC:CX-chat-summary | NO:O-review-pane | F099, F100, F110, F111, F112, F113 |
@@ -538,8 +540,8 @@ found the row out of date, the row itself carries a **12-01** note.
 | U34 | NC:C-side-split-newtab, NC:C-terminal-bottom, NC:C0082 | NO:O-terminal-tab, NO:O0047 | F133, F134, F135, F136, F137, F138 |
 | U35 | NC:C-terminal-newtab-menu | NO:O-side-newtab-menu | F141, F142, F143, F148 |
 | U36 | NC:CX-chat-summary | NO:O-review-pane | F099, F100, F110, F111, F112, F113 |
-| U37 | NC:C0025, NC:CX-addfiles-menu |  | F063 |
-| U38 | NC:C0026, NC:CX-perm-chat | NO:O-permissions-menu | F060, F073, F074, F075, F128, F129 |
+| U37 | NC:C0025, NC:CX-addfiles-menu | NO:OX-chat, no such screen | F063 |
+| U38 | NC:C0026, NC:CP1-01-approval, NC:CX-perm-chat | NO:O-permissions-menu, NO:OP7-03-idle, NO:OP8-04-idle | F060, F073, F074, F075, F128, F129 |
 | U39 | NC:C-chat-model-menu, NC:C0084 | NO:O0009, NO:OX-model-menu-chat | F061, F062, F089 |
 | U40 | NC:C0027, NC:C0028, NC:CP1-00-composed | NO:OP1-00-composed | F069, F070, F071, F072, F084, F086 |
 | U41 | NC:C0084, NC:CC-slash, NC:CX-perm-chat | NO:O-permissions-menu, NO:OC-slash, NO:OX-model-menu-chat | F326, F327, F342, F343 |
@@ -554,7 +556,7 @@ found the row out of date, the row itself carries a **12-01** note.
 | U51 | NC:C0055, NC:CS-keyboard-shortcuts, NC:CS-keyboard-shortcuts-middle, NC:CX-shortcuts | NO:OS-keyboard-shortcuts, NO:OS-keyboard-shortcuts-middle, NO:OX-shortcuts | F051, F055, F056, F059, F214, F215 |
 | U52 | NC:C0130, NC:C0131, NC:CS-configuration | NO:OS-project-and-terminal | F210, F239, F240, F241, F242, F289 |
 | U53 | NC:CS-personalization, NC:CS-personalization-middle | NO:OS-memories, NO:OS-personalization | F200, F243, F244, F245, F246, F247 |
-| U54 |  | NO:OS-agents, NO:OS-suggested-prompts | F275, F276, F277, F278 |
+| U54 | NC:CS-general, no such screen | NO:OS-agents, NO:OS-suggested-prompts | F275, F276, F277, F278 |
 | U55 | NC:CS-git | NO:OS-git | F198, F221, F270, F302 |
 | U56 | NC:CS-worktrees | NO:OS-worktrees | F222, F271, F272, F273, F303 |
 | U57 | NC:CS-plugins | NO:O0036 | F202, F217, F257, F258, F297 |
@@ -565,28 +567,28 @@ found the row out of date, the row itself carries a **12-01** note.
 | U62 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
 | U63 | NC:CX-chat-actions | NO:OX-chat | F098, F107, F108, F124, F334 |
 | U64 | NC:C0017 | NO:O0003 | F044, F045, F049 |
-| U65 | NC:C0014 |  | F179, F180 |
+| U65 | NC:C0014 | NO:OX-work-home, no such screen | F179, F180 |
 | U67 | NC:C0020 | NO:OX-cmdk, NO:OX-cmdk-typed, NO:OX-cmdp, NO:OX-search-typed | F023, F024, F029, F030, F035, F050 |
-| U68 |  |  | F183 |
+| U68 | NC:Chome, no such screen | NO:OX-work-home, no such screen | F183 |
 | U69 | NC:C-trust-dialog | NO:O-edit-project, NO:O-newproject-filled, NO:O-project-settings, NO:O0005 | F153, F154, F156, F157, F158, F159 |
-| U71 |  |  | F130 |
-| U74 |  |  | F162, F171 |
-| U78 |  |  | F306 |
-| U80 |  |  | F308, F310, F311 |
-| U81 |  |  | F307, F309 |
-| U82 |  |  | F312 |
-| U83 |  |  | F305 |
+| U71 | NC:CP1w-01-idle, NC:CX-chat | NO:OX-chat | F130 |
+| U74 | NC:Chome, no such screen | NO:OX-work-home, no such screen | F162, F171 |
+| U78 | NC:C0055, NC:CS-keyboard-shortcuts | NO:OS-keyboard-shortcuts, NO:OX-shortcuts | F306 |
+| U80 | NC:C0055, NC:CS-keyboard-shortcuts | NO:OS-keyboard-shortcuts, NO:OX-shortcuts | F308, F310, F311 |
+| U81 | NC:C0055, NC:CS-keyboard-shortcuts | NO:OS-keyboard-shortcuts, NO:OX-shortcuts | F307, F309 |
+| U82 | NC:C0055, NC:CS-keyboard-shortcuts | NO:OS-keyboard-shortcuts, NO:OX-shortcuts | F312 |
+| U83 | NC:C0055, NC:CS-keyboard-shortcuts | NO:OS-keyboard-shortcuts, NO:OX-shortcuts | F305 |
 | U85 | NC:C0015 | NO:O0046 | F168, F181, F187 |
-| U86 | NC:CS-account, NC:CS-usage-billing |  | F256, F296 |
-| U87 | NC:CS-account, NC:CS-usage-billing |  | F256, F296 |
-| U88 | NC:CS-parental-controls, NC:CS-trusted-contact |  | F287 |
-| U89 | NC:CS-parental-controls, NC:CS-trusted-contact |  | F287 |
+| U86 | NC:CS-account, NC:CS-usage-billing | NO:OS-general, no such screen | F256, F296 |
+| U87 | NC:CS-account, NC:CS-usage-billing | NO:OS-general, no such screen | F256, F296 |
+| U88 | NC:CS-parental-controls, NC:CS-trusted-contact | NO:OS-general, no such screen | F287 |
+| U89 | NC:CS-parental-controls, NC:CS-trusted-contact | NO:OS-general, no such screen | F287 |
 | U92 | NC:CS-cloud-computer | NO:OS-node | F218, F261, F299 |
-| U95 | NC:CS-code-review |  | F267, F268, F269 |
-| U97 |  |  | F314 |
+| U95 | NC:CS-code-review | NO:OS-general, no such screen | F267, F268, F269 |
+| U97 | NC:CS-mini-pets | NO:OS-pets | F314 |
 | U98 | NC:C-project-added, NC:C0017 | NO:O0003, NO:OX-work-home | F003, F006, F011, F017, F044, F049 |
 | U99 | NC:C0073 | NO:O0035 | F170, F189 |
-| U101 |  | NO:OS-agents, NO:OS-suggested-prompts | F275, F276, F277, F278 |
+| U101 | NC:CS-general, no such screen | NO:OS-agents, NO:OS-suggested-prompts | F275, F276, F277, F278 |
 | U102 | NC:CS-configuration | NO:OS-project-and-terminal | F210, F238, F239, F289 |
 | U103 | NC:CS-cloud-computer | NO:OS-agents, NO:OS-node, NO:OS-suggested-prompts | F218, F220, F261, F262, F275, F276 |
 | U104 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
