@@ -21,6 +21,7 @@ import datetime
 import hashlib
 import itertools
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -745,6 +746,76 @@ class AccountsThreadMove:
         temporary.write_text(text, encoding="utf-8")
         temporary.chmod(PRIVATE_FILE)
         temporary.replace(path)
+
+    @classmethod
+    def owned_by_root(cls, top: Path) -> frozenset[str]:
+        """Every path under `top`, itself included, that root owns (links are not followed).
+
+        Args:
+            top: A folder or a file.
+
+        Returns:
+            frozenset[str]: The paths, empty when `top` is missing.
+        """
+        found: set[str] = set()
+        for path in cls._walk(top):
+            with contextlib.suppress(OSError):
+                if cls._owner(path)[0] == 0:
+                    found.add(str(path))
+        return frozenset(found)
+
+    @classmethod
+    def hand_back(cls, top: Path, before: frozenset[str] = frozenset()) -> list[str]:
+        """Gives what a run as root wrote under `top` back to the owner of the folder it is in.
+
+        A further account's home is `0700` and belongs to its own Unix user, so the move reaches it
+        only as root, and every file it writes would stay root's: that account's `ragon web` could
+        not open them. Each root-owned path under `top` that root did not own before (`before`),
+        and each root-owned folder this run made above it, goes to the owner of the nearest folder
+        at or above `top` that root does not own. With no such folder nothing changes, and nothing
+        changes unless this process is root. Links are changed themselves, never followed.
+
+        Args:
+            top: The account's home, the owner's home, the backup folder or the manifest.
+            before: `owned_by_root(top)` taken before the run.
+
+        Returns:
+            list[str]: The paths whose owner changed.
+        """
+        if os.geteuid() != 0:
+            return []
+        anchor = top
+        while anchor != anchor.parent and (not anchor.exists() or cls._owner(anchor)[0] == 0):
+            anchor = anchor.parent
+        if not anchor.exists() or cls._owner(anchor)[0] == 0:
+            return []
+        uid, gid = cls._owner(anchor)
+        made_above = [p for p in top.parents if p != anchor and p.is_relative_to(anchor)]
+        changed: list[str] = []
+        for path in itertools.chain(made_above, cls._walk(top)):
+            if str(path) in before:
+                continue
+            with contextlib.suppress(FileNotFoundError):
+                if cls._owner(path)[0] == 0:
+                    os.chown(path, uid, gid, follow_symlinks=False)
+                    changed.append(str(path))
+        return changed
+
+    @classmethod
+    def _walk(cls, top: Path) -> list[Path]:
+        """`top` and everything under it, without entering linked folders."""
+        if not top.exists() and not top.is_symlink():
+            return []
+        paths = [top]
+        if top.is_dir() and not top.is_symlink():
+            for folder, folders, files in os.walk(top, followlinks=False):
+                paths.extend(Path(folder) / name for name in [*folders, *files])
+        return paths
+
+    @classmethod
+    def _owner(cls, path: Path) -> tuple[int, int]:
+        status = path.lstat()
+        return status.st_uid, status.st_gid
 
     @classmethod
     def stamp(cls) -> str:

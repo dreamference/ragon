@@ -1,13 +1,18 @@
 """`ragon-admin node user`: the admin commands of a primary's accounts (AUTH spec §12)."""
 
 import argparse
+import contextlib
 import getpass
 import json
+import os
 import secrets
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
@@ -336,7 +341,9 @@ class AccountsAdmin:
         user_id = "" if preview else str(store.user_by_name(args.name)["user_id"])
         if args.restore:
             record = json.loads(args.restore.read_text(encoding="utf-8"))
-            after = AccountsThreadMove.restore(record)
+            tops = [Path(record["home"]), Path(record["root"])]
+            with cls._handing_back(tops[0], tops[1:]):
+                after = AccountsThreadMove.restore(record)
             restored = {"restored": list(record["moved"]), "owner_threads": len(after["threads"])}
             sys.stdout.write(json.dumps(restored) + "\n")
             return
@@ -347,17 +354,20 @@ class AccountsAdmin:
         root = args.root or data / "users" / user_id
         backup = args.backup or data / "backups" / f"move-threads-{stamp}"
         manifest = args.manifest or data / "backups" / f"move-threads-{stamp}.manifest.json"
+        cls._need_access(args.home, root, write=not args.dry_run)
         take = AccountsThreadMove.conversation_threads(args.take)
         keep = [t for path in args.keep for t in AccountsThreadMove.conversation_threads(path)]
-        plan = AccountsThreadMove.plan(args.home, root, take, keep)
-        if not args.dry_run:
-            AccountsThreadMove.prepare_root(args.home, root, user_id)
-        result = AccountsThreadMove.move(
-            args.home, root, plan["move"], backup, dry_run=args.dry_run
-        )
-        manifest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        manifest.write_text(json.dumps({**result, "plan": plan}, indent=1) + "\n", encoding="utf-8")
-        manifest.chmod(0o600)
+        with cls._handing_back(args.home, [root, backup, manifest]):
+            plan = AccountsThreadMove.plan(args.home, root, take, keep)
+            if not args.dry_run:
+                AccountsThreadMove.prepare_root(args.home, root, user_id)
+            result = AccountsThreadMove.move(
+                args.home, root, plan["move"], backup, dry_run=args.dry_run
+            )
+            manifest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            text = json.dumps({**result, "plan": plan}, indent=1) + "\n"
+            manifest.write_text(text, encoding="utf-8")
+            manifest.chmod(0o600)
         before, after = result["before"], result["after"]
         summary = {
             "dry_run": args.dry_run,
@@ -371,6 +381,62 @@ class AccountsAdmin:
             "manifest": str(manifest),
         }
         sys.stdout.write(json.dumps(summary) + "\n")
+
+    @classmethod
+    def _need_access(cls, home: Path, root: Path, *, write: bool) -> None:
+        """Refuses, before anything is touched, a move this Unix user cannot make.
+
+        A further account's own home (`ragon-admin node user home`) is `0700` and belongs to its
+        own Unix user, so only root reaches it; the refusal names the line to run instead.
+
+        Raises:
+            AccountsError: The owner's home or the person's root is out of this user's reach.
+        """
+        mode = os.R_OK | os.X_OK | (os.W_OK if write else 0)
+        for folder in (cls._nearest_seen(home), cls._nearest_seen(root)):
+            if not os.access(folder, mode):
+                # The console script's own path; started some other way (`python -c`), the
+                # `ragon-admin` on PATH. Absolute either way: sudo's PATH leaves out ~/.local/bin.
+                found = shutil.which(sys.argv[0]) if Path(sys.argv[0]).is_file() else None
+                program = found or shutil.which("ragon-admin") or "ragon-admin"
+                program = str(Path(program).absolute()) if Path(program).is_file() else program
+                line = shlex.join(["sudo", "env", f"HOME={Path.home()}", program, *sys.argv[1:]])
+                raise AccountsError(
+                    f"{folder} belongs to another Unix user (an account's own home is 0700), so"
+                    f" the move needs root. Run it as: {line}"
+                )
+
+    @staticmethod
+    def _nearest_seen(path: Path) -> Path:
+        """The path, or the nearest folder above it, that this Unix user can look up.
+
+        A path inside another user's `0700` folder can be neither found nor ruled out (looking it
+        up is refused), so the folder that refuses is the one this user cannot use.
+        """
+        for candidate in (path, *path.parents):
+            try:
+                candidate.stat()
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                continue
+            return candidate
+        return Path(path.anchor or "/")
+
+    @classmethod
+    @contextlib.contextmanager
+    def _handing_back(cls, home: Path, others: list[Path]) -> Iterator[None]:
+        """Around a move or a restore run as root: what it wrote goes back to its owners after.
+
+        The owner's home gets back only what root did not own before; the person's root, the
+        backup and the manifest get back everything root owns in them
+        (`AccountsThreadMove.hand_back`). Nothing happens unless this process is root.
+        """
+        before = AccountsThreadMove.owned_by_root(home) if os.geteuid() == 0 else frozenset()
+        try:
+            yield
+        finally:
+            AccountsThreadMove.hand_back(home, before)
+            for top in others:
+                AccountsThreadMove.hand_back(top)
 
     @classmethod
     def _do_usage(cls, args: argparse.Namespace, store: AccountsStore) -> None:
