@@ -27,6 +27,7 @@ import { RULE_LABELS, ruleEdits, toolRules, type ToolRule } from "./mcptools";
 import { bundleRemoval } from "./mcpbundleform";
 import { configured, removable, serverEnabled, serverForm, serverValue, startupLabel, type McpServerForm, type Startup } from "./mcpservers";
 import { McpServerAdd } from "./McpServerAdd";
+import { friendlyName, oneLine, splitSkills } from "./skillcards";
 import { PluginsTab } from "./PluginsTab";
 import type { HooksListEntry } from "./protocol/v2/HooksListEntry";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
@@ -181,20 +182,35 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
         {props.tab === "skills" ? (
           <>
             <p className="dialog-note">Skills{cwd ? ` for ${cwd}` : ""}: type $ in the composer to use one. Skills of other agents are linked in at every start (~/.ragon/skills/from-…).</p>
-            {skills === null ? <p className="empty small">…</p> : skills.length === 0 ? <p className="empty small">No skills.</p> : (
-              <table className="shortcut-table">
-                <tbody>
-                  {skills.map((skill) => (
-                    <tr key={skill.path}>
-                      <td><code>${skill.name}</code>{skill.enabled ? "" : <span className="planned-note"> (off)</span>}</td>
-                      <td>{skill.shortDescription || skill.description}</td>
-                      <td className="planned-note">{skillSource(skill)}</td>
-                      <td className="shortcut-actions"><button className="link-button" onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? "Turn off" : "Turn on"}</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            {skills === null ? <p className="empty small">…</p> : skills.length === 0 ? <p className="empty small">No skills.</p> : (() => {
+              const { installed, system } = splitSkills(skills);
+              return (
+                <>
+                  {installed.length ? <><h3>Installed</h3><div className="card-grid">{installed.map((skill) => (
+                <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
+                  <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={16} /></span>
+                  <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
+                  <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description)}</span>
+                  <span className="card-action">
+                    <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
+                      onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? <Icon name="check" size={16} /> : "Off"}</button>
+                  </span>
+                </div>
+              ))}</div></> : null}
+                  {system.length ? <><h3>System</h3><div className="card-grid">{system.map((skill) => (
+                <div key={skill.path} className={`card skill-card${skill.enabled ? "" : " off"}`}>
+                  <span className="card-badge" aria-hidden="true"><Icon name="terminal" size={16} /></span>
+                  <span className="card-title" title={"$" + skill.name}>{friendlyName(skill.name)}</span>
+                  <span className="card-text" title={skill.shortDescription || skill.description}>{oneLine(skill.shortDescription || skill.description)}</span>
+                  <span className="card-action">
+                    <button className={`card-button${skill.enabled ? " on" : ""}`} aria-pressed={skill.enabled} aria-label={`${skill.enabled ? "Turn off" : "Turn on"} ${friendlyName(skill.name)}`} title={`${skill.enabled ? "On" : "Off"} · ${skillSource(skill)}`}
+                      onClick={() => void act("skills/config/write", { path: skill.path, enabled: !skill.enabled })}>{skill.enabled ? <Icon name="check" size={16} /> : "Off"}</button>
+                  </span>
+                </div>
+              ))}</div></> : null}
+                </>
+              );
+            })()}
           </>
         ) : null}
         {props.tab === "plugins" ? <PluginsTab client={client} marketplaces={marketplaces} focusPlugin={props.focusPlugin} act={act} writeConfig={writeHooks} notice={notice} /> : null}
@@ -330,9 +346,10 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
   // Hooks and Import live in Settings now (owner answer 8): the same panes, without the dialog around them.
   if (props.embedded) return <div className="extensions-embedded">{content}</div>;
   return (
-    <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog extensions" role="dialog" aria-label="Skills and tools" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Skills and tools</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+    <>
+      <section className="page extensions-page" aria-label="Skills and tools">
+        <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
+        <header className="page-title"><h2>{props.tab === "skills" ? "Skills" : "Plugins"}</h2><p>{props.tab === "skills" ? "Give Ragon the know-how for a kind of task." : "Add what Ragon can reach: plugins, servers and apps."}</p></header>
         <nav className="review-scopes" aria-label="Kinds">
           {(["skills", "plugins"] as const).map((tab) => (
             <button key={tab} className={(tab === "plugins" ? inPlugins : props.tab === tab) ? "selected" : ""} aria-pressed={tab === "plugins" ? inPlugins : props.tab === tab} onClick={() => props.setTab(tab)}>
@@ -351,6 +368,6 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
         ) : null}
         {content}
       </section>
-    </div>
+    </>
   );
 }

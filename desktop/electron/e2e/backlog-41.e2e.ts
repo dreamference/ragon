@@ -51,7 +51,7 @@ test("B41: finished runs unread until opened, Mark all as read, the count on Sch
 
     // Opening Scheduled leaves both unread; opening one run reads it.
     await page.getByRole("button", { name: /Scheduled/ }).click();
-    const view = page.getByRole("dialog", { name: "Scheduled" });
+    const view = page.getByRole("region", { name: "Scheduled" });
     await expect(view.getByLabel("2 unread")).toBeVisible();
     await expect(view.locator("tr.night-run.unseen")).toHaveCount(2);
     await view.getByRole("button", { name: "Make the retry test deterministic" }).click();

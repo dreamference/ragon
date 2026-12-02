@@ -16,7 +16,7 @@ test("B16: each MCP tool can be always allowed, asked each time, or turned off, 
   try {
     await mode(page, "Work");
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
-    const view = page.getByRole("dialog", { name: "Skills and tools" });
+    const view = page.getByRole("region", { name: "Skills and tools" });
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "MCP servers", exact: true }).click();
     await view.getByRole("button", { name: "3 tools" }).click();

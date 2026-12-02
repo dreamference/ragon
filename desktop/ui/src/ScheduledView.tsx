@@ -14,6 +14,7 @@ import * as bridge from "./bridge";
 import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
 import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
+import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import { NightArchive } from "./NightArchive";
 import { INBOX_STATUSES, isUnread, unreadRuns } from "./nightinbox";
 import { NightRunDetails } from "./NightRunDetails";
@@ -69,6 +70,7 @@ export function ScheduledView(props: {
   const [opened, setOpened] = useState<string | null>(props.openRun ?? null);
   const [node, setNode] = useState("");
   const [bestOf, setBestOf] = useState<number | null>(null);
+  const [composing, setComposing] = useState(false);
   const [status, setStatus] = useState<Awaited<ReturnType<typeof bridge.night.status>> | null>(null);
 
   const load = useCallback(() => {
@@ -91,69 +93,132 @@ export function ScheduledView(props: {
   const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;
   const openThread = props.onOpenThread ? (threadId: string) => { props.onClose(); props.onOpenThread?.(threadId); } : undefined;
 
-  return (
-    <div className="dialog-backdrop" onClick={props.onClose}>
-      <section className="dialog scheduled" role="dialog" aria-label="Scheduled" onClick={(event) => event.stopPropagation()}>
-        <header><h2>Scheduled</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
-        <p className="dialog-note">Night Shift works through these at night, each in its own worktree and branch; nothing is merged or pushed. Run now starts it at once, if the machine is free.</p>
-        {status ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
-        <div className="night-add">
-          <select value={repo} aria-label="Project" onChange={(event) => setRepo(event.target.value)}>
-            {props.projects.map((folder) => <option key={folder} value={folder}>{name(folder)}</option>)}
-          </select>
-          <input value={task} placeholder="A task for tonight" aria-label="Task" onChange={(event) => setTask(event.target.value)} />
-          <input value={test} placeholder="test command (optional)" aria-label="Test command" onChange={(event) => setTest(event.target.value)} />
-          <select value={repeat} aria-label="Repeat" onChange={(event) => setRepeat(event.target.value as typeof repeat)}>
-            <option value="once">Tonight</option>
-            <option value="daily">Every night</option>
-            <option value="weekly">Every week</option>
-            <option value="days">On chosen days</option>
-            <option value="every">Every N nights</option>
-            <option value="monthly">Every month</option>
-          </select>
-          {repeat === "once" ? (
-            <>
-              <input value={node} placeholder="on a node (optional)" aria-label="Node" title="Hand the task to another node, by the name ragon node list shows; it works it once" onChange={(event) => setNode(event.target.value)} />
-              <select value={bestOf ?? ""} aria-label="Attempts" disabled={!!node.trim()} title={node.trim() ? "A node works a task sent to it once" : "How many attempts Night Shift makes; it keeps the best"} onChange={(event) => setBestOf(event.target.value ? Number(event.target.value) : null)}>
-                <option value="">Attempts: as set</option>
-                {BEST_OF.map((count) => <option key={count} value={count}>{count === 1 ? "1 attempt" : `Best of ${count}`}</option>)}
-              </select>
-            </>
-          ) : null}
-          {repeat === "weekly" ? (
-            <select value={weekday} aria-label="Day" onChange={(event) => setWeekday(event.target.value)}>
-              {WEEKDAYS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+  const create = () => {
+    const words = withContext && props.fromThread ? withThreadContext(task, props.fromThread.title, props.fromThread.context) : task;
+    const queued = repeat === "once"
+      ? bridge.night.add(repo, words, test || null, node.trim() ? { on: node.trim() } : { bestOf })
+      : bridge.night.every(repo, words, test || null, repeat, repeat === "weekly" ? { weekday } : repeat === "days" ? { days } : repeat === "every" ? { every: Number(every) } : repeat === "monthly" ? { day: Number(monthly) } : {});
+    queued.then((text) => { if (repeat === "once" && withContext && props.fromThread?.context.length) props.onQueued?.(text); setSaid(text); setTask(""); setTest(""); setNode(""); setBestOf(null); setComposing(false); load(); }).catch(notice);
+  };
+  /** Opens "Schedule a task", empty or from a template's words (nothing is queued until Create). */
+  const compose = (from?: NightTemplate) => {
+    setTask(from?.task ?? "");
+    setRepeat(from?.repeat ?? "once");
+    setComposing(true);
+  };
+  const canCreate = Boolean(repo && task.trim() && !(repeat === "days" && !days.length));
+
+  const dialog = (
+    <div className="dialog-backdrop" onClick={() => setComposing(false)}>
+      <section className="dialog schedule-task" role="dialog" aria-label="Schedule a task" onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => { if (event.key === "Escape") setComposing(false); }}>
+        <header><h2>Schedule a task</h2><button className="icon" aria-label="Close" onClick={() => setComposing(false)}><Icon name="x" size={16} /></button></header>
+        <textarea className="schedule-instructions" value={task} rows={4} autoFocus placeholder="Instructions…" aria-label="Task" onChange={(event) => setTask(event.target.value)} />
+        <div className="schedule-group">
+          <label className="schedule-row"><span>Repeat</span>
+            <select value={repeat} aria-label="Repeat" onChange={(event) => setRepeat(event.target.value as typeof repeat)}>
+              <option value="once">Tonight</option>
+              <option value="daily">Every night</option>
+              <option value="weekly">Every week</option>
+              <option value="days">On chosen days</option>
+              <option value="every">Every N nights</option>
+              <option value="monthly">Every month</option>
             </select>
+          </label>
+          <div className="schedule-row"><span>Time</span><span className="schedule-time">{status?.window ? `At night, ${status.window}` : "At night"}</span></div>
+          {repeat === "weekly" ? (
+            <label className="schedule-row"><span>Day</span>
+              <select value={weekday} aria-label="Day" onChange={(event) => setWeekday(event.target.value)}>
+                {WEEKDAYS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
           ) : null}
           {repeat === "days" ? (
-            <span className="night-days" role="group" aria-label="Days">
-              {WEEKDAYS.map(([value, label]) => <label key={value} title={label}><input type="checkbox" checked={days.includes(value)} onChange={() => setDays(toggleDay(days, value))} />{label.slice(0, 3)}</label>)}
-            </span>
+            <div className="schedule-row"><span>Days</span>
+              <span className="night-days" role="group" aria-label="Days">
+                {WEEKDAYS.map(([value, label]) => <label key={value} title={label}><input type="checkbox" checked={days.includes(value)} onChange={() => setDays(toggleDay(days, value))} />{label.slice(0, 3)}</label>)}
+              </span>
+            </div>
           ) : null}
           {repeat === "every" ? (
-            <input className="night-number" type="number" min={1} max={365} value={every} aria-label="Nights between runs" title="Every this many nights, the first tonight (1 to 365)" onChange={(event) => setEvery(event.target.value)} />
+            <label className="schedule-row"><span>Nights between runs</span>
+              <input className="night-number" type="number" min={1} max={365} value={every} aria-label="Nights between runs" title="Every this many nights, the first tonight (1 to 365)" onChange={(event) => setEvery(event.target.value)} />
+            </label>
           ) : null}
           {repeat === "monthly" ? (
-            <input className="night-number" type="number" min={1} max={31} value={monthly} aria-label="Day of the month" title="This day of each month (1 to 31); in a shorter month, its last day" onChange={(event) => setMonthly(event.target.value)} />
+            <label className="schedule-row"><span>Day of the month</span>
+              <input className="night-number" type="number" min={1} max={31} value={monthly} aria-label="Day of the month" title="This day of each month (1 to 31); in a shorter month, its last day" onChange={(event) => setMonthly(event.target.value)} />
+            </label>
           ) : null}
-          <button className="primary" disabled={!repo || !task.trim() || (repeat === "days" && !days.length)} onClick={() => {
-            const words = withContext && props.fromThread ? withThreadContext(task, props.fromThread.title, props.fromThread.context) : task;
-            const queued = repeat === "once"
-              ? bridge.night.add(repo, words, test || null, node.trim() ? { on: node.trim() } : { bestOf })
-              : bridge.night.every(repo, words, test || null, repeat, repeat === "weekly" ? { weekday } : repeat === "days" ? { days } : repeat === "every" ? { every: Number(every) } : repeat === "monthly" ? { day: Number(monthly) } : {});
-            queued.then((text) => { if (repeat === "once" && withContext && props.fromThread?.context.length) props.onQueued?.(text); setSaid(text); setTask(""); setTest(""); setNode(""); setBestOf(null); load(); }).catch(notice);
-          }}>{repeat === "once" ? "Queue" : "Repeat"}</button>
-          <button onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
         </div>
-        {props.fromThread?.context.length ? (
-          <label className="night-context"><input type="checkbox" checked={withContext} onChange={(event) => setWithContext(event.target.checked)} /> With what was said in <strong>{props.fromThread.title}</strong> (its latest {props.fromThread.context.length} messages)</label>
-        ) : null}
+        <details className="schedule-advanced">
+          <summary>Advanced</summary>
+          <div className="schedule-group">
+            <label className="schedule-row"><span>Project</span>
+              <select value={repo} aria-label="Project" onChange={(event) => setRepo(event.target.value)}>
+                {props.projects.map((folder) => <option key={folder} value={folder}>{name(folder)}</option>)}
+              </select>
+            </label>
+            <label className="schedule-row"><span>Test command</span>
+              <input value={test} placeholder="optional" aria-label="Test command" onChange={(event) => setTest(event.target.value)} />
+            </label>
+            {repeat === "once" ? (
+              <>
+                <label className="schedule-row"><span>On a node</span>
+                  <input value={node} placeholder="optional" aria-label="Node" title="Hand the task to another node, by the name ragon node list shows; it works it once" onChange={(event) => setNode(event.target.value)} />
+                </label>
+                <label className="schedule-row"><span>Attempts</span>
+                  <select value={bestOf ?? ""} aria-label="Attempts" disabled={!!node.trim()} title={node.trim() ? "A node works a task sent to it once" : "How many attempts Night Shift makes; it keeps the best"} onChange={(event) => setBestOf(event.target.value ? Number(event.target.value) : null)}>
+                    <option value="">As set</option>
+                    {BEST_OF.map((count) => <option key={count} value={count}>{count === 1 ? "1 attempt" : `Best of ${count}`}</option>)}
+                  </select>
+                </label>
+              </>
+            ) : null}
+          </div>
+          {props.fromThread?.context.length ? (
+            <label className="night-context"><input type="checkbox" checked={withContext} onChange={(event) => setWithContext(event.target.checked)} /> With what was said in <strong>{props.fromThread.title}</strong> (its latest {props.fromThread.context.length} messages)</label>
+          ) : null}
+        </details>
+        <footer className="schedule-actions">
+          <button className="pill" onClick={() => setComposing(false)}>Cancel</button>
+          <button className="pill primary" disabled={!canCreate} onClick={create}>Create</button>
+        </footer>
+      </section>
+    </div>
+  );
+
+  return (
+    <>
+      <section className="page scheduled-page" aria-label="Scheduled">
+        <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
+        <div className="page-hero">
+          <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} strokeWidth={1.5} /></span>
+          <h2>Schedule a task</h2>
+          <p>Night Shift works through your tasks at night, each in its own worktree and branch; nothing is merged or pushed.</p>
+          <div className="page-hero-actions">
+            <button className="pill primary" onClick={() => compose()}>New task</button>
+            <button className="pill" title="Starts the queue at once, if the machine is free" onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
+          </div>
+          {status ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
+        </div>
+        <div className="template-grid" role="list" aria-label="Templates">
+          {NIGHT_TEMPLATES.map((entry) => (
+            <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
+              <span className="template-icon" aria-hidden="true"><Icon name={entry.icon} size={20} /></span>
+              <span className="template-title">{entry.title}</span>
+              <span className="template-text">{entry.description}</span>
+            </button>
+          ))}
+        </div>
         {said ? <div className="notice">{said}</div> : null}
-        <div className="night-inbox-head">
-          <h3>Inbox{unread ? <span className="count" aria-label={`${unread} unread`}>{unread}</span> : null}</h3>
-          {unread ? <button className="link-button" onClick={() => props.onSeen(new Date().toISOString())}>Mark all as read</button> : null}
-        </div>
-        {data === null ? <p className="empty small">…</p> : finished.length === 0 ? <p className="empty small">Nothing has run yet.</p> : (
+        {finished.length === 0 ? null : (
+          <div className="night-inbox-head">
+            <h3>Inbox{unread ? <span className="count" aria-label={`${unread} unread`}>{unread}</span> : null}</h3>
+            {unread ? <button className="link-button" onClick={() => props.onSeen(new Date().toISOString())}>Mark all as read</button> : null}
+          </div>
+        )}
+        {data === null || finished.length === 0 ? null : (
           <table className="shortcut-table">
             <tbody>
               {finished.map((entry) => (
@@ -175,8 +240,8 @@ export function ScheduledView(props: {
             </tbody>
           </table>
         )}
-        <h3>Repeating</h3>
-        {repeating === null ? null : repeating.length === 0 ? <p className="empty small">Nothing repeats. Choose how often in Repeat above.</p> : (
+        {repeating === null || repeating.length === 0 ? null : <h3>Repeating</h3>}
+        {repeating === null || repeating.length === 0 ? null : (
           <table className="shortcut-table">
             <tbody>
               {repeating.map((entry) => (
@@ -189,8 +254,8 @@ export function ScheduledView(props: {
             </tbody>
           </table>
         )}
-        <h3>Queued</h3>
-        {data === null ? null : waiting.length === 0 ? <p className="empty small">Nothing is queued.</p> : (
+        {data === null || waiting.length === 0 ? null : <h3>Queued</h3>}
+        {data === null || waiting.length === 0 ? null : (
           <table className="shortcut-table">
             <tbody>
               {waiting.map((entry) => (
@@ -212,6 +277,7 @@ export function ScheduledView(props: {
         ) : null}
         <NightArchive notice={notice} onOpenThread={openThread} />
       </section>
-    </div>
+      {composing ? dialog : null}
+    </>
   );
 }

@@ -33,11 +33,11 @@ test("B19: the Codex app's other links: a new thread with its words and folder, 
     await expect(settings.getByRole("group", { name: "Notifications" })).toBeVisible();
     await page.keyboard.press("Escape");
     await link(app, "ragon://automations");
-    await expect(page.getByRole("dialog", { name: "Scheduled" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Scheduled" })).toBeVisible();
     await page.keyboard.press("Escape");
     await link(app, "ragon://plugins/lint@team");
-    const tools = page.getByRole("dialog", { name: "Skills and tools" });
-    await expect(tools.locator("tr.focused")).toContainText("lint");
+    const tools = page.getByRole("region", { name: "Skills and tools" });
+    await expect(tools.locator(".plugin-card.focused")).toContainText("lint");
     expect(appServers(home)).toBe(1);
   } finally {
     await close();

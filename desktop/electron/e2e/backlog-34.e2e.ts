@@ -17,7 +17,7 @@ test("B34: Add server with environment, folder, headers and a token's variable; 
     const sent = (method: string) => received(home).filter((line) => line.method === method).map((line) => line.params as Record<string, unknown>);
     await mode(page, "Work");
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
-    const view = page.getByRole("dialog", { name: "Skills and tools" });
+    const view = page.getByRole("region", { name: "Skills and tools" });
 
     // A command with arguments, environment and a working folder: only the fields filled are written.
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
@@ -85,12 +85,12 @@ test("B34: Add server with environment, folder, headers and a token's variable; 
     await search.fill("nothing like it");
     await expect(view).toContainText("No plugin matches the search.");
     await search.fill("style");
-    await expect(view.locator("tr", { hasText: "lint" })).toHaveCount(0);
+    await expect(view.locator(".plugin-card", { hasText: "lint" })).toHaveCount(0);
     await expect(installed).toContainText("format");
     await search.fill("");
 
     // Install shows the details (plugin/read) first; only the details' Install installs.
-    await view.locator("tr", { hasText: "lint" }).getByRole("button", { name: "Install" }).click();
+    await view.locator(".plugin-card", { hasText: "lint" }).getByRole("button", { name: "Install" }).click();
     const details = view.getByRole("region", { name: "Plugin details" });
     await expect(details).toContainText("Runs the team's checks before a commit.");
     await expect(details).toContainText("$lint-check");

@@ -11,6 +11,7 @@ import path from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
+import { taskForm } from "./scheduled-form";
 
 import { projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 import { homeEnv } from "./node-bin";
@@ -665,9 +666,9 @@ test("11 skills and tools: skills with their source, MCP servers (one added), ap
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
-    const view = page.getByRole("dialog", { name: "Skills and tools" });
-    await expect(view).toContainText("$release-notes");
-    await expect(view).toContainText("from otheragent");
+    const view = page.getByRole("region", { name: "Skills and tools" });
+    await expect(view).toContainText("Release Notes");
+    await expect(view.locator('[title*="from otheragent"]').first()).toBeVisible();
     await shoot("11-skills.png");
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "MCP servers", exact: true }).click();
@@ -708,12 +709,12 @@ test("12 scheduled: Night Shift's inbox with an unread count, the queue, a task 
     await mode(page, "Work");
     await expect(page.locator(".rail-badge")).toHaveText("1");
     await page.getByRole("button", { name: /Scheduled/ }).click();
-    const view = page.getByRole("dialog", { name: "Scheduled" });
+    const view = page.getByRole("region", { name: "Scheduled" });
     await expect(view).toContainText("Add type hints to fetcher/client.py");
     await expect(view.locator(".night-report")).toContainText("tests pass");
     await shoot("12-scheduled.png");
-    await view.getByRole("textbox", { name: "Task" }).fill("Update the changelog for 1.7");
-    await view.getByRole("button", { name: "Queue" }).click();
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Update the changelog for 1.7");
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(view.locator(".notice")).toContainText("Queued 20151017-0930");
     await view.getByRole("button", { name: "Drop" }).click();
     // (`night every list` is Scheduled reading the repeating tasks, decision 7.)
@@ -839,8 +840,8 @@ test("11 plugins and hooks: a skill turned off, a plugin installed from a local 
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
-    const view = page.getByRole("dialog", { name: "Skills and tools" });
-    await view.locator("tr", { hasText: "$pdf-search" }).getByRole("button", { name: "Turn off" }).click();
+    const view = page.getByRole("region", { name: "Skills and tools" });
+    await view.locator(".skill-card", { hasText: "Pdf Search" }).getByRole("button", { name: "Turn off" }).click();
     await expect.poll(() => received(home).find((m) => m.method === "skills/config/write")?.params).toEqual({ path: "/skills/pdf-search/SKILL.md", enabled: false });
     await view.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await view.getByRole("button", { name: "Install" }).click();
@@ -1010,7 +1011,7 @@ test("decision 7: a finished run opens on its result, changes and transcript, a 
   try {
     await mode(page, "Work");
     await page.getByRole("button", { name: /Scheduled/ }).click();
-    const view = page.getByRole("dialog", { name: "Scheduled" });
+    const view = page.getByRole("region", { name: "Scheduled" });
     await view.getByRole("button", { name: "Log every retry at debug level" }).click();
     const details = view.locator(".night-details");
     await expect(details).toContainText("Every retry is now logged at debug level.");
@@ -1021,10 +1022,10 @@ test("decision 7: a finished run opens on its result, changes and transcript, a 
     await expect(details).toContainText("Ragon: Done: debug logging added.");
 
     // Every week on Friday, through ragon-admin night every.
-    await view.getByRole("textbox", { name: "Task" }).fill("Bump the dependencies");
-    await view.getByRole("combobox", { name: "Repeat" }).selectOption("weekly");
-    await view.getByRole("combobox", { name: "Day" }).selectOption("fri");
-    await view.getByRole("button", { name: "Repeat", exact: true }).click();
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Bump the dependencies");
+    await (await taskForm(page)).getByRole("combobox", { name: "Repeat" }).selectOption("weekly");
+    await (await taskForm(page)).getByRole("combobox", { name: "Day" }).selectOption("fri");
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect.poll(() => runs(home).find((args) => args[1] === "every" && args[2] === "add")).toEqual(["night", "every", "add", "--weekly", "fri", "--", "Bump the dependencies"]);
     await expect(view.locator("tr", { hasText: "Bump the dependencies" })).toContainText("every Friday");
     await view.locator("tr", { hasText: "Bump the dependencies" }).getByRole("button", { name: "Stop" }).click();
@@ -1038,8 +1039,8 @@ test("decision 7: a finished run opens on its result, changes and transcript, a 
     // From the thread now shown: tonight's task carries what was said in it.
     await page.getByRole("button", { name: /Scheduled/ }).click();
     await expect(view.getByRole("checkbox", { name: /With what was said in/ })).toBeChecked();
-    await view.getByRole("textbox", { name: "Task" }).fill("Make it configurable");
-    await view.getByRole("button", { name: "Queue" }).click();
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Make it configurable");
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] === "add").map((args) => args[args.length - 1]).pop() ?? "")
       .toMatch(/^Make it configurable\n\nContext: this was asked in the conversation "Log every retry at debug level"/);
   } finally {

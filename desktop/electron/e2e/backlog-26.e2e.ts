@@ -17,7 +17,7 @@ test("B26: the Add server form offers well-known local MCP servers, each filling
     await app.evaluate(({ app: electronApp }) => {
       electronApp.emit("second-instance", {}, ["ragon-app", "ragon://skills"], "/", { argv: ["ragon://skills"] });
     });
-    const tools = page.getByRole("dialog", { name: "Skills and tools" });
+    const tools = page.getByRole("region", { name: "Skills and tools" });
     await tools.getByRole("button", { name: "Plugins", exact: true }).first().click();
     await tools.getByRole("button", { name: "MCP servers", exact: true }).click();
     await tools.getByRole("button", { name: "Add an MCP server" }).click();

@@ -71,7 +71,7 @@ function NeedsYouTab(props: { needs: NeedsYou; onOpen: (threadId: string) => voi
         <button className="link-button" disabled={!unread && needs.scheduled === 0} onClick={needs.onMarkAllRead}>Mark all as read</button>
       </div>
       <div className="activity-list" role="list" aria-label="What needs you">
-        {shown.length === 0 && !showScheduled ? <p className="empty small">Nothing needs you: no chat is waiting, working or unread.</p> : null}
+        {shown.length === 0 && !showScheduled ? <p className="empty small" title="No chat is waiting, working or unread">Nothing needs attention</p> : null}
         {showScheduled ? (
           <button role="listitem" className="activity-row attention-row" onClick={() => { props.onClose(); needs.onOpenScheduled(); }}>
             <Icon name="clock" size={14} />

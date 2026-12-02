@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
+import { taskForm } from "./scheduled-form";
 import { closeLeftovers, mode } from "./apps";
 import { appServers, main, open } from "./backlog-session";
 import { runs } from "./stand-in";
@@ -22,28 +23,28 @@ test("B5: Scheduled says whether Night Shift is on and queues a task on a node o
     await mode(page, "Work");
     // From no thread: a task queued from a thread carries its latest messages (tonight.ts), not wanted here.
     await page.getByRole("button", { name: /Scheduled/ }).click();
-    const view = page.getByRole("dialog", { name: "Scheduled" });
+    const view = page.getByRole("region", { name: "Scheduled" });
     // The timer is a systemd unit: other systems say so (night.ts).
     await expect(view.getByRole("status")).toHaveText(
       process.platform === "linux" ? "Night Shift is on: it works through the queue every night, 01:00-07:00." : "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.",
     );
     // Best of 3, queued here.
-    await view.getByRole("textbox", { name: "Task" }).fill("Make the retry test table-driven");
-    await view.getByRole("combobox", { name: "Attempts" }).selectOption("3");
-    await view.getByRole("button", { name: "Queue" }).click();
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Make the retry test table-driven");
+    await (await taskForm(page)).getByRole("combobox", { name: "Attempts" }).selectOption("3");
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(view.locator(".notice")).toContainText("Queued");
     // On a node: the attempts are not offered, since a node works a task once.
-    await view.getByRole("textbox", { name: "Task" }).fill("Bump the lock file");
-    await view.getByRole("textbox", { name: "Node" }).fill("second-node");
-    await expect(view.getByRole("combobox", { name: "Attempts" })).toBeDisabled();
-    await view.getByRole("button", { name: "Queue" }).click();
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Bump the lock file");
+    await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("second-node");
+    await expect((await taskForm(page)).getByRole("combobox", { name: "Attempts" })).toBeDisabled();
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] === "add").map((args) => args.join(" "))).toEqual([
       "night add --best-of 3 Make the retry test table-driven", "night add --on second-node Bump the lock file",
     ]);
     // An address is refused before anything runs.
-    await view.getByRole("textbox", { name: "Task" }).fill("Anything");
-    await view.getByRole("textbox", { name: "Node" }).fill("10.0.0.7");
-    await view.getByRole("button", { name: "Queue" }).click();
+    await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Anything");
+    await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("10.0.0.7");
+    await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/not an address/)).toBeVisible();
     expect(runs(home).filter((args) => args[0] === "night" && args[1] === "add")).toHaveLength(2);
     expect(appServers(home)).toBe(1);

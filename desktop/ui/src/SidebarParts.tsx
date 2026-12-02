@@ -199,7 +199,7 @@ export function ActivitySidebar(props: {
       </h2>
       {shown("priority") ? (
         <div className="activity-list" role="list" aria-label="What needs you">
-          {props.entries.length === 0 ? <p className="empty small">Nothing needs you: no chat is waiting, working or unread.</p> : null}
+          {props.entries.length === 0 ? <p className="empty small" title="No chat is waiting, working or unread">Nothing needs attention</p> : null}
           {props.entries.map((entry) => (
             <button key={entry.thread.id} role="listitem" className="nav-row attention-row" title={entry.thread.cwd} onClick={() => props.onOpen(entry.thread.id)}>
               <span className="activity-summary">{props.label(entry.thread)}</span>

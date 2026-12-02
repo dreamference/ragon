@@ -76,7 +76,7 @@ test("B40: a task queued from a thread shows in it as a card, then the night's r
 
     // Open the result: Scheduled, on that run.
     await card.getByRole("button", { name: "Open the result" }).click();
-    const view = page.getByRole("dialog", { name: "Scheduled" });
+    const view = page.getByRole("region", { name: "Scheduled" });
     await expect(view.locator(".night-details")).toContainText("The retry test is table-driven now.");
   } finally {
     await close();

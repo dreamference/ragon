@@ -1542,3 +1542,57 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 /* A copy button under the user's message, there on hover only (study F101). */
 .user-actions { display: flex; justify-content: flex-end; margin: -12px 0 12px; opacity: 0; transition: opacity var(--motion-fast); }
 .turn:hover .user-actions, .user-actions:focus-within { opacity: 1; }
+
+/* The Scheduled page and its "Schedule a task" dialog (app-ui wave 3, cards of area Pages): a page in
+   the main column, as in Codex, not a modal; the sidebar beside it stays. */
+.work > .page { grid-column: 2 / -1; grid-row: 1; align-self: start; height: 100%; height: 100dvh; box-sizing: border-box; z-index: 5; position: relative; background: var(--canvas); overflow: auto; padding: 56px 32px 40px; min-width: 0; }
+.page > h3 { max-width: 760px; margin: 24px auto 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.page > table, .page > .night-report, .page > .notice, .page > .night-context { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
+.page-close { position: absolute; top: 12px; right: 16px; }
+.page-hero { max-width: 760px; margin: 0 auto 24px; text-align: center; }
+.page-hero h2 { margin: 8px 0 4px; font-size: 18px; font-weight: 600; }
+.page-hero p { margin: 0 auto 12px; max-width: 520px; color: var(--muted); }
+.page-hero .night-timer { font-size: 12px; margin-top: 12px; }
+.page-hero-icon { display: inline-flex; color: var(--muted); }
+.page-hero-actions { display: flex; gap: 8px; justify-content: center; }
+button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
+.template-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 760px; margin: 0 auto; }
+.template-card { display: grid; grid-template-columns: 36px 1fr; grid-template-rows: auto auto; column-gap: 12px; text-align: left; align-items: start; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); height: auto; }
+.template-card:hover:not(:disabled) { background: var(--hover); }
+.template-icon { grid-row: 1 / 3; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--hover); color: var(--text); }
+.template-title { font-weight: 600; }
+.template-text { color: var(--muted); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dialog.schedule-task { width: min(440px, calc(100vw - 32px)); }
+.schedule-instructions { width: 100%; box-sizing: border-box; margin: 12px 0; resize: vertical; border-radius: var(--radius-md); padding: 10px 12px; font: inherit; }
+.schedule-group { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); margin: 0 0 12px; }
+.schedule-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; min-height: 36px; }
+.schedule-row + .schedule-row { border-top: 1px solid var(--line); }
+.schedule-row > input:not([type=checkbox]), .schedule-row > select { max-width: 60%; }
+.schedule-time { color: var(--muted); }
+.schedule-advanced > summary { cursor: pointer; color: var(--muted); margin: 0 0 8px; }
+.schedule-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+@media (max-width: 720px) { .template-grid { grid-template-columns: 1fr; } .work > .page { padding: 56px 16px 32px; } }
+
+/* The Customize page: Skills and Plugins as cards in two columns (app-ui wave 3, area Pages). */
+.page-title { max-width: 760px; margin: 0 auto 16px; }
+.page-title h2 { margin: 0; font-size: 24px; font-weight: 600; }
+.page-title p { margin: 4px 0 0; color: var(--muted); }
+.extensions-page > :not(.page-title):not(.page-close) { max-width: 760px; margin-left: auto; margin-right: auto; }
+.extensions-page > .review-scopes { display: flex; }
+.extensions-page h3 { margin: 20px auto 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 760px; margin: 0 auto; }
+.card { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: 12px; align-items: center; min-height: 45px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
+.card.focused { outline: 2px solid var(--accent); }
+.card.off { opacity: 0.7; }
+.card-badge { grid-row: 1 / 3; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-sm); background: var(--hover); font-weight: 600; color: var(--text); }
+.card-title { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-text { grid-column: 2; color: var(--muted); font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-action { grid-row: 1 / 3; grid-column: 3; }
+.card-button { min-width: 32px; height: 32px; padding: 0 10px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); background: var(--raised); display: inline-flex; align-items: center; justify-content: center; }
+.card-button.on { color: var(--accent-text); }
+.plugin-add { max-width: 760px; margin: 0 auto 8px; }
+.plugin-add > summary { cursor: pointer; display: inline-block; padding: 4px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--raised); }
+.plugin-market-header .link-button { color: var(--muted); font-size: 12px; }
+@media (max-width: 720px) { .card-grid { grid-template-columns: 1fr; } }
+.page-hero .night-timer.off, .page-hero .night-timer.unsupported { color: var(--muted); }
+.scheduled-page .night-archive { max-width: 760px; margin-left: auto; margin-right: auto; }

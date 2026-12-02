@@ -7,6 +7,9 @@
 
 import { useState } from "react";
 
+import { Icon } from "./icons";
+
+import { badgeLetter, oneLine } from "./skillcards";
 import { installedPlugins, pluginEnabledEdit, pluginFacts, pluginMatches, searchMarketplaces, type PluginFacts } from "./plugins";
 import type { RpcClient } from "./rpc";
 import type { ConfigBatchWriteParams } from "./protocol/v2/ConfigBatchWriteParams";
@@ -50,11 +53,14 @@ export function PluginsTab(props: {
 
   return (
     <>
-      <p className="dialog-note">Plugins from marketplaces in git repositories and folders on this machine. A plugin's MCP servers and hooks run as you, outside the sandbox: add only what you trust. The vendor's own catalogue is closed in Ragon, and while airgapped is on, plugins are off and nothing is installed.</p>
-      <form className="plugin-market-add" onSubmit={(event) => { event.preventDefault(); const chosen = source.trim(); if (chosen) void act("marketplace/add", { source: chosen }).then((added) => added && setSource("")); }}>
-        <input aria-label="Marketplace source" placeholder="owner/repo, a git URL or a folder" value={source} onChange={(event) => setSource(event.target.value)} />
-        <button type="submit" disabled={!source.trim()}>Add marketplace</button>
-      </form>
+      <details className="plugin-add">
+        <summary>Add</summary>
+        <p className="dialog-note">Plugins from marketplaces in git repositories and folders on this machine. A plugin's MCP servers and hooks run as you, outside the sandbox: add only what you trust. The vendor's own catalogue is closed in Ragon, and while airgapped is on, plugins are off and nothing is installed.</p>
+        <form className="plugin-market-add" onSubmit={(event) => { event.preventDefault(); const chosen = source.trim(); if (chosen) void act("marketplace/add", { source: chosen }).then((added) => added && setSource("")); }}>
+          <input aria-label="Marketplace source" placeholder="owner/repo, a git URL or a folder" value={source} onChange={(event) => setSource(event.target.value)} />
+          <button type="submit" disabled={!source.trim()}>Add marketplace</button>
+        </form>
+      </details>
       <input className="plugin-search" type="search" aria-label="Search plugins" placeholder="Search plugins" value={search} onChange={(event) => setSearch(event.target.value)} />
       {facts ? (
         <section className="plugin-detail-card" aria-label="Plugin details">
@@ -73,19 +79,18 @@ export function PluginsTab(props: {
       {installed.length ? (
         <section className="plugin-market" aria-label="Installed plugins">
           <h3>Installed</h3>
-          <table className="shortcut-table">
-            <tbody>
-              {installed.map(({ plugin, market }) => (
-                <tr key={plugin.id}>
-                  <td><strong>{plugin.name}</strong>{plugin.version ? <span className="planned-note"> {plugin.version}</span> : null}</td>
-                  <td className="planned-note">{plugin.enabled ? "on" : "off"} · {market}</td>
-                  <td className="shortcut-actions">
-                    <button className="link-button" aria-label={`${plugin.enabled ? "Turn off" : "Turn on"} ${plugin.name}`} onClick={() => void props.writeConfig(pluginEnabledEdit(plugin.id, !plugin.enabled))}>{plugin.enabled ? "Turn off" : "Turn on"}</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="card-grid">
+            {installed.map(({ plugin, market }) => (
+              <div key={plugin.id} className="card plugin-card">
+                <span className="card-badge" aria-hidden="true">{badgeLetter(plugin.name)}</span>
+                <span className="card-title">{plugin.name}{plugin.version ? <span className="planned-note"> {plugin.version}</span> : null}</span>
+                <span className="card-text">{plugin.interface?.shortDescription ? oneLine(plugin.interface.shortDescription) : `${plugin.enabled ? "On" : "Off"} · ${market}`}</span>
+                <span className="card-action">
+                  <button className="card-button" aria-label={`${plugin.enabled ? "Turn off" : "Turn on"} ${plugin.name}`} onClick={() => void props.writeConfig(pluginEnabledEdit(plugin.id, !plugin.enabled))}>{plugin.enabled ? "Turn off" : "Turn on"}</button>
+                </span>
+              </div>
+            ))}
+          </div>
         </section>
       ) : null}
       {offered === null ? <p className="empty small">…</p> : (marketplaces ?? []).every((market) => market.plugins.length === 0) ? <p className="empty small">No marketplace offers a plugin here.</p> : offered.length === 0 ? <p className="empty small">No plugin matches the search.</p> : offered.map((market) => (
@@ -94,22 +99,21 @@ export function PluginsTab(props: {
             <h3>{market.name}</h3>
             <button className="link-button" aria-label={`Remove the marketplace ${market.name}`} onClick={() => removeMarketplace(market.name)}>Remove marketplace</button>
           </div>
-          <table className="shortcut-table">
-            <tbody>
-              {market.plugins.map((plugin) => (
-                <tr key={plugin.id} className={props.focusPlugin === plugin.id ? "focused" : undefined} aria-current={props.focusPlugin === plugin.id ? "true" : undefined}
-                  ref={props.focusPlugin === plugin.id ? (row) => row?.scrollIntoView({ block: "center" }) : undefined}>
-                  <td><strong>{plugin.name}</strong>{plugin.version ? <span className="planned-note"> {plugin.version}</span> : null}</td>
-                  <td className="planned-note">{plugin.installed ? (plugin.enabled ? "installed" : "installed, off") : "not installed"}</td>
-                  <td className="shortcut-actions">
-                    {plugin.installed
-                      ? <button className="link-button" onClick={() => void act("plugin/uninstall", { pluginId: plugin.id })}>Remove</button>
-                      : <button className="link-button" disabled={!market.path} title={market.path ? "" : "Only marketplaces on this machine install here"} onClick={() => market.path && void showDetails(market.path, plugin.name)}>Install</button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="card-grid">
+            {market.plugins.map((plugin) => (
+              <div key={plugin.id} className={`card plugin-card${props.focusPlugin === plugin.id ? " focused" : ""}`} aria-current={props.focusPlugin === plugin.id ? "true" : undefined}
+                ref={props.focusPlugin === plugin.id ? (row) => row?.scrollIntoView({ block: "center" }) : undefined}>
+                <span className="card-badge" aria-hidden="true">{badgeLetter(plugin.name)}</span>
+                <span className="card-title">{plugin.name}{plugin.version ? <span className="planned-note"> {plugin.version}</span> : null}</span>
+                <span className="card-text">{plugin.interface?.shortDescription ? oneLine(plugin.interface.shortDescription) : plugin.installed ? (plugin.enabled ? "Installed" : "Installed, off") : "Not installed"}</span>
+                <span className="card-action">
+                  {plugin.installed
+                    ? <button className="card-button" aria-label={`Remove ${plugin.name}`} onClick={() => void act("plugin/uninstall", { pluginId: plugin.id })}>Remove</button>
+                    : <button className="card-button" aria-label={`Install ${plugin.name}`} disabled={!market.path} title={market.path ? "" : "Only marketplaces on this machine install here"} onClick={() => market.path && void showDetails(market.path, plugin.name)}><Icon name="plus" size={16} /></button>}
+                </span>
+              </div>
+            ))}
+          </div>
         </section>
       ))}
     </>

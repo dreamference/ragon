@@ -187,7 +187,7 @@ test("A8, A12: Customize holds Skills and Plugins (MCP servers and Apps under Pl
   try {
     await mode(page, "Work");
     await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
-    const view = page.getByRole("dialog", { name: "Skills and tools" });
+    const view = page.getByRole("region", { name: "Skills and tools" });
     const kinds = view.getByRole("navigation", { name: "Kinds" });
     await expect(kinds.getByRole("button")).toHaveText(["Skills", "Plugins"]);
     await view.getByRole("button", { name: "Plugins", exact: true }).click();
