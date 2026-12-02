@@ -114,7 +114,7 @@ ragon app                      # the app window on Ask
 **File › New Window** (Ctrl+Shift+N) opens another window, and each window shows its own question,
 chat or project. All of them talk to the app's one agent server: no window starts a second one,
 and everything a window sends is checked by the same rules. The menu's **Ask** and **Work** entries
-(Alt+1 and Alt+2), the tray icon's and `ragon app` bring the window you used last forward on the view
+(Alt+Shift+1 and Alt+Shift+2), the tray icon's and `ragon app` bring the window you used last forward on the view
 asked for, or open one if none is open; a second `ragon app` or a `ragon://` link never starts a
 second copy of the app. The windows you had open when you quit come back where they were, on the
 view they showed. Closing the last window quits the app, as before (unless Settings › General keeps

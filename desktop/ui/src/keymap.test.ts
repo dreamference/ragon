@@ -34,7 +34,12 @@ describe("the keymap", () => {
     expect(keyAction("modelPicker").keys).toEqual(["Ctrl+Shift+M"]);
     expect(keyAction("restorePrompt").keys).toEqual(["ArrowUp"]);
     expect(keyAction("environmentAction1").keys).toEqual(["Super+Shift+D"]);
-    expect(keyAction("viewAsk").keys).toEqual(["Alt+1"]);
+    expect(keyAction("viewAsk").keys).toEqual(["Alt+Shift+1"]);
+    // Codex's number keys: Alt+1..9 chats, Ctrl+1..9 tabs; Ctrl+Shift+B the browser panel.
+    expect(keyAction("goToChat3").keys).toEqual(["Alt+3"]);
+    expect(keyAction("focusTab2").keys).toEqual(["Ctrl+2"]);
+    expect(keyAction("toggleBrowser").keys).toEqual(["Ctrl+Shift+B"]);
+    expect(keyAction("cycleLayout").keys).toEqual(["Ctrl+Alt+Shift+B"]);
     // The vendor's other bindings for the same actions (its commands reference, Linux; §9.3).
     expect(keyAction("redoAction").keys).toEqual(["Ctrl+Shift+Z", "Ctrl+Y"]);
     expect(keyAction("closeTab").keys).toEqual(["Ctrl+W", "Ctrl+F4"]);

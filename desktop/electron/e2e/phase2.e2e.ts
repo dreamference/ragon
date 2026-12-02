@@ -416,8 +416,8 @@ test("7 worktrees: a new thread in a worktree with setup, Create branch here, ha
 test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, close and reopen, view keys, a rebound shortcut", async () => {
   const { page, home, shoot, close } = await open();
   try {
-    // Alt+2 and Alt+1 switch the view (Ctrl+1–9 are left for threads).
-    await page.keyboard.press("Alt+2");
+    // Alt+Shift+2 and Alt+Shift+1 switch the view (Alt+1–9 are chats, Ctrl+1–9 tabs).
+    await page.keyboard.press("Alt+Shift+2");
     await expect(page.getByRole("button", { name: "Mode", exact: true })).toHaveText("Work");
     // The command menu finds a thread and opens it.
     await page.keyboard.press("ControlOrMeta+k");

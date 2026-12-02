@@ -466,7 +466,7 @@
    "group": "Chats",
    "label": "Go to chat 1",
    "keys": [
-    "Ctrl+1"
+    "Alt+1"
    ],
    "context": "global",
    "status": "built"
@@ -476,7 +476,7 @@
    "group": "Chats",
    "label": "Go to chat 2",
    "keys": [
-    "Ctrl+2"
+    "Alt+2"
    ],
    "context": "global",
    "status": "built"
@@ -486,7 +486,7 @@
    "group": "Chats",
    "label": "Go to chat 3",
    "keys": [
-    "Ctrl+3"
+    "Alt+3"
    ],
    "context": "global",
    "status": "built"
@@ -496,7 +496,7 @@
    "group": "Chats",
    "label": "Go to chat 4",
    "keys": [
-    "Ctrl+4"
+    "Alt+4"
    ],
    "context": "global",
    "status": "built"
@@ -506,7 +506,7 @@
    "group": "Chats",
    "label": "Go to chat 5",
    "keys": [
-    "Ctrl+5"
+    "Alt+5"
    ],
    "context": "global",
    "status": "built"
@@ -516,7 +516,7 @@
    "group": "Chats",
    "label": "Go to chat 6",
    "keys": [
-    "Ctrl+6"
+    "Alt+6"
    ],
    "context": "global",
    "status": "built"
@@ -526,7 +526,7 @@
    "group": "Chats",
    "label": "Go to chat 7",
    "keys": [
-    "Ctrl+7"
+    "Alt+7"
    ],
    "context": "global",
    "status": "built"
@@ -536,7 +536,7 @@
    "group": "Chats",
    "label": "Go to chat 8",
    "keys": [
-    "Ctrl+8"
+    "Alt+8"
    ],
    "context": "global",
    "status": "built"
@@ -546,7 +546,7 @@
    "group": "Chats",
    "label": "Go to chat 9",
    "keys": [
-    "Ctrl+9"
+    "Alt+9"
    ],
    "context": "global",
    "status": "built"
@@ -676,7 +676,7 @@
    "group": "Input",
    "label": "Switch to Ask",
    "keys": [
-    "Alt+1"
+    "Alt+Shift+1"
    ],
    "context": "global",
    "status": "built"
@@ -686,7 +686,7 @@
    "group": "Input",
    "label": "Switch to Work",
    "keys": [
-    "Alt+2"
+    "Alt+Shift+2"
    ],
    "context": "global",
    "status": "built"
@@ -766,7 +766,117 @@
    "group": "Workspace",
    "label": "Cycle layout",
    "keys": [
+    "Ctrl+Alt+Shift+B"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "toggleBrowser",
+   "group": "Workspace",
+   "label": "Toggle browser panel",
+   "keys": [
     "Ctrl+Shift+B"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusMainChat",
+   "group": "Workspace",
+   "label": "Focus main chat",
+   "keys": [
+    "Alt+L"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab1",
+   "group": "Workspace",
+   "label": "Focus tab 1",
+   "keys": [
+    "Ctrl+1"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab2",
+   "group": "Workspace",
+   "label": "Focus tab 2",
+   "keys": [
+    "Ctrl+2"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab3",
+   "group": "Workspace",
+   "label": "Focus tab 3",
+   "keys": [
+    "Ctrl+3"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab4",
+   "group": "Workspace",
+   "label": "Focus tab 4",
+   "keys": [
+    "Ctrl+4"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab5",
+   "group": "Workspace",
+   "label": "Focus tab 5",
+   "keys": [
+    "Ctrl+5"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab6",
+   "group": "Workspace",
+   "label": "Focus tab 6",
+   "keys": [
+    "Ctrl+6"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab7",
+   "group": "Workspace",
+   "label": "Focus tab 7",
+   "keys": [
+    "Ctrl+7"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab8",
+   "group": "Workspace",
+   "label": "Focus tab 8",
+   "keys": [
+    "Ctrl+8"
+   ],
+   "context": "global",
+   "status": "built"
+  },
+  {
+   "id": "focusTab9",
+   "group": "Workspace",
+   "label": "Focus tab 9",
+   "keys": [
+    "Ctrl+9"
    ],
    "context": "global",
    "status": "built"

@@ -1807,6 +1807,16 @@ export function App() {
       if (!bridge.preview.available()) return notice("The preview tab is the desktop app's: open the page in your browser.");
       openPreview("");
     },
+    toggleBrowser: () => {
+      // Codex's Ctrl+Shift+B: show the browser panel, or hide it when a page is already open (the desktop app's).
+      if (paneTabs.some((tab) => tab.kind === "preview")) {
+        setTabs((list) => list.filter((tab) => tab.kind !== "preview"));
+        return;
+      }
+      if (!bridge.preview.available()) return notice("The preview tab is the desktop app's: open the page in your browser.");
+      openPreview("");
+    },
+    focusMainChat: () => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(),
     searchFiles: () => {
       if (!composeRoot) return notice(view === "ask" ? "Search files looks in a question's folder: open a question first." : "Search files looks in a chat's folder: open a chat in Work, or name a project folder.");
       setFileSearch((open) => (open === null ? "" : null));
@@ -2115,6 +2125,7 @@ export function App() {
     copyConversationPath: () => { if (selected?.thread.path) void copyText(selected.thread.path); },
     copyWorkingDirectory: () => { const folder = workFolder ?? selected?.thread.cwd; if (folder) void copyText(folder); },
   };
+  for (let n = 1; n <= 9; n++) threadCommands[`focusTab${n}`] = () => { const tab = paneTabs[n - 1]; if (tab) setActiveTab(tab.key); };
   for (let n = 1; n <= 9; n++) threadCommands[`goToChat${n}`] = () => goTo(sidebarThreads()[n - 1]?.id ?? null);
   for (let n = 1; n <= 6; n++) threadCommands[`recentChat${n}`] = () => goTo(recentThreads(Object.values(state.threads).map((entry) => entry.thread).filter((thread) => !thread.ephemeral && !thread.parentThreadId))[n - 1]?.id ?? null);
   Object.assign(commands, threadCommands);
@@ -2783,6 +2794,17 @@ export function App() {
       [keyAction("viewAsk"), "viewAsk"],
       [keyAction("viewWork"), "viewWork"],
       [keyAction("cycleLayout"), "cycleLayout"],
+      [keyAction("toggleBrowser"), "toggleBrowser"],
+      [keyAction("focusMainChat"), "focusMainChat"],
+      [keyAction("focusTab1"), "focusTab1"],
+      [keyAction("focusTab2"), "focusTab2"],
+      [keyAction("focusTab3"), "focusTab3"],
+      [keyAction("focusTab4"), "focusTab4"],
+      [keyAction("focusTab5"), "focusTab5"],
+      [keyAction("focusTab6"), "focusTab6"],
+      [keyAction("focusTab7"), "focusTab7"],
+      [keyAction("focusTab8"), "focusTab8"],
+      [keyAction("focusTab9"), "focusTab9"],
       [keyAction("fullView"), "fullView"],
       [keyAction("chatTabsToggle"), "chatTabsToggle"],
       [keyAction("newChat"), "newChat"],
