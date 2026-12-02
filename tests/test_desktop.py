@@ -1147,6 +1147,7 @@ def test_windows_gets_a_version_of_at_most_four_numbers():
     import pytest
 
     node = shutil.which("node")
+    node = os.path.realpath(node) if node else None  # a link under ~/.local/bin is refused
     if node is None:
         pytest.skip("no node")
     forge = (ELECTRON / "forge.config.js").read_text(encoding="utf-8")
