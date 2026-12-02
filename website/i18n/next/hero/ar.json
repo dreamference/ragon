@@ -3,5 +3,6 @@
   "hero.lede": "لا شيء يغادر الجهاز.",
   "hero.install": "تثبيت",
   "hero.docs": "التوثيق",
-  "hero.demo_pill": "عرض مباشر"
+  "hero.demo_pill": "عرض مباشر",
+  "hero.requirements": "تحقق مما إذا كان جهازك يستطيع تشغيل Ragon"
 }

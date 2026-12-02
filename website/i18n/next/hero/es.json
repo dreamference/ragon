@@ -3,5 +3,6 @@
   "hero.lede": "Nada sale del equipo.",
   "hero.install": "Instalar",
   "hero.docs": "Documentación",
-  "hero.demo_pill": "Demostración en vivo"
+  "hero.demo_pill": "Demostración en vivo",
+  "hero.requirements": "Comprueba si tu equipo puede ejecutar Ragon"
 }

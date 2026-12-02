@@ -3,5 +3,6 @@
   "hero.lede": "Rien ne quitte la machine.",
   "hero.install": "Installer",
   "hero.docs": "Documentation",
-  "hero.demo_pill": "Démo en direct"
+  "hero.demo_pill": "Démo en direct",
+  "hero.requirements": "Vérifiez si votre machine peut faire tourner Ragon"
 }

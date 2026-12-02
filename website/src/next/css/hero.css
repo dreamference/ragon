@@ -83,7 +83,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 20px 0 24px;
+  margin: 20px 0 10px;
   color: var(--color-ink-soft);
   font-size: 12px;
   line-height: 16px;
@@ -98,6 +98,26 @@
   outline-offset: 2px;
   border-radius: 2px;
   margin-inline: 3px;
+}
+
+.hero-requirements-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: 20px;
+  padding: 8px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-button, 8px);
+  color: var(--color-ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  text-decoration: none;
+}
+
+.hero-requirements-btn:hover {
+  background: var(--color-bg-soft);
+  border-color: var(--color-ink-soft);
 }
 
 .hero-install-btn {

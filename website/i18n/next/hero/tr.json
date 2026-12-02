@@ -3,5 +3,6 @@
   "hero.lede": "Hiçbir şey makineden çıkmaz.",
   "hero.install": "Kur",
   "hero.docs": "Belgeler",
-  "hero.demo_pill": "Canlı demo"
+  "hero.demo_pill": "Canlı demo",
+  "hero.requirements": "Bilgisayarınızın Ragon’u çalıştırıp çalıştıramayacağını kontrol edin"
 }

@@ -3,5 +3,6 @@
   "hero.lede": "没有任何东西离开这台机器。",
   "hero.install": "安装",
   "hero.docs": "文档",
-  "hero.demo_pill": "在线演示"
+  "hero.demo_pill": "在线演示",
+  "hero.requirements": "查看你的设备能否运行 Ragon"
 }

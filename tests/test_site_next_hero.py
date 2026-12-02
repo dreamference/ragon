@@ -109,6 +109,23 @@ def test_demo_pill_target_section_is_on_the_built_page(tmp_path: Path) -> None:
     assert ">Live demo</a>" in page
 
 
+def test_hero_requirements_button_links_to_the_docs_in_each_language(tmp_path: Path) -> None:
+    builder = _load_builder().WebsiteBuilder
+    builder.build_next(tmp_path)
+    assert (ROOT / "docs" / "get-started" / "system-requirements.md").is_file()
+    target = "/docs/get-started/system-requirements/"
+    assert _hero_strings()["hero.requirements"] == "Check if your machine can run Ragon"
+
+    for language in builder.languages():
+        code = language["code"]
+        strings = json.loads((HERO_EN.parent / f"{code}.json").read_text(encoding="utf-8"))
+        page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        link = (
+            f'<a class="hero-requirements-btn" href="{target}">{strings["hero.requirements"]}</a>'
+        )
+        assert page.index(link) > page.index('<p class="hero-hardware">'), code
+
+
 MACHINES_HTML = WEBSITE / "src" / "next" / "sections" / "hero-machines.html"
 MACHINES_CSS = WEBSITE / "src" / "next" / "css" / "hero-machines.css"
 MACHINES_EN = WEBSITE / "i18n" / "next" / "hero-machines" / "en.json"

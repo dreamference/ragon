@@ -3,5 +3,6 @@
   "hero.lede": "Nothing leaves the machine.",
   "hero.install": "Install",
   "hero.docs": "Docs",
-  "hero.demo_pill": "Live demo"
+  "hero.demo_pill": "Live demo",
+  "hero.requirements": "Check if your machine can run Ragon"
 }
