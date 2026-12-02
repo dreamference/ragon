@@ -105,6 +105,7 @@ nav:
       - Overview: terminal/overview.md
       - Use:
           - Commands and flags: terminal/commands.md
+          - Memories: terminal/memories.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
   - Apps:

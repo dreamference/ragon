@@ -1462,6 +1462,9 @@ class SweBenchInstanceRun:
             self.container,
             f"{CONTAINER_MOUNT}/bin/ragon",
             "exec",
+            # A benchmark task never sees memories from another task, nor leaves any.
+            "-c",
+            "features.memories=false",
             "--json",
             "-o",
             f"{SCRATCH_MOUNT}/last.txt",

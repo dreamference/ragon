@@ -469,6 +469,8 @@ class NightShiftTaskRun:
             # The task's share of the KV pool. On the command line it beats the launcher's own limit,
             # which is sized for one interactive session, not for several tasks sharing the pool.
             command += ["-c", f"model_auto_compact_token_limit={self.context_budget}"]
+        # Unattended: no memories in, none out (ragon-rs/src/memories.rs).
+        command += ["-c", "features.memories=false"]
         # The worktree only: the launcher's default extra root, `$CODEX_HOME/skills`, is the user's
         # own on a local task, and a skill planted there is read by every later session.
         command += ["-c", "sandbox_workspace_write.writable_roots=[]"]

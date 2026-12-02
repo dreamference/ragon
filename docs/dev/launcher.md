@@ -69,6 +69,15 @@ Every launch passes `-c model_providers.openai-custom.http_headers.X-Ragon-Share
 
 The launcher signs the user in to the node's primary at every start (`ragon-rs/src/auth/`): it writes the provider entry into `config.toml` and sets the issuer, the pinned CA and the API-key variables for every Codex process. Details: [accounts.md](accounts.md).
 
+## Memories
+
+Codex's memories are on by default (`ragon-rs/src/memories.rs`, no patch). For every session someone reads (the TUI, `resume`, the app server behind the app and the phone) the launcher puts `-c` assignments in front of the arguments for `features.memories`, `memories.use_memories`, `memories.generate_memories`, `memories.dedicated_tools` (on) and `memories.extract_model` / `memories.consolidation_model` (the served model id: Codex's built-ins are vendor models), each unless the command line or `config.toml` already sets it, so Settings › Memories in the app (which writes `features.memories`) and a user's own file win.
+
+- **Unattended callers are off.** `exec` and `review` get `-c features.memories=false` unless the user set the key; Night Shift (`night_run.rs`, `night_shift_task_run.py`) and the SWE harness (`swe_bench_instance_run.py`) pass it explicitly, so a `true` in a home's `config.toml` cannot reach a benchmark task. `DREAMFERENCE_RAGON_MEMORIES=1` turns them on for one process, `=0` or `ragon_memories = false` in the Dreamference config file off everywhere. The egress audit runs its session with memories explicitly on.
+- **Where they live.** `$CODEX_HOME/memories/` and `$CODEX_HOME/memories_1.sqlite`: the home of the account running the session, so two accounts (each with its own home) never share them.
+- **First start.** One line through the notice hook (`$CODEX_HOME/.memories-notice-shown` marks it shown): "Memories are on: Ragon remembers useful facts from past conversations, on this machine only. Settings › Memories to turn off or delete."
+- **Load** (fifth-puffin trial): the pipeline runs in the background at a thread's first turn, only for threads idle at least `min_rollout_idle_hours` (6) and at most `max_rollout_age_days` (10) old, so after an upgrade only the last ten days are processed, 2 threads per start (`max_rollouts_per_startup`): about 27k prompt and 1k generated tokens per run of stage 1, and a consolidation of about 300k prompt and 12k generated tokens, 3 to 7 minutes, at most once in 6 hours. The only addresses it touched were the model gate and loopback.
+
 ## Tests
 
 The launcher's unit tests run with `cargo test --release -p ragon-launcher` in the *export* directory under `~/.cache/dreamference/ragon-codex/`, never in `codex/`.

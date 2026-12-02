@@ -89,6 +89,7 @@ pub mod signal;
 pub mod threads;
 pub mod skills;
 pub mod share_scope;
+pub mod memories;
 pub mod summary_cap;
 #[cfg(unix)]
 pub mod sync;
@@ -838,6 +839,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
+    let one_shot = subcommand
+        .and_then(|index| command.find_subcommand(&user_args[index]))
+        .is_some_and(|found| matches!(found.get_name(), "exec" | "review"));
+    // Codex's memories: on for sessions someone reads, off for `exec` and `review` (memories.rs).
+    let (args, memories_on) = memories::prepare(args, &codex_home, &model.id, one_shot);
+    if memories_on && !one_shot && memories::first_start(&codex_home) {
+        notice::say(memories::NOTICE);
+    }
     notice::publish(&codex_home, tui);
     // The index as tools, when the block just written names them (code_index.rs).
     let args = if code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME) {
@@ -854,9 +863,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = images::with_server(args, images_admin.as_deref());
     // Compaction at the end of a turn, when switched on, for sessions someone reads: not `exec` or
     // `review`, whose process ends with the turn (compaction.rs; compaction spec §4.3).
-    let one_shot = subcommand
-        .and_then(|index| command.find_subcommand(&user_args[index]))
-        .is_some_and(|found| matches!(found.get_name(), "exec" | "review"));
     let args = compaction::prepare_turn_end(args, &codex_home, model.max_model_len, !one_shot);
     // A length bound on the compaction summary, 800 words unless switched off (summary_cap.rs).
     let args = summary_cap::prepare(args, &codex_home);

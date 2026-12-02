@@ -555,6 +555,8 @@ fn exec(options: &Options, worktree: &Path, last: &Path, log: &Path, prompt: &st
     let mut command = Command::new(&options.ragon);
     command
         .arg("exec")
+        // Unattended: no memories in, none out (memories.rs).
+        .args(["-c", "features.memories=false"])
         .arg("--json")
         .arg("-o")
         .arg(last)

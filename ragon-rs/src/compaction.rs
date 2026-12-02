@@ -286,7 +286,7 @@ pub fn drop_limit(args: &[OsString], config: &str, window: u64) -> u64 {
 }
 
 /// The Dreamference config file as a table; empty when there is none or it does not parse.
-fn dreamference_settings() -> toml::Table {
+pub(crate) fn dreamference_settings() -> toml::Table {
     crate::config_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| text.parse::<toml::Table>().ok())
@@ -298,6 +298,23 @@ fn dreamference_settings() -> toml::Table {
 pub(crate) fn is_set(args: &[OsString], config: &str, key: &str) -> bool {
     command_line_value(args, key).is_some()
         || config.parse::<toml::Table>().is_ok_and(|table| table.contains_key(key))
+}
+
+/// The value `key` (dotted, e.g. `features.memories`) is set to, on the command line first, then
+/// in `config.toml`'s tables; booleans, numbers and strings as text.
+pub(crate) fn value_at(args: &[OsString], config: &str, key: &str) -> Option<String> {
+    command_line_value(args, key).or_else(|| {
+        let table = config.parse::<toml::Table>().ok()?;
+        let mut parts = key.split('.');
+        let mut value = table.get(parts.next()?)?;
+        for part in parts {
+            value = value.as_table()?.get(part)?;
+        }
+        Some(match value {
+            toml::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+    })
 }
 
 /// What `key` is set to: the command line first, as Codex applies `-c` over the file.
@@ -314,7 +331,7 @@ fn value_of(args: &[OsString], config: &str, key: &str) -> Option<String> {
 
 /// The value of the last `-c key=value` on the command line (`-c k=v`, `--config k=v`,
 /// `--config=k=v`, `-ck=v`); `Some("")` for a `-c key` with no value.
-fn command_line_value(args: &[OsString], key: &str) -> Option<String> {
+pub(crate) fn command_line_value(args: &[OsString], key: &str) -> Option<String> {
     let words: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     let mut found = None;
     for (index, word) in words.iter().enumerate() {

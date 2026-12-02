@@ -430,7 +430,17 @@ class EgressAudit:
                 env["DREAMFERENCE_RAGON_AIRGAPPED"] = "on"
             command = [*strace[:-1], str(app_bin)]
         else:
-            command = [*strace, "exec", "--skip-git-repo-check", "-o", reply_path, prompt]
+            # Memories are on in the audited session: their pipeline must not reach out either.
+            command = [
+                *strace,
+                "exec",
+                "--skip-git-repo-check",
+                "-c",
+                "features.memories=true",
+                "-o",
+                reply_path,
+                prompt,
+            ]
         exited = None
         try:
             # Its own process group, so a session that never answers is stopped with everything
