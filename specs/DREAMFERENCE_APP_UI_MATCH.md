@@ -85,8 +85,8 @@ Settings page), CC-*/CX-* (composer and chat), CP*/C-* (the sandbox chat and pro
 O####, OS-*, OC-*/OX-*, OP*/O-*. The same eight harmless prompts went to a throwaway sandbox
 project in each app; Codex refused the configured local model, so its chat states stop at that
 refusal and the earlier C120–C125 stand for a running chat. 75 pairs of states, matched by
-function, were read one by one, and every claim about ours was checked again against our own
-picture. §3.13 holds the rows this added, and §3.14 lists the earlier rows the study saw again. The
+function, were read one by one, and 20 more pairs at 1024x768 for the narrow window (§3.13.13);
+every claim about ours was checked again against our own picture. §3.13 holds the rows this added, and §3.14 lists the earlier rows the study saw again. The
 pictures and a private review page (one card per difference, with the options) stay in the job's
 scratch folder.
 
@@ -482,6 +482,26 @@ it was read from; the private review page has both pictures side by side. Size i
 |---|---|---|---|---|---|---|---|
 | U196 | — | asking before a risky step | An approval popover above the composer for a command that needs more than the chosen level (C15, C107, C108; the picker NC:C0026) | None of the eight prompts produced a request: in Workspace the network command was blocked without a word, in Read only the file write failed and only the answer said so (NO:OP7-03-idle, NO:OP8-04-idle) | Ask inline above the composer with Codex's buttons and order; a desktop notice when the window is behind | see U38; owner rule 27 | M |
 
+#### 3.13.13 Narrow window (1024x768)
+
+| # | was | element | Codex shows | ours shows | change | goes to | size |
+|---|---|---|---|---|---|---|---|
+| U197 | — | right panel | summary popover (Outputs, Sources) overlays chat top right and covers part of the user bubble; chat column is not resized, 270px wide popover (NC:CX-chat-summary) | review pane opens as a third column about 395px wide docked right, squeezing the chat column to about 340px (pane 395px vs overlay 295px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U198 | — | chat column squeezed | no squeeze, overlay only (NC:CX-chat-summary) | chat column about 360px; header chips stack in three rows; tool-call buttons wrap their labels, commands cut with an ellipsis, the placeholder wraps to two lines and the model name is truncated (chat col 340px vs 715px) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U199 | — | review pane contents | none (NC:CX-chat-summary) | diff view in two panes at about 120px each, code lines wrap every few words (e.g. "# bug: should average the two middle values" over 5 lines), line numbers 16/16 gutters, Stage hunk and Revert hunk buttons wrap their labels (code wrap) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 28 | M |
+| U200 | — | review pane clipping | nothing clipped (NC:CX-chat-summary) | right edge of pane is cut off by the window: the "One column" button row loses its icon, the Commit message box and the Commit and Pull request buttons run to or past x=1024; vertical scroll also cuts the diff at the bottom; Hide/Full/Split tab bar touches the edge (overflow at right) (NO:O-review-pane) | Match Codex's value with our own drawing (rule 15) | owner rule 28 | M |
+| U201 | — | terminal | bottom terminal below the composer, hero shifts up, terminal tab row and a command line that wraps at the right edge (path split mid-word) (NC:C-terminal-bottom) | terminal opens as a third column (right pane) about 395px wide beside the chat; terminal text wraps at width (path cut off at right edge with caret), the chat column about 340px (395px column) (NO:O-terminal-tab) | Match Codex's value with our own drawing (rule 15) | owner rule 18 | M |
+| U202 | — | chat column | chat stays full width and the main pane keeps normal composer (NC:C-terminal-bottom) | header chips stack in three rows; the placeholder wraps to two lines, the model name is truncated and the Open output button wraps (340px) (NO:O-terminal-tab) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U203 | — | sidebar width | icon rail 50px plus 280px list panel, about 330px total, main pane shrinks to about 335px-1000 wide; panel keeps its collapsed Projects and Recents rows and the Getting started card (NC:Chome) | one sidebar about 260px wide; main area about 765px, composer about 731px (sidebar 330px vs 260px) (NO:OX-ask-home) | Match Codex's value with our own drawing (rule 15) | owner rule 5 | M |
+| U204 | — | chat header | header shows title and three icon buttons (more, summary, new pane) all visible (NC:CX-chat) | title is truncated ("sente...") and the path line, branch chip, Hand off chip and airgapped chip occupy two header rows; the 1440 shot has them on fewer rows (2 header rows) (NO:OX-chat) | Match Codex's value with our own drawing (rule 15) | owner rule 15 | M |
+| U205 | — | sidebar rows | sidebar text left-aligned, no wrapping of chat titles (NC:CX-chat) | auto-named chat folder names wrap onto two lines at 260px, making each group taller than at 1440 (wraps in 260px) (NO:OX-chat) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U206 | — | settings container | full-page settings, 280px nav left (Personal list with about 12 items visible, scroll) and content column about 620px wide, section cards at about 615px; content slides left compared with the centred 1440 layout, cards shorter, descriptions wrap to 2 to 3 lines (NC:CS-general) | modal dialog about 840px wide (of 1024) with 175px nav and the content column about 600px; dialog covers the sidebar and part of the header; behind-modal chrome shows through (modal 840px) (NO:OS-general) | Match Codex's value with our own drawing (rule 15) | owner rule 21 | M |
+| U207 | — | shortcuts list | 280px nav plus 620px content; each row has description, a key chip, edit pencil and delete icon; entries wrap description to 2 lines (e.g. (wording not quoted)) (NC:CS-keyboard-shortcuts) | compact table rows (30px), key chips and "Change" link on one line, labels not wrapped; shows 15 rows in modal (row 30px vs 75px) (NO:OS-keyboard-shortcuts) | Match Codex's value with our own drawing (rule 15) | owner rule 14 | M |
+| U208 | — | shortcuts dialog | standalone "Keyboard shortcuts" dialog about 590px wide with search and chat section, fits with scroll (NC:C0055) | opens the full Settings modal (about 840px) on the Keyboard shortcuts tab; Settings modal covers more of the window; shows rows at Change links (590px vs 840px) (NO:OX-shortcuts) | Match Codex's value with our own drawing (rule 15) | owner rule 14 | M |
+| U209 | — | scheduled | full page: left list (Upcoming, No scheduled tasks), centre cards in a 2-column grid about 300px each; at 1024 the grid stays 2 columns but cards crowd (NC:C0012) | modal about 625px wide; form with select, two inputs, Queue; row wraps to 3 lines (Run now on its own line); archive list cut at bottom (NO:O0006) | Match Codex's value with our own drawing (rule 15) | owner rule 30 | M |
+| U210 | — | sidebar hidden | sidebar becomes a floating overlay panel over the chat (about 280px, inset with a gap), covers the start of the chat title, bubble and composer left side (NC:CX-sidebar-hidden) | sidebar fully removed, main column spans the full 1024 window with a centred composer; reply text lines are longer and fine (overlay vs removed) (NO:OX-sidebar-hidden) | Behave as Codex does (rule 21) | owner rule 21 | M |
+| U211 | — | sidebar overlay | overlay hides content under it so the chat title shows only (wording not quoted) (NC:CX-sidebar-hidden) | no such clipping (NO:OX-sidebar-hidden) | Build it as Codex has it, drawn by us (rule 21) | owner rule 21 | M |
+
 ### 3.14 Rows re-checked in the 12-01 study
 
 Earlier rows the study saw again, with the states that show them and the review cards that discuss them. Where the study
@@ -495,12 +515,12 @@ found the row out of date, the row itself carries a **12-01** note.
 | U4 | NC:C0008 |  | F036, F039, F046 |
 | U5 | NC:C0010, NC:C0011 |  | F040, F041, F313 |
 | U6 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
-| U8 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
+| U8 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048, F333 |
 | U9 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
 | U11 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
 | U12 | NC:Chome | NO:OX-ask-home, NO:OX-work-home | F002, F003, F007, F008, F009, F010 |
 | U15 | NC:CX-row-hover2 | NO:OX-row-hover2 | F022, F034, F131 |
-| U16 | NC:C0052 | NO:O0007 | F169, F182, F188 |
+| U16 | NC:C0052 | NO:O0007 | F169, F182, F188, F330 |
 | U17 | NC:C0073 | NO:O0035 | F170, F189 |
 | U18 | NC:C0012, NC:C0057 | NO:O0006 | F161, F163, F172, F173, F174, F175 |
 | U19 | NC:C0013 | NO:O0036 | F164, F165, F176, F185 |
@@ -522,6 +542,7 @@ found the row out of date, the row itself carries a **12-01** note.
 | U38 | NC:C0026, NC:CX-perm-chat | NO:O-permissions-menu | F060, F073, F074, F075, F128, F129 |
 | U39 | NC:C-chat-model-menu, NC:C0084 | NO:O0009, NO:OX-model-menu-chat | F061, F062, F089 |
 | U40 | NC:C0027, NC:C0028, NC:CP1-00-composed | NO:OP1-00-composed | F069, F070, F071, F072, F084, F086 |
+| U41 | NC:C0084, NC:CC-slash, NC:CX-perm-chat | NO:O-permissions-menu, NO:OC-slash, NO:OX-model-menu-chat | F326, F327, F342, F343 |
 | U43 | NC:Csettings | NO:Ysettings | F190, F191, F192, F193, F194, F195 |
 | U44 | NC:CS-general | NO:OS-general | F197, F198, F199, F226, F227, F282 |
 | U45 | NC:CS-notifications | NO:OS-notifications | F200, F201, F228, F283 |
@@ -542,7 +563,7 @@ found the row out of date, the row itself carries a **12-01** note.
 | U60 | NC:CS-archived-chats | NO:OS-archived-threads | F274, F304 |
 | U61 | NC:CS-connections | NO:O0037, NO:O0038 | F219, F264, F265, F266, F301 |
 | U62 | NC:C0016 | NO:OX-ask-home, NO:Yask | F038, F042, F043, F048 |
-| U63 | NC:CX-chat-actions | NO:OX-chat | F098, F107, F108, F124 |
+| U63 | NC:CX-chat-actions | NO:OX-chat | F098, F107, F108, F124, F334 |
 | U64 | NC:C0017 | NO:O0003 | F044, F045, F049 |
 | U65 | NC:C0014 |  | F179, F180 |
 | U67 | NC:C0020 | NO:OX-cmdk, NO:OX-cmdk-typed, NO:OX-cmdp, NO:OX-search-typed | F023, F024, F029, F030, F035, F050 |
