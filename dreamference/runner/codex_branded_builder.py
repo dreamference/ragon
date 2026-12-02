@@ -535,8 +535,10 @@ class CodexBrandedBuilder:
 
         Cargo takes semantic versions only. A patch release of a release (`0.9.8.1`) becomes
         `0.9.8+1`: Cargo does not order by build metadata, and the launcher shows the release's own
-        number, `0.9.8.1`, wherever a version is printed (`update::shown_version`). Every other
-        version is returned unchanged.
+        number, `0.9.8.1`, wherever a version is printed (`update::shown_version`). A candidate
+        of a patch release (`0.9.9.2-rc.1`) keeps its suffix as the pre-release
+        (`0.9.9-rc.1+2`); a release build shows `RAGON_VERSION` itself. Every other version is
+        returned unchanged.
 
         Args:
             version (str): The release version, such as `0.9.8` or `0.9.8.1`.
@@ -544,8 +546,10 @@ class CodexBrandedBuilder:
         Returns:
             str: The version for `[workspace.package]`.
         """
-        match = re.fullmatch(r"(\d+\.\d+\.\d+)\.(\d+)", version)
-        return f"{match.group(1)}+{match.group(2)}" if match else version
+        match = re.fullmatch(r"(\d+\.\d+\.\d+)\.(\d+)(-[0-9A-Za-z.-]+)?", version)
+        if not match:
+            return version
+        return f"{match.group(1)}{match.group(3) or ''}+{match.group(2)}"
 
     @classmethod
     def stamp_version(cls, manifest: str, version: str) -> bool:
@@ -566,7 +570,7 @@ class CodexBrandedBuilder:
             bool: True if the manifest's `[workspace.package]` version was set.
         """
         version = cls.cargo_version(version)
-        if not re.fullmatch(r"\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?", version):
+        if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?", version):
             _say(f"❌ {version!r} is not a version Cargo accepts (for example 0.9.0).")
             return False
         with Path(manifest).open() as handle:
