@@ -8,7 +8,7 @@ vi.mock("electron", () => ({ BrowserWindow: class {}, Menu: {}, Notification: cl
 import KEYMAP from "../../ui/src/keymap.json";
 import { menuAccelerator, menuTemplate } from "./shell";
 
-const template = menuTemplate({ openAsk: () => {}, openWork: () => {}, newWindow: () => {}, command: () => {}, showLogs: () => {}, pane: () => {} }, KEYMAP.actions, "linux", true);
+const template = menuTemplate({ openAsk: () => {}, openWork: () => {}, newWindow: () => {}, command: () => {}, showLogs: () => {} }, KEYMAP.actions, "linux", true);
 const menu = (label: string) => (template.find((item) => item.label === label)?.submenu ?? []) as Electron.MenuItemConstructorOptions[];
 const labels = (label: string) => menu(label).filter((item) => item.type !== "separator").map((item) => item.label ?? item.role);
 

@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-import { closeApp, closeLeftovers, launch } from "./apps";
+import { closeApp, closeLeftovers, launch, mode } from "./apps";
+import { homeEnv } from "./node-bin";
 import { projectFolders, writeStandIn } from "./stand-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -23,11 +24,11 @@ async function open() {
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, HOME: home, CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1", RAGON_STAND_IN_CHAT: "1" } });
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1", RAGON_STAND_IN_CHAT: "1" } });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
-  await page.getByRole("button", { name: "Work", exact: true }).click();
+  await mode(page, "Work");
   await page.locator(".thread", { hasText: "A long chat" }).click();
   await expect(page.locator(".item.user").first()).toBeVisible({ timeout: 30_000 });
   const shoot = async (name: string) => {

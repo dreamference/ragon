@@ -163,7 +163,7 @@ test("6 review pane across threads: nothing of the last repository, and no Rever
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     // The Open menu closes on Escape and on a click outside it.
     const openMenu = page.getByRole("menu", { name: "Open" });
     await page.locator(".worktree-header").getByRole("button", { name: "Open", exact: true }).click();
@@ -213,7 +213,7 @@ test("item 16: a hunk edited in place in the Unstaged scope, and an edit git ref
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     const first = pane.locator(".review-file").first();
@@ -252,7 +252,7 @@ test("6 Revert asks first, and keeps the thread whole when the turn's file chang
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     const revert = page.locator(".turn").first().getByRole("button", { name: "Revert" });
     // Cancelled: nothing happens.
     page.once("dialog", (dialog) => void dialog.dismiss());
@@ -285,7 +285,7 @@ test("6 review pane: scopes, stage by hunk, comments, split view, a generated me
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     await expect(pane).toBeVisible();
@@ -428,7 +428,7 @@ test("2 shell: command menu, sidebar toggle, back and forward, font size, undo, 
     await expect(menu).toHaveCount(0);
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await page.locator(".thread", { hasText: "debug level" }).click();
     await expect(page.locator(".bar .title")).toHaveText("Log every retry at debug level");
     // Back and forward.
@@ -496,7 +496,7 @@ test("3 threads: pins, attention and unread, sections, find, a ragon:// link, a 
     // Ctrl+Alt+A goes to the thread that needs the user.
     await page.keyboard.press("ControlOrMeta+Alt+a");
     await expect(page.locator(".bar .title")).toHaveText("Fix the flaky retry test");
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
 
     // Pin a thread: it leads the sidebar; Ctrl+Z unpins it.
     const row = page.locator(".thread-row", { hasText: "Compress the hero" }).first();
@@ -609,7 +609,8 @@ test("9 layout: the review tab beside the thread, in full, hidden, and back", as
     await expect(pane).toBeVisible();
     await expect(page.locator(".work")).not.toHaveClass(/tabs-full/);
     await pane.getByRole("button", { name: "Close the Review tab" }).click();
-    await expect(pane).toHaveCount(0);
+    // The side panel stays, with a new empty tab in place of the one closed; the Review tab itself is gone.
+    await expect(pane.getByRole("tab", { name: /Review/ })).toHaveCount(0);
   } finally {
     await close();
   }
@@ -760,7 +761,7 @@ test("13 subagents and memories: the panel of a thread's subagents with Stop, th
     await expect(panel).toContainText("Ada");
     await expect(panel).toContainText("Brin");
     await expect(panel).toContainText("1 of 2 working");
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await shoot("13-subagents.png");
     await panel.getByRole("button", { name: "Stop", exact: true }).click();
     await expect.poll(() => received(home).find((m) => m.method === "turn/interrupt")?.params).toEqual({ threadId: "s1", turnId: "ts1" });
@@ -935,7 +936,7 @@ test("6 /review: the server reviews the uncommitted changes and the findings sho
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("/review");
     await composer.press("Enter");
@@ -956,7 +957,7 @@ test("8 terminal: a tab in the thread's folder under its permissions, typing, an
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await page.keyboard.press("ControlOrMeta+`");
     const panel = page.getByRole("region", { name: "Bottom panel" });
     await expect(panel.locator(".xterm-rows")).toContainText("stand-in shell in");
