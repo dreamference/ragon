@@ -330,8 +330,8 @@ mod tests {
             wait: Duration::from_secs(60),
             dry_run: false,
             stamp: "20261202T010000Z".to_string(),
-            devices: "/home/someone/.ragon/web/devices.json".to_string(),
-            user_backups: "/home/someone/.local/share/dreamference/backups".to_string(),
+            devices: "/home/user/.ragon/web/devices.json".to_string(),
+            user_backups: "/home/user/.local/share/dreamference/backups".to_string(),
             bridge: "/usr/local/lib/ragon/ragon-signal".to_string(),
         }
     }
@@ -353,7 +353,7 @@ mod tests {
         let at = |part: &str| commands.iter().position(|c| c.contains(part)).unwrap_or_else(|| panic!("no {part} in {commands:#?}"));
         assert!(at("systemctl stop ragon-signal@work.service") < at("cp -a /var/lib/ragon-signal-work /var/backups/ragon-signal/work-20261202T010000Z"));
         assert!(at("cp -a /var/lib") < at("diff -r") && at("diff -r") < at("ragon-admin node user bind erin signal +15550002"));
-        assert!(at("cp -a /home/someone/.ragon/web/devices.json") < at("ragon-admin"));
+        assert!(at("cp -a /home/user/.ragon/web/devices.json") < at("ragon-admin"));
         assert!(at("account-bind --state /var/lib/ragon-signal-work") < at("set-port --state /var/lib/ragon-signal-work --port 8790"));
         assert!(at("set-port") < at("systemctl start") && at("systemctl start") < at(" probe --state "));
         assert!(at(" probe --state ") < at("ragon web revoke signal-work") && at("ragon web revoke") < at("forget-cookie"));

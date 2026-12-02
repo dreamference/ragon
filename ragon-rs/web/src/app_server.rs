@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn a_second_home_never_shares_the_owners_socket() {
         let _env = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let home = Path::new("/home/someone");
+        let home = Path::new("/home/user");
         let own = home.join(".ragon");
         let other = home.join(".local/share/dreamference/users/7");
         assert_eq!(socket_for(&own, home, &own.join("web")), default_socket(&own.join("web")));
