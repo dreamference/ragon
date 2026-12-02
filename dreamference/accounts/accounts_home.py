@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_store import AccountsError
+from dreamference.config.unit_log_directives import UnitLogDirectives
 
 HOMES: Final[str] = "/var/lib/ragon-accounts"
 USER_PREFIX: Final[str] = "ragon-acct-"
@@ -95,7 +96,7 @@ class AccountsHome:
         The node's install is bound read-only into the unit, so the account's user needs no access
         to the owner's home, which the unit hides altogether (`ProtectHome=yes`).
         """
-        return "\n".join(
+        text = "\n".join(
             [
                 "[Unit]",
                 f"Description=Ragon web for account {layout['id']} (its own home)",
@@ -122,6 +123,7 @@ class AccountsHome:
                 "",
             ]
         )
+        return UnitLogDirectives.inject(text, "web", system=True)
 
     @staticmethod
     def served_account_text(layout: dict[str, str]) -> str:
@@ -169,9 +171,7 @@ class AccountsHome:
         )
 
     @classmethod
-    def render(
-        cls, user: dict[str, Any], port: int, install: Path, out: Path
-    ) -> dict[str, str]:
+    def render(cls, user: dict[str, Any], port: int, install: Path, out: Path) -> dict[str, str]:
         """Writes the unit, `served-account.json` and the root script into `out` (0700).
 
         Returns:
