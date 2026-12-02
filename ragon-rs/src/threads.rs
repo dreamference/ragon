@@ -253,6 +253,7 @@ fn short(id: &str) -> &str {
 /// signed-in account in `auth.json`), and no Signal bridge may still reach it on a device pairing
 /// from before accounts, which may be another person's bridge running in this home until its owner
 /// moves it onto its own account (`ragon signal migrate`).
+#[cfg(unix)]
 pub fn closed_reason(home: &Path) -> Option<String> {
     let state = ragon_web_server::auth::state_dir(home);
     if ragon_web_server::server::served_account_in(&state, home).is_none() {
@@ -269,6 +270,13 @@ pub fn closed_reason(home: &Path) -> Option<String> {
             unbound.join(", ")
         )
     })
+}
+
+/// Where `ragon web` does not run (Windows in this release), no home serves an account, so threads
+/// stay closed.
+#[cfg(not(unix))]
+pub fn closed_reason(_home: &Path) -> Option<String> {
+    Some("`ragon threads` needs `ragon web`, which this platform does not have yet".to_string())
 }
 
 /// `ragon threads …` against a home. Returns the exit code and writes the answer to `out`.
@@ -360,7 +368,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     run_in(home.as_path(), args, &mut std::io::stdout())
 }
 
-#[cfg(test)]
+// The tests set up the home through `ragon web`'s files, a Unix-only crate in this release.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
