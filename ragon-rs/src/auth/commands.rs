@@ -795,7 +795,7 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, io: &mut Io
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
         return Ok(Outcome::done(2));
     };
-    if super::gate_accounts(gate).await == Some(false) {
+    if super::gate_accounts_lenient(gate).await == Some(false) {
         writeln!(io.out, "This node has no accounts, so the Signal bridge pairs with ragon web as before.")?;
         return Ok(Outcome::done(PAIR_NO_ACCOUNTS));
     }
