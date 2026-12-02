@@ -1455,3 +1455,11 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .section-toggle { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .palette-summary { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .menu-row .count { margin-left: auto; color: var(--faint); font-size: 12px; }
+
+/* Home (rule 24): the empty new chat centres the heading, the box and the ideas under it. */
+.thread-pane.home .turns { flex: 0 0 auto; margin-top: auto; overflow: visible; padding-bottom: 18px; }
+.thread-pane.home .work-empty, .thread-pane.home .ask-empty { margin-top: 0; }
+.thread-pane.home .composer { padding-bottom: 8px; }
+.home-suggestions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 0 auto auto; padding: 8px 16px 24px; max-width: calc(var(--column) + 32px); }
+.home-suggestions .suggestion { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
+.home-suggestions .suggestion:hover { background: var(--hover); color: var(--text); }

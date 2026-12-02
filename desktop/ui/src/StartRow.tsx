@@ -25,7 +25,47 @@ export function projectChipName(project: StartProject | null, folder: string): s
   return last ?? "Choose project";
 }
 
+/** The rows of the location menu (rule 25): Local, Worktree (only where git is there), then one row per other node. Never "Cloud". */
+export function locationRows(opts: { worktree: boolean; nodes: StartNode[] }): { id: string; label: string }[] {
+  return [
+    { id: "local", label: "Local" },
+    ...(opts.worktree ? [{ id: "worktree", label: "Worktree" }] : []),
+    ...opts.nodes.map((node) => ({ id: `node:${node.choice}`, label: `Node: ${node.name}` })),
+  ];
+}
+
+/** The chip's word for the chosen place. */
+export function locationLabel(mode: "local" | "worktree"): string {
+  return mode === "worktree" ? "Worktree" : "Local";
+}
+
+/** The three ideas shown under the empty composer on Home; picking one writes it into the box. */
+export const HOME_SUGGESTIONS: { label: string; prompt: string }[] = [
+  { label: "Explain this codebase", prompt: "Explain how this codebase is organised and where to start reading." },
+  { label: "Find and fix a bug", prompt: "Look for a likely bug in the code I am working on and fix it." },
+  { label: "Write tests", prompt: "Write tests for the code that has none, and run them." },
+];
+
+export interface StartNode {
+  name: string;
+  choice: string;
+}
+
+export function HomeSuggestions(props: { onPick: (prompt: string) => void }) {
+  return (
+    <div className="home-suggestions" role="group" aria-label="Suggestions">
+      {HOME_SUGGESTIONS.map((item) => <button key={item.label} className="suggestion" onClick={() => props.onPick(item.prompt)}>{item.label}</button>)}
+    </div>
+  );
+}
+
 export function StartRow(props: {
+  /** The new chat's place: null hides the Local / Worktree rows (no git here). */
+  mode: "local" | "worktree" | null;
+  onMode: (mode: "local" | "worktree") => void;
+  /** The other nodes this client could use; picking one switches the app to it. */
+  nodes: StartNode[];
+  onNode: (choice: string) => void;
   projects: StartProject[];
   project: StartProject | null;
   folder: string;
@@ -61,12 +101,15 @@ export function StartRow(props: {
       </span>
       <span className="picker-anchor">
         <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => (menu === "location" ? close() : setMenu("location"))}>
-          <Icon name="monitor" size={12} /><span className="chip-label">This computer</span><Icon name="chevronDown" size={12} />
+          <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={12} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "location" ? (
           <div className="picker location-menu" role="menu" aria-label="Work in" onKeyDown={(event) => event.key === "Escape" && close()}>
             <h3>Work in</h3>
-            <button role="menuitemradio" aria-checked="true" onClick={close}>This computer</button>
+            {locationRows({ worktree: props.mode !== null, nodes: props.nodes }).map((row) => (
+              <button key={row.id} role="menuitemradio" aria-checked={row.id === (props.mode ?? "local")}
+                onClick={() => { close(); if (row.id.startsWith("node:")) props.onNode(row.id.slice(5)); else props.onMode(row.id as "local" | "worktree"); }}>{row.label}</button>
+            ))}
           </div>
         ) : null}
       </span>

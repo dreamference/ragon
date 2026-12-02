@@ -13,9 +13,9 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, type Attached } from "./ask";
 import * as bridge from "./bridge";
-import { needsNodeChoice, pickable } from "./nodechoice";
+import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { StartRow } from "./StartRow";
+import { HomeSuggestions, StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, isLongPaste, keyAnswer, mentionPath, parseShell, parseSlash, pasteLabel, rememberModel, userTexts, withPastes, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
@@ -3127,6 +3127,12 @@ export function App() {
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
   const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? "New question" : "New chat") : view === "ask" ? (incognitoNext ? "New incognito question" : "New question") : "Ragon";
+  /** The other nodes this client could use (Home's location menu shows them only when there are some). */
+  const [otherNodes, setOtherNodes] = useState<StartNode[]>([]);
+  useEffect(() => {
+    if (HOST !== "electron") return;
+    bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
+  }, []);
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
     ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
@@ -3370,7 +3376,7 @@ export function App() {
       </aside>
       <div className="backdrop" onClick={() => setDrawer(false)} />
 
-      <main className={`thread-pane${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
+      <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
           <button className="icon menu-toggle" aria-label="Chats" onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
           {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
@@ -3494,7 +3500,7 @@ export function App() {
           ) : (
             <div className="empty ask-empty work-empty">
               <RagonMark size={56} />
-              <h1>What should we work on?</h1>
+              <h1>What should we build?</h1>
               {startingProject ? <p>{startingProject.name}{primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}</p> : newCwd.trim() ? <p>{newCwd.trim()}</p> : null}
             </div>
           )}
@@ -3518,7 +3524,7 @@ export function App() {
         </OpenFileContext.Provider>
 
         {view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? (
-          <NewThreadOptions choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} />
+          newChoice.mode === "worktree" ? <NewThreadOptions hideMode choice={newChoice} onChange={setNewChoice} branches={newBranches} environments={newEnvs} /> : null
         ) : null}
         {selected && !agentsHidden ? (
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
@@ -3569,7 +3575,10 @@ export function App() {
             }} />
         ) : null}
         {canCompose && !selected ? (
-          <StartRow projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
+          <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
+            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes}
+            onNode={(choice) => void bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch(notice)}
+            projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
             folder={view === "work" ? newCwd.trim() : ""}
             onChoose={(id) => {
@@ -3642,6 +3651,7 @@ export function App() {
             plan={planAvailable ? planning.has(planKey) : null} onTogglePlan={togglePlan}
           />
         ) : null}
+        {canCompose && !selected ? <HomeSuggestions onPick={(prompt) => { setDraft(prompt); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }} /> : null}
         {prefs.bottomPanel && view === "work" && HOST === "electron" && bridge.git.available() && selected && detached.has(paneKey("terminal", selected.thread.id)) ? (
           <div className="pane-away" role="status">
             <Icon name="terminal" size={14} /><span>This chat's terminal is in a window of its own.</span>

@@ -13,3 +13,8 @@ export function needsNodeChoice(lines: string[]): boolean {
 export function pickable(nodes: NodeEntry[]): NodeEntry[] {
   return nodes.filter((node) => node.choice);
 }
+
+/** The other nodes Home's location menu lists: pickable ones this window is not using, by name. */
+export function otherNodeChoices(nodes: NodeEntry[]): { name: string; choice: string }[] {
+  return pickable(nodes).filter((node) => !node.inUse).map((node) => ({ name: node.name || `node ${node.id.slice(0, 8)}`, choice: node.choice as string }));
+}

@@ -27,14 +27,16 @@ export function NewThreadOptions(props: {
   onChange: (choice: NewThreadChoice) => void;
   branches: { current: string | null; branches: string[] };
   environments: bridge.LocalEnvironment[];
+  /** The Local / Worktree choice is made in the start row's location menu; only the worktree's details show here. */
+  hideMode?: boolean;
 }) {
   const { choice, onChange, branches } = props;
   return (
     <div className="new-thread-options" aria-label="Where the new chat works">
-      <span className="segmented" role="radiogroup" aria-label="Checkout">
+      {props.hideMode ? null : <span className="segmented" role="radiogroup" aria-label="Checkout">
         <button role="radio" aria-checked={choice.mode === "local"} className={choice.mode === "local" ? "selected" : ""} onClick={() => onChange({ ...choice, mode: "local" })}>Local</button>
         <button role="radio" aria-checked={choice.mode === "worktree"} className={choice.mode === "worktree" ? "selected" : ""} onClick={() => onChange({ ...choice, mode: "worktree" })}><Icon name="gitFork" size={12} /> Worktree</button>
-      </span>
+      </span>}
       {choice.mode === "worktree" ? (
         <>
           <label>from
