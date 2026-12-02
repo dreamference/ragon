@@ -23,6 +23,7 @@ Version 0.9.9.2, a patch release on `release/0.9.9.2`: `v0.9.9.1` plus the fixes
 2. **Telegram, Discord and Matrix:** nothing new needs pairing. On a node with accounts, 0.9.9 already asked chats paired before accounts to pair again, and pairing could fail because the node's service account was missing. With 0.9.9.2, `ragon chat pair telegram` (or `discord`, `matrix`) works; until you run it, such a chat answers with one "pair again" line a day. Night reports and notices now also go only to chats paired to your account, so pair once to keep getting them. Chats already paired to an account, and every chat on a node without accounts, keep working as they are.
 3. **A Signal bridge keeps answering after the update** on its old pairing. Move it onto your account with `ragon signal migrate` when it suits you. You do not need to link it again.
 4. **A node shared by two people:** give the second person an account and their own space first, then move their bridge. See `specs/DREAMFERENCE_AUTH.md` §14.6.
+5. **A node nobody has signed in to on the node itself.** On a node with accounts, the node's web page now opens only for the account its Ragon home is signed in as. If nobody ever signed in there, the web page, the app and paired chats are turned away by that node until you sign in once on it: run `ragon login` on the node, or sign in from a browser on the node itself. Before, any account could open such a node.
 
 ### Known issues
 
