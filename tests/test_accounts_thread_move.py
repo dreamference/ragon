@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -276,3 +278,96 @@ def test_restore_puts_the_owners_home_back_exactly_and_empties_their_root(tmp_pa
     assert not (tmp_path / "root" / "ask" / THEIR_SIGNAL).is_symlink()
     assert AccountsAdmin.run(parser.parse_args(["user", "move-threads", "erin"]), store) == 1
     assert "needs --home and --take" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reaches every folder")
+def test_a_root_of_another_unix_user_is_refused_before_anything_and_names_the_sudo_line(
+    tmp_path, capsys
+):
+    # An account's own home is 0700 and its own Unix user's: the login user cannot write it.
+    home = _home(tmp_path)
+    store = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=[].append)
+    store.create_user("root", "pw")
+    store.create_user("erin", "pw")
+    take = _conversation(tmp_path / "theirs.json", THEIR_SIGNAL, THEIR_OLDER)
+    theirs = tmp_path / "theirs"
+    root = theirs / ".ragon"
+    root.mkdir(parents=True)
+    theirs.chmod(0o000)  # as another user's 0700 folder looks to this one: no lookup inside
+    before = AccountsThreadMove.manifest(home)
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    move = [
+        "user", "move-threads", "erin", "--home", str(home), "--take", str(take),
+        "--root", str(root), "--manifest", str(tmp_path / "m.json"), "--backup", str(tmp_path / "bk"),
+    ]  # fmt: skip
+    program = tmp_path / "bin" / "ragon-admin"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    try:
+        # The console script names itself; a `python -c` start falls back to PATH's ragon-admin.
+        for first in (str(program), "-c"):
+            with (
+                patch.object(sys, "argv", [first, "node", *move]),
+                patch.dict(os.environ, {"PATH": str(program.parent)}),
+            ):
+                assert AccountsAdmin.run(parser.parse_args(move), store) == 1
+            said = capsys.readouterr().out
+            assert f"{theirs} belongs to another Unix user" in said
+            line = f"Run it as: sudo env HOME={Path.home()} {program} node user move-threads erin"
+            assert line in said
+    finally:
+        theirs.chmod(0o700)
+    assert AccountsThreadMove.manifest(home) == before
+    assert not (tmp_path / "m.json").exists() and not (tmp_path / "bk").exists()
+    assert list(root.iterdir()) == []
+
+
+def test_run_as_root_what_the_move_wrote_goes_back_to_its_owners(tmp_path):
+    # Root is simulated: the paths in `rooted` read as root's, the rest as the user 1000's.
+    owner, theirs = (1000, 1000), (2000, 2000)
+    home, root = tmp_path / "home", tmp_path / "acct" / ".ragon"
+    (home / "sessions").mkdir(parents=True)
+    (home / "old-root-file").write_text("x")
+    root.mkdir(parents=True)
+    rooted = {str(home / "old-root-file")}
+    chowned: dict[str, tuple[int, int]] = {}
+
+    def owner_of(path):
+        if str(path) in chowned:
+            return chowned[str(path)]
+        if str(path) in rooted:
+            return (0, 0)
+        return theirs if str(path).startswith(str(root)) else owner
+
+    def chown(path, uid, gid, *, follow_symlinks=True):
+        assert follow_symlinks is False
+        chowned[str(path)] = (uid, gid)
+
+    with (
+        patch("os.geteuid", return_value=0),
+        patch.object(AccountsThreadMove, "_owner", side_effect=owner_of),
+        patch("os.chown", side_effect=chown),
+    ):
+        before = AccountsThreadMove.owned_by_root(home)
+        assert before == {str(home / "old-root-file")}
+        # What the run writes: files in both homes, a link, and a new backup folder.
+        made = [home / "sessions" / "new.jsonl", root / "sessions", root / "sessions" / "t.jsonl"]
+        (root / "sessions").mkdir()
+        for path in (made[0], made[2]):
+            path.write_text("y")
+        (root / "link").symlink_to("/etc/passwd")
+        backup = tmp_path / "data" / "backups" / "move-1"
+        backup.mkdir(parents=True)
+        (backup / "copy").write_text("z")
+        rooted |= {str(p) for p in [*made, root / "link", backup, backup.parent, backup / "copy"]}
+        AccountsThreadMove.hand_back(home, before)
+        AccountsThreadMove.hand_back(root)
+        AccountsThreadMove.hand_back(backup)
+    assert chowned[str(made[0])] == owner
+    assert str(home / "old-root-file") not in chowned
+    assert chowned[str(made[1])] == theirs and chowned[str(made[2])] == theirs
+    assert chowned[str(root / "link")] == theirs
+    assert chowned[str(backup)] == owner and chowned[str(backup.parent)] == owner
+    assert chowned[str(backup / "copy")] == owner
