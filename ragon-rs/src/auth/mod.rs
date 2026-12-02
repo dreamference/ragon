@@ -228,7 +228,7 @@ pub async fn gate_accounts(gate: &str) -> Option<bool> {
 /// plain-HTTP refusal. The chat bridge must not use this (see [`gate_accounts`]).
 pub async fn gate_accounts_lenient(gate: &str) -> Option<bool> {
     let gate = gate.trim_end_matches('/');
-    let client = gate_client(gate).ok()?;
+    let client = reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).timeout(Duration::from_secs(5)).build().ok()?;
     let response = client.get(format!("{gate}/ragon/v1/info")).send().await.ok()?;
     let status = response.status();
     if status.is_server_error() {
