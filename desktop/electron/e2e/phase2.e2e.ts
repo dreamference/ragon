@@ -1038,7 +1038,7 @@ test("decision 7: a finished run opens on its result, changes and transcript, a 
 
     // From the thread now shown: tonight's task carries what was said in it.
     await page.getByRole("button", { name: /Scheduled/ }).click();
-    await expect(view.getByRole("checkbox", { name: /With what was said in/ })).toBeChecked();
+    await expect((await taskForm(page)).getByRole("checkbox", { name: /With what was said in/ })).toBeChecked();
     await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Make it configurable");
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] === "add").map((args) => args[args.length - 1]).pop() ?? "")
