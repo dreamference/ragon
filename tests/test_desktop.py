@@ -1072,3 +1072,32 @@ def test_desktop_runner_install_desktop_entry_survives_icon_copy_failure(tmp_pat
     entry = tmp_path / "applications" / desktop_runner.DESKTOP_ENTRY_NAME
     assert entry.is_file()
     assert run.call_count == 1
+
+
+def test_windows_gets_a_version_of_at_most_four_numbers():
+    # The packager parses Windows' version resource as "a.b.c.d": a candidate of a patch release
+    # (`0.9.9.2-rc.1`, five dot-separated parts) stopped the Windows app build. Run the function
+    # forge.config.js hands the packager its version with.
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no node")
+    forge = (ELECTRON / "forge.config.js").read_text(encoding="utf-8")
+    function = re.search(r"function packagerVersion\(.*?\n}\n", forge, re.S)
+    assert function and "appVersion = packagerVersion(" in forge
+    cases = [
+        ("0.9.9.2-rc.1", "win32", "0.9.9.2"),
+        ("0.9.9.2", "win32", "0.9.9.2"),
+        ("0.9.9-rc.1", "win32", "0.9.9-rc.1"),
+        ("0.9.9.2-rc.1", "darwin", "0.9.9.2-rc.1"),
+        ("0.9.9.2-rc.1", "linux", "0.9.9.2-rc.1"),
+    ]
+    script = function.group(0) + "".join(
+        f"console.log(packagerVersion({json.dumps(v)}, {json.dumps(p)}));\n" for v, p, _ in cases
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    assert out.split() == [want for _, _, want in cases]

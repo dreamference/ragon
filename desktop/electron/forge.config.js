@@ -51,6 +51,14 @@ function stampRagonVersion(packagerConfig) {
   packagerConfig.extraResource = [...(packagerConfig.extraResource || []).filter((file) => file !== stamp), stamp];
 }
 
+// The version handed to the packager. Windows' version resource takes at most four numbers (the
+// packager reads "a.b.c.d" split on dots), and a candidate of a patch release (0.9.9.2-rc.1) has
+// five dot-separated parts: on Windows it gets the numbers only (0.9.9.2). The installer still
+// names the full version (windows.yml, NSIS).
+function packagerVersion(version, platform = process.platform) {
+  return platform === "win32" && version.split(".").length > 4 ? version.split(/[-+]/)[0] : version;
+}
+
 // The Mac preview (§10): the packager wants an `.icns`, which `generateAssets` below makes from
 // icons/icon.png with the system's own `sips` and `iconutil`, into the git-ignored `resources/`
 // (so it stays out of the asar, which carries icons/ for the tray).
@@ -213,7 +221,7 @@ module.exports = {
     // The version the release stamps (`RAGON_VERSION`), else the package's; and the bundled
     // `ragon`'s, for `--version` (stampRagonVersion above).
     prePackage: async (forgeConfig) => {
-      forgeConfig.packagerConfig.appVersion = process.env.RAGON_VERSION || pkg.version;
+      forgeConfig.packagerConfig.appVersion = packagerVersion(process.env.RAGON_VERSION || pkg.version);
       stampRagonVersion(forgeConfig.packagerConfig);
     },
     // The Codex app's fuse settings (§3, decision 6): the binary cannot be run as Node, takes no
