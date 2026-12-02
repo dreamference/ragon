@@ -91,7 +91,7 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
-import { chatMenuEntries } from "./chatmenu";
+import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, stepsLabel } from "./steps";
 import { PositionRail } from "./PositionRail";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";

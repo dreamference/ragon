@@ -1,8 +1,8 @@
-// The chat header's "…" button and its menu (chatmenu.ts, spec R23). Entries open by click, the
+// The chat header's "…" button and its menu (chatMenuItems.ts, spec R23). Entries open by click, the
 // arrow keys move, Escape and a click outside close; a submenu opens beside its entry.
 import { useEffect, useRef, useState } from "react";
 
-import type { ChatMenuEntry } from "./chatmenu";
+import type { ChatMenuEntry } from "./chatMenuItems";
 import { Icon } from "./icons";
 
 export function ChatMenu(props: { entries: ChatMenuEntry[]; keyOf: (action: string) => string }) {

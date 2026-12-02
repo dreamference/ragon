@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { chatMenuEntries, type ChatMenuContext } from "./chatmenu";
+import { chatMenuEntries, type ChatMenuContext } from "./chatMenuItems";
 
 const noop = () => {};
 const on = new Proxy({}, { get: () => noop }) as ChatMenuContext["on"];
