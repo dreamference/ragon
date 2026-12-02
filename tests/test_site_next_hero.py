@@ -142,9 +142,10 @@ def _media_block(css: str, width: str) -> str:
     return match.group(1)
 
 
-def test_machines_strip_caption_is_runs_on_dgx_spark_and_compatible_machines() -> None:
+def test_machines_strip_caption_names_the_host_and_client_platforms() -> None:
     assert (
-        _machines_strings()["hero-machines.caption"] == "Runs on DGX Spark and compatible machines"
+        _machines_strings()["hero-machines.caption"]
+        == "We run on DGX Spark. Connect from Mac, Windows or Linux."
     )
     assert "{{hero-machines.caption}}" in MACHINES_HTML.read_text(encoding="utf-8")
 
