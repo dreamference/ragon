@@ -4,5 +4,10 @@
   "platforms.tile_node": "NVIDIA DGX Spark ノード",
   "platforms.tile_linux": "Linux ノートパソコンのクライアント",
   "platforms.tile_mac": "Mac クライアント",
-  "platforms.tile_windows": "Windows 11 クライアント（プレビュー）"
+  "platforms.tile_windows": "Windows 11 クライアント（プレビュー）",
+  "platforms.any_heading": "Mac、Windows、Linux のマシン",
+  "platforms.any_note": "64 GB 以上のユニファイドメモリまたは共有メモリを備えたマシンなら動作します。",
+  "platforms.type0": "Apple シリコン搭載の Mac",
+  "platforms.type1": "ユニファイドメモリまたは共有メモリを備えた Windows PC",
+  "platforms.type2": "Linux PC またはワークステーション"
 }

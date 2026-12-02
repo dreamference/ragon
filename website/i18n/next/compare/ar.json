@@ -15,7 +15,7 @@
   "compare.ragon.cost": "لا رسوم لكل توكن؛ التكلفة هي الجهاز وكهرباؤه.",
   "compare.ragon.offline": "نعم، يعمل بالكامل على جهازك.",
   "compare.ragon.open": "نعم، GNU Affero General Public License v3 أو أحدث.",
-  "compare.ragon.platforms": "DGX Spark والأجهزة المتوافقة؛ عملاء على Linux وMac وWindows 11 (معاينة).",
+  "compare.ragon.platforms": "أجهزة Mac وWindows وLinux بذاكرة موحّدة أو مشتركة سعتها 64 جيجابايت أو أكثر، ومنها DGX Spark والأجهزة المتوافقة.",
   "compare.claude.where": "يعمل التطبيق محليًا ويرسل البيانات عبر الشبكة إلى النموذج.",
   "compare.claude.leaves": "جميع المطالبات ومخرجات النموذج، عبر TLS؛ وتوصف مقاييس الاستخدام وتقارير الأخطاء في المصدر.",
   "compare.claude.account": "حساب Pro أو Max أو Ultra أو Team أو Enterprise أو Console.",

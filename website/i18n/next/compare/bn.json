@@ -15,7 +15,7 @@
   "compare.ragon.cost": "প্রতি টোকেনে কোনো চার্জ নেই; খরচ হলো মেশিন ও তার বিদ্যুৎ।",
   "compare.ragon.offline": "হ্যাঁ, এটি সম্পূর্ণভাবে আপনার মেশিনে চলে।",
   "compare.ragon.open": "হ্যাঁ, GNU Affero General Public License v3 বা পরবর্তী।",
-  "compare.ragon.platforms": "DGX Spark ও সামঞ্জস্যপূর্ণ মেশিন; Linux, Mac ও Windows 11 (প্রিভিউ)-এ ক্লায়েন্ট।",
+  "compare.ragon.platforms": "64 GB বা তার বেশি ইউনিফাইড বা শেয়ার্ড মেমরির Mac, Windows ও Linux মেশিন, DGX Spark ও সামঞ্জস্যপূর্ণ মেশিন-সহ।",
   "compare.claude.where": "অ্যাপটি স্থানীয়ভাবে চলে এবং নেটওয়ার্কের মাধ্যমে মডেলে ডেটা পাঠায়।",
   "compare.claude.leaves": "সব প্রম্পট ও মডেলের আউটপুট, TLS-এর মাধ্যমে; ব্যবহারের মেট্রিক ও ত্রুটি প্রতিবেদন সূত্রে বর্ণিত আছে।",
   "compare.claude.account": "Pro, Max, Ultra, Team, Enterprise বা Console অ্যাকাউন্ট।",

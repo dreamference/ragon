@@ -131,7 +131,9 @@ def test_platform_strip_has_no_text_placeholder_where_a_logo_belongs(tmp_path: P
     section = _page(tmp_path).split('id="hero-machines"')[1].split("</section>")[0]
     for item in re.findall(r"<li\b.*?</li>", section, re.S):
         assert "<img" in item, item
-        assert not re.sub(r"<[^>]+>", "", item).strip(), item  # no visible text in a logo slot
+        # no visible text in a logo slot except the product note under a logo (NVIDIA: DGX Spark)
+        visible = re.sub(r"<span class=\"maker-note\">DGX Spark</span>", "", item)
+        assert not re.sub(r"<[^>]+>", "", visible).strip(), item
     for maker in ("NVIDIA", "ASUS", "Dell", "Acer", "Gigabyte", "HP", "Lenovo", "MSI"):
         assert f"<li>{maker}</li>" not in section
 
@@ -139,7 +141,7 @@ def test_platform_strip_has_no_text_placeholder_where_a_logo_belongs(tmp_path: P
 def test_a_mark_with_a_wrong_hash_stops_the_build(tmp_path: Path, monkeypatch) -> None:
     builder = _builder()
     marks = json.loads((WEBSITE / "src" / "brand-assets.json").read_text(encoding="utf-8"))
-    marks["marks"][0]["sha256"] = "0" * 64
+    next(m for m in marks["marks"] if m["id"] == "nvidia")["sha256"] = "0" * 64
     fake = tmp_path / "m.json"
     fake.write_text(json.dumps(marks), encoding="utf-8")
     monkeypatch.setattr(sys.modules[builder.__module__], "BRAND_MANIFEST", fake)
@@ -153,7 +155,17 @@ def test_a_mark_with_a_wrong_hash_stops_the_build(tmp_path: Path, monkeypatch) -
 
 def test_left_out_makers_have_no_file_and_no_slot() -> None:
     left = [m for m in _manifest() if not m.get("file")]
-    assert {m["id"] for m in left} == {"acer", "dell", "gigabyte", "hp", "lenovo"}
+    assert {m["id"] for m in left} == {
+        "apple",
+        "windows",
+        "acer",
+        "dell",
+        "gigabyte",
+        "hp",
+        "lenovo",
+    }
+    hero = [m["id"] for m in _manifest() if "front-page" in m["surfaces"]]
+    assert hero == ["apple", "windows", "linux", "nvidia", "amd"]
 
 
 def test_integration_logos_sit_where_the_integrations_are_named(tmp_path: Path) -> None:

@@ -54,17 +54,18 @@
   </div>
   <div class="hero-actions">
     <p class="lede">Ragon runs AI on your own machine, with no cloud account.</p>
-    <p class="hero-hardware">DGX Spark اور مطابقت رکھنے والی مشینوں پر چلتا ہے</p>
+    <p class="hero-hardware">کسی بھی AI کے قابل مشین پر چلتا ہے</p>
     <a class="hero-install-btn" id="install" href="/docs/get-started/installation/">انسٹال کریں</a>
     <a class="hero-demo-link" href="#hero-demo">لائیو ڈیمو</a>
   </div>
 </section>
-<section id="hero-machines" aria-label="DGX Spark اور مطابقت رکھنے والی مشینوں پر چلتا ہے">
+<section id="hero-machines" aria-label="کسی بھی AI کے قابل مشین پر چلتا ہے">
   <ul class="machines-logos">
-<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/asus/asus-logo-grey-260.png" alt="ASUS" width="106" height="22"></li>
-<li class="maker"><img class="maker-logo" src="/assets/brands/msi/msi-logo-blk-520.png" alt="MSI" width="86" height="28"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/linux/tux.png" alt="Linux" width="42" height="48"></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/nvidia/nvidia-logo-horz.svg" alt="NVIDIA" width="137" height="26"><span class="maker-note">DGX Spark</span></li>
+<li class="maker"><img class="maker-logo" src="/assets/brands/amd/amd-logo-black.svg" alt="AMD" width="109" height="26"></li>
   </ul>
+  <p class="machines-reach">Mac، Windows اور Linux · 64 GB اور اس سے زیادہ</p>
 </section>
 <section id="hero-demo" aria-label="Interactive Ragon workspace">
 <div class="demo-window" data-product-view="workspace">
@@ -458,6 +459,11 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">انسٹال کریں</a>
 </li>
 </ul>
+<div class="hardware-list"><h3>Mac، Windows اور Linux مشینیں</h3><p>64 GB یا اس سے زیادہ یونیفائیڈ یا مشترکہ میموری والی کوئی بھی مشین۔</p><ul>
+<li>Apple سیلیکون والا Mac</li>
+<li>یونیفائیڈ یا مشترکہ میموری والا Windows PC</li>
+<li>Linux PC یا ورک سٹیشن</li>
+</ul></div>
 <div class="hardware-list"><h3>DGX Spark and compatible machines</h3><p>These machines share the DGX Spark design: the same chip and 128 GB of unified memory.</p><ul>
 <li>NVIDIA DGX Spark</li>
 <li>Acer Veriton GN100</li>
@@ -539,7 +545,7 @@ ragon</code></pre>
 <tr><th scope="row">لاگت کا ماڈل</th><td>فی ٹوکن کوئی چارج نہیں؛ لاگت مشین اور اس کی بجلی ہے۔</td><td>API ٹوکن کے استعمال کے مطابق چارج؛ سبسکرپشن پلان ماخذ میں درج ہیں۔ <a href="https://code.claude.com/docs/en/costs">ماخذ</a></td><td>ChatGPT پلانز میں شامل، اور API کلید کا استعمال API قیمت پر؛ ماخذ دیکھیں۔ <a href="https://developers.openai.com/codex/pricing">ماخذ</a></td></tr>
 <tr><th scope="row">آف لائن کام کرتا ہے</th><td>جی ہاں، یہ مکمل طور پر آپ کی مشین پر چلتا ہے۔</td><td>نہیں: انٹرنیٹ کنکشن درکار ہے۔ <a href="https://code.claude.com/docs/en/setup">ماخذ</a></td><td>ماخذ دیکھیں۔ <a href="https://developers.openai.com/codex/cli">ماخذ</a></td></tr>
 <tr><th scope="row">اوپن سورس</th><td>جی ہاں، GNU Affero General Public License v3 یا بعد کا۔ <a href="https://github.com/dreamference/ragon/blob/main/LICENSE">ماخذ</a></td><td>ماخذ دیکھیں۔ <a href="https://github.com/anthropics/claude-code">ماخذ</a></td><td>ریپوزٹری Apache-2.0 کے تحت لائسنس یافتہ ہے۔ <a href="https://github.com/openai/codex">ماخذ</a></td></tr>
-<tr><th scope="row">پلیٹ فارمز</th><td>DGX Spark اور مطابقت رکھنے والی مشینیں؛ Linux، Mac اور Windows 11 (پیش نظارہ) پر کلائنٹس۔</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">ماخذ</a></td><td>macOS، Linux اور Windows کے لیے انسٹالیشن ہدایات۔ <a href="https://developers.openai.com/codex/cli">ماخذ</a></td></tr>
+<tr><th scope="row">پلیٹ فارمز</th><td>64 GB یا اس سے زیادہ یونیفائیڈ یا مشترکہ میموری والی Mac، Windows اور Linux مشینیں، بشمول DGX Spark اور مطابقت رکھنے والی مشینیں۔</td><td>macOS 13.0+, Windows 10 1809+, Ubuntu 20.04+, Debian 10+, Alpine 3.19+. <a href="https://code.claude.com/docs/en/setup">ماخذ</a></td><td>macOS، Linux اور Windows کے لیے انسٹالیشن ہدایات۔ <a href="https://developers.openai.com/codex/cli">ماخذ</a></td></tr>
 </tbody>
 </table>
 </div>

@@ -4,5 +4,10 @@
   "platforms.tile_node": "Nodin NVIDIA DGX Spark",
   "platforms.tile_linux": "Kwamfutar tafi-da-gidanka ta Linux",
   "platforms.tile_mac": "Abokin ciniki na Mac",
-  "platforms.tile_windows": "Abokin ciniki na Windows 11 (samfoti)"
+  "platforms.tile_windows": "Abokin ciniki na Windows 11 (samfoti)",
+  "platforms.any_heading": "Na'urorin Mac, Windows da Linux",
+  "platforms.any_note": "Kowace na'ura mai ƙwaƙwalwar haɗaka ko ta rabawa ta 64 GB ko fiye.",
+  "platforms.type0": "Mac mai guntun Apple",
+  "platforms.type1": "Kwamfutar Windows mai ƙwaƙwalwar haɗaka ko ta rabawa",
+  "platforms.type2": "Kwamfutar Linux ko tashar aiki"
 }

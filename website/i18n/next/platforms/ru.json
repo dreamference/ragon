@@ -4,5 +4,10 @@
   "platforms.tile_node": "Узел NVIDIA DGX Spark",
   "platforms.tile_linux": "Клиент для ноутбука на Linux",
   "platforms.tile_mac": "Клиент для Mac",
-  "platforms.tile_windows": "Клиент для Windows 11 (превью)"
+  "platforms.tile_windows": "Клиент для Windows 11 (превью)",
+  "platforms.any_heading": "Компьютеры Mac, Windows и Linux",
+  "platforms.any_note": "Любой компьютер с 64 ГБ или более единой или общей памяти.",
+  "platforms.type0": "Mac с чипом Apple",
+  "platforms.type1": "ПК с Windows и единой или общей памятью",
+  "platforms.type2": "ПК или рабочая станция с Linux"
 }

@@ -4,5 +4,10 @@
   "platforms.tile_node": "عقدة NVIDIA DGX Spark",
   "platforms.tile_linux": "حاسوب محمول بنظام Linux (عميل)",
   "platforms.tile_mac": "عميل macOS",
-  "platforms.tile_windows": "عميل Windows 11 (معاينة)"
+  "platforms.tile_windows": "عميل Windows 11 (معاينة)",
+  "platforms.any_heading": "أجهزة Mac وWindows وLinux",
+  "platforms.any_note": "أي جهاز بذاكرة موحّدة أو مشتركة سعتها 64 جيجابايت أو أكثر.",
+  "platforms.type0": "Mac بمعالج Apple",
+  "platforms.type1": "حاسوب Windows بذاكرة موحّدة أو مشتركة",
+  "platforms.type2": "حاسوب Linux أو محطة عمل"
 }

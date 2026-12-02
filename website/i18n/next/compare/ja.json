@@ -15,7 +15,7 @@
   "compare.ragon.cost": "トークンごとの課金はありません。費用はマシンとその電力です。",
   "compare.ragon.offline": "はい。すべてお使いのマシン上で動作します。",
   "compare.ragon.open": "はい。GNU Affero General Public License v3 以降です。",
-  "compare.ragon.platforms": "DGX Sparkおよび互換マシン。クライアントはLinux、Mac、Windows 11(プレビュー)に対応します。",
+  "compare.ragon.platforms": "64 GB 以上のユニファイドメモリまたは共有メモリを備えた Mac、Windows、Linux のマシン（DGX Spark と互換マシンを含む）。",
   "compare.claude.where": "アプリはローカルで動作し、ネットワーク経由でモデルにデータを送信します。",
   "compare.claude.leaves": "すべてのプロンプトとモデルの出力がTLSで送信されます。利用状況の指標とエラーレポートについては出典に記載があります。",
   "compare.claude.account": "Pro、Max、Ultra、Team、Enterprise、またはConsoleのアカウントが必要です。",

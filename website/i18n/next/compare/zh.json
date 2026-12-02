@@ -15,7 +15,7 @@
   "compare.ragon.cost": "不按 token 收费;成本是机器及其电力。",
   "compare.ragon.offline": "是,完全在您的机器上运行。",
   "compare.ragon.open": "是,GNU Affero General Public License v3 或更高版本。",
-  "compare.ragon.platforms": "DGX Spark 及兼容机器;客户端支持 Linux、Mac 和 Windows 11(预览版)。",
+  "compare.ragon.platforms": "拥有 64 GB 或以上统一内存或共享内存的 Mac、Windows 和 Linux 机器，包括 DGX Spark 及兼容机器。",
   "compare.claude.where": "应用在本地运行,并通过网络向模型发送数据。",
   "compare.claude.leaves": "所有提示和模型输出,通过 TLS 传输;使用指标和错误报告在来源中说明。",
   "compare.claude.account": "Pro、Max、Ultra、Team、Enterprise 或 Console 账户。",

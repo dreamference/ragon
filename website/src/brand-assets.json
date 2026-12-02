@@ -1,7 +1,43 @@
 {
-  "_about": "Official maker logos shown on the front page. A slot renders only when its file exists and its sha256 matches. A maker with no file is left out entirely (no text placeholder). Permission records are kept outside the public tree; the owner's statement of 2026-12-01 covers the eight makers.",
+  "_about": "Official maker logos shown on the front page. A slot renders only when its file exists and its sha256 matches. A maker with no file is left out entirely (no text placeholder). Permission records are kept outside the public tree; the owner's statement of 2026-12-01 covers the eight makers. The hero row shows Apple, Windows, Linux, NVIDIA and AMD in that order; the DGX Spark makers sit in the hardware list lower on the page.",
   "fetched": "2026-12-01",
   "marks": [
+    {
+      "id": "apple",
+      "name": "Apple",
+      "file": null,
+      "source_page": "https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html",
+      "status": "left out: Apple's guidelines let only Apple and its authorised resellers and licensees use the Apple logo; add the file only with Apple's written consent",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "windows",
+      "name": "Windows",
+      "file": null,
+      "source_page": "https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks",
+      "status": "left out: Microsoft's brand pages could not be downloaded on 2026-12-01 (403) and the Windows logo needs Microsoft's permission; add the official file and its sha256 to show the slot",
+      "surfaces": [
+        "front-page"
+      ]
+    },
+    {
+      "id": "linux",
+      "name": "Linux",
+      "file": "assets/brands/linux/tux.png",
+      "sha256": "5a6004f465e6604c90470cb6ed4ffc91137f6ee24a40d37e8377581417d91150",
+      "source_page": "https://www.kernel.org/",
+      "source_file": "https://www.kernel.org/theme/images/logos/tux.png",
+      "variant": "Tux, the Linux mascot, full colour, unchanged",
+      "licence": "Tux was drawn by Larry Ewing (with Simon Budig and Garrett LeSage, The GIMP); free to use with attribution",
+      "width": 104,
+      "height": 120,
+      "render_height_px": 48,
+      "surfaces": [
+        "front-page"
+      ]
+    },
     {
       "id": "nvidia",
       "name": "NVIDIA",
@@ -20,6 +56,25 @@
       "min_height_px": 13,
       "render_height_px": 26,
       "clear_space": "at least the height of the letter n on every side",
+      "surfaces": [
+        "front-page"
+      ],
+      "note": "DGX Spark"
+    },
+    {
+      "id": "amd",
+      "name": "AMD",
+      "file": "assets/brands/amd/amd-logo-black.svg",
+      "sha256": "7df3bab5cd204c63214e4519727a1c6138860eb991e69a9e37114cd4838a9e71",
+      "original_file": "assets/brands/amd/amd-logo-white.original.svg",
+      "original_sha256": "637d36ef706c905033ec2de7023b78918bfd2c4e740ad108e2c34461fa17b820",
+      "source_page": "https://www.amd.com/en/corporate/brand-guidelines",
+      "source_file": "https://www.amd.com/content/dam/code/images/header/amd-header-logo.svg",
+      "variant": "AMD wordmark, one colour (black) for the white plate",
+      "derivation": "the official white file with its single fill changed from #fff to #000 (the one-colour version AMD's wordmark allows); no path changed",
+      "width": 13972,
+      "height": 3332,
+      "render_height_px": 26,
       "surfaces": [
         "front-page"
       ]
@@ -41,7 +96,7 @@
       "render_height_px": 22,
       "clear_space": "padding of the plate",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {
@@ -52,7 +107,7 @@
       "source_page": "https://www.dell.com/en-us/legal/lp/trademarks",
       "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {
@@ -63,7 +118,7 @@
       "source_page": "https://www.acer.com/legal/index.html",
       "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {
@@ -74,7 +129,7 @@
       "source_page": "https://www.gigabyte.com/About/logo-brand-usage",
       "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {
@@ -85,7 +140,7 @@
       "source_page": "https://www.hp.com/us-en/hp-information/brandcentral.html",
       "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {
@@ -96,7 +151,7 @@
       "source_page": "https://brandworld.lenovo.com/visual-identity/logo/",
       "status": "left out: the official kit could not be downloaded from the brand page on 2026-12-01 (blocked or behind a sign-in); add the official file here and its sha256 to show the slot",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {
@@ -116,7 +171,7 @@
       "render_height_px": 28,
       "clear_space": "padding of the plate, more than the width of the shield",
       "surfaces": [
-        "front-page"
+        "hardware-list"
       ]
     },
     {

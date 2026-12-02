@@ -15,7 +15,7 @@
   "compare.ragon.cost": "Pas de frais par jeton ; le coût est la machine et son électricité.",
   "compare.ragon.offline": "Oui, il s'exécute entièrement sur votre machine.",
   "compare.ragon.open": "Oui, GNU Affero General Public License v3 ou ultérieure.",
-  "compare.ragon.platforms": "DGX Spark et machines compatibles ; clients sous Linux, Mac et Windows 11 (préversion).",
+  "compare.ragon.platforms": "Machines Mac, Windows et Linux avec 64 Go ou plus de mémoire unifiée ou partagée, dont DGX Spark et les machines compatibles.",
   "compare.claude.where": "L'application s'exécute en local et envoie des données au modèle par le réseau.",
   "compare.claude.leaves": "Tous les prompts et toutes les sorties du modèle, via TLS ; les métriques d'usage et les rapports d'erreur sont décrits dans la source.",
   "compare.claude.account": "Un compte Pro, Max, Ultra, Team, Enterprise ou Console.",
