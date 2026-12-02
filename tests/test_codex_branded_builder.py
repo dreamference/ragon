@@ -513,6 +513,10 @@ def test_the_export_reports_ragons_version_not_the_upstream_tag(tmp_path, monkey
     assert '[workspace.package]\nversion = "0.9.8+1"\n' in manifest.read_text()
     assert CodexBrandedBuilder.cargo_version("0.9.8") == "0.9.8"
     assert CodexBrandedBuilder.cargo_version("0.9.9-rc.1") == "0.9.9-rc.1"
+    # A candidate of a patch release keeps its suffix as Cargo's pre-release.
+    assert CodexBrandedBuilder.cargo_version("0.9.9.2-rc.1") == "0.9.9-rc.1+2"
+    assert CodexBrandedBuilder.stamp_version(str(manifest), "0.9.9.2-rc.1")
+    assert '[workspace.package]\nversion = "0.9.9-rc.1+2"\n' in manifest.read_text()
 
     monkeypatch.setenv("RAGON_VERSION", "2.0.0-rc.1")
     assert CodexBrandedBuilder.ragon_version() == "2.0.0-rc.1"
