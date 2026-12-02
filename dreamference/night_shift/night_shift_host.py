@@ -55,6 +55,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "skill",
         "monitor",
         "delegate",
+        "threads",
         "prompt",
         "update",
         "app",
