@@ -54,7 +54,9 @@ def test_the_unit_runs_as_the_account_with_the_owners_home_hidden(tmp_path):
     assert "ReadWritePaths=/var/lib/ragon-accounts/9f3a77c1d2e8" in lines
     assert f"BindReadOnlyPaths={install}:/opt/ragon-node" in lines
     assert "ExecStart=/opt/ragon-node/bin/ragon web serve --port 3141" in lines
-    assert "Environment=PATH=/opt/ragon-node/bin:/usr/local/bin:/usr/bin:/bin" in lines, "its sessions run `ragon threads`"
+    assert "Environment=PATH=/opt/ragon-node/bin:/usr/local/bin:/usr/bin:/bin" in lines, (
+        "its sessions run `ragon threads`"
+    )
     assert "--lan" not in unit, "the account's web listens on loopback only"
     assert "%" not in unit and "\\" not in unit
 
@@ -64,7 +66,16 @@ def test_home_writes_the_files_and_runs_nothing(tmp_path, capsys):
     store.create_user("owner", "pw")
     store.create_user("dora", "pw2")
     out = tmp_path / "out"
-    argv = ("home", "dora", "--port", "3141", "--install", str(_install(tmp_path)), "--out", str(out))
+    argv = (
+        "home",
+        "dora",
+        "--port",
+        "3141",
+        "--install",
+        str(_install(tmp_path)),
+        "--out",
+        str(out),
+    )
     assert AccountsAdmin.run(_parse(*argv), store) == 0
     said = capsys.readouterr().out
     script = next(out.glob("home-*.sh"))
@@ -75,7 +86,7 @@ def test_home_writes_the_files_and_runs_nothing(tmp_path, capsys):
     assert served == {"user_id": str(store.user_by_name("dora")["user_id"]), "username": "dora"}
     text = script.read_text(encoding="utf-8")
     assert "useradd --system" in text and "install -d -m 0700" in text
-    assert 'cmp -s' in text, "the unit is replaced (and the service restarted) only when it changed"
+    assert "cmp -s" in text, "the unit is replaced (and the service restarted) only when it changed"
     if shutil.which("bash"):
         subprocess.run(["bash", "-n", str(script)], check=True)
     assert AccountsAdmin.run(_parse("home", "ghost", "--port", "3141"), store) == 1
