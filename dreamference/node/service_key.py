@@ -12,8 +12,6 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from dreamference.accounts.accounts_error import AccountsError
-
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
@@ -99,6 +97,10 @@ class ServiceKey:
         """
         if not node_id or cls.read() is not None:
             return False
+        # Here, not at the top: `dreamference.accounts` needs argon2, which the build environments
+        # of the clients, the egress audit and the Codex test runner (all import this module) lack.
+        from dreamference.accounts.accounts_error import AccountsError
+
         name = store.ensure_service_account(node_id)["username"]
         with contextlib.suppress(AccountsError):
             store.revoke_key(name, KEY_NAME)

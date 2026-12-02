@@ -1,5 +1,7 @@
 """The node's service key reaches every unattended caller as RAGON_API_KEY (spec AUTH §13)."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 from dreamference.node.service_key import ServiceKey
@@ -89,3 +91,14 @@ def test_primary_provisioning_through_the_admin_step_writes_the_key(tmp_path):
     AccountsMigrate.provision_service_key("6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f", store)
     assert ServiceKey.read() is not None
     AccountsMigrate.provision_service_key(None, store)  # no node id: nothing happens
+
+
+def test_the_build_s_imports_do_not_load_the_accounts_package():
+    # The clients' release build runs the builder with the repository only on the path, no
+    # argon2 installed: importing the runner must not reach `dreamference.accounts`.
+    code = (
+        "import sys, dreamference.runner.codex_branded_builder, dreamference.runner.codex_runner; "
+        "print(any(m == 'dreamference.accounts' or m.startswith('dreamference.accounts.') for m in sys.modules))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False", out.stderr
