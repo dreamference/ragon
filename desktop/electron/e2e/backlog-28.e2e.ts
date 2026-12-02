@@ -17,7 +17,7 @@ test("B28: a terminal opens as a tab in the tab area, from New tab or, when Sett
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     // Settings › Terminal tabs: in the tab area.
     await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });

@@ -1,5 +1,5 @@
 // What a command's approval card offers (DESKTOP_PARITY §9.5.9, DESKTOP §16 B8, specs/DREAMFERENCE_RAGON_CHAT_REPOS.md §6.1, §10 G7):
-// beside Approve, Approve for this session and Decline, **Always allow commands starting with …** when the
+// beside Deny, Allow once and Allow for this session, **Always allow commands starting with …** when the
 // server proposes a rule for them (`proposedExecpolicyAmendment`, answered `acceptWithExecpolicyAmendment`;
 // `ragon` keeps it in its rules, so it holds in later sessions), and a host to allow or block from now on
 // when it proposes one (`proposedNetworkPolicyAmendments`, answered `applyNetworkPolicyAmendment`), never a
@@ -82,19 +82,20 @@ export function commandChoices(params: unknown, airgappedOn: boolean): ApprovalC
     }
   }
   const choices: ApprovalChoice[] = [];
-  if (plain.has("accept")) choices.push({ label: "Approve", title: "Run it this once", decision: "accept", primary: true });
-  if (plain.has("acceptForSession")) choices.push({ label: "Approve for this session", title: "Run it, and the same again, without asking until this session ends", decision: "acceptForSession" });
+  // Codex's order: Deny first, then Allow once, then the wider allowances; stopping the turn last.
+  if (plain.has("decline")) choices.push({ label: "Deny", title: "Do not run it; the agent goes on", decision: "decline" });
+  if (plain.has("accept")) choices.push({ label: "Allow once", title: "Run it this once", decision: "accept", primary: true });
+  if (plain.has("acceptForSession")) choices.push({ label: "Allow for this session", title: "Run it, and the same again, without asking until this session ends", decision: "acceptForSession" });
   choices.push(...always, ...hosts);
-  if (plain.has("decline")) choices.push({ label: "Decline", title: "Do not run it; the agent goes on", decision: "decline" });
   if (plain.has("cancel")) choices.push({ label: "Stop the turn", title: "Do not run it, and stop the turn", decision: "cancel" });
   return choices;
 }
 
 /** The choices a file-change approval offers, in order. */
 export const FILE_CHOICES: ApprovalChoice[] = [
-  { label: "Approve", title: "Apply these changes", decision: "accept", primary: true },
-  { label: "Approve for this session", title: "Apply these, and later changes, without asking until this session ends", decision: "acceptForSession" },
-  { label: "Decline", title: "Do not apply them; the agent goes on", decision: "decline" },
+  { label: "Deny", title: "Do not apply them; the agent goes on", decision: "decline" },
+  { label: "Allow once", title: "Apply these changes", decision: "accept", primary: true },
+  { label: "Allow for this session", title: "Apply these, and later changes, without asking until this session ends", decision: "acceptForSession" },
   { label: "Stop the turn", title: "Do not apply them, and stop the turn", decision: "cancel" },
 ];
 

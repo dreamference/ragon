@@ -179,7 +179,7 @@ for (const theme of ["light", "dark"] as const) {
       await shoot("work");
 
       // The review pane, unified and split.
-      await page.getByRole("button", { name: "Decline" }).click();
+      await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
       await page.keyboard.press("ControlOrMeta+Shift+G");
       const pane = page.getByRole("complementary", { name: "Review" });
       await expect(pane.locator(".review-file")).toHaveCount(2);

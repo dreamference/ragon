@@ -28,3 +28,15 @@ export function stepsLabel(items: { command: string; status: string }[]): { text
   if (running.length) return { text: items.length > 1 ? `Running commands (${items.length})` : "Running", command: running[running.length - 1].command };
   return { text: items.length === 1 ? "Ran a command" : `Ran ${items.length} commands`, command: null };
 }
+
+/** "Worked for 4s", "Worked for 1m 05s", "Worked for 2h 3m": the grey line above a finished turn's answer; null when the length is not known or under a second. */
+export function workedFor(durationMs: number | null | undefined): string | null {
+  if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 1000) return null;
+  const seconds = Math.round(durationMs / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  if (hours > 0) return `Worked for ${hours}h ${minutes}m`;
+  if (minutes > 0) return `Worked for ${minutes}m ${String(rest).padStart(2, "0")}s`;
+  return `Worked for ${rest}s`;
+}

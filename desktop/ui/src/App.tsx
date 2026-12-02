@@ -92,7 +92,7 @@ import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./Worktr
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
-import { blocks, stepsLabel } from "./steps";
+import { blocks, stepsLabel, workedFor } from "./steps";
 import { PositionRail } from "./PositionRail";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
@@ -2918,6 +2918,13 @@ export function App() {
   }, []);
 
   const lost = state.server !== "ready" && everReady.current;
+  // Hooks stay above the start-up page's early return: one after it ends the page with React error 310 once the server is ready.
+  /** The other nodes this client could use (Home's location menu shows them only when there are some). */
+  const [otherNodes, setOtherNodes] = useState<StartNode[]>([]);
+  useEffect(() => {
+    if (HOST !== "electron") return;
+    bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
+  }, []);
   if (state.server !== "ready" && !lost) {
     return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect} />;
   }
@@ -3107,12 +3114,6 @@ export function App() {
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
   const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? "New question" : "New chat") : view === "ask" ? (incognitoNext ? "New incognito question" : "New question") : "Ragon";
-  /** The other nodes this client could use (Home's location menu shows them only when there are some). */
-  const [otherNodes, setOtherNodes] = useState<StartNode[]>([]);
-  useEffect(() => {
-    if (HOST !== "electron") return;
-    bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
-  }, []);
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
     ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
@@ -3399,7 +3400,7 @@ export function App() {
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>
           </div>
         ) : null}
-        <OpenFileContext.Provider value={view === "work" ? { open: openFile, cwd: selected?.thread.cwd ?? null, ask: false } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
+        <OpenFileContext.Provider value={view === "work" ? { open: openFile, cwd: selected?.thread.cwd ?? null, ask: false, viewChanges: () => setReviewOpen(true) } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
         <div className="turns" ref={turnsRef} onScroll={onTurnsScroll}>
           {incognitoShown || (view === "ask" && !selected && incognitoNext) ? (
             <div className="incognito-banner" role="note">
@@ -3943,16 +3944,19 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
   /** The reply's words, for the Copy button under it. */
   const lastReply = [...turn.items].reverse().find((item) => item.type === "agentMessage" && item.text);
   const reply = lastReply?.type === "agentMessage" ? lastReply.text : "";
+  const worked = turn.status === "completed" ? workedFor(turn.durationMs) : null;
   return (
     <section className={`turn turn-${turn.status}`}>
       {blocks(turn.items).flatMap((block) => {
         if (block.kind === "steps") return props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
         const item = block.item;
         return [
-          <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} />,
+          worked && item.id === lastReply?.id ? <div key={`${item.id}-worked`} className="worked-for">{worked}</div> : null,
+          <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
           item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
         ];
       })}
+      {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
       {turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turn.error.message}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
@@ -3963,13 +3967,13 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
         </details>
       ) : null}
       {turn.status !== "inProgress" && (props.last || props.onFork || reply) ? (
-        <span className={`turn-actions${props.last ? "" : " earlier"}`}>
+        <span className="turn-actions">
           {reply ? <CopyButton text={reply} /> : null}
-          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} />Fork from here</button> : null}
+          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} /><span className="label">Fork from here</span></button> : null}
           {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString()}>{new Date(turn.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time> : null}
-          {props.last ? <button className="icon revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" size={14} />Revert</button> : null}
-          {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" size={14} />Edit</button> : null}
-          {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} />Edit in a new chat</button> : null}
+          {props.last ? <button className="icon revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" size={14} /><span className="label">Revert</span></button> : null}
+          {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" size={14} /><span className="label">Edit</span></button> : null}
+          {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} /><span className="label">Edit in a new chat</span></button> : null}
         </span>
       ) : null}
     </section>
@@ -4012,7 +4016,7 @@ function VersionSwitch(props: { versions: MessageVersions; onVersion?: (threadId
  * Opens a file in a tab (Phase 3 item 1), for the items of the stream: Work's threads, and Ask's
  * questions beside their answers (`ask`, DESKTOP_PARITY_CLAUDE §4.1); null with no thread shown.
  */
-const OpenFileContext = createContext<{ open: (path: string, line: number | null) => void; cwd: string | null; ask: boolean } | null>(null);
+const OpenFileContext = createContext<{ open: (path: string, line: number | null) => void; cwd: string | null; ask: boolean; viewChanges?: () => void } | null>(null);
 
 /** A file an Ask answer made, as a card that opens it beside the answer, the diff folded under it. */
 function MadeFile(props: { path: string; diff: string; onOpen: () => void }) {
@@ -4047,15 +4051,32 @@ function ToolItem({ view, status }: { view: ToolView; status: string }) {
   );
 }
 
-function Item({ item, folded, progress, onOpenOutput }: { item: ThreadItem; folded: boolean; progress?: string[]; onOpenOutput?: (itemId: string) => void }) {
+/** A file's name in an answer (a `file-chip` code span) opens the file in a tab, at its line if the name carries one. */
+function openFileChip(target: EventTarget, files: { open: (path: string, line: number | null) => void; cwd: string | null }) {
+  const chip = target instanceof Element ? target.closest<HTMLElement>("[data-file]") : null;
+  if (!chip?.dataset.file) return;
+  files.open(resolvedPath(files.cwd, chip.dataset.file), chip.dataset.line ? Number(chip.dataset.line) : null);
+}
+
+function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadItem; folded: boolean; progress?: string[]; onOpenOutput?: (itemId: string) => void; onUndo?: () => void }) {
   const files = useContext(OpenFileContext);
   switch (item.type) {
     case "userMessage":
-      return <div className="item user">{item.content.map(describeInput).filter(Boolean).join("\n")}</div>;
+      {
+        const text = item.content.map(describeInput).filter(Boolean).join("\n");
+        return (
+          <>
+            <div className="item user">{text}</div>
+            {text ? <span className="user-actions"><CopyButton text={text} /></span> : null}
+          </>
+        );
+      }
     case "agentMessage":
       return (
         <div className="item agent">
-          <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }} />
+          <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(item.text) }}
+            onClick={files ? (event) => openFileChip(event.target, files) : undefined}
+            onKeyDown={files ? (event) => { if (event.key === "Enter") openFileChip(event.target, files); } : undefined} />
         </div>
       );
     case "reasoning":
@@ -4091,6 +4112,12 @@ function Item({ item, folded, progress, onOpenOutput }: { item: ThreadItem; fold
                 {files && change.kind.type !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={13} /></button>
+                ) : null}
+                {onUndo || files?.viewChanges ? (
+                  <span className="edit-card-actions">
+                    {onUndo ? <button type="button" className="link-button" title="Undo this turn and what it changed" onClick={(event) => { event.preventDefault(); onUndo(); }}>Undo</button> : null}
+                    {files?.viewChanges ? <button type="button" className="link-button" title="Open the review pane" onClick={(event) => { event.preventDefault(); files.viewChanges?.(); }}>View changes</button> : null}
+                  </span>
                 ) : null}
               </summary>
               <Diff text={change.diff} />
@@ -4205,7 +4232,7 @@ function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneR
           {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
           <div className="buttons">
             <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button>
-            <button onClick={() => onAnswer({ permissions: {}, scope: "turn" })}>Decline</button>
+            <button onClick={() => onAnswer({ permissions: {}, scope: "turn" })}>Deny</button>
           </div>
         </div>
       );
@@ -4216,8 +4243,8 @@ function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneR
           <strong>{request.method === "execCommandApproval" ? "Run this command?" : "Apply these changes?"}</strong>
           {Array.isArray(params.command) ? <pre>{(params.command as string[]).join(" ")}</pre> : null}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Approve</button>
-            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Approve for this session</button> : null}
+            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button>
+            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
             <button onClick={() => onAnswer({ decision: "abort" })}>Stop the turn</button>
           </div>
         </div>

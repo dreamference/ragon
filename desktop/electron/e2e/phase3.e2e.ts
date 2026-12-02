@@ -559,7 +559,7 @@ test("9 pull requests: off by default; through gh, an inbox, checks, Fix and Rev
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await expect(page.getByRole("button", { name: "Pull requests" })).toHaveCount(0);
     await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
@@ -680,7 +680,7 @@ test("item 14: an MCP server's question shows in its thread, a form answered and
     await expect(form).toHaveCount(0);
     const link = page.locator(".approval.elicitation", { hasText: "Sign in to the ticket tracker." });
     await expect(link.locator(".elicitation-url")).toHaveText("http://127.0.0.1:9/login");
-    await link.getByRole("button", { name: "Decline" }).click();
+    await link.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await expect.poll(() => received(home).find((m) => m.id === "elicit-2")?.result).toEqual({ action: "decline", content: null, _meta: null });
   } finally {
     await close();
@@ -804,7 +804,7 @@ test("item 13's order: folders and projects keep their place as threads get busy
     // A message in a fetcher thread does not move fetcher up.
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await page.locator(".composer textarea").fill("And the timeout?");
     await page.keyboard.press("Enter");
     await page.waitForTimeout(500);

@@ -48,7 +48,7 @@ export function ChatMenu(props: { entries: ChatMenuEntry[]; keyOf: (action: stri
   };
   return (
     <span className="menu-anchor chat-menu" ref={box}>
-      <button className="icon bar-action" title="More" aria-label="More" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" size={16} /></button>
+      <button className="icon bar-action" title="Chat actions" aria-label="More" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more" size={16} /></button>
       {open ? (
         <div className="menu chat-actions" role="menu" aria-label="Chat actions" onKeyDown={onKeyDown}>
           {props.entries.map((entry) => {

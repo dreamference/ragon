@@ -60,6 +60,16 @@ function citation(href: string, inner: string): string | null {
   return `<span class="link doc-link" role="link" tabindex="0" data-doc="${escape(target.doc)}"${page} title="Open ${escape(target.doc)}">${inner}</span>`;
 }
 
+/** A file's name in an answer, `notes/missing.txt` or `src/app.py:12`: no space, a folder part or not, a short extension (study F358). */
+const FILE_NAME = /^(?:\.{0,2}\/)?(?:[\w.@+-]+\/)*[\w.@+-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+)?$/;
+
+/** Whether an inline code span names a file the answer can open: a name like `a/b.py`, not a web address or a number. */
+export function fileChipTarget(text: string): { path: string; line: number | null } | null {
+  if (!FILE_NAME.test(text) || /^\d+\.\d+$/.test(text) || /^www\./i.test(text)) return null;
+  const line = /:(\d+)$/.exec(text);
+  return { path: line ? text.slice(0, -line[0].length) : text, line: line ? Number(line[1]) : null };
+}
+
 const marked = new Marked({
   gfm: true,
   breaks: false,
@@ -67,6 +77,12 @@ const marked = new Marked({
   renderer: {
     html({ text }) {
       return escape(text);
+    },
+    codespan({ text }) {
+      const target = fileChipTarget(text);
+      if (!target) return `<code>${escape(text)}</code>`;
+      const line = target.line === null ? "" : ` data-line="${target.line}"`;
+      return `<code class="file-chip" role="link" tabindex="0" data-file="${escape(target.path)}"${line} title="Open ${escape(target.path)}">${escape(text)}</code>`;
     },
     link({ href, tokens }) {
       const inner = this.parser.parseInline(tokens);

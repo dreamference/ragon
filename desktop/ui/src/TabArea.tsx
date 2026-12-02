@@ -60,7 +60,13 @@ export function TabArea(props: TabAreaProps) {
             <button className="icon bar-action" aria-label="New tab" aria-haspopup="menu" aria-expanded={newMenu} title="New tab" onClick={() => setNewMenu((open) => !open)}><Icon name="plus" size={14} /></button>
             {newMenu ? (
               <span className="menu new-tab-menu" role="menu" onMouseLeave={() => setNewMenu(false)}>
-                {newChoices.map(([label, run]) => <button key={label} role="menuitem" onClick={() => { setNewMenu(false); run(); }}>{label}</button>)}
+                {newChoices.map(([label, run]) => (
+                  <button key={label} role="menuitem" onClick={() => { setNewMenu(false); run(); }}>
+                    <Icon name={label === "Terminal" ? "terminal" : "globe"} size={14} />
+                    <span>{label}</span>
+                    {label === "Terminal" && shortcutLabel("terminal") ? <kbd className="menu-key">{shortcutLabel("terminal")}</kbd> : null}
+                  </button>
+                ))}
               </span>
             ) : null}
           </span>

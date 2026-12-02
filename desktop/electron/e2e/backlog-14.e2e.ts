@@ -18,7 +18,7 @@ test("B14: a right-click on a file's path offers Attach, Open in the editor, Sho
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     // The file the thread's turn changed, in the stream.
     const named = page.locator(".item.files code[data-path]").first();
     await named.click({ button: "right" });

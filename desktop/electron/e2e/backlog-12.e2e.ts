@@ -16,7 +16,7 @@ test("B12: /review's findings sit on their lines in the review pane, fold, and g
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     await composer.fill("/review list the findings");
     await composer.press("Enter");

@@ -42,7 +42,7 @@ test("B32: each repository's lines changed in the selector, and Last turn over A
     await mode(page, "Work");
     await page.locator(".thread", { hasText: "flaky retry" }).click();
     await page.locator(".approval").waitFor();
-    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: /^(Deny|Decline)$/ }).click();
     await page.keyboard.press("ControlOrMeta+Shift+G");
     const pane = page.getByRole("complementary", { name: "Review" });
     const selector = pane.getByRole("combobox", { name: "Repository" });

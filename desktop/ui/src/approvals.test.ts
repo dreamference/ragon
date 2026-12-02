@@ -10,26 +10,26 @@ const labels = (params: unknown, airgappedOn = false) => commandChoices(params, 
 
 describe("a command's approval", () => {
   it("offers the four plain choices when nothing more is proposed", () => {
-    expect(labels({ command: "ls" })).toEqual(["Approve", "Approve for this session", "Decline", "Stop the turn"]);
+    expect(labels({ command: "ls" })).toEqual(["Deny", "Allow once", "Allow for this session", "Stop the turn"]);
   });
 
   it("offers to always allow the proposed prefix, answered with the amendment", () => {
     const choices = commandChoices({ command: "cargo test -p x", proposedExecpolicyAmendment: ["cargo", "test"] }, false);
-    expect(choices.map((choice) => choice.label)).toEqual(["Approve", "Approve for this session", "Always allow cargo test …", "Decline", "Stop the turn"]);
-    expect(choices[2].decision).toEqual({ acceptWithExecpolicyAmendment: { execpolicy_amendment: ["cargo", "test"] } });
+    expect(choices.map((choice) => choice.label)).toEqual(["Deny", "Allow once", "Allow for this session", "Always allow cargo test …", "Stop the turn"]);
+    expect(choices[3].decision).toEqual({ acceptWithExecpolicyAmendment: { execpolicy_amendment: ["cargo", "test"] } });
     expect(labels({ proposedExecpolicyAmendment: [] })).not.toContain("Always allow  …");
   });
 
   it("offers a host to allow or block, never one to allow at airgapped on", () => {
     const params = { proposedNetworkPolicyAmendments: [{ host: "pypi.org", action: "allow" }, { host: "tracker.example", action: "deny" }, { host: "", action: "allow" }] };
-    expect(labels(params)).toEqual(["Approve", "Approve for this session", "Always allow pypi.org", "Always block tracker.example", "Decline", "Stop the turn"]);
-    expect(labels(params, true)).toEqual(["Approve", "Approve for this session", "Always block tracker.example", "Decline", "Stop the turn"]);
-    expect(commandChoices(params, false)[2].decision).toEqual({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: "pypi.org", action: "allow" } } });
+    expect(labels(params)).toEqual(["Deny", "Allow once", "Allow for this session", "Always allow pypi.org", "Always block tracker.example", "Stop the turn"]);
+    expect(labels(params, true)).toEqual(["Deny", "Allow once", "Allow for this session", "Always block tracker.example", "Stop the turn"]);
+    expect(commandChoices(params, false)[3].decision).toEqual({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: "pypi.org", action: "allow" } } });
   });
 
   it("offers only what the server lists when it lists the decisions", () => {
     const params = { proposedExecpolicyAmendment: ["rm"], availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm", "run"] } }, "cancel"] };
-    expect(labels(params)).toEqual(["Approve", "Always allow npm run …", "Stop the turn"]);
+    expect(labels(params)).toEqual(["Allow once", "Always allow npm run …", "Stop the turn"]);
   });
 
   it("quotes a word with a space and shortens a long prefix", () => {
@@ -49,10 +49,10 @@ describe("a command's approval", () => {
       },
       false,
     );
-    expect(phoneChoices(withRules).map((choice) => choice.label)).toEqual(["Approve", "Decline", "Stop the turn"]);
-    expect(phoneChoices(withRules).map((choice) => choice.decision)).toEqual(["accept", "decline", "cancel"]);
-    expect(phoneChoices(FILE_CHOICES).map((choice) => choice.label)).toEqual(["Approve", "Decline", "Stop the turn"]);
-    expect(phoneChoices(FILE_CHOICES).map((choice) => choice.decision)).toEqual(["accept", "decline", "cancel"]);
+    expect(phoneChoices(withRules).map((choice) => choice.label)).toEqual(["Deny", "Allow once", "Stop the turn"]);
+    expect(phoneChoices(withRules).map((choice) => choice.decision)).toEqual(["decline", "accept", "cancel"]);
+    expect(phoneChoices(FILE_CHOICES).map((choice) => choice.label)).toEqual(["Deny", "Allow once", "Stop the turn"]);
+    expect(phoneChoices(FILE_CHOICES).map((choice) => choice.decision)).toEqual(["decline", "accept", "cancel"]);
   });
 });
 
