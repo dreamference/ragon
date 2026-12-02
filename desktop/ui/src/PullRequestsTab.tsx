@@ -76,7 +76,7 @@ interface Creating {
 export function PullRequestsTab(props: {
   root: string | null; thread: string | null; onCompose: (text: string) => void; notice: (error: unknown) => void;
   /** DESKTOP §16 B32: whether the thread is at `/airgapped on` (Create is refused there), and the local model's description of the branch's changes. */
-  airgapOn?: boolean; describe?: ((root: string, title: string, diff: string) => Promise<string>) | null;
+  airgapOn?: boolean; draftDefault?: boolean; describe?: ((root: string, title: string, diff: string) => Promise<string>) | null;
 }) {
   const { root, thread, notice } = props;
   const [inbox, setInbox] = useState<Inbox>("review");
@@ -146,7 +146,7 @@ export function PullRequestsTab(props: {
     if (!root) return;
     opened.current++;
     setChosen(null);
-    setCreating({ title: "", body: "", base: "", draft: false });
+    setCreating({ title: "", body: "", base: "", draft: props.draftDefault === true });
     // The title starts as the branch's last commit's subject.
     bridge.git.log(root).then((log) => setCreating((form) => (form && !form.title && log[0] ? { ...form, title: log[0].subject } : form))).catch(() => {});
   };

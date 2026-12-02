@@ -108,6 +108,8 @@ export interface Prefs {
   /** The instruction Create pull request's description starts from (DESKTOP §16 B32); null for Ragon's own. */
   pullRequestPrompt: string | null;
   forcePush: boolean;
+  /** Create pull request starts as a draft (Settings › Git). */
+  draftPullRequests: boolean;
   /** When the Scheduled view was last looked at (ISO time), for its unread count. */
   nightSeen: string | null;
   /** Night Shift's finished runs opened since the last Mark all as read (nightinbox.ts, DESKTOP §16 B41). */

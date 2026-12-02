@@ -3715,7 +3715,7 @@ export function App() {
           render={(tab) => tab.kind === "terminal" ? (
             <TerminalView hub={hub} processId={tab.processId} visible={paneActive?.key === tab.key} focus={front?.id === tab.processId ? front.tick : 0} />
           ) : tab.kind === "prs" ? (
-            <PullRequestsTab root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"}
+            <PullRequestsTab root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
               describe={(root, title, diff) => pullRequestDescription(client, listen, root, modelChoice ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
               onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} />
           ) : tab.kind === "preview" ? (

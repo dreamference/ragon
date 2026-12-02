@@ -112,7 +112,7 @@ test("4 composer: @ files, $ skills, / commands, the picker, follow-ups, approva
     // The follow-up preference (Settings › General), then a message into a running turn waits.
     await page.keyboard.press("ControlOrMeta+,");
     await expect(page.getByRole("region", { name: "Settings" })).toBeVisible();
-    await page.getByLabel(/Queue: it waits/).check();
+    await page.getByLabel("Follow-up behaviour").selectOption("queue");
     await shoot("4-settings-general.png");
     await page.keyboard.press("Escape");
     await page.locator(".thread", { hasText: "debug level" }).click();

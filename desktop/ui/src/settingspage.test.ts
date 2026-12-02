@@ -25,6 +25,13 @@ describe("the Settings navigation", () => {
     expect(settingsNavigation("worktree", true).map((entry) => [entry.group, entry.pages.map((page) => page.label)])).toEqual([["Coding", ["Worktrees"]]]);
   });
 
+  it("a search finds a page by one of its settings", () => {
+    const find = (query: string) => settingsNavigation(query, true).flatMap((entry) => entry.pages.map((page) => page.label));
+    expect(find("draft")).toEqual(["Git"]);
+    expect(find("follow-up")).toEqual(["General"]);
+    expect(find("auto-delete")).toEqual(["Worktrees"]);
+  });
+
   it("a browser build leaves out the desktop-only pages", () => {
     const labels = settingsNavigation("", false).flatMap((entry) => entry.pages.map((page) => page.label));
     expect(labels).not.toContain("Worktrees");

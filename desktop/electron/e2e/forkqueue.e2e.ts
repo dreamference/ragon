@@ -65,7 +65,7 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
 
     // Two messages queued on a running thread: the first edited, the second moved up.
     await page.keyboard.press("ControlOrMeta+,");
-    await page.getByLabel(/Queue: it waits/).check();
+    await page.getByLabel("Follow-up behaviour").selectOption("queue");
     await page.keyboard.press("Escape");
     await page.locator(".thread", { hasText: "debug level" }).click();
     await composer.fill("Then add a line to the changelog.");

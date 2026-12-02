@@ -16,6 +16,7 @@ import { useShownTheme, type ThemeChoice } from "./theme";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
+import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
 import { ACROSS_REPOS_KEY, type WorktreeSettings } from "./worktrees";
@@ -67,10 +68,10 @@ const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as co
 type Group = (typeof GROUPS)[number];
 
 const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; words?: string }[] = [
-  { id: "general", label: "General", group: "Personal", words: "notifications terminal enter queue steer sleep file open" },
+  { id: "general", label: "General", group: "Personal", words: "notifications terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
   { id: "appearance", label: "Appearance", group: "Personal", words: "theme accent font colour mode" },
   { id: "voice", label: "Voice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
-  { id: "configuration", label: "Configuration", group: "Personal", desktopOnly: true, words: "approval sandbox config.toml web search" },
+  { id: "configuration", label: "Configuration", group: "Personal", desktopOnly: true, words: "approval policy sandbox settings config.toml web search open" },
   { id: "personalization", label: "Personalization", group: "Personal", words: "memory custom instructions" },
   { id: "pets", label: "Mini & Pets", group: "Personal", desktopOnly: true, words: "pet" },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "Personal", words: "keys keymap" },
@@ -81,8 +82,8 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
   { id: "connections", label: "Connections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
   { id: "import", label: "Import", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
   { id: "browser", label: "Browser", group: "Integrations", desktopOnly: true },
-  { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request" },
-  { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true },
+  { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request draft force push review delivery instructions" },
+  { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true, words: "worktree root auto-delete limit old" },
   { id: "hooks", label: "Hooks", group: "Coding", words: "trust review run before after turn" },
   { id: "agents", label: "Agents", group: "Coding" },
   { id: "archived", label: "Archived chats", group: "Archived" },
@@ -151,30 +152,29 @@ function General({ prefs, onChange }: SettingsProps) {
       <h3>General</h3>
       <ProjectBlock prefs={prefs} onChange={onChange} />
       <CommandOutput prefs={prefs} onChange={onChange} />
-      <fieldset>
-        <legend>Enter in the composer</legend>
-        <label><input type="radio" name="enter" checked={prefs.enterBehaviour === "enter"} onChange={() => onChange({ enterBehaviour: "enter" })} /> Enter sends; Shift+Enter starts a new line</label>
-        <label><input type="radio" name="enter" checked={prefs.enterBehaviour === "ctrlEnter"} onChange={() => onChange({ enterBehaviour: "ctrlEnter" })} /> Enter starts a new line; {keyLabel("Ctrl+Enter", "composer")} sends</label>
-        <label><input type="radio" name="enter" checked={prefs.enterBehaviour === "multiline"} onChange={() => onChange({ enterBehaviour: "multiline" })} /> Enter sends a one-line prompt; once it has several lines, Enter starts a new one and {keyLabel("Ctrl+Enter", "composer")} sends</label>
-      </fieldset>
-      <fieldset>
-        <legend>A message sent while the agent is working</legend>
-        <label><input type="radio" name="follow" checked={prefs.followUp === "steer"} onChange={() => onChange({ followUp: "steer" })} /> Steer: the running turn takes it in now</label>
-        <label><input type="radio" name="follow" checked={prefs.followUp === "queue"} onChange={() => onChange({ followUp: "queue" })} /> Queue: it waits, and starts the next turn when this one ends</label>
-      </fieldset>
-      <fieldset>
-        <legend>While the agent works</legend>
-        <label><input type="checkbox" checked={prefs.preventSleep} onChange={(event) => onChange({ preventSleep: event.target.checked })} /> Keep the machine from sleeping while a turn runs</label>
-        <label><input type="checkbox" checked={prefs.openArtifacts} onChange={(event) => onChange({ openArtifacts: event.target.checked })} /> Open a document, PDF or image the agent creates in a tab beside the chat</label>
-        <label><input type="checkbox" checked={prefs.pasteAsFile} onChange={(event) => onChange({ pasteAsFile: event.target.checked })} /> Make a long paste (2,000 characters or 40 lines) an attachment: a file in Ask, a block after your words in Work</label>
-      </fieldset>
-      {bridge.git.available() ? <QuickEntry prefs={prefs} onChange={onChange} /> : null}
-      <fieldset>
-        <legend>Text size</legend>
-        <label className="field">{Math.round(prefs.fontScale * 100)}% ({shortcutLabel("fontBigger")} bigger, {shortcutLabel("fontSmaller")} smaller, {shortcutLabel("fontReset")} back to 100%)
+      <SettingCard title="Composer">
+        <SettingRow title="Enter behaviour" note={`Enter sends; or Enter starts a new line and ${keyLabel("Ctrl+Enter", "composer")} sends; or Enter sends a one-line prompt and ${keyLabel("Ctrl+Enter", "composer")} sends a longer one.`}>
+          <select value={prefs.enterBehaviour} aria-label="Enter behaviour" onChange={(event) => onChange({ enterBehaviour: event.target.value as Prefs["enterBehaviour"] })}>
+            <option value="enter">Enter sends</option>
+            <option value="ctrlEnter">{keyLabel("Ctrl+Enter", "composer")} sends</option>
+            <option value="multiline">Enter sends one line, {keyLabel("Ctrl+Enter", "composer")} several</option>
+          </select>
+        </SettingRow>
+        <SettingRow title="Follow-up behaviour" note="A message sent while the agent is working: steer takes it into the running turn now, queue starts the next turn with it.">
+          <select value={prefs.followUp} aria-label="Follow-up behaviour" onChange={(event) => onChange({ followUp: event.target.value as Prefs["followUp"] })}>
+            <option value="steer">Steer</option>
+            <option value="queue">Queue</option>
+          </select>
+        </SettingRow>
+        <SwitchRow title="Prevent sleep while running" note="Keeps the machine from sleeping while a turn runs." checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} />
+        <SwitchRow title="Open documents beside the chat" note="A document, PDF or image the agent creates opens in a tab beside the chat." checked={prefs.openArtifacts} onChange={(value) => onChange({ openArtifacts: value })} />
+        <SwitchRow title="Long pastes become attachments" note="2,000 characters or 40 lines: a file in Ask, a block after your words in Work." checked={prefs.pasteAsFile} onChange={(value) => onChange({ pasteAsFile: value })} />
+        <SettingRow title="Text size" note={`${shortcutLabel("fontBigger")} bigger, ${shortcutLabel("fontSmaller")} smaller, ${shortcutLabel("fontReset")} back to 100%.`}>
+          <span className="setting-value">{Math.round(prefs.fontScale * 100)}%</span>
           <input type="range" min={0.75} max={2} step={0.05} value={prefs.fontScale} aria-label="Text size" onChange={(event) => onChange({ fontScale: Number(event.target.value) })} />
-        </label>
-      </fieldset>
+        </SettingRow>
+      </SettingCard>
+      {bridge.git.available() ? <QuickEntry prefs={prefs} onChange={onChange} /> : null}
     </>
   );
 }
@@ -197,10 +197,10 @@ function QuickEntry({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange
     };
   }, [prefs.quickEntry, prefs.quickEntryShortcut]);
   return (
-    <fieldset className="quick-entry">
-      <legend>Quick Entry</legend>
-      <label><input type="checkbox" checked={prefs.quickEntry} onChange={(event) => onChange({ quickEntry: event.target.checked })} /> Ask a quick question from any app with {keyLabel(prefs.quickEntryShortcut)}: a small box opens above your windows, Enter asks it in Ask</label>
-      <label className="field">Shortcut
+    <SettingCard title="Quick Entry" className="quick-entry">
+      <SwitchRow title={`Ask a quick question from any app with ${keyLabel(prefs.quickEntryShortcut)}`} note="A small box opens above your windows; Enter asks it in Ask."
+        checked={prefs.quickEntry} onChange={(value) => onChange({ quickEntry: value })} />
+      <SettingRow title="Quick Entry shortcut" note="Press the keys to change it.">
         <input readOnly value={capturing ? "Press the keys…" : prefs.quickEntryShortcut} aria-label="Quick Entry's shortcut"
           onFocus={() => setCapturing(true)} onBlur={() => setCapturing(false)}
           onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -212,11 +212,11 @@ function QuickEntry({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange
             setCapturing(false);
             event.currentTarget.blur();
           }} />
-      </label>
+      </SettingRow>
       {prefs.quickEntry && status?.problem ? <p className="dialog-note warning" role="status">{status.problem}</p> : null}
       {prefs.quickEntry && status?.registered ? <p className="dialog-note" role="status">{status.shortcut} opens the box from any app while Ragon runs. The tray's New question… opens it too.</p> : null}
-      <label><input type="checkbox" checked={prefs.keepInTray} onChange={(event) => onChange({ keepInTray: event.target.checked })} /> Keep Ragon in the tray when its window closes, so Quick Entry and running turns go on (Quit ends it)</label>
-    </fieldset>
+      <SwitchRow title="Keep Ragon in the tray when its window closes" note="Quick Entry and running turns go on; Quit ends it." checked={prefs.keepInTray} onChange={(value) => onChange({ keepInTray: value })} />
+    </SettingCard>
   );
 }
 
@@ -416,18 +416,19 @@ function Worktrees(props: SettingsProps) {
   return (
     <>
       <h3>Worktrees</h3>
-      <fieldset>
-        <legend>Kept in config.toml, shared with ragon's /worktree</legend>
-        <label className="field">Worktree root
+      <SettingCard title="General">
+        <SettingRow title="Worktree root" note="Where new worktrees go; kept in config.toml, shared with ragon's /worktree.">
           <input value={root} placeholder="~/.ragon/worktrees" aria-label="Worktree root" onChange={(event) => setRoot(event.target.value)}
             onBlur={() => root.trim() !== (props.worktrees.root ?? "") && props.onWorktree("git-worktree-root", root.trim() || null)} />
-        </label>
-        <label><input type="checkbox" checked={props.worktrees.autoCleanup} aria-label="Automatically delete" onChange={(event) => props.onWorktree("worktree-auto-cleanup-enabled", event.target.checked)} /> Automatically delete old worktrees (never a pinned, running or permanent one; a snapshot is kept)</label>
-        <label className="field">Auto-delete limit: the most recent worktrees kept
+        </SettingRow>
+        <SwitchRow title="Automatically delete old worktrees" note="Never a pinned, running or permanent one; a snapshot is kept."
+          checked={props.worktrees.autoCleanup} onChange={(value) => props.onWorktree("worktree-auto-cleanup-enabled", value)} />
+        <SettingRow title="Auto-delete limit" note="The most recent worktrees kept.">
           <input type="number" min={1} max={200} value={props.worktrees.keep} aria-label="Auto-delete limit" onChange={(event) => Number(event.target.value) > 0 && props.onWorktree("worktree-keep-count", Math.floor(Number(event.target.value)))} />
-        </label>
-        <label><input type="checkbox" checked={props.worktrees.acrossRepos} onChange={(event) => props.onWorktree(ACROSS_REPOS_KEY, event.target.checked)} /> Count them across all repositories, not per repository</label>
-      </fieldset>
+        </SettingRow>
+        <SwitchRow title="Count across all repositories" note="Keep the most recent worktrees over every repository, not per repository."
+          checked={props.worktrees.acrossRepos} onChange={(value) => props.onWorktree(ACROSS_REPOS_KEY, value)} />
+      </SettingCard>
     </>
   );
 }
@@ -458,20 +459,22 @@ function Profile() {
 /** The notification settings, a block of General (R29). The desktop decides whether notifications show at all; the button shows one now. */
 function NotificationsBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
   return (
-    <fieldset className="settings-block" aria-label="Notifications">
-      <legend>Notifications</legend>
-      <label className="field">Turn completion notifications
+    <SettingCard title="Notifications">
+      <SettingRow title="Turn completion notifications" note="When a chat's turn ends: never, only while the window is not in front, or always.">
         <select value={prefs.notifyTurns} aria-label="Turn completion notifications" onChange={(event) => onChange({ notifyTurns: event.target.value as Prefs["notifyTurns"] })}>
           <option value="never">Never</option>
           <option value="unfocused">Only when unfocused</option>
           <option value="always">Always</option>
         </select>
-      </label>
-      <label><input type="checkbox" checked={prefs.notifyApprovals} onChange={(event) => onChange({ notifyApprovals: event.target.checked })} /> Permission notifications: when it waits for an approval and the window is not in front</label>
-      <label><input type="checkbox" checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(event) => onChange({ notifyQuestions: event.target.checked })} /> Question notifications: when it asks a question and the window is not in front</label>
-      <p className="dialog-note">A notification is titled with its chat's name and says how the turn ended, or what waits. Notifications are silent: Ragon has no sounds of its own. A click on one shows its chat.</p>
-      <div className="buttons dialog-buttons"><button onClick={() => void bridge.testNotification()}>Send a test notification</button></div>
-    </fieldset>
+      </SettingRow>
+      <SwitchRow title="Permission notifications" note="When it waits for an approval and the window is not in front."
+        checked={prefs.notifyApprovals} onChange={(value) => onChange({ notifyApprovals: value })} />
+      <SwitchRow title="Question notifications" note="When it asks a question and the window is not in front."
+        checked={prefs.notifyQuestions ?? prefs.notifyApprovals} onChange={(value) => onChange({ notifyQuestions: value })} />
+      <SettingRow title="Send a test notification" note="Titled with the chat's name; silent, Ragon has no sounds of its own. A click shows its chat.">
+        <button onClick={() => void bridge.testNotification()}>Send a test notification</button>
+      </SettingRow>
+    </SettingCard>
   );
 }
 
@@ -586,26 +589,24 @@ function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
   const load = useCallback(() => readConfig().then(setConfig).catch((error) => { setConfig(null); notice(error); }), [readConfig, notice]);
   useEffect(() => { void load(); }, [load]);
   const write = (key: string, value: string) => writeConfig(key, value).then(load).catch(notice);
-  const select = (label: string, key: string, choices: { value: string; label: string }[], fallback: string) => (
-    <label className="field">{label}
+  const select = (label: string, note: string, key: string, choices: { value: string; label: string }[], fallback: string) => (
+    <SettingRow title={label} note={note}>
       <select aria-label={label} value={config ? configChoice(config, key, choices, fallback) : fallback} disabled={!config} onChange={(event) => void write(key, event.target.value)}>
         {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
       </select>
-    </label>
+    </SettingRow>
   );
   return (
     <>
       <h3>Configuration</h3>
-      <p className="dialog-note">Kept in config.toml, shared with ragon. A new chat starts from these.</p>
-      <div className="buttons dialog-buttons">
-        <button onClick={() => bridge.openConfig().catch(notice)}>Open config.toml</button>
-      </div>
-      <fieldset>
-        {select("Approval policy", "approval_policy", APPROVAL_POLICIES, "on-request")}
-        {select("Sandbox settings", "sandbox_mode", SANDBOX_MODES, "workspace-write")}
-        {select("Web search", "web_search", WEB_SEARCH_MODES, "cached")}
-        <p className="dialog-note">With airgapped on, web search stays off whatever is chosen here, and Full access is refused.</p>
-      </fieldset>
+      <SettingCard>
+        <SettingRow title="Open config.toml" note="Kept in config.toml, shared with ragon; a new chat starts from these.">
+          <button onClick={() => bridge.openConfig().catch(notice)}>Open config.toml</button>
+        </SettingRow>
+        {select("Approval policy", "When the agent asks before it acts.", "approval_policy", APPROVAL_POLICIES, "on-request")}
+        {select("Sandbox settings", "What a command may touch. With airgapped on, Full access is refused.", "sandbox_mode", SANDBOX_MODES, "workspace-write")}
+        {select("Web search", "With airgapped on, web search stays off whatever is chosen here.", "web_search", WEB_SEARCH_MODES, "cached")}
+      </SettingCard>
     </>
   );
 }
@@ -628,14 +629,16 @@ function Personalization(props: SettingsProps) {
     <>
       <h3>Personalization</h3>
       <MemoryBlock {...props} />
-      <h4>Custom instructions</h4>
-      <p className="dialog-note">Instructions every chat on this machine reads, before a project's own AGENTS.md{file ? ` (${file.path})` : ""}.</p>
-      <textarea className="personal" rows={14} value={text} aria-label="Personal instructions" onChange={(event) => { setText(event.target.value); setSaved(false); }}
-        placeholder="For example: answer in British English; prefer small commits." />
-      <div className="buttons dialog-buttons">
-        <button className="primary" disabled={!loaded} onClick={() => bridge.writePersonal(text).then(() => setSaved(true)).catch(notice)}>Save</button>
-        {saved ? <span className="dialog-note">Saved. New chats read it.</span> : null}
-      </div>
+      <SettingCard title="Custom instructions">
+        <SettingRow title="Personal instructions" note={`Instructions every chat on this machine reads, before a project's own AGENTS.md${file ? ` (${file.path})` : ""}.`} stacked>
+          <textarea className="personal" rows={14} value={text} aria-label="Personal instructions" onChange={(event) => { setText(event.target.value); setSaved(false); }}
+            placeholder="For example: answer in British English; prefer small commits." />
+          <div className="buttons dialog-buttons">
+            <button className="primary" disabled={!loaded} onClick={() => bridge.writePersonal(text).then(() => setSaved(true)).catch(notice)}>Save</button>
+            {saved ? <span className="dialog-note">Saved. New chats read it.</span> : null}
+          </div>
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -825,33 +828,31 @@ function Git({ prefs, onChange }: SettingsProps) {
   return (
     <>
       <h3>Git</h3>
-      <fieldset>
-        <label className="field">Branch prefix
+      <SettingCard>
+        <SettingRow title="Branch prefix" note="Create branch here starts the name with it.">
           <input defaultValue={prefs.branchPrefix} aria-label="Branch prefix" onBlur={(event) => onChange({ branchPrefix: event.target.value.trim() })} />
-        </label>
-        <span className="planned-note">Create branch here starts the name with it.</span>
-        <label><input type="checkbox" checked={prefs.forcePush} aria-label="Always force push" onChange={(event) => onChange({ forcePush: event.target.checked })} /> Always force push: pushes use --force-with-lease, which refuses to overwrite work you have not seen</label>
-      </fieldset>
-      <fieldset>
-        <legend>Review delivery: /review delivers its findings</legend>
-        <label><input type="radio" name="review" checked={prefs.reviewDelivery === "inline"} onChange={() => onChange({ reviewDelivery: "inline" })} /> Inline, in the chat</label>
-        <label><input type="radio" name="review" checked={prefs.reviewDelivery === "detached"} onChange={() => onChange({ reviewDelivery: "detached" })} /> Detached, in a review chat of their own</label>
-      </fieldset>
-      <fieldset>
-        <legend>Pull requests</legend>
-        <label><input type="checkbox" checked={prefs.pullRequests} onChange={(event) => onChange({ pullRequests: event.target.checked })} /> A pull-request tab, through your GitHub CLI (<code>gh</code>) and its sign-in</label>
-        <span className="planned-note">Off by default: it talks to GitHub, so it is refused while airgapped is on. Review with Ragon and Fix put a request in the composer; a review is submitted as you only after you confirm. The review pane's Pull request opens the forge's own page in your browser.</span>
-      </fieldset>
-      <fieldset>
-        <legend>Commit instructions</legend>
-        <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label="Commit instructions" placeholder="Empty: Ragon's own (a summary line in the imperative, then why)"
-          onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} />
-      </fieldset>
-      <fieldset>
-        <legend>Pull request instructions</legend>
-        <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label="Pull request instructions" placeholder="Empty: Ragon's own (what changes and why, then how it was tested)"
-          onBlur={(event) => onChange({ pullRequestPrompt: event.target.value.trim() || null })} />
-      </fieldset>
+        </SettingRow>
+        <SwitchRow title="Always force push" note="Pushes use --force-with-lease, which refuses to overwrite work you have not seen."
+          checked={prefs.forcePush} onChange={(value) => onChange({ forcePush: value })} />
+        <SwitchRow title="Create draft pull requests" note="Create pull request starts with the draft box ticked."
+          checked={prefs.draftPullRequests} onChange={(value) => onChange({ draftPullRequests: value })} />
+        <SettingRow title="Review delivery" note="Where /review puts its findings.">
+          <select value={prefs.reviewDelivery} aria-label="Review delivery" onChange={(event) => onChange({ reviewDelivery: event.target.value as Prefs["reviewDelivery"] })}>
+            <option value="inline">Inline, in the chat</option>
+            <option value="detached">Detached, in a review chat of their own</option>
+          </select>
+        </SettingRow>
+        <SwitchRow title="A pull-request tab" note="Through your GitHub CLI (gh) and its sign-in. Off by default; refused while airgapped is on."
+          checked={prefs.pullRequests} onChange={(value) => onChange({ pullRequests: value })} />
+        <SettingRow title="Commit instructions" note="Empty: Ragon's own (a summary line in the imperative, then why)." stacked>
+          <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label="Commit instructions" placeholder="Empty: Ragon's own"
+            onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} />
+        </SettingRow>
+        <SettingRow title="Pull request instructions" note="Empty: Ragon's own (what changes and why, then how it was tested)." stacked>
+          <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label="Pull request instructions" placeholder="Empty: Ragon's own"
+            onBlur={(event) => onChange({ pullRequestPrompt: event.target.value.trim() || null })} />
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -863,44 +864,40 @@ function ProjectBlock({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChan
     bridge.listEditors().then(setEditors).catch(() => setEditors([]));
   }, []);
   return (
-    <>
-      <fieldset>
-        <legend>Default file open destination</legend>
-        <label className="field">From the review pane and the header's Open
-          <select value={prefs.editor ?? ""} aria-label="Default file open destination" onChange={(event) => onChange({ editor: event.target.value || null })}>
-            <option value="">The system's choice</option>
-            {editors.map((editor) => <option key={editor.id} value={editor.id}>{editor.name}</option>)}
-          </select>
-        </label>
-      </fieldset>
-      <fieldset>
-        <legend>Default terminal location</legend>
-        <label className="field">A terminal opens
-          <select value={prefs.terminalPlace} aria-label="Default terminal location" onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
-            <option value="panel">Bottom panel</option>
-            <option value="tabs">Side panel</option>
-          </select>
-        </label>
-        <label className="field">Shell (empty for your login shell, $SHELL)
-          <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
-        </label>
-        <p className="dialog-note">A terminal opens with {shortcutLabel("terminal")} or New tab › Terminal, in the chat's folder, under the permissions the composer shows, so airgapped holds for what you type there too.</p>
-        <label><input type="checkbox" checked={prefs.agentReadsWindow} onChange={(event) => onChange({ agentReadsWindow: event.target.checked })} /> Let the agent read the chat's terminal tabs and the preview's console when it needs to (new chats)</label>
-        <p className="dialog-note">It reads them on this machine, the latest lines only, with anything that looks like a password or token masked; nothing is sent anywhere else.</p>
-      </fieldset>
-    </>
+    <SettingCard title="Files and terminals">
+      <SettingRow title="Default file open destination" note="From the review pane and the header's Open.">
+        <select value={prefs.editor ?? ""} aria-label="Default file open destination" onChange={(event) => onChange({ editor: event.target.value || null })}>
+          <option value="">The system's choice</option>
+          {editors.map((editor) => <option key={editor.id} value={editor.id}>{editor.name}</option>)}
+        </select>
+      </SettingRow>
+      <SettingRow title="Default terminal location" note={`Opens with ${shortcutLabel("terminal")} or New tab › Terminal, in the chat's folder, under the composer's permissions.`}>
+        <select value={prefs.terminalPlace} aria-label="Default terminal location" onChange={(event) => onChange({ terminalPlace: event.target.value as Prefs["terminalPlace"] })}>
+          <option value="panel">Bottom panel</option>
+          <option value="tabs">Side panel</option>
+        </select>
+      </SettingRow>
+      <SettingRow title="Terminal shell" note="Empty for your login shell ($SHELL).">
+        <input defaultValue={prefs.terminalShell ?? ""} placeholder="/bin/bash" aria-label="Terminal shell" onBlur={(event) => onChange({ terminalShell: event.target.value.trim() || null })} />
+      </SettingRow>
+      <SwitchRow title="Let the agent read terminal tabs" note="The latest lines of the chat's terminals and the preview's console, passwords and tokens masked; nothing leaves this machine."
+        checked={prefs.agentReadsWindow} onChange={(value) => onChange({ agentReadsWindow: value })} />
+    </SettingCard>
   );
 }
 
 /** How the thread shows a command's output (once the project page's, now General's). */
 function CommandOutput({ prefs, onChange }: Pick<SettingsProps, "prefs" | "onChange">) {
   return (
-    <fieldset>
-      <legend>Commands the agent runs, in the chat</legend>
-      <label><input type="radio" name="commands" checked={prefs.commandOutput === "running"} onChange={() => onChange({ commandOutput: "running" })} /> Show the output while a command runs</label>
-      <label><input type="radio" name="commands" checked={prefs.commandOutput === "collapsed"} onChange={() => onChange({ commandOutput: "collapsed" })} /> Fold every command (click to open)</label>
-      <label><input type="radio" name="commands" checked={prefs.commandOutput === "hidden"} onChange={() => onChange({ commandOutput: "hidden" })} /> Hide commands</label>
-    </fieldset>
+    <SettingCard>
+      <SettingRow title="Command output" note="How a command the agent runs shows in the chat.">
+        <select value={prefs.commandOutput} aria-label="Command output" onChange={(event) => onChange({ commandOutput: event.target.value as Prefs["commandOutput"] })}>
+          <option value="running">Show the output while it runs</option>
+          <option value="collapsed">Fold every command</option>
+          <option value="hidden">Hide commands</option>
+        </select>
+      </SettingRow>
+    </SettingCard>
   );
 }
 
@@ -1059,14 +1056,14 @@ function Voice({ prefs, onChange }: SettingsProps) {
   return (
     <>
       <h3>Voice</h3>
-      <p className="dialog-note">Dictation turns speech into text on this machine (<code>ragon-admin voice start</code>); nothing is sent anywhere, so it works with airgapped on. {shortcutLabel("voice")} starts and stops it, as the microphone button does; the text goes into the composer for you to read before sending.</p>
-      <label className="field">
-        Words to spell as written: names, paths, symbols, one per line
-        <textarea rows={8} aria-label="Words to spell as written" value={text} placeholder={"Ragon\nfetcher/client.py\nConnectionError"}
-          onChange={(event) => setText(event.target.value)}
-          onBlur={() => onChange({ dictationWords: wordsFromText(text) })} />
-      </label>
-      <p className="dialog-note">They are given to the speech-to-text service with each recording, so it prefers these spellings. The first few hundred characters are used.</p>
+      <SettingCard>
+        <SettingRow title="Dictation" note={`Turns speech into text on this machine (ragon-admin voice start); nothing is sent anywhere, so it works with airgapped on. ${shortcutLabel("voice")} starts and stops it; the text goes into the composer for you to read first.`} />
+        <SettingRow title="Words to spell as written" note="Names, paths, symbols, one per line; given to the speech-to-text service with each recording, the first few hundred characters." stacked>
+          <textarea rows={8} aria-label="Words to spell as written" value={text} placeholder={"Ragon\nfetcher/client.py\nConnectionError"}
+            onChange={(event) => setText(event.target.value)}
+            onBlur={() => onChange({ dictationWords: wordsFromText(text) })} />
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
@@ -1076,16 +1073,14 @@ function Pets({ prefs, onChange, notice }: SettingsProps) {
     <>
       <h3>Mini &amp; Pets</h3>
       <p className="dialog-note">A small companion above your other windows that shows what the agent is doing: resting, working, waiting for you, done. Click it for a quick question or to open Ragon; drag it anywhere. Super+Alt+P shows or hides it.</p>
-      <fieldset>
-        <legend>The pet</legend>
-        <label><input type="checkbox" checked={prefs.petShown} onChange={(event) => onChange({ petShown: event.target.checked })} /> Show the pet</label>
-      </fieldset>
-      <fieldset>
-        <legend>Size</legend>
-        {(["small", "medium", "large"] as const).map((size) => (
-          <label key={size}><input type="radio" name="pet-size" checked={prefs.petSize === size} onChange={() => onChange({ petSize: size })} /> {size === "small" ? "Mini" : size === "medium" ? "Medium" : "Large"}</label>
-        ))}
-      </fieldset>
+      <SettingCard>
+        <SwitchRow title="Show the pet" note="Super+Alt+P shows or hides it." checked={prefs.petShown} onChange={(value) => onChange({ petShown: value })} />
+        <SettingRow title="Size" note="How large the companion is.">
+          <select value={prefs.petSize} aria-label="Pet size" onChange={(event) => onChange({ petSize: event.target.value as Prefs["petSize"] })}>
+            {(["small", "medium", "large"] as const).map((size) => <option key={size} value={size}>{size === "small" ? "Mini" : size === "medium" ? "Medium" : "Large"}</option>)}
+          </select>
+        </SettingRow>
+      </SettingCard>
       <fieldset>
         <legend>Look</legend>
         <label><input type="radio" name="pet-look" checked={!prefs.petImage} onChange={() => onChange({ petImage: null })} /> Ragon's ragon</label>

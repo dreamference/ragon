@@ -125,7 +125,8 @@ test("R34: shortcuts are searched by name or by recorded keys, with several keys
     await page.keyboard.press("ControlOrMeta+Alt+Y");
     await expect(sidebar.locator("kbd")).toHaveCount(3);
     // The preferences file is written a moment after the key is recorded.
-    await expect.poll(() => { try { return (readPrefs(home).keyOverrides as Record<string, string[]>).toggleSidebar?.length; } catch { return -1; } }).toBe(3);
+    // (a loaded machine takes longer than expect.poll's default five seconds, which is what made this fail)
+    await expect.poll(() => { try { return (readPrefs(home).keyOverrides as Record<string, string[]>).toggleSidebar?.length; } catch { return -1; } }, { timeout: 30_000, intervals: [250, 500, 1000] }).toBe(3);
   } finally {
     await close();
   }

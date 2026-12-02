@@ -245,6 +245,10 @@
       "default": false,
       "type": "boolean"
     },
+    "draftPullRequests": {
+      "default": false,
+      "type": "boolean"
+    },
     "nightSeen": {
       "default": null,
       "type": "string",
