@@ -618,3 +618,67 @@ async fn the_socket_checks_origin_and_another_site_cannot_spend_the_ticket() {
     // A path that is no job id is an unknown path.
     assert_eq!(open(port, "not-a-job", &format!("ticket={ticket}"), Some(OWN)).await.err(), Some(404));
 }
+
+// Gate rows (review-adm-A19 findings 1-3).
+
+#[tokio::test]
+async fn a_job_of_a_no_cancel_action_is_refused_before_the_board_is_asked_and_the_nonce_is_kept() {
+    let (env, board) = with_board("gate-nocancel").await;
+    let named = ragon_web_server::admin::NO_CANCEL;
+    assert_eq!(named, ["forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"]);
+    for (n, action) in named.iter().enumerate() {
+        let id = format!("{:016x}", 0xe0 + n);
+        board.entries.lock().unwrap().push(entry(&id, N1, action, "running", "2026-12-02T11:00:00Z"));
+        let (status, body) = send(&env, &Spec::post("cancel", json!({ "job": id, "nonce": uuid(40 + n as u32) }))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+        assert_eq!(last_audit(&env)["result"], "refused: no cancel");
+    }
+    // A job whose record names no action cannot be told apart: refused too (fail closed).
+    board.entries.lock().unwrap().push(json!({ "id": "eeeeeeeeeeeeeeee", "node": N1, "state": "running" }));
+    assert_eq!(send(&env, &Spec::post("cancel", json!({ "job": "eeeeeeeeeeeeeeee", "nonce": uuid(60) }))).await.0, StatusCode::CONFLICT);
+    assert!(board.cancelled.lock().unwrap().is_empty(), "the board was never asked to stop one");
+}
+
+#[tokio::test]
+async fn an_open_socket_ends_after_its_life_cap_and_the_page_reopens_with_a_new_ticket() {
+    let (env, board) = with_board("gate-life").await;
+    put_log(&board, JOB2, &["start"], false);
+    env.server.admin.jobs.set_socket_life(std::time::Duration::from_millis(300));
+    let port = serve(&env).await;
+    let ticket = ticket_for(&env, ANA, JOB2).await;
+    let mut socket = open(port, JOB2, &format!("ticket={ticket}"), Some(OWN)).await.unwrap();
+    assert_eq!(socket.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "start");
+    // The job never ends, yet the socket does: the stream finishes (closed or dropped) within the cap.
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "a running job's socket outlived its life cap");
+    // The page reopens it with a new ticket, which only a live admin gets.
+    let ticket = ticket_for(&env, ANA, JOB2).await;
+    assert!(open(port, JOB2, &format!("ticket={ticket}&from=1"), Some(OWN)).await.is_ok());
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "ana", "user"));
+    let (status, _) = send(&env, &Spec::post("logTicket", json!({ "job": JOB2 }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a demoted admin gets no new ticket");
+}
+
+#[tokio::test]
+async fn a_ticket_opens_only_from_the_reach_it_was_issued_to() {
+    let (env, board) = with_board("gate-reach").await;
+    put_log(&board, JOB1, &["a"], true);
+    let port = serve(&env).await;
+    // Issued to an admin on the local network, presented from the node itself (the socket here dials
+    // from loopback): refused, and the try spent it.
+    let (status, body) = send(&env, &Spec::post("logTicket", json!({ "job": JOB1 })).from("192.168.1.20")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lan = json_of(&body)["ticket"].as_str().unwrap().to_string();
+    assert_eq!(open(port, JOB1, &format!("ticket={lan}"), Some(OWN)).await.err(), Some(404));
+    assert_eq!(open(port, JOB1, &format!("ticket={lan}"), Some(OWN)).await.err(), Some(404), "the wrong-reach try spent it");
+    // Issued at the node and opened at the node: still works.
+    let node = ticket_for(&env, ANA, JOB1).await;
+    assert!(open(port, JOB1, &format!("ticket={node}"), Some(OWN)).await.is_ok());
+}

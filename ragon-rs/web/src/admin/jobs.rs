@@ -47,6 +47,13 @@ const LINE_CAP: usize = 64 * 1024;
 /// The states of a job that is still going (`unknown` is a member that could not be read).
 const ACTIVE: [&str; 3] = ["queued", "running", "unknown"];
 
+/// How long an open log socket lives at most; the page reopens it with a new ticket, and that
+/// ticket is only handed to an admin who is one now (§3.2), so a demoted admin's socket ends here.
+pub const SOCKET_LIFE: Duration = Duration::from_secs(5 * 60);
+/// The actions that must not stop half-way (§5.3): a cancel of one of their jobs is refused here, and
+/// a job whose action cannot be read is refused too (fail closed). The catalogue carries no flag yet.
+pub const NO_CANCEL: [&str; 5] = ["forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"];
+
 /// Why the board could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobError {
@@ -104,6 +111,7 @@ struct Ticket {
     user_id: String,
     username: String,
     expires: u64,
+    reach: super::Reach,
 }
 
 /// Jobs state on the primary: the board and the live tickets.
@@ -111,11 +119,12 @@ pub struct Jobs {
     board: RwLock<Arc<dyn JobBoard>>,
     tickets: Mutex<HashMap<String, Ticket>>,
     poll: RwLock<Duration>,
+    life: RwLock<Duration>,
 }
 
 impl Jobs {
     pub fn new() -> Jobs {
-        Jobs { board: RwLock::new(Arc::new(NoBoard)), tickets: Mutex::default(), poll: RwLock::new(POLL) }
+        Jobs { board: RwLock::new(Arc::new(NoBoard)), tickets: Mutex::default(), poll: RwLock::new(POLL), life: RwLock::new(SOCKET_LIFE) }
     }
 
     /// Connects the job store (the owning rows at start-up, and tests).
@@ -126,6 +135,15 @@ impl Jobs {
     /// How often an open socket looks for new lines (tests make it short).
     pub fn set_poll(&self, every: Duration) {
         *self.poll.write().unwrap_or_else(std::sync::PoisonError::into_inner) = every;
+    }
+
+    /// How long an open socket lives at most (tests make it short).
+    pub fn set_socket_life(&self, life: Duration) {
+        *self.life.write().unwrap_or_else(std::sync::PoisonError::into_inner) = life;
+    }
+
+    fn life(&self) -> Duration {
+        *self.life.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn board(&self) -> Arc<dyn JobBoard> {
@@ -141,21 +159,22 @@ impl Jobs {
     }
 
     /// A new single-use ticket for `job`, bound to the user.
-    fn issue(&self, job: &str, user_id: &str, username: &str, now: u64) -> String {
+    fn issue(&self, job: &str, user_id: &str, username: &str, reach: super::Reach, now: u64) -> String {
         let mut bytes = [0u8; 24];
         rand::rng().fill_bytes(&mut bytes);
         let ticket: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut live = self.tickets();
         live.retain(|_, held| held.expires > now);
-        live.insert(ticket.clone(), Ticket { job: job.to_string(), user_id: user_id.to_string(), username: username.to_string(), expires: now + TICKET_LIFE });
+        live.insert(ticket.clone(), Ticket { job: job.to_string(), user_id: user_id.to_string(), username: username.to_string(), expires: now + TICKET_LIFE, reach });
         ticket
     }
 
-    /// Uses a ticket for this job: the user it was handed to. A ticket is gone after one try, right
-    /// or wrong, so a guess for the wrong job burns it.
-    fn redeem(&self, ticket: &str, job: &str, now: u64) -> Option<(String, String)> {
+    /// Uses a ticket for this job from the reach it was issued to: the user it was handed to. A
+    /// ticket is gone after one try, right or wrong, so a guess for the wrong job or from another
+    /// reach burns it.
+    fn redeem(&self, ticket: &str, job: &str, reach: super::Reach, now: u64) -> Option<(String, String)> {
         let held = self.tickets().remove(ticket)?;
-        (held.job == job && held.expires > now).then_some((held.user_id, held.username))
+        (held.job == job && held.reach == reach && held.expires > now).then_some((held.user_id, held.username))
     }
 }
 
@@ -288,7 +307,7 @@ pub(super) async fn ticket(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
     };
     let node = record.get("node").and_then(Value::as_str).unwrap_or("-").to_string();
     let now = admin.clock.now();
-    let ticket = admin.jobs.issue(&id, &caller.user_id, &caller.username, now);
+    let ticket = admin.jobs.issue(&id, &caller.user_id, &caller.username, caller.reach, now);
     admin.write(caller, Record { node: &node, action: "admin/logTicket", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(&id) });
     super::answer(StatusCode::OK, json!({ "ticket": ticket, "expiresIn": TICKET_LIFE }))
 }
@@ -308,6 +327,16 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
         lock::Claim::Answered(first) => return super::answer(StatusCode::OK, first),
         lock::Claim::Running => return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({})),
         lock::Claim::Fresh => {}
+    }
+    // Fail closed: the job's action must be readable and not one that cannot stop half-way, whatever
+    // the board would answer to a cancel.
+    let found = match admin.jobs.board().job(&id).await {
+        Ok(found) => found,
+        Err(error) => return board_failure(&error),
+    };
+    if !found.get("action").and_then(Value::as_str).is_some_and(|action| !NO_CANCEL.contains(&action)) {
+        record(found.get("node").and_then(Value::as_str).unwrap_or("-"), "refused: no cancel");
+        return board_failure(&JobError::Refused("This job cannot be cancelled: it must not stop half-way.".to_string()));
     }
     if !matches!(admin.state().claim(&caller.user_id, &nonce, now), lock::Claim::Fresh) {
         return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
@@ -342,11 +371,15 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
     // The upgrade is taken first: it has no side effect, and a ticket is not spent on a request that cannot open a socket.
     let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut head, &()).await else { return hidden() };
     let admin = &server.admin;
-    let Some((user_id, username)) = admin.jobs.redeem(given, id, admin.clock.now()) else { return hidden() };
-    let caller = Caller { user_id, username, key: None, client: super::client_kind(&head.headers, false), reach: reach_of(server, &head), owner: false };
+    let reach = reach_of(server, &head);
+    let Some((user_id, username)) = admin.jobs.redeem(given, id, reach, admin.clock.now()) else { return hidden() };
+    let caller = Caller { user_id, username, key: None, client: super::client_kind(&head.headers, false), reach, owner: false };
     admin.write(&caller, Record { node: "-", action: "admin/log", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(id) });
-    let (board, poll, id) = (admin.jobs.board(), admin.jobs.poll(), id.to_string());
-    upgrade.on_upgrade(move |socket| follow(socket, board, id, from, poll)).into_response()
+    let (board, poll, life, id) = (admin.jobs.board(), admin.jobs.poll(), admin.jobs.life(), id.to_string());
+    upgrade.on_upgrade(move |socket| async move {
+        // The socket's life is capped: the page reopens it with a new ticket.
+        let _ = tokio::time::timeout(life, follow(socket, board, id, from, poll)).await;
+    }).into_response()
 }
 
 fn reach_of(server: &Server, head: &RequestParts) -> super::Reach {

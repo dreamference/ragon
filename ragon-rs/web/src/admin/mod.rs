@@ -55,6 +55,7 @@ pub use audit::AuditSink;
 pub use audit::SECRET;
 pub use jobs::JobBoard;
 pub use jobs::JobError;
+pub use jobs::NO_CANCEL;
 pub use jobs::LogChunk;
 pub use lock::Clock;
 pub use seams::Boxed;
