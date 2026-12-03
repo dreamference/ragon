@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 from dreamference.audit.compat_print_session import CompatPrintSession
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED, EgressVerdict
+from dreamference.audit.ide_editor_session import CREATION_SYSCALLS, IdeEditorSession
 from dreamference.audit.preview_page import PreviewPage
 from dreamference.audit.strace_parser import StraceParser
 from dreamference.audit.tui_session import TuiSession
@@ -113,12 +114,14 @@ TUI: Final[str] = "tui"
 APP: Final[str] = "app"
 WEB: Final[str] = "web"
 CLAUDE: Final[str] = "claude"
+IDE: Final[str] = "ide"
 SESSION_NAMES: Final[dict[str, str]] = {
     EXEC: "`ragon exec` session",
     TUI: "full-screen `ragon` session",
     APP: "desktop app session (`ragon-app`, windows hidden)",
     WEB: "`ragon web` server answering an Ask thread",
     CLAUDE: "compatibility-mode print session (`ragon --compat claude -p --output-format json`)",
+    IDE: "headless editor session (the Ragon extension's host and its `ragon` child)",
 }
 
 # The desktop app's session (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §6): `ragon-app` is
@@ -205,8 +208,9 @@ class EgressAudit:
 
         Args:
             vllm_host (str): The model server's base URL.
-            session (str): `exec`, `tui`, `app` or `web`; every kind has the same allowlist (the
-                app's reached `ragon web` until its Ask window was folded into the app window).
+            session (str): `exec`, `tui`, `app`, `web` or `ide`; every kind has the same
+                allowlist (the app's reached `ragon web` until its Ask window was folded into the
+                app window; the editor's reaches only the node, specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §6).
 
         Returns:
             Dict[int, str]: Port to the service behind it.
@@ -333,63 +337,10 @@ class EgressAudit:
             Tuple[EgressTrace, bool, str]: The parsed trace, whether the session replied, and the
             path of the raw trace.
         """
-        repo = str(Path(work_dir, "repo"))
-        home = str(Path(work_dir, "home"))
-        Path(repo).mkdir(parents=True)
-        Path(home).mkdir(parents=True)
-        with Path(str(Path(repo, "README.md"))).open("w") as handle:
-            handle.write("A throwaway repository for `ragon-admin audit egress`.\n")
-        git = [
-            "git",
-            "-c",
-            "user.name=audit",
-            "-c",
-            "user.email=audit@localhost",
-            "-c",
-            "commit.gpgsign=false",
-        ]
-        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "audit"]):
-            subprocess.run(git + args, cwd=repo, capture_output=True, check=False)
-        config = str(Path(work_dir, "config.toml"))
-        with Path(config).open("w") as handle:
-            handle.write(
-                f"vllm_host = {json.dumps(vllm_host)}\ncode_index_enabled = false\nragon_docs = false\n"
-            )
+        repo, home, env = cls.prepare_session(work_dir, vllm_host)
         trace_path = str(Path(work_dir, "trace.txt"))
         reply_path = str(Path(work_dir, "reply.txt"))
-        env = dict(os.environ)
-        env.update(
-            {
-                "CODEX_HOME": home,
-                "DREAMFERENCE_CONFIG_PATH": config,
-                "DREAMFERENCE_VLLM_HOST": vllm_host,
-            }
-        )
-        ServiceKey.apply(env)
-        # The environment wins over the config file: a caller's DREAMFERENCE_RAGON_DOCS must
-        # not start a file index over the real home's folders from the throwaway CODEX_HOME.
-        env["DREAMFERENCE_RAGON_DOCS"] = "0"
-        # The base: the audited session is the same whatever adapter the user starts sessions with.
-        from dreamference.runner.codex_installer import ADAPTER_ENV, WORKTREE_ENV
-
-        env[ADAPTER_ENV] = ""
-        # In place: the audited TUI session never moves into a worktree of the throwaway repository.
-        env[WORKTREE_ENV] = "off"
-        # `-yy` labels each descriptor with its socket kind and inode, which is what tells a UDP
-        # route lookup from a connection (StraceParser).
-        strace = [
-            "strace",
-            "-f",
-            "-qq",
-            "-yy",
-            "-e",
-            f"trace={TRACED_SYSCALLS}",
-            "-s",
-            "256",
-            "-o",
-            trace_path,
-            ragon_bin,
-        ]
+        strace = [*cls.strace_command(trace_path, TRACED_SYSCALLS), ragon_bin]
         if session in (WEB, CLAUDE):
             # Both answer on their own channel: the web server to its client, print mode on stdout.
             replied = (
@@ -470,6 +421,86 @@ class EgressAudit:
             return cls._read_trace(trace_path), exited == 0, trace_path
         replied = _has_text(reply_path)
         return cls._read_trace(trace_path), replied, trace_path
+
+    @classmethod
+    def prepare_session(cls, work_dir: str, vllm_host: str) -> tuple[str, str, dict[str, str]]:
+        """Make the throwaway repository, `CODEX_HOME` and config, and the session's environment.
+
+        Args:
+            work_dir (str): A scratch directory, owned by the caller.
+            vllm_host (str): The model server's base URL, named in the environment so no session
+                browses for a node.
+
+        Returns:
+            Tuple[str, str, Dict[str, str]]: The repository, the `CODEX_HOME` and the environment.
+        """
+        repo = str(Path(work_dir, "repo"))
+        home = str(Path(work_dir, "home"))
+        Path(repo).mkdir(parents=True)
+        Path(home).mkdir(parents=True)
+        with Path(str(Path(repo, "README.md"))).open("w") as handle:
+            handle.write("A throwaway repository for `ragon-admin audit egress`.\n")
+        git = [
+            "git",
+            "-c",
+            "user.name=audit",
+            "-c",
+            "user.email=audit@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "audit"]):
+            subprocess.run(git + args, cwd=repo, capture_output=True, check=False)
+        config = str(Path(work_dir, "config.toml"))
+        with Path(config).open("w") as handle:
+            handle.write(
+                f"vllm_host = {json.dumps(vllm_host)}\ncode_index_enabled = false\nragon_docs = false\n"
+            )
+        env = dict(os.environ)
+        env.update(
+            {
+                "CODEX_HOME": home,
+                "DREAMFERENCE_CONFIG_PATH": config,
+                "DREAMFERENCE_VLLM_HOST": vllm_host,
+            }
+        )
+        ServiceKey.apply(env)
+        # The environment wins over the config file: a caller's DREAMFERENCE_RAGON_DOCS must
+        # not start a file index over the real home's folders from the throwaway CODEX_HOME.
+        env["DREAMFERENCE_RAGON_DOCS"] = "0"
+        # The base: the audited session is the same whatever adapter the user starts sessions with.
+        from dreamference.runner.codex_installer import ADAPTER_ENV, WORKTREE_ENV
+
+        env[ADAPTER_ENV] = ""
+        # In place: the audited TUI session never moves into a worktree of the throwaway repository.
+        env[WORKTREE_ENV] = "off"
+        return repo, home, env
+
+    @classmethod
+    def strace_command(cls, trace_path: str, syscalls: str) -> list[str]:
+        """The strace command that writes the trace, without the program it starts.
+
+        Args:
+            trace_path (str): Where strace writes its trace.
+            syscalls (str): The syscalls traced.
+
+        Returns:
+            List[str]: The command's words.
+        """
+        # `-yy` labels each descriptor with its socket kind and inode, which is what tells a UDP
+        # route lookup from a connection (StraceParser).
+        return [
+            "strace",
+            "-f",
+            "-qq",
+            "-yy",
+            "-e",
+            f"trace={syscalls}",
+            "-s",
+            "256",
+            "-o",
+            trace_path,
+        ]
 
     @classmethod
     def app_executable(cls) -> str | None:
@@ -927,7 +958,11 @@ class EgressAudit:
 
     @classmethod
     def render(
-        cls, trace: EgressTrace, verdict: EgressVerdict, allowed: dict[int, str]
+        cls,
+        trace: EgressTrace,
+        verdict: EgressVerdict,
+        allowed: dict[int, str],
+        node: frozenset[str] = frozenset(),
     ) -> list[str]:
         """Renders the report: the verdict and anything unexpected first, then everything seen.
 
@@ -935,6 +970,8 @@ class EgressAudit:
             trace (EgressTrace): What the session did.
             verdict (EgressVerdict): The verdict.
             allowed (Dict[int, str]): The allowed loopback ports.
+            node (FrozenSet[str]): `addr:port` destinations of the node's gate off this machine,
+                which are allowed (`audit egress --ide`).
 
         Returns:
             List[str]: The lines to print.
@@ -948,11 +985,12 @@ class EgressAudit:
         for target, count in sorted(trace.destinations.items()):
             port = int(target.rpartition(":")[2])
             address = target.rpartition(":")[0].strip("[]")
-            label = (
-                allowed.get(port, "not on the allowlist")
-                if StraceParser.is_loopback(address)
-                else "not on this machine"
-            )
+            if target in node:
+                label = "the node's gate"
+            elif StraceParser.is_loopback(address):
+                label = allowed.get(port, "not on the allowlist")
+            else:
+                label = "not on this machine"
             lines.append(f"   {target:<24} {count:>4}x  {label}")
         lookups = (
             ", ".join(
@@ -1164,6 +1202,90 @@ class EgressAudit:
             if page:
                 page.stop()
                 cls.preview_url = None
+            shutil.rmtree(work_dir, ignore_errors=True)
+        return verdict.exit_code
+
+    @classmethod
+    def run_ide(
+        cls,
+        prompt: str | None = None,
+        write_json: bool = False,
+        ragon_bin: str | None = None,
+        vllm_host: str | None = None,
+    ) -> int:
+        """`audit egress --ide`: the headless editor with the Ragon extension, judged in its scope.
+
+        Only the extension host and what it started are judged (IdeEditorSession); every other
+        destination of the editor is listed, not judged. Allowed: the loopback ports of the
+        `exec` session and the node's gate at its exact address and port. A trace that does not
+        show the extension starting `ragon` proves nothing and fails as unproven.
+
+        Args:
+            prompt (Optional[str]): The message sent from the panel; a one-word reply by default.
+            write_json (bool): Also write the full result under `$CODEX_HOME/audit/`.
+            ragon_bin (Optional[str]): The `ragon` executable the extension is pointed at; the
+                installed build by default.
+            vllm_host (Optional[str]): The model server, which is the node; the configured one
+                by default.
+
+        Returns:
+            int: 0 on a pass, 1 on an unexpected destination, 2 when the trace itself failed.
+        """
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        ragon_bin = ragon_bin or CodexInstaller.get_codex_executable()
+        missing = IdeEditorSession.missing(ragon_bin)
+        if missing:
+            _say("⚠️  Egress audit: trace failed")
+            _say(f"   - {missing}")
+            return VERDICT_UNPROVEN
+        if vllm_host is None:
+            from dreamference.config import DreamferenceConfig
+
+            vllm_host = DreamferenceConfig().vllm_host
+        allowed = cls.allowed_ports(vllm_host, IDE)
+        node = IdeEditorSession.node_destinations(vllm_host)
+        _say(
+            f"🚀 Tracing one {SESSION_NAMES[IDE]} against {vllm_host} "
+            "(throwaway repository, CODEX_HOME and editor profile)..."
+        )
+        work_dir = tempfile.mkdtemp(prefix="ragon-audit-")
+        try:
+            repo, _, env = cls.prepare_session(work_dir, vllm_host)
+            scratch_home = Path(work_dir, "home-dir")
+            scratch_home.mkdir(parents=True)
+            env["HOME"] = str(scratch_home)
+            trace_path = Path(work_dir, "trace.txt")
+            replied, reported = IdeEditorSession.run(
+                cls.strace_command(str(trace_path), f"{TRACED_SYSCALLS},{CREATION_SYSCALLS}"),
+                env,
+                work_dir,
+                repo,
+                str(ragon_bin),
+                prompt or DEFAULT_PROMPT,
+            )
+            raw = trace_path.read_text(errors="replace") if trace_path.is_file() else ""
+            kept, rest, unscoped = IdeEditorSession.scoped(raw, str(ragon_bin), reported)
+            trace = StraceParser.parse(kept)
+            outside = StraceParser.parse(rest)
+            verdict = cls.judge(trace, allowed, replied, remote_allowed=node)
+            if unscoped:
+                verdict = EgressVerdict(TRACE_FAILED, [unscoped])
+            for line in cls.render(trace, verdict, allowed, node):
+                _say(line)
+            _say(f"{INFO}  {IdeEditorSession.outside_line(outside)}")
+            for exception in cls.declared_exceptions():
+                _say(f"{INFO}  Declared exception: {exception}")
+            if verdict.status == TRACE_FAILED:
+                _say(
+                    f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
+                )
+            if write_json:
+                _say(
+                    f"💡 Full result: "
+                    f"{cls.write_result(trace, verdict, allowed, cls.build_identity(str(ragon_bin)), IDE)}"
+                )
+        finally:
             shutil.rmtree(work_dir, ignore_errors=True)
         return verdict.exit_code
 
