@@ -42,7 +42,6 @@ from dreamference.night_shift.night_shift_settings import NightShiftSettings
 from dreamference.night_shift.refine_prompt import NIGHT_WRITES, RefinePrompt
 from dreamference.night_shift.strategy_hints import StrategyHints
 from dreamference.node.service_key import ServiceKey
-from dreamference.runner.agent_privilege_guard import AgentPrivilegeGuard
 from dreamference.runner.codex_installer import ADAPTER_ENV
 from dreamference.runner.safe_git import SafeGit
 
@@ -930,8 +929,7 @@ class NightShiftTaskRun:
                 "500",
                 "--",
             ]
-        # A scope takes no exec properties, so the flag is set by the process wrapper.
-        prefix += AgentPrivilegeGuard.process_prefix()
+        # A scope takes no exec properties: `ragon` sets no-new-privileges on itself at launch.
         env = dict(os.environ)
         env[NIGHT_RUN_ENV] = "1"
         if self.model_host:
