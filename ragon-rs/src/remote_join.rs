@@ -360,7 +360,8 @@ pub fn trust_commands(os: &str, ca: &Path, id: &str, linux_tool: Option<&str>) -
     match os {
         "linux" => match linux_tool.and_then(|tool| SystemStore::for_tool(Path::new("/"), tool)) {
             Some(store) => {
-                let target = store.dir.join(format!("ragon-node-{short}.crt")).display().to_string();
+                // The target is a path on a Linux, so it joins with `/` whatever system runs this.
+                let target = format!("{}/ragon-node-{short}.crt", store.dir.display().to_string().trim_end_matches(['/', '\\']).replace('\\', "/"));
                 let update: Vec<&str> = store.update.iter().map(String::as_str).collect();
                 Ok(vec![run(&["sudo", "install", "-m", "0644", &ca, &target]), run(&[&["sudo"][..], &update[..]].concat())])
             }

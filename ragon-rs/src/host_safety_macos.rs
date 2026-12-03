@@ -1137,11 +1137,12 @@ mod tests {
 
     #[test]
     fn the_wired_limit_is_only_ever_read() {
-        let source = include_str!("host_safety_macos.rs");
+        // A Windows checkout may hold CRLF line ends; the split marker below uses LF.
+        let source = include_str!("host_safety_macos.rs").replace("\r\n", "\n");
         let code = source
             .split("#[cfg(test)]\nmod tests")
             .next()
-            .unwrap_or(source);
+            .unwrap_or(&source);
         assert_eq!(
             code.matches("libc::sysctlbyname(").count(),
             1,
