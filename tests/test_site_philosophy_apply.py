@@ -6,6 +6,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "website"
 LANGUAGES = [lang["code"] for lang in json.loads((SITE / "src" / "languages.json").read_text())]
@@ -55,6 +57,8 @@ def test_the_docs_footer_line_is_the_new_one():
 
 
 def test_the_docs_publish_each_page_markdown_for_the_copy_button(tmp_path):
+    # The hook imports mkdocs, a docs-build tool and not a package dependency.
+    pytest.importorskip("mkdocs")
     spec = importlib.util.spec_from_file_location(
         "brand_hook", ROOT / "docs" / "overrides" / "brand.py"
     )
