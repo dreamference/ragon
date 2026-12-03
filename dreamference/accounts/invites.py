@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS notices (
 TEXT: Final[dict[str, str]] = {
     "invite.admin_needs_step_up": "An invite for an admin needs the admin's password (step-up).",
     "invite.bad_role": "The role of an invite is user or admin.",
+    "invite.no_admin": "There is no admin yet: only an invite for an admin can be used now.",
     "invite.bad_expiry": "An invite expires after 1 minute to 30 days.",
     "invite.note_long": "The note is at most 200 characters.",
     "invite.invalid": "This invite is not valid, was used or has expired.",
@@ -224,6 +225,12 @@ class AccountsInvites:
                 ).fetchone()
         return None
 
+    def _give_back(self, row: sqlite3.Row) -> None:
+        self.store.db.execute(
+            "UPDATE invites SET used = NULL WHERE invite_id = ?", (row["invite_id"],)
+        )
+        self.store.db.commit()
+
     def redeem(self, secret: str, username: str, password: str) -> dict[str, Any]:
         """Creates the account an invite is for; the person chose the name and the password.
 
@@ -244,18 +251,19 @@ class AccountsInvites:
         row = self._claim(secret, KIND_INVITE)
         if row is None:
             raise AccountsError(TEXT["invite.invalid"])
+        if row["role"] != ROLE_ADMIN and self.store._admins() == 0:
+            # The first account would become admin and could not be demoted: refuse now.
+            self._give_back(row)
+            raise AccountsError(TEXT["invite.no_admin"])
         try:
             user = self.store.create_user(username, password)
-            if user["role"] != row["role"]:
-                self.store.set_role(username, row["role"])
-                user = self.store.user_by_name(username)
         except AccountsError:
-            # The name was taken: give the invite back so the person can pick another.
-            self.store.db.execute(
-                "UPDATE invites SET used = NULL WHERE invite_id = ?", (row["invite_id"],)
-            )
-            self.store.db.commit()
+            # The name was taken: no account was made, give the invite back.
+            self._give_back(row)
             raise
+        if user["role"] != row["role"]:
+            self.store.set_role(username, row["role"])
+            user = self.store.user_by_name(username)
         self.store.audit(
             f"invite-use:role={row['role']}:id={row['invite_id']}:by={row['issued_by']}",
             username,

@@ -151,3 +151,21 @@ def test_hand_over_only_without_a_bound_chat_with_audit_and_notice(tmp_path):
     _bound_person_two = inv.bindings.bind(store.user_by_name("bob"), "signal", "+200")
     with pytest.raises(AccountsError):
         inv.reset("root", "bob", hand_over=True, step_up=True)
+
+
+def test_a_user_invite_on_a_store_without_an_admin_makes_no_account(tmp_path):
+    lines: list[str] = []
+    store = AccountsStore(tmp_path / "z.db", audit_sink=lines.append)
+    inv = AccountsInvites(store, sender=lambda k, i, t: None, clock=Clock())
+    made = inv.issue("setup", "user")
+    with pytest.raises(AccountsError):
+        inv.redeem(made["code"], "eve", "pw")
+    with pytest.raises(AccountsError):
+        store.user_by_name("eve")
+    first = inv.issue("setup", "admin", step_up=True)
+    assert inv.redeem(first["code"], "root", "pw")["role"] == "admin"
+    with pytest.raises(AccountsError):
+        inv.redeem(first["code"], "mallory", "pw")
+    assert inv.redeem(made["code"], "ann", "pw")["role"] == "user"
+    with pytest.raises(AccountsError):
+        inv.redeem(made["code"], "bob", "pw")
