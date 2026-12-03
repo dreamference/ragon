@@ -1,0 +1,345 @@
+"""The member's side of the Admin mode hop (ADMIN_UI §4.5, row A20): `admin-action` and `admin-job`.
+
+`serve-job` hands these two operations here. Each takes one signed envelope on standard input (the
+primary's token, the request it binds and, where a root step needs it, the root ticket of §6.2
+rule 2) and answers one JSON line. A member refuses an envelope that is not signed by its
+primary's key, is for another node, is expired or used, or whose inputs are not the signed ones.
+"""
+
+import base64
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Final
+
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_serve import NodeServe
+
+REFUSAL: Final[str] = "ragon-admin node serve-job: that is not an admin operation."
+
+ADMIN_ACTION: Final[str] = "admin-action"
+ADMIN_JOB: Final[str] = "admin-job"
+START: Final[str] = "start"
+STATUS: Final[str] = "status"
+LOG: Final[str] = "log"
+ADMIN_JOB_VERBS: Final[tuple[str, ...]] = (START, STATUS, LOG, "cancel")
+ALGORITHM: Final[str] = "RS256"
+NONCE_MAX: Final[int] = 128
+SKEW_S: Final[int] = 5
+NO_ANSWER: Final[dict[str, Any]] = {"ok": False, "summary": "The runner gave no answer."}
+ENVELOPE_MAX_BYTES: Final[int] = 1_048_576
+ENVELOPE_LIFETIME_S: Final[int] = 120
+ENVELOPE_ISSUER: Final[str] = "ragon-primary"
+PRIMARY_KEY_FILE: Final[str] = "primary-jwt.pub.pem"
+NONCE_FILE: Final[str] = "admin-hop-nonces"
+JOB_ID_FORMAT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16}")
+# User-facing text of the hop, in one place and keyed so the translation table can take it in one step.
+HOP_TEXT: Final[dict[str, str]] = {
+    "hop.bad_envelope": "The action envelope is not readable.",
+    "hop.bad_signature": "The action envelope is not signed by this node's primary.",
+    "hop.wrong_node": "The action envelope is for another node.",
+    "hop.expired": "The action envelope has expired.",
+    "hop.used": "The action envelope was already used.",
+    "hop.changed": "The action's inputs are not the ones that were signed.",
+    "hop.no_primary_key": "This node holds no key of its primary; pair it from the primary first.",
+    "hop.update_node": "This node runs {version}; update it to use this page.",
+    "hop.bad_job": "The job id is not a job id.",
+    "hop.no_job": "There is no such job on this node.",
+    "hop.not_long": "This action does not run as a job.",
+    "hop.bad_verb": "That is not an admin-job operation.",
+}
+
+
+class NodeAdminHop:
+    """Checks and carries out the primary's admin envelopes on this node."""
+
+    # ---- the member hop of Admin mode (spec ADMIN_UI §4.5) -------------------------------------
+
+    @classmethod
+    def serve(cls, operation: str, arguments: list[str], source) -> int:
+        """Carries out `admin-action` or `admin-job <verb> [job id]`: one signed envelope on stdin.
+
+        The answer is one JSON line on standard output. A refusal is an answer (exit 0), so the
+        primary can tell it from a connection that failed.
+
+        Args:
+            operation: `admin-action` or `admin-job`.
+            arguments: Nothing for `admin-action`; the verb (and a job id) for `admin-job`.
+            source: The stream the envelope comes on.
+
+        Returns:
+            int: 0 when an answer was written, 2 for a request that is no admin operation at all.
+        """
+        verb = arguments[0] if operation == ADMIN_JOB and arguments else ""
+        wanted = 0 if operation == ADMIN_ACTION else (1 if verb == START else 2)
+        if (operation == ADMIN_JOB and verb not in ADMIN_JOB_VERBS) or len(arguments) != wanted:
+            sys.stderr.write(REFUSAL + "\n")
+            return 2
+        raw = source.read(ENVELOPE_MAX_BYTES + 1)
+        answer = cls.hop_answer(raw, verb, arguments[1] if len(arguments) > 1 else "")
+        sys.stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        return 0
+
+    @staticmethod
+    def hop_refused(key: str, **fields: str) -> dict:
+        """The answer for a refused envelope: `ok` false, the text, and the key of the refusal."""
+        return {"ok": False, "refused": key, "summary": HOP_TEXT[f"hop.{key}"].format(**fields)}
+
+    @staticmethod
+    def hop_hash(action: str, inputs: object) -> str:
+        """The hash of the exact request the token signs: the action and its inputs, canonical JSON."""
+        text = json.dumps(
+            {"action": action, "inputs": inputs},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def primary_key_path(cls) -> Path:
+        """The file holding the primary's public signing key (PEM), pinned when the node was paired."""
+        return Path.home() / ".config" / "dreamference" / PRIMARY_KEY_FILE
+
+    @classmethod
+    def hop_claims(cls, token: str, now: float) -> dict | None:
+        """Checks the token's RS256 signature against the primary's key; the claims, or None.
+
+        Args:
+            token: A compact JWT.
+            now: The clock, epoch seconds (not used for the signature; kept for the callers' symmetry).
+
+        Returns:
+            dict | None: The claims, or None for any token that does not verify.
+        """
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+        def decode(part: str) -> bytes:
+            return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+        try:
+            head_part, claims_part, signature_part = token.split(".")
+            header = json.loads(decode(head_part))
+            claims = json.loads(decode(claims_part))
+            key = serialization.load_pem_public_key(cls.primary_key_path().read_bytes())
+            if header.get("alg") != ALGORITHM or not isinstance(key, rsa.RSAPublicKey):
+                return None
+            key.verify(
+                decode(signature_part),
+                f"{head_part}.{claims_part}".encode("ascii"),
+                padding.PKCS1v15(),
+                hashes.SHA256(),
+            )
+        except (ValueError, TypeError, OSError, InvalidSignature, UnicodeError):
+            return None
+        return claims if isinstance(claims, dict) else None
+
+    @classmethod
+    def hop_nonce_unused(cls, nonce: str, expires: float, now: float) -> bool:
+        """Records a nonce, and says whether it had not been seen (the file keeps the live ones)."""
+        path = Path.home() / ".local" / "state" / "dreamference" / NONCE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        with os.fdopen(descriptor, "r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            live: dict[str, float] = {}
+            for line in handle.read().splitlines():
+                seen, _, until = line.partition(" ")
+                if until.replace(".", "", 1).isdigit() and float(until) > now:
+                    live[seen] = float(until)
+            fresh = nonce not in live
+            live[nonce] = max(expires, live.get(nonce, 0.0))
+            handle.seek(0)
+            handle.truncate()
+            handle.write("".join(f"{seen} {until}\n" for seen, until in live.items()))
+        return fresh
+
+    @classmethod
+    def hop_claims_checked(cls, envelope: dict, now: float) -> tuple[dict | None, dict | None]:
+        """The token's claims when the signature, the life and the node hold; else the refusal."""
+        if not cls.primary_key_path().is_file():
+            return None, cls.hop_refused("no_primary_key")
+        claims = cls.hop_claims(envelope["token"], now)
+        if claims is None or claims.get("iss") != ENVELOPE_ISSUER:
+            return None, cls.hop_refused("bad_signature")
+        expires, issued = claims.get("exp"), claims.get("iat")
+        if not isinstance(expires, (int, float)) or not isinstance(issued, (int, float)):
+            return None, cls.hop_refused("bad_envelope")
+        if expires <= now or issued > now + SKEW_S or expires - issued > ENVELOPE_LIFETIME_S:
+            return None, cls.hop_refused("expired")
+        own = NodeIdentity.read()
+        if not own or claims.get("node") != own:
+            return None, cls.hop_refused("wrong_node")
+        return claims, None
+
+    @classmethod
+    def hop_bound(cls, envelope: dict, claims: dict, scope: str) -> bool:
+        """Whether the action, its inputs and the ticket are exactly what the token binds."""
+        action, inputs = envelope.get("action"), envelope.get("inputs", {})
+        ticket = envelope.get("ticket") or ""
+        if not (isinstance(action, str) and isinstance(inputs, dict) and isinstance(ticket, str)):
+            return False
+        ticket_hash = hashlib.sha256(ticket.encode("utf-8")).hexdigest() if ticket else ""
+        return (
+            claims.get("act") == (f"{ADMIN_JOB}.{scope}" if scope else action)
+            and isinstance(claims.get("sub"), str)
+            and hmac.compare_digest(str(claims.get("ih")), cls.hop_hash(action, inputs))
+            and hmac.compare_digest(str(claims.get("th", "")), ticket_hash)
+        )
+
+    @classmethod
+    def hop_late(cls, envelope: dict, claims: dict, scope: str, now: float) -> dict | None:
+        """The refusal for a nonce that is unusable or used, or an action this node does not know."""
+        from dreamference.admin import catalogue
+
+        nonce = claims.get("nonce")
+        if not isinstance(nonce, str) or not nonce or len(nonce) > NONCE_MAX:
+            return cls.hop_refused("bad_envelope")
+        if not scope and envelope["action"] not in catalogue.load_catalogue()["actions"]:
+            from dreamference import __version__
+
+            return cls.hop_refused("update_node", version=__version__)
+        if not cls.hop_nonce_unused(nonce, float(claims["exp"]), now):
+            return cls.hop_refused("used")
+        return None
+
+    @classmethod
+    def hop_check(
+        cls, envelope: object, now: float, scope: str = ""
+    ) -> tuple[dict | None, dict | None]:
+        """Checks an envelope: signature, node, expiry, nonce, inputs hash, ticket hash, catalogue.
+
+        Args:
+            envelope: The decoded envelope: `token`, `action`, `inputs`, `admin`, `ticket`.
+            now: The clock, epoch seconds.
+            scope: For `admin-job`: `status`, `log`, `cancel` (the signed action is `admin-job.<scope>`).
+
+        Returns:
+            tuple: `(envelope, None)` when it holds, `(None, refusal answer)` when it does not.
+        """
+        if not isinstance(envelope, dict) or not isinstance(envelope.get("token"), str):
+            return None, cls.hop_refused("bad_envelope")
+        claims, refusal = cls.hop_claims_checked(envelope, now)
+        if claims is None:
+            return None, refusal
+        if not cls.hop_bound(envelope, claims, scope):
+            return None, cls.hop_refused("changed")
+        refusal = cls.hop_late(envelope, claims, scope, now)
+        if refusal is not None:
+            return None, refusal
+        return envelope, None
+
+    @classmethod
+    def hop_answer(cls, raw: str, verb: str, job_id: str, now: float | None = None) -> dict:
+        """The answer to one envelope: the runner's result, a job record, a log chunk or a refusal.
+
+        Args:
+            raw: The envelope's JSON text.
+            verb: `start`, `status`, `log`, `cancel`; empty for `admin-action`.
+            job_id: The job named on the command line (not for `start`).
+            now: The clock; the real one when absent.
+
+        Returns:
+            dict: The answer, always with `ok`.
+        """
+        try:
+            envelope = json.loads(raw) if len(raw) <= ENVELOPE_MAX_BYTES else None
+        except ValueError:
+            envelope = None
+        scope = verb if verb not in ("", START) else ""
+        if scope and not JOB_ID_FORMAT.fullmatch(job_id):
+            return cls.hop_refused("bad_job")
+        # The job is part of what is signed, so a token for one job cannot read another.
+        inputs = envelope.get("inputs") if isinstance(envelope, dict) else None
+        if scope and not (isinstance(inputs, dict) and inputs.get("job") == job_id):
+            return cls.hop_refused("changed")
+        checked, refusal = cls.hop_check(envelope, time.time() if now is None else now, scope)
+        if checked is None:
+            return refusal or cls.hop_refused("bad_envelope")
+        if verb == START:
+            return cls.hop_job_start(checked)
+        return cls.hop_job_read(scope, job_id, checked) if scope else cls.hop_run(checked)
+
+    @classmethod
+    def hop_run(cls, envelope: dict) -> dict:
+        """Runs one action through this node's runner, `ragon-admin admin-exec`, as a child process."""
+        request = {"action": envelope["action"], "inputs": envelope.get("inputs", {})}
+        try:
+            done = subprocess.run(
+                [NodeServe.admin_executable(), "admin-exec"],
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=str(Path("~").expanduser()),
+            )
+            answer = json.loads(done.stdout.strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError):
+            return dict(NO_ANSWER)
+        return answer if isinstance(answer, dict) else dict(NO_ANSWER)
+
+    @staticmethod
+    def hop_admin(envelope: dict) -> dict[str, Any]:
+        """The admin the envelope names (`id`, `username`), an empty one when it names none."""
+        admin = envelope.get("admin")
+        return admin if isinstance(admin, dict) else {}
+
+    @classmethod
+    def hop_job_start(cls, envelope: dict) -> dict:
+        """Starts the action's user unit and answers its record at once (the job outlives the SSH call)."""
+        from dreamference.admin import catalogue
+        from dreamference.admin.jobs import AdminJobs
+
+        action = envelope["action"]
+        entry = catalogue.load_catalogue()["actions"][action]
+        if not (entry.get("long") or entry.get("cuts")):
+            return cls.hop_refused("not_long")
+        admin = cls.hop_admin(envelope)
+        record = AdminJobs.start(
+            {
+                "node": NodeIdentity.read(),
+                "action": action,
+                "inputs": envelope.get("inputs", {}),
+                "admin": {
+                    "id": str(admin.get("id", "")),
+                    "username": str(admin.get("username", "")),
+                },
+                "secret_fields": [
+                    n for n, kind in entry["inputs"].items() if str(kind).startswith("secret")
+                ],
+                "cancellable": False,
+            },
+            NodeServe.admin_executable(),
+        )
+        return {"ok": True, "job": record.get("id"), "record": record}
+
+    @classmethod
+    def hop_job_read(cls, verb: str, job_id: str, envelope: dict) -> dict:
+        """`admin-job status`, `log` (from the offset in the inputs) or `cancel` for a job of this node."""
+        from dreamference.admin.jobs import AdminJobs
+
+        if verb == LOG:
+            offset = envelope["inputs"].get("offset", 0)
+            text, position = AdminJobs.read_log(job_id, offset if isinstance(offset, int) else 0)
+            return {"ok": True, "text": text, "offset": position}
+        if verb == STATUS:
+            record = AdminJobs.status(job_id)
+            return {"ok": True, "record": record} if record else cls.hop_refused("no_job")
+        admin = cls.hop_admin(envelope)
+        try:
+            record = AdminJobs.cancel(
+                job_id, {"id": str(admin.get("id", "")), "username": str(admin.get("username", ""))}
+            )
+        except ValueError as error:
+            return {"ok": False, "refused": "cancel", "summary": str(error)}
+        return {"ok": True, "record": record}

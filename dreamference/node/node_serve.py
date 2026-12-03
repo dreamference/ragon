@@ -343,7 +343,7 @@ class NodeServe:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):
             return cls.job_operation(operation, arguments)
-        if operation.startswith(("night-", "forge-", "power-")):
+        if operation.startswith(("night-", "forge-", "power-", "admin-")):
             return cls.subsystem_operation(operation, arguments)
         return None
 
@@ -358,6 +358,10 @@ class NodeServe:
         Returns:
             int: The subsystem's exit code.
         """
+        if operation in ("admin-action", "admin-job"):
+            from dreamference.node.node_admin_hop import NodeAdminHop
+
+            return NodeAdminHop.serve(operation, arguments, sys.stdin)
         if operation == POWER_OPERATION:
             from dreamference.node.node_power_cycle import NodePowerCycle
 

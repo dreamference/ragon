@@ -1,0 +1,339 @@
+//! The primary's half of the member hop (ADMIN_UI §4.5, row A20): carry one action to another
+//! node over the pairing as a signed envelope, find the node by its id for at most 60 seconds, and
+//! turn the member's answer into a [`RunAnswer`]. The member's half is `serve-job`'s `admin-action`
+//! and `admin-job` (`dreamference/node/node_serve.py`), which checks everything again.
+//!
+//! The signer (the account service, the key that signs sign-in tokens), the resolver (the node by
+//! its id, never an old address) and the transport (SSH, forced command) are traits: the tests
+//! mock them, and nothing here opens a connection of its own.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
+
+use super::seams::Boxed;
+use super::seams::RunAnswer;
+use super::seams::RunRequest;
+use super::seams::Runner;
+
+/// How long the node is looked for by its id before the action is given up (never queued).
+pub const RESOLVE_FOR: Duration = Duration::from_secs(60);
+/// How often the lookup repeats inside that time.
+pub const RESOLVE_EVERY: Duration = Duration::from_secs(5);
+/// The envelope's life (the member refuses a longer one).
+pub const ENVELOPE_LIFE: u64 = 120;
+/// The issuer the member expects in the token.
+pub const ISSUER: &str = "ragon-primary";
+
+/// Text for the page, in one place and keyed so the translation table can take it in one step.
+pub fn text(key: &str, name: &str) -> String {
+    match key {
+        "hop.unreachable" => format!("{name} is off the network. The action was not sent."),
+        "hop.no_pairing" => format!("Pair {name} from the primary first: ragon-admin node add {name}"),
+        "hop.sign" => "The action could not be signed.".to_string(),
+        "hop.transport" => format!("{name} did not answer the action."),
+        "hop.garbled" => format!("{name} gave an answer that is not readable."),
+        _ => key.to_string(),
+    }
+}
+
+/// The primary's account service signing an action token (RS256, the sign-in key).
+pub trait Signer: Send + Sync {
+    /// Signs `claims`; `None` when the key cannot be used.
+    fn sign(&self, claims: &Value) -> Option<String>;
+}
+
+/// The time source (epoch seconds) and the pause between lookups.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> u64;
+    fn sleep(&self, how_long: Duration) -> Boxed<()>;
+}
+
+/// Where a node is now. `Ok(Some(address))` found, `Ok(None)` not on the network (yet),
+/// `Err` the primary has no working pairing to it.
+pub trait Resolver: Send + Sync {
+    fn resolve(&self, node: &str) -> Boxed<Result<Option<String>, ()>>;
+}
+
+/// One call over the pairing: `operation` is the forced command's line (`admin-action`,
+/// `admin-job start`), the envelope goes on standard input, and the answer is the member's line.
+pub trait Transport: Send + Sync {
+    fn call(&self, address: &str, operation: &str, envelope: &str) -> Boxed<Result<String, ()>>;
+}
+
+/// What a member answered.
+#[derive(Debug, PartialEq)]
+pub enum Reply {
+    Result(Value),
+    /// The member does not know the action: "This node runs <version>; update it to use this page".
+    Update { summary: String },
+    Refused { summary: String },
+}
+
+/// The hash the token carries for the exact request: the action and its inputs, canonical JSON
+/// (sorted keys, no spaces), the same text the member recomputes.
+pub fn inputs_hash(action: &str, inputs: &Value) -> String {
+    let text = canonical(&json!({ "action": action, "inputs": inputs }));
+    hex(&Sha256::digest(text.as_bytes()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Canonical JSON as Python's `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .iter()
+                .map(|k| format!("{}:{}", Value::String((*k).clone()), canonical(&map[*k])))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(items) => format!("[{}]", items.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
+}
+
+/// Reads the member's one answer line.
+pub fn reply(line: &str) -> Option<Reply> {
+    let value: Value = serde_json::from_str(line.trim()).ok()?;
+    let summary = value["summary"].as_str().unwrap_or("").to_string();
+    match value["refused"].as_str() {
+        Some("update_node") => Some(Reply::Update { summary }),
+        Some(_) => Some(Reply::Refused { summary }),
+        None => Some(Reply::Result(value)),
+    }
+}
+
+/// A random single-use nonce.
+fn fresh_nonce() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_err() {
+        let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
+        bytes.copy_from_slice(&Sha256::digest(seed.as_bytes())[..16]);
+    }
+    hex(&bytes)
+}
+
+/// The runner that carries an action to a member.
+pub struct Hop {
+    pub signer: Arc<dyn Signer>,
+    pub clock: Arc<dyn Clock>,
+    pub resolver: Arc<dyn Resolver>,
+    pub transport: Arc<dyn Transport>,
+    /// The root ticket (§6.2 rule 2) for the action, when it needs one; it travels in the envelope.
+    pub ticket: Option<String>,
+    /// The nodes' display names, by id, for the text; the id when absent.
+    pub names: Arc<dyn Fn(&str) -> String + Send + Sync>,
+}
+
+impl Hop {
+    /// The envelope for one request: the signed token and everything the token binds.
+    pub fn envelope(&self, request: &RunRequest, nonce: &str) -> Option<String> {
+        let now = self.clock.now();
+        let ticket = self.ticket.clone().unwrap_or_default();
+        let claims = json!({
+            "iss": ISSUER,
+            "sub": request.admin_id,
+            "node": request.node,
+            "act": request.action,
+            "ih": inputs_hash(&request.action, &request.inputs),
+            "th": if ticket.is_empty() { String::new() } else { hex(&Sha256::digest(ticket.as_bytes())) },
+            "nonce": nonce,
+            "iat": now,
+            "exp": now + ENVELOPE_LIFE,
+        });
+        let token = self.signer.sign(&claims)?;
+        Some(
+            json!({
+                "token": token,
+                "action": request.action,
+                "inputs": request.inputs,
+                "admin": { "id": request.admin_id, "username": request.admin_name },
+                "ticket": ticket,
+            })
+            .to_string(),
+        )
+    }
+
+    /// Looks for the node by its id until `RESOLVE_FOR` has passed on the clock.
+    pub async fn find(&self, node: &str) -> Result<Option<String>, ()> {
+        let started = self.clock.now();
+        loop {
+            if let Some(address) = self.resolver.resolve(node).await? {
+                return Ok(Some(address));
+            }
+            if self.clock.now().saturating_sub(started) >= RESOLVE_FOR.as_secs() {
+                return Ok(None);
+            }
+            self.clock.sleep(RESOLVE_EVERY).await;
+        }
+    }
+
+    async fn carry(&self, request: RunRequest) -> RunAnswer {
+        let name = (self.names)(&request.node);
+        let address = match self.find(&request.node).await {
+            Ok(Some(address)) => address,
+            Ok(None) => return RunAnswer::Failed { reason: text("hop.unreachable", &name) },
+            Err(()) => return RunAnswer::Failed { reason: text("hop.no_pairing", &name) },
+        };
+        let Some(envelope) = self.envelope(&request, &fresh_nonce()) else {
+            return RunAnswer::Failed { reason: text("hop.sign", &name) };
+        };
+        let operation = if request.job { "admin-job start" } else { "admin-action" };
+        let Ok(line) = self.transport.call(&address, operation, &envelope).await else {
+            return RunAnswer::Failed { reason: text("hop.transport", &name) };
+        };
+        match reply(&line) {
+            None => RunAnswer::Failed { reason: text("hop.garbled", &name) },
+            Some(Reply::Update { summary }) | Some(Reply::Refused { summary }) => RunAnswer::Failed { reason: summary },
+            Some(Reply::Result(value)) if request.job => match value["job"].as_str() {
+                Some(job) if value["ok"] == true => RunAnswer::Started { job: job.to_string() },
+                _ => RunAnswer::Failed { reason: text("hop.garbled", &name) },
+            },
+            Some(Reply::Result(value)) => RunAnswer::Done { result: value },
+        }
+    }
+}
+
+impl Runner for Hop {
+    fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
+        // The borrow of `self` ends with the future, which owns clones of the Arcs it needs.
+        let hop = Hop {
+            signer: self.signer.clone(),
+            clock: self.clock.clone(),
+            resolver: self.resolver.clone(),
+            transport: self.transport.clone(),
+            ticket: self.ticket.clone(),
+            names: self.names.clone(),
+        };
+        Box::pin(async move { hop.carry(request).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    struct Fake(AtomicU64);
+    impl Clock for Fake {
+        fn now(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn sleep(&self, how_long: Duration) -> Boxed<()> {
+            self.0.fetch_add(how_long.as_secs(), Ordering::SeqCst);
+            Box::pin(async {})
+        }
+    }
+    struct Absent;
+    impl Resolver for Absent {
+        fn resolve(&self, _node: &str) -> Boxed<Result<Option<String>, ()>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+    struct Here;
+    impl Resolver for Here {
+        fn resolve(&self, _node: &str) -> Boxed<Result<Option<String>, ()>> {
+            Box::pin(async { Ok(Some("addr".to_string())) })
+        }
+    }
+    struct Says(String, Mutex<Vec<(String, String)>>);
+    impl Transport for Says {
+        fn call(&self, _a: &str, operation: &str, envelope: &str) -> Boxed<Result<String, ()>> {
+            self.1.lock().unwrap().push((operation.to_string(), envelope.to_string()));
+            let line = self.0.clone();
+            Box::pin(async move { Ok(line) })
+        }
+    }
+    struct Sign;
+    impl Signer for Sign {
+        fn sign(&self, claims: &Value) -> Option<String> {
+            Some(format!("signed:{}", claims["nonce"]))
+        }
+    }
+
+    fn request(job: bool) -> RunRequest {
+        RunRequest {
+            node: "member".into(),
+            action: "status".into(),
+            inputs: json!({"b": 1, "a": [true, "x"]}),
+            risk: "read".into(),
+            job,
+            admin_id: "u1".into(),
+            admin_name: "ann".into(),
+        }
+    }
+
+    fn hop(resolver: Arc<dyn Resolver>, line: &str) -> (Hop, Arc<Fake>, Arc<Says>) {
+        let clock = Arc::new(Fake(AtomicU64::new(1000)));
+        let transport = Arc::new(Says(line.to_string(), Mutex::new(vec![])));
+        let hop = Hop {
+            signer: Arc::new(Sign),
+            clock: clock.clone(),
+            resolver,
+            transport: transport.clone(),
+            ticket: None,
+            names: Arc::new(|id| id.to_string()),
+        };
+        (hop, clock, transport)
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_node_answers_after_sixty_seconds_and_sends_nothing() {
+        let (hop, clock, transport) = hop(Arc::new(Absent), "{}");
+        let answer = hop.run(request(false)).await;
+        assert!(matches!(answer, RunAnswer::Failed { ref reason } if reason.contains("off the network")));
+        assert_eq!(clock.now(), 1060);
+        assert!(transport.1.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_result_comes_back_and_the_envelope_binds_the_request() {
+        let (hop, _, transport) = hop(Arc::new(Here), r#"{"ok":true,"summary":"fine"}"#);
+        let answer = hop.run(request(false)).await;
+        assert!(matches!(answer, RunAnswer::Done { ref result } if result["summary"] == "fine"));
+        let calls = transport.1.lock().unwrap();
+        assert_eq!(calls[0].0, "admin-action");
+        let sent: Value = serde_json::from_str(&calls[0].1).unwrap();
+        assert_eq!(sent["action"], "status");
+        // The hash is over canonical JSON with sorted keys (the member's `hop_hash`).
+        assert_eq!(
+            inputs_hash("status", &json!({"b": 1, "a": [true, "x"]})),
+            hex(&Sha256::digest(br#"{"action":"status","inputs":{"a":[true,"x"],"b":1}}"#))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_start_answers_the_job_id_and_an_old_node_answers_update() {
+        let (hop1, _, transport) = hop(Arc::new(Here), r#"{"ok":true,"job":"0123456789abcdef"}"#);
+        assert!(matches!(hop1.run(request(true)).await, RunAnswer::Started { ref job } if job == "0123456789abcdef"));
+        assert_eq!(transport.1.lock().unwrap()[0].0, "admin-job start");
+        let (hop2, _, _) = hop(
+            Arc::new(Here),
+            r#"{"ok":false,"refused":"update_node","summary":"This node runs 0.9.1; update it to use this page."}"#,
+        );
+        assert!(matches!(hop2.run(request(false)).await, RunAnswer::Failed { ref reason } if reason.contains("update it")));
+    }
+
+    #[test]
+    fn the_ticket_travels_in_the_envelope_and_its_hash_is_signed() {
+        let (mut h, _, _) = hop(Arc::new(Here), "{}");
+        h.ticket = Some("ticket text".into());
+        let sent: Value = serde_json::from_str(&h.envelope(&request(false), "n").unwrap()).unwrap();
+        assert_eq!(sent["ticket"], "ticket text");
+        assert_eq!(sent["token"], "signed:\"n\"");
+    }
+}

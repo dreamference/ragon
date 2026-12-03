@@ -19,6 +19,7 @@
 pub mod alerts;
 mod arrival;
 mod audit;
+pub mod hop;
 pub mod jobs;
 mod lock;
 pub mod placement;
