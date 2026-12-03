@@ -24,11 +24,23 @@ SAMPLE: Final[dict[str, str]] = {
     "count": "99",
     "nodes": "99",
 }
+DOCS_KEYS: Final[str] = json.dumps(
+    [
+        "fleet.red", "fleet.red.reason", "fleet.red.hint", "fleet.red.group",
+        "fleet.still_red", "fleet.still_red.reason", "fleet.still_red.acked",
+        "fleet.still_red.amber", "fleet.still_red.silenced",
+        "fleet.morning_first", "fleet.morning_first.more", "fleet.morning_first.amber",
+        "fleet.morning_first.green", "fleet.green", "fleet.green.one",
+        "fleet.first_contact", "fleet.phone_path", "fleet.phone_path.reason",
+        "fleet.phone_path.hint",
+    ]
+)  # fmt: skip
 FIRST_LINES: Final[tuple[str, ...]] = (
     "fleet.red",
     "fleet.still_red",
     "fleet.morning_first",
     "fleet.morning_first.more",
+    "fleet.green.one",
     "fleet.morning_first.amber",
     "fleet.morning_first.green",
     "fleet.green",
@@ -50,6 +62,18 @@ def test_every_key_is_fleet_kind_and_every_kind_is_present() -> None:
     assert all(key.startswith("fleet.") for key in keys)
     for key, text in keys.items():
         assert isinstance(text, str) and text.strip(), key
+
+
+def test_the_key_set_is_exactly_the_documented_one() -> None:
+    assert set(table()) == set(json.loads(DOCS_KEYS))
+
+
+def test_first_lines_carry_their_mandatory_placeholders() -> None:
+    keys = table()
+    for key in ("fleet.red", "fleet.still_red", "fleet.green", "fleet.green.one"):
+        assert {"node", "component"} <= set(re.findall(r"\{(\w+)\}", keys[key])), key
+    assert "{day}" in keys["fleet.morning_first"] and "{node}" in keys["fleet.morning_first"]
+    assert "{day}" in keys["fleet.still_red"] and "{day}" in keys["fleet.green"]
 
 
 def test_placeholders_are_the_allowed_set() -> None:
