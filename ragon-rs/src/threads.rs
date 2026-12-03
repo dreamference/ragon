@@ -360,7 +360,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     run_in(home.as_path(), args, &mut std::io::stdout())
 }
 
-#[cfg(test)]
+// The fixtures link Ask folders with Unix symlinks, which Windows creates only with extra rights.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
