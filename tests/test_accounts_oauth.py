@@ -991,3 +991,51 @@ def test_a_signed_in_person_approves_a_device_code(oauth, users):
     status, _, _ = post_json(oauth, "/oauth/device/approve", {"user_code": "ZZZZ-ZZZZ"}, alice)
     assert status == 400
     assert post_json(oauth, "/oauth/device/approve", {"user_code": "x"})[0] == 401
+
+
+def refresh_as(oauth, token, client):
+    return post_json(
+        oauth,
+        "/oauth/token",
+        {"client_id": client, "grant_type": "refresh_token", "refresh_token": token},
+    )
+
+
+def test_a_refresh_naming_ragon_web_is_refused_from_another_clients_session(oauth, users):
+    first = sign_in(oauth, "t-alice", ALICE_PW, client_id="ragon-cli")
+    status, _, body = refresh_as(oauth, first["refresh_token"], "ragon-web")
+    assert (status, body["error"]) == (400, "invalid_grant")
+    # Only that request is refused: the session still refreshes under its own client.
+    assert refresh_as(oauth, first["refresh_token"], "ragon-cli")[0] == 200
+
+
+def test_a_ragon_web_session_still_refreshes_as_ragon_web(oauth, users):
+    first = sign_in(oauth, "t-alice", ALICE_PW, client_id="ragon-web")
+    status, _, body = refresh_as(oauth, first["refresh_token"], "ragon-web")
+    assert status == 200
+    assert codex_claims(body["access_token"])["aud"] == "ragon-web"
+
+
+def test_codex_client_ids_still_refresh(oauth, users):
+    first = sign_in(oauth, "t-alice", ALICE_PW)
+    assert refresh_as(oauth, first["refresh_token"], CODEX_CLIENT)[0] == 200
+    assert refresh_as(oauth, first["refresh_token"], "codex_app_server")[0] == 200
+
+
+def test_the_device_flow_refuses_the_ragon_web_client(oauth, users):
+    for path, post in (
+        ("/api/accounts/deviceauth/usercode", post_json),
+        ("/oauth/device/code", post_form),
+    ):
+        status, _, body = post(oauth, path, {"client_id": "ragon-web"})
+        assert (status, body["error"]) == (400, "unauthorized_client")
+    status, _, body = post_form(
+        oauth,
+        "/oauth/token",
+        {
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": "x",
+            "client_id": "ragon-web",
+        },
+    )
+    assert (status, body["error"]) == (400, "unauthorized_client")

@@ -30,6 +30,7 @@ from dreamference.accounts.accounts_usage import AccountsUsage
 GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
 JSON_TYPE: Final[str] = "application/json"
+RESERVED_CLIENT: Final[str] = "ragon-web"
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 ME_PATH: Final[str] = "/ragon/v1/users/me"
 USERS_PATH: Final[str] = "/ragon/v1/users"
@@ -393,6 +394,10 @@ class AccountsOauth:
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
         client_id = fields.get("client_id")
         client = client_id if isinstance(client_id, str) and client_id else session["client_id"]
+        if client == RESERVED_CLIENT and session["client_id"] != RESERVED_CLIENT:
+            # Only ragon web's own password grant opens a ragon-web session.
+            self.store.audit("refresh", "-", "ragon", "invalid_grant")
+            return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
         answer = self.token_set(
             session["user"], client, session["machine"], session["session_id"], values[0]
         )
@@ -400,12 +405,20 @@ class AccountsOauth:
 
     # ----- device authorization (§5.5) ----------------------------------------------------
 
+    def reserved_client_refused(self) -> Answer:
+        """The device flow never opens a session for the client ragon web signs in with."""
+        return self.oauth_error(
+            400, "unauthorized_client", "This client cannot use the device flow."
+        )
+
     def codex_usercode(self, headers: dict[str, str], body: bytes) -> Answer:
         """Codex's `POST /api/accounts/deviceauth/usercode`."""
         fields = self.parse_body(headers, body)
         values = None if fields is None else self.text_fields(fields, "client_id")
         if values is None:
             return self.oauth_error(400, "invalid_request", "client_id is required.")
+        if values[0] == RESERVED_CLIENT:
+            return self.reserved_client_refused()
         return 200, {}, self.device.codex_usercode(values[0])
 
     def codex_poll(self, headers: dict[str, str], body: bytes) -> Answer:
@@ -423,6 +436,8 @@ class AccountsOauth:
         values = None if fields is None else self.text_fields(fields, "client_id")
         if values is None:
             return self.oauth_error(400, "invalid_request", "client_id is required.")
+        if values[0] == RESERVED_CLIENT:
+            return self.reserved_client_refused()
         return 200, {}, self.device.standard_code(values[0])
 
     def device_code_grant(self, fields: dict[str, Any]) -> Answer:
@@ -430,6 +445,8 @@ class AccountsOauth:
         values = self.text_fields(fields, "device_code", "client_id")
         if values is None:
             return self.oauth_error(400, "invalid_request", "device_code and client_id needed.")
+        if values[1] == RESERVED_CLIENT:
+            return self.reserved_client_refused()
         word, entry = self.device.device_grant(values[0], values[1])
         if entry is None or entry.user is None:
             return self.oauth_error(400, word, f"The device sign-in answered {word}.")
