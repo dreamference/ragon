@@ -270,7 +270,7 @@ describe("the desktop window's account messages (desktopAccount)", () => {
   });
 });
 
-interface AdminCase { name: string; message: Record<string, unknown>; accept: boolean; risk?: string; long?: boolean; network?: boolean; cuts?: boolean }
+interface AdminCase { name: string; message: Record<string, unknown>; accept: boolean; risk?: string; root?: string; long?: boolean; network?: boolean; cuts?: boolean }
 
 /** Every string a message carries, keys included. */
 function carriedStrings(value: unknown): string[] {
@@ -297,7 +297,7 @@ describe("Admin mode's action catalogue (adminActions)", () => {
         expect(refusal, testCase.name).toBeNull();
         if (testCase.message.type !== "admin/run") continue;
         const got = adminEffective(testCase.message.action as string, testCase.message.inputs as Record<string, unknown>);
-        for (const key of ["risk", "long", "network", "cuts"] as const) {
+        for (const key of ["risk", "root", "long", "network", "cuts"] as const) {
           if (testCase[key] !== undefined) expect(got[key], `${testCase.name}: ${key}`).toBe(testCase[key]);
         }
         continue;
@@ -324,6 +324,32 @@ describe("Admin mode's action catalogue (adminActions)", () => {
     expect(() => vetAdminInputs("node.power-cycle", { ...inputs, name: "a/b" })).toThrow(AdminRefusal);
     expect(() => vetAdminInputs("constructor", {})).toThrow(AdminRefusal);
     expect(() => vetAdminMessage({ type: "toString" })).toThrow(AdminRefusal);
+  });
+
+  it("lets fleet.run carry the danger and the root of the action it wraps", () => {
+    const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
+    file.adminActions.actions["host.setup"].risk = "danger";
+    file.adminActions.actions["host.setup"].root = "manual";
+    const patched = parsePolicy(file);
+    const got = adminEffective("fleet.run", { action: "host.setup", inputs: {}, tag: "lab" }, patched);
+    expect(got.risk).toBe("danger");
+    expect(got.root).toBe("manual");
+    expect(adminEffective("fleet.run", { action: "host.setup", inputs: {}, tag: "lab" }).root).toBe("helper");
+  });
+
+  it("offers an admin key only the actions no rule, inherit or noKey touches", () => {
+    const mint = (name: string) => () => vetAdminInputs("admin.key.mint", { name: "monitor", actions: [name], expires: "1d" });
+    for (const name of ["fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle"]) {
+      expect(mint(name), name).toThrow(AdminRefusal);
+    }
+    expect(mint("node.list")).not.toThrow();
+  });
+
+  it("refuses a text that starts with a dash and keeps text:N working", () => {
+    expect(() => vetAdminInputs("gmail.search", { query: "--help" })).toThrow(AdminRefusal);
+    expect(() => vetAdminInputs("night.every.add", { daily: true, task: "-x" })).toThrow(AdminRefusal);
+    expect(() => vetAdminInputs("gmail.search", { query: "a-b" })).not.toThrow();
+    expect(() => vetAdminInputs("night.every.add", { daily: true, task: "x".repeat(4000) })).not.toThrow();
   });
 
   it("refuses a malformed catalogue at load", () => {

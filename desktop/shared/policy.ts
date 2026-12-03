@@ -271,6 +271,7 @@ export interface AdminCatalogue {
   pickLists: Readonly<JsonObject>;
   noPage: Readonly<JsonObject>;
   actions: Readonly<Record<string, AdminAction>>;
+  settingsFields?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
 /** One action of the catalogue, as `policy.json` writes it. */
@@ -287,6 +288,7 @@ export interface AdminAction {
   oneOf?: readonly (readonly string[])[];
   atMostOne?: readonly (readonly string[])[];
   inherit?: string;
+  noKey?: boolean;
   when?: readonly AdminRule[];
 }
 
@@ -425,6 +427,8 @@ function isDate(value: string): boolean {
 const isHostname = (value: string): boolean => value.length > 0 && value.length <= 253 && value.split(".").every((label) => LABEL.test(label));
 const isPathPart = (value: string): boolean => PART.test(value) && value !== "." && value !== "..";
 const isWhole = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value);
+/** Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit` (either can raise the class to danger). */
+const keyMayHold = (action: AdminAction): boolean => action.risk !== "danger" && action.noKey !== true && (action.when ?? []).length === 0 && action.inherit === undefined;
 const count = (value: string, char: string): number => value.split(char).length - 1;
 
 /** A field counts as given when present, and a bool only when true. */
@@ -442,10 +446,24 @@ class AdminVetter {
       return isWhole(value) && low <= value && value <= high ? null : `not a whole number in ${low}..${high}`;
     }
     if (kind === "inputs") return this.inputsValue(value, siblings);
-    if (kind === "settings") return settingsValue(value);
+    if (kind === "settings") return this.settingsValue(value, siblings);
     if (kind.startsWith("upload:")) return uploadValue(kind, value);
     if (typeof value !== "string") return "not a string";
     return this.stringValue(kind, value);
+  }
+
+  /** The settings of a section: each key listed in `settingsFields`, each of its listed kind. */
+  private settingsValue(value: unknown, siblings: JsonObject): string | null {
+    if (!isObject(value) || Object.keys(value).length > ADMIN_SETTINGS_MAX) return `not an object of at most ${ADMIN_SETTINGS_MAX} settings`;
+    const table = this.section.settingsFields;
+    const fields = typeof siblings.section === "string" && table && own(table, siblings.section) ? table[siblings.section] : {};
+    for (const [key, item] of Object.entries(value)) {
+      if (!FIELD_NAME.test(key)) return "a setting with a name out of form";
+      if (!own(fields, key)) return "a setting the section does not list";
+      const why = this.value(fields[key], item, siblings);
+      if (why) return `a setting that is ${why}`;
+    }
+    return null;
   }
 
   private listValue(inner: string, value: unknown, siblings: JsonObject): string | null {
@@ -466,6 +484,7 @@ class AdminVetter {
     }
     if (kind === "text" || kind.startsWith("text:")) {
       const longest = kind === "text" ? ADMIN_TEXT_MAX : Number(kind.slice(5));
+      if (value.startsWith("-")) return "text that starts with -";
       return isAdminText(value, longest) ? null : `not text of 1 to ${longest} characters`;
     }
     if (kind === "duration" || kind.startsWith("duration:")) {
@@ -502,7 +521,7 @@ class AdminVetter {
     if (!own(this.section.actions, value)) return "not an action of the catalogue";
     const action = this.section.actions[value];
     if (kind === "action:fleet" && action.fleet !== true) return "not an action that runs on a fleet";
-    if (kind === "action:safe" && action.risk === "danger") return "a danger action";
+    if (kind === "action:safe" && !keyMayHold(action)) return "an action no admin API key may hold";
     return null;
   }
 
@@ -561,15 +580,6 @@ function shard(value: string): boolean {
   return match !== null && Number(match[1]) <= Number(match[2]) && Number(match[2]) <= ADMIN_LIST_MAX;
 }
 
-function settingsValue(value: unknown): string | null {
-  if (!isObject(value) || Object.keys(value).length > ADMIN_SETTINGS_MAX) return `not an object of at most ${ADMIN_SETTINGS_MAX} settings`;
-  for (const [key, item] of Object.entries(value)) {
-    if (!FIELD_NAME.test(key)) return "a setting with a name out of form";
-    if (!(typeof item === "boolean" || isWhole(item) || isAdminText(item, ADMIN_TEXT_MAX, 0))) return "a setting that is not true, false, a whole number or short text";
-  }
-  return null;
-}
-
 function uploadValue(kind: string, value: unknown): string | null {
   const [, wanted, most] = kind.split(":");
   const keys = isObject(value) ? Object.keys(value).sort().join(",") : "";
@@ -605,13 +615,14 @@ export function vetAdminInputs(action: string, inputs: unknown, lists: Readonly<
 }
 
 /** What an action is for these (checked) inputs: its `when` rules applied, and `fleet.run` raised to the action it runs. */
-export function adminEffective(action: string, inputs: JsonObject, policy: Policy = POLICY): { risk: AdminRisk; long: boolean; network: boolean; cuts: boolean } {
+export function adminEffective(action: string, inputs: JsonObject, policy: Policy = POLICY): { risk: AdminRisk; root: string; long: boolean; network: boolean; cuts: boolean } {
   const entry = policy.adminActions.actions[action];
-  const result = { risk: entry.risk, long: entry.long, network: entry.network, cuts: entry.cuts };
+  const result = { risk: entry.risk, root: entry.root, long: entry.long, network: entry.network, cuts: entry.cuts };
   const higher = (left: AdminRisk, right: AdminRisk): AdminRisk => (ADMIN_RISKS.indexOf(right) > ADMIN_RISKS.indexOf(left) ? right : left);
   if (entry.inherit !== undefined) {
     const inner = adminEffective(inputs[entry.inherit] as string, isObject(inputs.inputs) ? inputs.inputs : {}, policy);
     result.risk = higher(result.risk, inner.risk);
+    if (ADMIN_ROOTS.indexOf(inner.root) > ADMIN_ROOTS.indexOf(result.root)) result.root = inner.root;
     result.long ||= inner.long;
     result.network ||= inner.network;
     result.cuts ||= inner.cuts;
