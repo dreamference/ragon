@@ -536,11 +536,7 @@ pub fn node_peers(status: &str) -> Vec<Node> {
 fn peer_details(status: &str) -> Option<&str> {
     let after_peers = status
         .match_indices("\"peers\"")
-        .find_map(|(start, key)| {
-            status[start + key.len()..]
-                .trim_start()
-                .strip_prefix(':')
-        })?
+        .find_map(|(start, key)| status[start + key.len()..].trim_start().strip_prefix(':'))?
         .trim_start();
     let peers_at = status.len() - after_peers.len();
     let peers = &status[peers_at..enclosing_end(status, peers_at)?];
@@ -1143,15 +1139,19 @@ mod tests {
         assert!(node_peers("").is_empty());
         assert!(node_peers("not json at all").is_empty());
         assert!(
-            node_peers(r#"{"fqdn": "ragon-7c1e0c7a-58a4.netbird.selfhosted", "peers": {"total": 0}}"#)
-                .is_empty(),
+            node_peers(
+                r#"{"fqdn": "ragon-7c1e0c7a-58a4.netbird.selfhosted", "peers": {"total": 0}}"#
+            )
+            .is_empty(),
             "no details array, no peers: the own name is not one"
         );
     }
 
     #[test]
     fn only_a_node_shaped_peer_name_is_a_node() {
-        assert!(node_peer("ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted").is_some());
+        assert!(
+            node_peer("ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted").is_some()
+        );
         assert!(node_peer("mightling-7c1e0c7a.netbird.selfhosted").is_some());
         for name in [
             "laptop.netbird.selfhosted",
@@ -1169,11 +1169,15 @@ mod tests {
 
     #[test]
     fn a_node_known_by_its_overlay_name_only_is_never_probed_on_the_lan() {
-        let peer = node_peer("ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted").unwrap();
+        let peer =
+            node_peer("ragon-7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001.netbird.selfhosted").unwrap();
         // The LAN probe would panic: it must not run for an overlay-only node.
         let kept = reachable(peer.clone(), |_| panic!("probed"), || panic!("asked"));
         assert_eq!(kept, peer);
-        assert!(!enrolled().overlay_only(), "a node with a LAN address is not overlay-only");
+        assert!(
+            !enrolled().overlay_only(),
+            "a node with a LAN address is not overlay-only"
+        );
     }
 
     #[test]
