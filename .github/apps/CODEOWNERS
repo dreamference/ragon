@@ -319,3 +319,5 @@
 /tests/test_admin_root.py                      @dreamference/nodes @dreamference/security
 /dreamference/admin/root_ticket_error.py       @dreamference/nodes @dreamference/security
 /tests/test_fleet_monitor_messages.py            @dreamference/nodes
+/dreamference/admin/fleet_file.py                 @dreamference/security @dreamference/web
+/tests/test_admin_fleet_file.py                   @dreamference/security @dreamference/web

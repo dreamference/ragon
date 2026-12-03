@@ -1,0 +1,217 @@
+"""The fleet file (Admin row A41): the setup of a fleet in one file, encrypted with a passphrase.
+
+``fleet.export`` collects the settings, the node list, the placement rules and, when asked, the
+accounts; ``fleet.import`` rebuilds them on a fresh primary (RQ-54.1, RQ-54.2). The file is AES-256-GCM
+under a key scrypt derives from the passphrase the admin types; nothing in it is readable without
+the passphrase and a wrong one is refused before anything is applied. The passphrase is never kept.
+
+The sections are read and written through callables the caller passes in, so this module touches no
+machine state itself. User-facing text is in ``MESSAGES`` (English source; the keys move to the
+translation table in one step).
+"""
+
+import base64
+import json
+import os
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any, Final
+
+FORMAT: Final[str] = "ragon-fleet"
+VERSION: Final[int] = 1
+MAX_BYTES: Final[int] = 16 * 1024 * 1024
+SALT_BYTES: Final[int] = 16
+NONCE_BYTES: Final[int] = 12
+SCRYPT_N: Final[int] = 2**15
+SCRYPT_R: Final[int] = 8
+SCRYPT_P: Final[int] = 1
+MIN_PASSPHRASE: Final[int] = 8
+KDF: Final[str] = "scrypt"
+SECTIONS: Final[tuple[str, ...]] = ("settings", "nodes", "placement")
+ACCOUNTS: Final[str] = "accounts"
+# Applied in this order: the node list before the rules that name its nodes, accounts last.
+APPLY_ORDER: Final[tuple[str, ...]] = ("settings", "nodes", "placement", ACCOUNTS)
+
+MESSAGES: Final[dict[str, str]] = {
+    "fleet.file.passphrase_short": "The passphrase must be at least 8 characters.",
+    "fleet.file.not_a_fleet_file": "This is not a fleet file.",
+    "fleet.file.too_large": "The file is larger than 16 MB.",
+    "fleet.file.version": "This fleet file has a version this primary cannot read.",
+    "fleet.file.wrong_passphrase": "The passphrase is wrong or the file was changed.",
+    "fleet.file.unknown_section": "The file holds a section this primary does not know.",
+    "fleet.file.no_accounts": "The file holds no accounts.",
+}
+
+Collector = Callable[[], Any]
+Applier = Callable[[Any], None]
+
+
+class FleetFile:
+    """Builds and reads the encrypted fleet file; stateless."""
+
+    @classmethod
+    def _key(cls, passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+        """Derive the 256-bit key from the passphrase by scrypt.
+
+        Args:
+            passphrase: What the admin typed.
+            salt: The file's random salt.
+            n: scrypt cost.
+            r: scrypt block size.
+            p: scrypt parallelism.
+
+        Returns:
+            The 32-byte key.
+        """
+        from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+        return Scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
+
+    @classmethod
+    def _header(cls, salt: bytes, nonce: bytes) -> dict[str, Any]:
+        return {
+            "format": FORMAT,
+            "version": VERSION,
+            "kdf": KDF,
+            "n": SCRYPT_N,
+            "r": SCRYPT_R,
+            "p": SCRYPT_P,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+        }
+
+    @classmethod
+    def _aad(cls, header: Mapping[str, Any]) -> bytes:
+        return json.dumps(dict(header), sort_keys=True, separators=(",", ":")).encode("ascii")
+
+    @classmethod
+    def seal(cls, sections: Mapping[str, Any], passphrase: str) -> bytes:
+        """Encrypt the sections into the file's bytes.
+
+        Args:
+            sections: Section name to its JSON-able content.
+            passphrase: The admin's passphrase.
+
+        Returns:
+            The file: a JSON envelope whose body is AES-256-GCM ciphertext.
+
+        Raises:
+            ValueError: Short passphrase, an unknown section or a file over the size cap.
+        """
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        if len(passphrase) < MIN_PASSPHRASE:
+            raise ValueError(MESSAGES["fleet.file.passphrase_short"])
+        if set(sections) - set(APPLY_ORDER):
+            raise ValueError(MESSAGES["fleet.file.unknown_section"])
+        plain = json.dumps(
+            {"createdAt": datetime.now(UTC).isoformat(), "sections": dict(sections)},
+            sort_keys=True,
+        ).encode("utf-8")
+        salt, nonce = os.urandom(SALT_BYTES), os.urandom(NONCE_BYTES)
+        header = cls._header(salt, nonce)
+        key = cls._key(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        body = AESGCM(key).encrypt(nonce, plain, cls._aad(header))
+        out = json.dumps({**header, "data": base64.b64encode(body).decode("ascii")}).encode("ascii")
+        if len(out) > MAX_BYTES:
+            raise ValueError(MESSAGES["fleet.file.too_large"])
+        return out
+
+    @classmethod
+    def open(cls, blob: bytes, passphrase: str) -> dict[str, Any]:
+        """Decrypt a fleet file and return its sections.
+
+        Args:
+            blob: The file's bytes.
+            passphrase: The admin's passphrase.
+
+        Returns:
+            Section name to content.
+
+        Raises:
+            ValueError: Not a fleet file, too large, another version, an unknown section, or a
+                wrong passphrase or changed file (the two are not told apart).
+        """
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        if len(blob) > MAX_BYTES:
+            raise ValueError(MESSAGES["fleet.file.too_large"])
+        try:
+            doc = json.loads(blob)
+            if doc["format"] != FORMAT:
+                raise KeyError("format")
+            version = doc["version"]
+            header = {
+                k: doc[k] for k in ("format", "version", "kdf", "n", "r", "p", "salt", "nonce")
+            }
+            salt = base64.b64decode(doc["salt"], validate=True)
+            nonce = base64.b64decode(doc["nonce"], validate=True)
+            body = base64.b64decode(doc["data"], validate=True)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"]) from exc
+        if version != VERSION or header["kdf"] != KDF:
+            raise ValueError(MESSAGES["fleet.file.version"])
+        # The cost parameters come from the file: pin them so a crafted file cannot ask for a huge one.
+        if (header["n"], header["r"], header["p"]) != (SCRYPT_N, SCRYPT_R, SCRYPT_P):
+            raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
+        if len(salt) != SALT_BYTES or len(nonce) != NONCE_BYTES:
+            raise ValueError(MESSAGES["fleet.file.not_a_fleet_file"])
+        key = cls._key(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
+        try:
+            plain = AESGCM(key).decrypt(nonce, body, cls._aad(header))
+            sections = json.loads(plain)["sections"]
+        except (InvalidTag, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(MESSAGES["fleet.file.wrong_passphrase"]) from exc
+        if not isinstance(sections, dict) or set(sections) - set(APPLY_ORDER):
+            raise ValueError(MESSAGES["fleet.file.unknown_section"])
+        return sections
+
+    @classmethod
+    def export(
+        cls,
+        passphrase: str,
+        collectors: Mapping[str, Collector],
+        *,
+        accounts: bool = False,
+    ) -> bytes:
+        """Collect the fleet setup and seal it (``fleet.export``, RQ-54.1).
+
+        Args:
+            passphrase: The admin's passphrase.
+            collectors: Section name to a callable returning its content.
+            accounts: Also include the accounts (their hashes are in the file, so it is encrypted).
+
+        Returns:
+            The encrypted file's bytes.
+        """
+        names = list(SECTIONS) + ([ACCOUNTS] if accounts else [])
+        return cls.seal({name: collectors[name]() for name in names}, passphrase)
+
+    @classmethod
+    def restore(
+        cls,
+        blob: bytes,
+        passphrase: str,
+        appliers: Mapping[str, Applier],
+    ) -> list[str]:
+        """Rebuild the setup from a file (``fleet.import``, RQ-54.2).
+
+        The file is decrypted and checked whole before the first section is applied, so a wrong
+        passphrase or a damaged file changes nothing.
+
+        Args:
+            blob: The file's bytes.
+            passphrase: The admin's passphrase.
+            appliers: Section name to a callable that writes its content.
+
+        Returns:
+            The sections applied, in order.
+        """
+        sections = cls.open(blob, passphrase)
+        done: list[str] = []
+        for name in APPLY_ORDER:
+            if name in sections:
+                appliers[name](sections[name])
+                done.append(name)
+        return done
