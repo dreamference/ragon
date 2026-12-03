@@ -16,10 +16,14 @@ NODE_ARCHIVES: Final[dict[str, str]] = {
     "x86_64-pc-windows-msvc": "win-x64.zip",
     "x86_64-unknown-linux-gnu": "linux-x64.tar.xz",
 }
-PYTHON_LIBRARIES: Final[frozenset[str]] = frozenset(
+PYTHON_DISTRIBUTIONS: Final[frozenset[str]] = frozenset(
     {
+        "cffi",
+        "charset-normalizer",
         "contourpy",
+        "cryptography",
         "cycler",
+        "et-xmlfile",
         "fonttools",
         "kiwisolver",
         "lxml",
@@ -32,6 +36,7 @@ PYTHON_LIBRARIES: Final[frozenset[str]] = frozenset(
         "pdfminer-six",
         "pdfplumber",
         "pillow",
+        "pycparser",
         "pyparsing",
         "pypdf",
         "pypdfium2",
@@ -39,6 +44,7 @@ PYTHON_LIBRARIES: Final[frozenset[str]] = frozenset(
         "python-docx",
         "python-pptx",
         "reportlab",
+        "typing-extensions",
         "tzdata",
         "xlsxwriter",
     }
@@ -67,7 +73,7 @@ PERMISSIVE_LICENSES: Final[frozenset[str]] = frozenset(
 )
 REQUIREMENT: Final[re.Pattern[str]] = re.compile(
     r"(?P<name>[a-z0-9]+(?:-[a-z0-9]+)*)==[0-9][a-zA-Z0-9.!+]*"
-    r" --hash=sha256:[a-f0-9]{64} # license: (?P<license>\S.+)"
+    r" --hash=sha256:(?P<digest>[a-f0-9]{64}) # license: (?P<license>\S.+)"
 )
 SHA256: Final[re.Pattern[str]] = re.compile(r"[a-f0-9]{64}")
 SHA512_BYTES: Final[int] = 64
@@ -83,6 +89,7 @@ def _check_license(expression: str) -> None:
 def test_python_wheel_pins(target: str) -> None:
     """Require one hashed wheel line per distribution on each release target."""
     names = set()
+    reviews = json.loads((PINS / "wheel-bundles.json").read_text(encoding="utf-8"))
     for line in (PINS / f"python-{target}.txt").read_text(encoding="utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
@@ -92,7 +99,12 @@ def test_python_wheel_pins(target: str) -> None:
         assert name not in names, name
         names.add(name)
         _check_license(requirement["license"])
-    assert names >= PYTHON_LIBRARIES
+        if name in {"numpy", "reportlab"}:
+            review = reviews[requirement["digest"]]
+            assert review["distribution"] == name
+            status = "clear" if name == "numpy" and target.endswith("-apple-darwin") else "pending"
+            assert review["release_status"] == status
+    assert names == PYTHON_DISTRIBUTIONS
 
 
 def test_node_runtime_pins() -> None:
@@ -132,6 +144,8 @@ def test_node_package_pins() -> None:
         algorithm, hash_b64 = package["integrity"].split("-", 1)
         assert algorithm == "sha512", path
         assert len(base64.b64decode(hash_b64, validate=True)) == SHA512_BYTES, path
+        for name in package.get("dependencies", {}) | package.get("optionalDependencies", {}):
+            assert f"node_modules/{name}" in packages, (path, name)
         license_expression = package["license"]
         if path == "node_modules/jszip" and license_expression == "(MIT OR GPL-3.0-or-later)":
             license_expression = "MIT"
