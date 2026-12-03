@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { copyText } from "../clipboard";
 import { en } from "./english";
-import type { Action, AdminTransport, Inputs, NodeInfo, Request, Session } from "./transport";
+import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Result, type Session, type StepUpRequired } from "./transport";
 
 export function Dialog({ title, close, children, drawer }: { drawer?: boolean; title: string; close(): void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -16,16 +16,24 @@ export function Dialog({ title, close, children, drawer }: { drawer?: boolean; t
   </dialog>;
 }
 
-export function Confirmation({ action, inputs, node, accounts, confirm, close }: {
-  action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean;
+/** One attempt: with a proof, trade it for a bound token first; the primary may still answer `stepUp required`. */
+export async function submit(transport: AdminTransport, request: Request, proof?: string): Promise<Result | StepUpRequired> {
+  const token = proof === undefined ? undefined : await transport.stepUp(request, proof);
+  return transport.run(request, token);
+}
+
+/** `stepUp` is the primary's `stepUp required` answer: the password field shows whatever the input risk said. */
+export function Confirmation({ action, inputs, node, accounts, stepUp, confirm, close }: {
+  action: Action; inputs: Inputs; node: NodeInfo; accounts: boolean; stepUp?: boolean;
   confirm(proof: string): void; close(): void;
 }) {
   const [proof, setProof] = useState("");
-  const danger = action.risk === "danger";
+  const danger = stepUp === true || inputRisk(action, inputs) === "danger";
   const ready = !danger || (accounts ? proof.length > 0 : proof === node.name);
   return <Dialog title={action.label} close={close}>
     <button type="button" onClick={close}>{en.cancel}</button>
     <p>{action.effect(node.name, inputs)}</p>
+    {stepUp && <p role="status">{en.stepNeeded}</p>}
     {action.cuts && <p>{en.disconnect(node.name)}</p>}
     <form onSubmit={event => { event.preventDefault(); if (ready) confirm(proof); }}>
       {danger && <label>{accounts ? en.password : en.nameCheck(node.name)}
@@ -80,6 +88,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
 }) {
   const [inputs, setInputs] = useState<Inputs>({});
   const [pending, setPending] = useState<Request>();
+  const [required, setRequired] = useState(false);
   const [once, setOnce] = useState<Record<string, string>>();
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
@@ -87,12 +96,18 @@ export function ActionForm({ action, node, session, transport, openJob }: {
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   async function run(request: Request, proof?: string) {
     setPending(undefined);
+    setRequired(false);
     setBusy(true);
     try {
-      const token = proof === undefined ? undefined : await transport.stepUp(request, proof);
+      const result = await submit(transport, request, proof);
       if (!active.current) return;
-      const result = await transport.run(request, token);
-      if (!active.current) return;
+      if (needsStepUp(result)) {
+        // Nothing ran. Ask for the password in the same dialog and send again; a refusal after a proof is a failure.
+        if (proof !== undefined) throw new Error(en.failed);
+        setRequired(true);
+        setPending(request);
+        return;
+      }
       setSummary(result.summary);
       setOnce(result.once);
       if (result.job) openJob(result.job);
@@ -108,7 +123,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
         if (field.kind === "bool" && values[key] === undefined) values[key] = false;
       }
       const request = { action: action.id, node: node.id, inputs: values };
-      if (action.risk === "risky" || action.risk === "danger") setPending(request);
+      if (inputRisk(action, inputs) === "risky" || inputRisk(action, inputs) === "danger") setPending(request);
       else void run(request);
     }}>
       {Object.entries(action.inputs).map(([key, field]) => <Field key={key} {...field} value={inputs[key]}
@@ -124,8 +139,9 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : typeof value === "object" ? "<file>" : value])
     ))}</code></details>
     {summary && <p role="status">{summary}</p>}
-    {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts}
-      close={() => setPending(undefined)} confirm={proof => void run(pending, action.risk === "danger" ? proof : undefined)} />}
+    {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}
+      close={() => { setPending(undefined); setRequired(false); }}
+      confirm={proof => void run(pending, required || inputRisk(action, pending.inputs) === "danger" ? proof : undefined)} />}
     {once && <Once values={once} close={() => setOnce(undefined)} />}
   </section>;
 }

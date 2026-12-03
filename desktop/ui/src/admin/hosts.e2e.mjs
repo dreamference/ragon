@@ -59,7 +59,7 @@ for (const host of ["web", "electron"]) {
       }, host);
       await page.goto(origin);
       const button = name => page.getByRole("button", { name, exact: true });
-      if (host === "web") await button("Ask").waitFor();
+      if (host === "web") await button("Mode").waitFor();
       else await page.getByRole("heading", { name: "Starting Ragon…" }).waitFor();
       assert.equal(await button("Admin").count(), 0);
       async function changeRole(next) {
@@ -87,9 +87,16 @@ for (const host of ["web", "electron"]) {
       assert.equal(await dialog.getByRole("button", { name: "Send reset link on Primary" }).isEnabled(), false);
       await dialog.getByLabel("Enter a sample password").fill("sample");
       await dialog.getByRole("button", { name: "Send reset link on Primary" }).click();
-      await dialog.getByText("sample-reset-link").waitFor();
+      await page.getByText("Reset link sent to sample-chat. It is never shown here.").waitFor();
+      assert.equal(await page.getByText(/sample-reset-\w+/).count(), 0);
+      // A once answer only where the spec gives one: the invite link, gone after Close.
+      await page.getByLabel("Role", { exact: true }).selectOption("admin");
+      await button("Invite person").click();
+      await dialog.getByLabel("Enter a sample password").fill("sample");
+      await dialog.getByRole("button", { name: "Invite person on Primary" }).click();
+      await dialog.getByText("sample-invite-value").waitFor();
       await button("Close").click();
-      assert.equal(await page.getByText("sample-reset-link").count(), 0);
+      assert.equal(await page.getByText("sample-invite-value").count(), 0);
       await page.setViewportSize({ width: 390, height: 800 });
       await page.getByRole("navigation", { name: "Areas" }).waitFor({ state: "detached" });
       await button("Areas").click();
@@ -135,7 +142,8 @@ for (const host of ["web", "electron"]) {
       assert.equal(await confirm.isEnabled(), false);
       await dialog.getByLabel("Type Primary to confirm.").fill("Primary");
       await confirm.click();
-      await dialog.getByText("sample-reset-link").waitFor();
+      await page.getByText("Reset link sent to sample-chat. It is never shown here.").waitFor();
+      assert.equal(await page.getByText(/sample-reset-\w+/).count(), 0);
     } finally { await page.close(); }
   });
 }

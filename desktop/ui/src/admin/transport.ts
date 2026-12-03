@@ -33,22 +33,29 @@ export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
   inputs: Record<string, { label: string; kind: string | string[] }>;
   cuts?: boolean;
+  /** Raises the class for inputs the page can see (the early dialog); the primary's resolved risk decides. */
+  when?: (inputs: Inputs) => "risky" | "danger" | undefined;
   effect: (node: string, inputs: Inputs) => string;
   command: (inputs: Inputs) => string;
 }
 export interface Request { node: string; action: string; inputs: Inputs }
 export interface Job { id: string; node: string; label: string; state: "running" | "cancelled"; log: string[] }
 export interface Result { summary: string; once?: Record<string, string>; job?: string }
+/** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
+export interface StepUpRequired { stepUp: "required"; risk: "risky" | "danger" }
+export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRequired => "stepUp" in answer;
 export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
   catalogue(node: string): Action[];
   picks(node: string, list: string): string[];
   stepUp(request: Request, proof: string): Promise<string>;
-  run(request: Request, token?: string): Promise<Result>;
+  run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
   cancel(id: string): void;
 }
+
+export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
 
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -58,13 +65,19 @@ const actions: Action[] = [
     effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),
     command: inputs => `ragon-admin server stop${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
   { id: "node.user.reset", area: "accounts", label: en.reset, risk: "danger",
-    inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" }, channel: { label: en.channel, kind: "pick:node.user.channels?" } },
     effect: (node, inputs) => en.resetEffect(String(inputs.name), node),
     command: inputs => `ragon-admin node user reset ${inputs.name || "<name>"}` },
+  { id: "node.user.invite", area: "accounts", label: en.invite, risk: "change",
+    when: inputs => inputs.role === "admin" ? "danger" : undefined,
+    inputs: { role: { label: en.role, kind: ["user", "admin"] } },
+    effect: (node, inputs) => en.inviteEffect(String(inputs.role), node),
+    command: inputs => `ragon-admin node user invite --role ${inputs.role || "<role>"}` },
 ];
 
 // One in-memory primary per signed-in shell. No IPC, HTTP, storage or process execution.
-export function mockPrimary(): AdminTransport {
+// `overlay` stands in for the primary's own arrival-interface check: a risky action then needs step-up too.
+export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
   const proofs = new Map<string, string>();
@@ -75,7 +88,7 @@ export function mockPrimary(): AdminTransport {
     nodes, primary: nodes[0].id,
     catalogue: node => node === nodes[0].id ? actions :
       actions.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false })),
-    picks: (_node, list) => list === "node.user.list" ? [en.sampleAccount] : [],
+    picks: (_node, list) => list === "node.user.list" ? [en.sampleAccount] : list === "node.user.channels" ? [en.sampleChannel] : [],
     async stepUp(request, proof) {
       if (!proof) throw new Error(en.failed);
       const token = String(++sequence);
@@ -85,12 +98,17 @@ export function mockPrimary(): AdminTransport {
     async run(request, token) {
       const action = this.catalogue(request.node).find(entry => entry.id === request.action);
       if (!nodes.some(node => node.id === request.node) || !action) throw new Error(en.failed);
-      if (action.risk === "danger") {
-        const bound = proofs.get(token ?? "");
-        proofs.delete(token ?? "");
+      // The primary's resolved risk, never the page's: danger always, risky over the overlay.
+      const resolved = request.inputs.role === "admin" && action.id === "node.user.invite" ? "danger" : action.risk;
+      if (resolved === "danger" || (resolved === "risky" && options.overlay)) {
+        if (token === undefined) return { stepUp: "required", risk: resolved };
+        const bound = proofs.get(token);
+        proofs.delete(token);
         if (bound !== JSON.stringify(request)) throw new Error(en.failed);
-        return { summary: en.resetResult, once: { [en.resetLink]: en.mockLink } };
       }
+      // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
+      if (action.id === "node.user.reset") return { summary: en.resetSent(String(request.inputs.channel || en.sampleChannel)) };
+      if (action.id === "node.user.invite") return { summary: en.started, once: { [en.inviteLink]: en.sampleInvite } };
       if (action.id === "server.stop") {
         const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [en.jobLog] };
         jobs.push(job);

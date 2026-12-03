@@ -260,7 +260,7 @@ export function App() {
     return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
   const adminSession = HOST === "web" ? webAccount : account;
-  const allowed = !PANE && !POPOUT && canAdmin(adminSession);
+  const allowed = !POPOUT && canAdmin(adminSession);
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const adminTransport = useMemo(() => mockPrimary(), [principal]);
   useEffect(() => setAdminOpen(false), [principal]);
@@ -2944,11 +2944,6 @@ export function App() {
     };
   }, []);
 
-  if (adminOpen && allowed) {
-    return <AdminShell key={principal} session={adminSession} transport={adminTransport}
-      modes={<ModeSwitch view="admin" admin select={selectMode} />} />;
-  }
-
   const lost = state.server !== "ready" && everReady.current;
   // Hooks stay above the start-up page's early return: one after it ends the page with React error 310 once the server is ready.
   /** The other nodes this client could use (Home's location menu shows them only when there are some). */
@@ -2957,6 +2952,11 @@ export function App() {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
   }, []);
+  if (adminOpen && allowed) {
+    return <AdminShell key={principal} session={adminSession} transport={adminTransport}
+      modes={<ModeSwitch view="admin" admin select={selectMode} />} />;
+  }
+
   if (state.server !== "ready" && !lost) {
     return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
       modes={allowed ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
@@ -3183,8 +3183,8 @@ export function App() {
           )} />
         <div className="sidebar-body">
         <div className="sidebar-header">
-          {allowed ? <ModeSwitch view={view} admin select={selectMode} />
-            : <AskWorkSwitch view={view} onPick={switchView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />}
+          <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
+          {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>Admin</button> : null}
           <span className="spacer" />
           <TipButton label={activitySide ? "Turn off activity view" : "View activity"} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
           <TipButton label="Search" keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />

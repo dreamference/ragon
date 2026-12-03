@@ -24,7 +24,9 @@ export const en = {
   stopEffect: (node: string, port?: number) =>
     `Stop the model server${port ? ` on port ${port}` : ""} on ${node}. Running sessions will end.`,
   resetEffect: (name: string, node: string) => `Send a reset link for ${name} on ${node} and sign this account out on every device.`,
-  resetResult: "Reset link created.", resetLink: "Reset link",
-  jobLog: "Stopping the sample server.", mockLink: "sample-reset-link",
+  resetSent: (channel: string) => `Reset link sent to ${channel}. It is never shown here.`,
+  invite: "Invite person", role: "Role", inviteEffect: (role: string, node: string) => `Create a one-time invite with role ${role} on ${node}.`,
+  inviteLink: "Invite link", sampleInvite: "sample-invite-value", stepNeeded: "This action needs your password again.",
+  jobLog: "Stopping the sample server.", channel: "Chat", sampleChannel: "sample-chat",
   uploadLimit: (bytes: number) => `Choose a file of at most ${bytes} bytes.`,
 };

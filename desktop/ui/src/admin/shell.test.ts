@@ -2,9 +2,9 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
-import { Confirmation, Once } from "./ActionForm";
+import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
-import { canAdmin, mockPrimary, type Session } from "./transport";
+import { canAdmin, mockPrimary, needsStepUp, type Session } from "./transport";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 const noop = () => {};
@@ -58,12 +58,52 @@ describe("T15 shared renderer", () => {
 
   it("binds the mock proof once and keeps secret results out of jobs", async () => {
     const primary = mockPrimary();
-    const request = { node: primary.primary, action: "node.user.reset", inputs: { name: "sample-account" } };
+    const request = { node: primary.primary, action: "node.user.invite", inputs: { role: "admin" } };
     const proof = await primary.stepUp(request, "sample");
-    await expect(primary.run({ ...request, inputs: { name: "other" } }, proof)).rejects.toThrow();
+    await expect(primary.run({ ...request, inputs: { role: "admin", note: "x" } }, proof)).rejects.toThrow();
     const bound = await primary.stepUp(request, "sample");
-    expect((await primary.run(request, bound)).once).toBeDefined();
+    const done = await primary.run(request, bound);
+    expect(needsStepUp(done) ? undefined : done.once).toEqual({ "Invite link": "sample-invite-value" });
     await expect(primary.run(request, bound)).rejects.toThrow();
     expect(primary.jobs(request.node)).toEqual([]);
+  });
+
+  it("never hands the admin a reset link and gives a once answer only where the spec does", async () => {
+    const primary = mockPrimary();
+    const request = { node: primary.primary, action: "node.user.reset", inputs: { name: "sample-account" } };
+    const done = await primary.run(request, await primary.stepUp(request, "sample"));
+    expect(needsStepUp(done)).toBe(false);
+    expect(JSON.stringify(done)).not.toMatch(/link[^ ]*value|sample-reset|"once"/i);
+    const stop = { node: primary.primary, action: "server.stop", inputs: {} };
+    expect(await primary.run(stop)).not.toHaveProperty("once");
+  });
+
+  it("T7 page case: the primary's stepUp required answer shows the password field and resends with the token", async () => {
+    const transport = mockPrimary({ overlay: true });
+    const node = transport.nodes[0];
+    const action = transport.catalogue(node.id).find(entry => entry.id === "server.stop")!;
+    const request = { node: node.id, action: action.id, inputs: {} };
+    // The early dialog from the input risk (risky) asks for no password.
+    const early = { action, inputs: {}, node, accounts: true, confirm: noop, close: noop };
+    expect(render(h(Confirmation, early))).not.toContain('type="password"');
+    // The primary decides: nothing ran, the page is told to ask.
+    expect(await submit(transport, request)).toEqual({ stepUp: "required", risk: "risky" });
+    expect(transport.jobs(node.id)).toEqual([]);
+    expect(render(h(Confirmation, { ...early, stepUp: true }))).toContain('type="password"');
+    // Resent with the proof it runs once.
+    const sent = await submit(transport, request, "sample");
+    expect(needsStepUp(sent)).toBe(false);
+    expect(transport.jobs(node.id)).toHaveLength(1);
+    // The same action on the LAN runs after the dialog alone.
+    expect(needsStepUp(await submit(mockPrimary(), request))).toBe(false);
+  });
+
+  it("draws the early step-up dialog from the input risk", () => {
+    const transport = mockPrimary();
+    const node = transport.nodes[0];
+    const invite = transport.catalogue(node.id).find(entry => entry.id === "node.user.invite")!;
+    const props = { action: invite, node, accounts: true, confirm: noop, close: noop };
+    expect(render(h(Confirmation, { ...props, inputs: { role: "user" } }))).not.toContain('type="password"');
+    expect(render(h(Confirmation, { ...props, inputs: { role: "admin" } }))).toContain('type="password"');
   });
 });
