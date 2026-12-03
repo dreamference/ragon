@@ -1,13 +1,18 @@
 /**
  * T4, the egress rule by construction and by the bundle (spec §6, §9):
  * - no URL outside a fixed allowlist in what the `.vsix` carries;
- * - the manifest's dependencies within a short allowlist, and no runtime package in the lockfile;
- * - no network module or browser network API in the extension's code;
+ * - the manifest's dependencies within a short allowlist, no extension it pulls in, and no
+ *   runtime package in the lockfile;
+ * - the extension's code imports only the editor's API, its own modules and a short list of
+ *   Node built-ins, and uses no network API;
  * - the webview's content security policy has no `connect-src`.
  *
- * What is scanned: a packed `.vsix` when there is one (`RAGON_VSIX`, or a `*.vsix` in this
- * folder), its entries inflated; otherwise every file `.vscodeignore` lets into the package, plus
- * `src/`, whose code becomes the bundle. Finding nothing to scan is a failure, never a pass.
+ * What is scanned: the packed `.vsix` when there is one (`RAGON_VSIX`, or the one `*.vsix` in
+ * this folder; two are refused), its entries inflated, its own `package.json` and its scripts;
+ * otherwise every file `.vscodeignore` (and the packager's own defaults) lets into the package,
+ * plus `src/`, whose code becomes the bundle. `node_modules/` is never walked: the packager adds
+ * only runtime dependencies from it, and the lockfile test allows none. Finding nothing to scan is
+ * a failure, never a pass.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -55,18 +60,56 @@ const RUNTIME_SECTIONS = [
   "bundledDependencies",
 ] as const;
 
-/** Any scheme that reaches a network, with whatever follows up to a delimiter. */
-const URL_PATTERN = /\b(?:https?|wss?|ftp):\/\/[^\s"'`<>()[\]{}\\,;]*/gi;
+/** Manifest sections that make the editor install other extensions into the same host. */
+const EXTENSION_SECTIONS = ["extensionDependencies", "extensionPack"] as const;
 
-/** Network modules and browser network APIs the extension's code must not use. */
+/** The modules the extension's code may import: the editor's API and these Node built-ins. */
+const NODE_BUILTINS: ReadonlySet<string> = new Set([
+  "buffer",
+  "child_process",
+  "crypto",
+  "events",
+  "fs",
+  "fs/promises",
+  "os",
+  "path",
+  "process",
+  "readline",
+  "stream",
+  "string_decoder",
+  "url",
+  "util",
+]);
+
+/** `node:net` only where the context socket lives (row I6), for its Unix socket. */
+const NET_ALLOWED_IN: ReadonlySet<string> = new Set(["src/ipc.ts"]);
+
+/** Any scheme that reaches a network, JSON-escaped slashes included, with what follows. */
+const URL_PATTERN = /(?:https?|wss?|ftp):\\?\/\\?\/[^\s"'`<>()[\]{}\\,;]*/gi;
+
+/** Every module specifier a file names. */
+const SPECIFIERS: readonly RegExp[] = [
+  /\bfrom\s*["'`]([^"'`]+)["'`]/g,
+  /\bimport\s*["'`]([^"'`]+)["'`]/g,
+  /\bimport\s*\(\s*["'`]([^"'`]+)["'`]/g,
+  /\brequire\s*\(\s*["'`]([^"'`]+)["'`]/g,
+];
+
+/** Browser network APIs and module loading the specifier check cannot see. */
 const NETWORK_CODE: readonly RegExp[] = [
-  /\b(?:require\s*\(|from\s+|import\s*\(\s*)["'](?:node:)?(?:http|https|http2|tls|dgram|undici)["']/,
-  /(?<![\w.])fetch\s*\(/,
+  /\bfetch\s*\(/,
   /\bXMLHttpRequest\b/,
   /\bWebSocket\b/,
   /\bEventSource\b/,
   /\bsendBeacon\b/,
+  /\brequire\s*\(\s*[^"'`\s)]/,
+  /\bimport\s*\(\s*[^"'`\s)]/,
+  /\bcreateRequire\b/,
+  /\bprocess\.binding\s*\(/,
 ];
+
+/** The packager's own exclusions, applied before `.vscodeignore`. */
+const PACKAGER_IGNORES = [".vscode-test/**", ".vscode-test-web/**", "**/.git/**", "**/*.vsix"];
 
 /** A file and its text. */
 interface Entry {
@@ -74,7 +117,7 @@ interface Entry {
   text: string;
 }
 
-/** Turn one `.vscodeignore` line into a regular expression over a path relative to the root. */
+/** Turn one ignore pattern into a regular expression over a path relative to the root. */
 function ignoreRegex(pattern: string): RegExp {
   const body = pattern
     .replace(/^\//, "")
@@ -88,30 +131,38 @@ function ignoreRegex(pattern: string): RegExp {
   return new RegExp(`^${body}(?:/.*)?$`);
 }
 
+/** Whether the packager leaves `name` out: the last matching rule decides, a `!` rule keeps it. */
+export function ignored(name: string, lines: string[]): boolean {
+  let out = false;
+  for (const line of [...PACKAGER_IGNORES, ...lines]) {
+    const negated = line.startsWith("!");
+    if (ignoreRegex(negated ? line.slice(1) : line).test(name)) out = !negated;
+  }
+  return out;
+}
+
 /** Every file under `dir`, as paths relative to the root with `/` separators. */
 function walk(dir: string): string[] {
   const found: string[] = [];
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
-    if (name === "node_modules" || name === ".git") continue;
+    if (["node_modules", ".git", ".vscode-test", ".vscode-test-web"].includes(name)) continue;
     if (statSync(path).isDirectory()) found.push(...walk(path));
     else found.push(relative(ROOT, path).split(sep).join("/"));
   }
   return found;
 }
 
-/** The files the package would carry (`.vscodeignore` applied), plus `src/`, which the bundle is made of. */
+/** The files the package would carry, plus `src/` (not its tests), which the bundle is made of. */
 function stagedEntries(): Entry[] {
-  const ignore = existsSync(join(ROOT, ".vscodeignore"))
+  const rules = existsSync(join(ROOT, ".vscodeignore"))
     ? readFileSync(join(ROOT, ".vscodeignore"), "utf8")
         .split("\n")
         .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith("#") && !line.startsWith("!"))
-        .map(ignoreRegex)
+        .filter((line) => line && !line.startsWith("#"))
     : [];
   return walk(ROOT)
-    .filter((name) => name.startsWith("src/") || !ignore.some((rule) => rule.test(name)))
-    .filter((name) => !name.endsWith(".vsix") && !/\.test\.ts$/.test(name) && !name.startsWith("test/"))
+    .filter((name) => !ignored(name, rules) || (name.startsWith("src/") && !/\.test\.ts$/.test(name)))
     .map((name) => ({ name, text: readFileSync(join(ROOT, name), "latin1") }));
 }
 
@@ -141,17 +192,30 @@ export function zipEntries(archive: Buffer): Entry[] {
   return entries;
 }
 
-/** The packed `.vsix`, when there is one. */
-function packedVsix(): string | undefined {
-  if (process.env.RAGON_VSIX) return process.env.RAGON_VSIX;
-  const packed = readdirSync(ROOT).filter((name) => name.endsWith(".vsix"));
-  return packed.length > 0 ? join(ROOT, packed.sort().at(-1) as string) : undefined;
+/** The packed `.vsix`, when there is one; two in this folder are refused, never guessed between. */
+export function packedVsix(names: string[], fromEnv: string | undefined): string | undefined {
+  if (fromEnv) return fromEnv;
+  const packed = names.filter((name) => name.endsWith(".vsix"));
+  if (packed.length > 1) throw new Error(`more than one .vsix to scan (${packed.join(", ")}): keep one or set RAGON_VSIX`);
+  return packed.length === 1 ? join(ROOT, packed[0]) : undefined;
 }
 
-/** What the test scans: the `.vsix`'s entries, or the staged files. */
-function scanned(): Entry[] {
-  const vsix = packedVsix();
-  return vsix ? zipEntries(readFileSync(vsix)) : stagedEntries();
+/** What the tests read: the `.vsix`'s entries (names without `extension/`), or the staged files. */
+function scanned(): { entries: Entry[]; packed: boolean } {
+  const vsix = packedVsix(readdirSync(ROOT), process.env.RAGON_VSIX);
+  if (!vsix) return { entries: stagedEntries(), packed: false };
+  const entries = zipEntries(readFileSync(vsix)).map(({ name, text }) => ({
+    name: name.replace(/^extension\//, ""),
+    text,
+  }));
+  return { entries, packed: true };
+}
+
+/** The manifest the package carries: the `.vsix`'s own, else the folder's. */
+function manifest(): Record<string, unknown> {
+  const { entries } = scanned();
+  const packed = entries.find((entry) => entry.name === "package.json");
+  return JSON.parse(packed ? packed.text : readFileSync(join(ROOT, "package.json"), "utf8"));
 }
 
 /** Every URL in the entries outside the allowlist, as `file: url`. */
@@ -159,10 +223,30 @@ export function foreignUrls(entries: Entry[]): string[] {
   const found: string[] = [];
   for (const { name, text } of entries) {
     for (const match of text.matchAll(URL_PATTERN)) {
-      const url = match[0].replace(/[.:]+$/, "");
+      const url = match[0].replace(/\\\//g, "/").replace(/[.:]+$/, "");
       if (!URL_ALLOWLIST.has(url)) found.push(`${name}: ${url}`);
     }
   }
+  return found;
+}
+
+/** Every import outside the allowlist and every network API in a file, as `file: what`. */
+export function networkCode(name: string, text: string): string[] {
+  const found: string[] = [];
+  for (const rule of SPECIFIERS) {
+    for (const match of text.matchAll(rule)) {
+      const specifier = match[1];
+      const builtin = specifier.replace(/^node:/, "");
+      const allowed =
+        specifier === "vscode" ||
+        specifier.startsWith("./") ||
+        specifier.startsWith("../") ||
+        NODE_BUILTINS.has(builtin) ||
+        (builtin === "net" && NET_ALLOWED_IN.has(name));
+      if (!allowed) found.push(`${name}: imports ${specifier}`);
+    }
+  }
+  for (const rule of NETWORK_CODE) if (rule.test(text)) found.push(`${name}: ${rule.source}`);
   return found;
 }
 
@@ -208,10 +292,10 @@ function zipOf(files: Record<string, string>): Buffer {
 }
 
 test("the package carries no URL outside the allowlist", () => {
-  const entries = scanned();
+  const { entries } = scanned();
   // Nothing to scan proves nothing.
   expect(entries.length).toBeGreaterThan(0);
-  expect(entries.some((entry) => /(^|\/)package\.json$/.test(entry.name))).toBe(true);
+  expect(entries.some((entry) => entry.name === "package.json")).toBe(true);
   expect(foreignUrls(entries)).toEqual([]);
 });
 
@@ -229,18 +313,46 @@ test("the scan reads inside deflated entries and catches every network scheme", 
     "extension/dist/extension.js: https://telemetry.example.invalid/v1",
     "extension/dist/extension.js: wss://x.invalid/",
   ]);
-  // A URL built at run time still leaves its scheme in the bundle.
-  expect(foreignUrls([{ name: "a.js", text: 'const u = "https://" + host;' }])).toEqual(["a.js: https://"]);
+  // A URL after an escape, after a word character, JSON-escaped, or built at run time.
+  const tricky = [
+    'const a = "line\\nhttps://a.invalid/x";',
+    'const b = "\\thttp://b.invalid";',
+    "x_https://c.invalid",
+    '{"u": "https:\\/\\/d.invalid\\/p"}',
+    'const u = "https://" + host;',
+  ];
+  expect(foreignUrls(tricky.map((text, index) => ({ name: `f${index}`, text })))).toEqual([
+    "f0: https://a.invalid/x",
+    "f1: http://b.invalid",
+    "f2: https://c.invalid",
+    "f3: https://d.invalid",
+    "f4: https://",
+  ]);
 });
 
-test("the manifest's dependencies are within the allowlist", () => {
-  const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+test("two packages are refused rather than one picked", () => {
+  expect(() => packedVsix(["ragon-0.9.9.vsix", "ragon-0.9.10.vsix"], undefined)).toThrow(/more than one/);
+  expect(packedVsix(["ragon-0.9.10.vsix", "a.ts"], undefined)).toBe(join(ROOT, "ragon-0.9.10.vsix"));
+  expect(packedVsix([], "/tmp/x.vsix")).toBe("/tmp/x.vsix");
+  expect(packedVsix(["a.ts"], undefined)).toBeUndefined();
+});
+
+test("a file a negation keeps in the package is scanned", () => {
+  expect(ignored("media/x.js", ["media/**", "!media/x.js"])).toBe(false);
+  expect(ignored("media/y.js", ["media/**", "!media/x.js"])).toBe(true);
+  expect(ignored(".vscode-test/vscode/code", [])).toBe(true);
+  expect(ignored("test/bundle.test.ts", [])).toBe(false);
+});
+
+test("the manifest's dependencies are within the allowlist and pull in no other extension", () => {
+  const packageJson = manifest();
   for (const section of RUNTIME_SECTIONS) {
-    const value = manifest[section] ?? {};
-    const names = Array.isArray(value) ? value : Object.keys(value);
+    const value = packageJson[section] ?? {};
+    const names = Array.isArray(value) ? value : Object.keys(value as object);
     expect(names.filter((name: string) => !RUNTIME_DEPENDENCIES.has(name)), section).toEqual([]);
   }
-  const dev = Object.keys(manifest.devDependencies ?? {});
+  for (const section of EXTENSION_SECTIONS) expect(packageJson[section] ?? [], section).toEqual([]);
+  const dev = Object.keys((packageJson.devDependencies as object) ?? {});
   expect(dev.filter((name) => !DEV_DEPENDENCIES.has(name))).toEqual([]);
 });
 
@@ -257,20 +369,34 @@ test("the lockfile puts no package at run time", () => {
   expect(runtime).toEqual([]);
 });
 
-test("the extension's code uses no network module or network API", () => {
-  const code = walk(ROOT).filter(
-    (name) => /^(src|media)\/.*\.(ts|js|mjs|cjs|html)$/.test(name) && !/\.test\.ts$/.test(name),
-  );
-  expect(code.length).toBeGreaterThan(0);
-  const offending = code.flatMap((name) => {
-    const text = readFileSync(join(ROOT, name), "utf8");
-    return NETWORK_CODE.filter((rule) => rule.test(text)).map((rule) => `${name}: ${rule.source}`);
-  });
-  expect(offending).toEqual([]);
+test("the extension's code imports nothing outside the allowlist and uses no network API", () => {
+  const sources = walk(ROOT)
+    .filter((name) => /^(src|media)\/.*\.(ts|js|mjs|cjs|html)$/.test(name) && !/\.test\.ts$/.test(name))
+    .map((name) => ({ name, text: readFileSync(join(ROOT, name), "utf8") }));
+  const { entries, packed } = scanned();
+  const bundled = packed ? entries.filter((entry) => /\.(js|mjs|cjs|html)$/.test(entry.name)) : [];
+  const code = [...sources, ...bundled];
+  expect(sources.length).toBeGreaterThan(0);
+  expect(code.flatMap(({ name, text }) => networkCode(name, text))).toEqual([]);
+});
+
+test("the network code check catches what it is for", () => {
+  const cases: Record<string, string> = {
+    "src/a.ts": 'import * as net from "node:net"; net.connect(443, "x");',
+    "src/b.ts": "globalThis.fetch(url); window.fetch(url); self.fetch(url);",
+    "src/c.ts": "const h = require(`https`);",
+    "src/d.ts": "const r = require; const m = r(name); require(name);",
+    "src/e.ts": 'import { lookup } from "node:dns";',
+    "src/f.ts": 'import got from "got";',
+  };
+  for (const [name, text] of Object.entries(cases)) expect(networkCode(name, text), name).not.toEqual([]);
+  expect(networkCode("src/ipc.ts", 'import * as net from "node:net";')).toEqual([]);
+  expect(networkCode("src/ok.ts", 'import * as vscode from "vscode"; import { a } from "./a";')).toEqual([]);
 });
 
 test("the webview's policy has no connect-src and loads only from the extension", () => {
-  const source = "vscode-webview://resource";
+  // The form `webview.cspSource` takes in the editor.
+  const source = "https://*.vscode-cdn.net";
   const csp = contentSecurityPolicy(source);
   expect(csp).toContain("default-src 'none'");
   expect(csp).not.toMatch(/connect-src/i);
@@ -283,9 +409,7 @@ test("the webview's policy has no connect-src and loads only from the extension"
   const policies = [...html.matchAll(/http-equiv="Content-Security-Policy"\s+content="([^"]*)"/g)];
   expect(policies.map((match) => match[1])).toEqual([csp]);
   // No connect-src directive (the name followed by a source) anywhere in the code or the media.
-  const elsewhere = walk(ROOT).filter(
-    (name) => /^(src|media)\//.test(name) && !/\.test\.ts$/.test(name),
-  );
+  const elsewhere = walk(ROOT).filter((name) => /^(src|media)\//.test(name) && !/\.test\.ts$/.test(name));
   expect(elsewhere.length).toBeGreaterThan(0);
   const directive = /connect-src\s+[^\s`]/i;
   expect(elsewhere.filter((name) => directive.test(readFileSync(join(ROOT, name), "utf8")))).toEqual([]);
