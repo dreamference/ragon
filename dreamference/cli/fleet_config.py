@@ -10,15 +10,22 @@ import tomllib
 from collections.abc import Callable
 from typing import Any, Final
 
-HOUR: Final[re.Pattern[str]] = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
-DURATION: Final[re.Pattern[str]] = re.compile(r"[1-9]\d*[smhd]")
-SIZE: Final[re.Pattern[str]] = re.compile(r"[1-9]\d*[KMGT]")
-CONTROL: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
+HOUR: Final[re.Pattern[str]] = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+DURATION: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{0,11}[smhd]")
+SIZE: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{0,6}[KMGT]")
+CONTROL: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+BASIC_STRING: Final[re.Pattern[str]] = re.compile(r'"(?:[^"\\]|\\[nt\\"])*"')
+SWITCH_TABLE: Final[str] = "monitor.fleet"
+TRUE: Final[str] = "true"
+EQUALS: Final[str] = "="
+SINGLE_BRACKET: Final[str] = "["
+SWITCH_KEY: Final[str] = "enabled"
 QUOTED: Final[str] = r'"((?:[^"\\]|\\.)*)"\s*'
 BARE: Final[str] = r"([A-Za-z0-9_-]+)\s*"
 COMMENT: Final[re.Pattern[str]] = re.compile(r'^((?:[^"#]|"(?:[^"\\]|\\.)*")*)#.*$')
 HEADER: Final[re.Pattern[str]] = re.compile(r"(\[\[?)(.*?)(\]\]?)")
 ARRAY_BRACKETS: Final[int] = 2
+DEFAULT_VALUES: Final[dict[str, str]] = {"daily_hour": "08:00", "quiet_hours": "23:00-07:00"}
 BOOL: Final[str] = "bool"
 DEFAULTS: Final[str] = "defaults"
 COMPONENT: Final[str] = "component"
@@ -84,11 +91,19 @@ class FleetConfig:
         Returns:
             bool: True only for `enabled = true`.
         """
-        try:
-            table = tomllib.loads(config_text).get("monitor", {}).get("fleet", {})
-        except tomllib.TOMLDecodeError:
-            return False
-        return isinstance(table, dict) and table.get("enabled") is True
+        inside = False
+        for raw in config_text.split("\n"):
+            body = COMMENT.sub(r"\1", raw.removesuffix("\r")).strip()
+            header = HEADER.fullmatch(body)
+            if header and len(header.group(1)) == len(header.group(3)):
+                inside = (
+                    header.group(1) == SINGLE_BRACKET and header.group(2).strip() == SWITCH_TABLE
+                )
+            elif inside and EQUALS in body:
+                key, _, value = body.partition(EQUALS)
+                if key.strip() == SWITCH_KEY:
+                    return value.strip() == TRUE
+        return False
 
     @classmethod
     def valid(cls, kind: str, value: object) -> bool:
@@ -141,7 +156,7 @@ class FleetConfig:
         """
         sections: list[dict[str, Any]] = []
         errors: list[Refusal] = []
-        for number, raw in enumerate(text.splitlines(), 1):
+        for number, raw in enumerate((line.removesuffix("\r") for line in text.split("\n")), 1):
             body = COMMENT.sub(r"\1", raw).strip()
             if not body:
                 continue
@@ -158,6 +173,24 @@ class FleetConfig:
             if problem:
                 errors.append((number, problem))
         return sections, errors
+
+    @classmethod
+    def scalar(cls, text: str) -> str | bool | int | None:
+        r"""Reads a value: a double-quoted string (escapes `\n \t \\ \"`), true or false.
+
+        Args:
+            text: The text after the `=`.
+
+        Returns:
+            str | bool | int | None: The value, or None when it is none of these.
+        """
+        if text in (TRUE, "false"):
+            return text == TRUE
+        if BASIC_STRING.fullmatch(text):
+            return tomllib.loads(f"v = {text}")["v"]
+        if re.fullmatch(r"[0-9]+", text):
+            return int(text)
+        return None
 
     @classmethod
     def add_entry(cls, sections: list[dict[str, Any]], body: str, number: int) -> str | None:
@@ -179,11 +212,8 @@ class FleetConfig:
             return "a key before any table"
         if key in sections[-1]["entries"]:
             return f"duplicate key `{key}`"
-        try:
-            parsed = tomllib.loads(f"v = {value.strip()}")["v"]
-        except tomllib.TOMLDecodeError:
-            parsed = None
-        if not isinstance(parsed, (str, bool, int)):
+        parsed = cls.scalar(value.strip())
+        if parsed is None:
             return "a value is a quoted string, true or false"
         sections[-1]["entries"][key] = (parsed, number)
         return None
@@ -203,7 +233,7 @@ class FleetConfig:
             tuple: The parsed additions (None when refused) and the refusals as (line, message).
         """
         sections, errors = cls.lines(text)
-        parsed: dict[str, Any] = {"backup": [], "mount": []}
+        parsed: dict[str, Any] = {"backup": [], "mount": [], DEFAULTS: dict(DEFAULT_VALUES)}
         seen: list[list[str]] = []
         for section in sections:
             errors.extend(cls.check_section(section, seen, nodes, clients, parsed))
@@ -320,6 +350,6 @@ class FleetConfig:
         if path[0] in ARRAYS:
             parsed[path[0]].append(record)
         elif path[0] == DEFAULTS:
-            parsed[DEFAULTS] = record
+            parsed[DEFAULTS].update(record)
         else:
             parsed.setdefault(path[0], {})[path[1]] = record

@@ -129,6 +129,21 @@ class MonitorCommand:
         return sorted(p.stem for p in folder.glob("*.json")) if folder.is_dir() else []
 
     @classmethod
+    def keep_last_good(cls, path: pathlib.Path, text: str) -> None:
+        """Copies a file that passed the check to the last-good name, atomically.
+
+        Args:
+            path: The checked file.
+            text: Its text.
+        """
+        kept = path.with_name(FLEET_LAST_GOOD)
+        if kept.is_file() and kept.read_text(encoding="utf-8") == text:
+            return
+        temp = kept.with_suffix(".tmp")
+        temp.write_text(text, encoding="utf-8")
+        temp.replace(kept)
+
+    @classmethod
     def fleet(cls, args: argparse.Namespace) -> int:
         """Runs `monitor fleet show|check`, behind the switch `[monitor.fleet] enabled`.
 
@@ -154,7 +169,15 @@ class MonitorCommand:
         if not path.is_file():
             print(f"no {path.name}: the defaults are in force")
             return 0
-        parsed, errors = FleetConfig.check_text(path.read_text(encoding="utf-8"), nodes, clients)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            text = None
+        parsed, errors = (
+            FleetConfig.check_text(text, nodes, clients)
+            if text is not None
+            else (None, [(1, "the file cannot be read as UTF-8 text")])
+        )
         if errors:
             for line, message in errors:
                 print(f"❌ {path.name}:{line}: {message}", file=sys.stderr)
@@ -164,6 +187,8 @@ class MonitorCommand:
                 text = kept.read_text(encoding="utf-8") if kept.is_file() else ""
                 print(json.dumps(FleetConfig.check_text(text, nodes, clients)[0] or {}, indent=2))
             return REFUSED_EXIT
+        if not args.file:
+            cls.keep_last_good(path, text or "")
         print(
             json.dumps(parsed, indent=2, sort_keys=True)
             if sub == SHOW

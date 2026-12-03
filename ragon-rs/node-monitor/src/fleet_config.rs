@@ -230,7 +230,7 @@ pub fn parse_duration(s: &str) -> Option<u64> {
         _ => return None,
     };
     let digits = &s[..s.len() - 1];
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if !plain_number(digits, 12) {
         return None;
     }
     digits.parse::<u64>().ok().filter(|&n| n > 0)?.checked_mul(unit)
@@ -246,10 +246,15 @@ pub fn parse_size(s: &str) -> Option<u64> {
         _ => return None,
     };
     let digits = &s[..s.len() - 1];
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if !plain_number(digits, 7) {
         return None;
     }
     digits.parse::<u64>().ok().filter(|&n| n > 0)?.checked_mul(unit)
+}
+
+/// ASCII digits, no leading zero, at most `most` of them (the Python checker's forms).
+fn plain_number(digits: &str, most: usize) -> bool {
+    !digits.starts_with('0') && digits.len() <= most && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.is_empty()
 }
 
 fn valid_path(s: &str) -> Result<(), &'static str> {
@@ -467,10 +472,16 @@ impl Loaded {
 /// Reads `path`. A good file is checked and copied to `last_good`; a bad one keeps the last good
 /// copy in force (or the defaults when there is none). A missing file is the defaults, no error.
 pub fn load(path: &Path, last_good: &Path, ctx: Context<'_>) -> Loaded {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let read = std::fs::read_to_string(path);
+    if read.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Loaded { config: FleetConfig::default(), source: Source::Defaults, errors: vec![] };
+    }
+    let parsed = match &read {
+        Ok(text) => parse(text, ctx),
+        Err(_) => Err(vec![err(1, "the file cannot be read as UTF-8 text")]),
     };
-    match parse(&text, ctx) {
+    let text = read.unwrap_or_default();
+    match parsed {
         Ok(config) => {
             if std::fs::read_to_string(last_good).ok().as_deref() != Some(text.as_str()) {
                 let tmp = last_good.with_extension("tmp");
@@ -629,6 +640,9 @@ mod tests {
         assert_eq!(parse_duration("0h"), None);
         assert_eq!(parse_size("1K"), Some(1024));
         assert_eq!(parse_size("5"), None);
+        assert_eq!(parse_duration("05m"), None);
+        assert_eq!(parse_size("050G"), None);
+        assert_eq!(parse_duration("99999999999999d"), None);
         assert!(valid_hour("00:00") && !valid_hour("24:00") && !valid_hour("7:00"));
     }
 }

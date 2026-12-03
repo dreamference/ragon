@@ -98,3 +98,36 @@ def test_a_value_with_shell_characters_never_reaches_a_command(home, monkeypatch
     monkeypatch.setattr(monitor_command.os, "system", forbidden)
     assert _run("fleet", "show") == 0
     assert "rm -rf" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "line",
+    ['every = "05m"', 'every = "99999999999999d"', "path = '/x'", 'every = "٣h"', "every = 5"],
+)
+def test_forms_the_rust_reader_refuses_are_refused_here(line):
+    parsed, errors = FleetConfig.check_text(
+        f'[[backup]]\nnode = "node-a"\npath = "/x"\n{line}\n', NODES
+    )
+    assert parsed is None or line.startswith("path")
+    if parsed is None:
+        assert errors[0][0] == 4
+
+
+def test_a_lone_carriage_return_is_not_a_line_break():
+    _, errors = FleetConfig.check_text('[defaults]\rcolour = "x"\n')
+    assert errors[0][0] == 1
+
+
+def test_the_switch_reads_only_the_table_form():
+    assert not FleetConfig.enabled("[monitor]\nfleet = {enabled = true}\n")
+    assert not FleetConfig.enabled("monitor = 1\n")
+
+
+def test_a_good_file_is_kept_as_the_last_good_copy(home, capsys):
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    (home / "monitor/fleet.toml").write_bytes(b"\xff\xfe")
+    assert _run("fleet", "check") == 1
+    assert "fleet.toml:1:" in capsys.readouterr().err
+    (home / "monitor/fleet.toml").write_text('[defaults]\ndaily_hour = "07:15"\n')
+    assert _run("fleet", "check") == 0
+    assert "07:15" in (home / "monitor/fleet.last-good.toml").read_text()

@@ -1191,6 +1191,30 @@ Print the stored series for a window.
 | `--window` | 30m, 6h, 2d or seconds (default 1h) |
 | `--item` | Only this item. |
 
+#### `ragon-admin monitor fleet`
+
+The fleet additions file (fleet.toml).
+
+#### `ragon-admin monitor fleet show`
+
+Show the additions in force.
+
+| Option | Description |
+|---|---|
+| `--file` | Use this file instead. |
+| `--nodes` | Comma-separated paired node names. |
+| `--clients` | Comma-separated client names. |
+
+#### `ragon-admin monitor fleet check`
+
+Check the file strictly.
+
+| Option | Description |
+|---|---|
+| `--file` | Use this file instead. |
+| `--nodes` | Comma-separated paired node names. |
+| `--clients` | Comma-separated client names. |
+
 ### `ragon-admin images`
 
 Manage image search (the image_search tool and /images/).
