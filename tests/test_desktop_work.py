@@ -126,8 +126,8 @@ def test_work_loads_nothing_from_the_network():
 def test_the_bridge_sends_only_methods_the_pinned_codex_has():
     # One policy for both hosts (ASK §2.3): the app's main process compiles in the file `ragon web`
     # compiles in, and runs its conformance cases (policy.test.ts).
-    policy_ts = (SRC / "policy.ts").read_text(encoding="utf-8")
-    assert 'import policyFile from "../../../ragon-rs/web/policy.json";' in policy_ts
+    policy_ts = (Path(ELECTRON_DIR).parent / "shared" / "policy.ts").read_text(encoding="utf-8")
+    assert 'import policyFile from "../../ragon-rs/web/policy.json";' in policy_ts
     assert "ALLOWED_REQUESTS" not in (SRC / "bridge.ts").read_text(encoding="utf-8")
     policy = json.loads(
         (Path(ELECTRON_DIR).parent.parent / "ragon-rs" / "web" / "policy.json").read_text(
