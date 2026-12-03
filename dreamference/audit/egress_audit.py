@@ -1269,7 +1269,7 @@ class EgressAudit:
             )
             raw = trace_path.read_text(errors="replace") if trace_path.is_file() else ""
             kept, rest, ragon_part, unscoped = IdeEditorSession.scoped(
-                raw, str(ragon_bin), reported
+                raw, str(ragon_bin), reported, IdeEditorSession.editor_of(work_dir)
             )
             trace = StraceParser.parse(kept)
             outside = StraceParser.parse(rest)

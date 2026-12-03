@@ -41,9 +41,9 @@ from dreamference.config.ports import DEFAULT_MODEL_PORT
 #     --extensions-dir IDE_ENV_EXTENSIONS_DIR, the extension loaded and `ragon.executable` set
 #     to IDE_ENV_RAGON;
 #   - it sends IDE_ENV_PROMPT from the panel, waits for the reply, closes the editor;
-#   - it writes IDE_ENV_RESULT as JSON: {"replied": bool, "extension_host_pid": int} (the
-#     extension host's `process.pid`; without it the scope cannot be shown and the run is
-#     unproven);
+#   - it writes IDE_ENV_RESULT as JSON: {"replied": bool, "extension_host_pid": int,
+#     "editor_executable": str} (the extension host's `process.pid` and `process.execPath`;
+#     without them the scope cannot be shown and the run is unproven);
 #   - it exits 0 when it ran to the end. It downloads nothing while traced: the editor is
 #     already on disk.
 IDE_RUNNER: Final[str] = "ide/vscode/test/e2e/egress-run.mjs"
@@ -275,9 +275,21 @@ class IdeEditorSession:
         Returns:
             list[tuple[str, str]]: The thread id and the path it executed.
         """
-        found: list[tuple[str, str]] = []
+        return [(tid, path) for _, tid, path in cls.executions_at(text)]
+
+    @classmethod
+    def executions_at(cls, text: str) -> list[tuple[int, str, str]]:
+        """Every successful execve with the index of the line that completed it.
+
+        Args:
+            text: The raw trace.
+
+        Returns:
+            list[tuple[int, str, str]]: The line index, the thread id and the path it executed.
+        """
+        found: list[tuple[int, str, str]] = []
         pending: dict[str, str] = {}
-        for raw in text.splitlines():
+        for index, raw in enumerate(text.splitlines()):
             line = raw.strip()
             resumed = EXECVE_RESUMED.match(line)
             match = None if resumed else EXECVE_PATH.match(line)
@@ -293,7 +305,7 @@ class IdeEditorSession:
             else:
                 continue
             if path and SUCCEEDED.search(rest):
-                found.append((tid, path))
+                found.append((index, tid, path))
         return found
 
     @classmethod
@@ -316,34 +328,69 @@ class IdeEditorSession:
         return tid
 
     @classmethod
-    def extension_host(
-        cls, created: dict[str, tuple[str, bool]], paths: dict[str, str], ragon: str
-    ) -> str | None:
-        """The editor process `ragon` descends from: the extension host, found from the trace.
+    def runs_editor(
+        cls,
+        process: str | None,
+        created: dict[str, tuple[str, bool]],
+        paths: dict[str, str],
+        editor: set[str],
+    ) -> bool:
+        """Whether a process is running the editor's binary the runner named.
 
-        Walking up from the process that started `ragon`, it is the first process that
-        executed the editor's own binary: the binary its parent process executed, or
-        `/proc/self/exe`. A shell or wrapper between the two is passed over, so a pid
-        reported below the extension host cannot narrow the scope.
+        Args:
+            process: A process id.
+            created: `creations()` of the trace.
+            paths: The last path each thread executed (`executions()`).
+            editor: The editor binary the runner reported, as written and resolved.
+
+        Returns:
+            bool: True when it executed that binary, or `/proc/self/exe` below a process that did.
+        """
+        for _ in range(len(created) + 1):
+            path = paths.get(process) if process else None
+            if path in editor:
+                return True
+            if path != SELF_EXE or process not in created:
+                return False
+            process = cls.process_of(created[process][0], created)
+        return False
+
+    @classmethod
+    def host_candidates(
+        cls,
+        created: dict[str, tuple[str, bool]],
+        paths: dict[str, str],
+        ragon: str,
+        editor: set[str],
+    ) -> list[str]:
+        """The editor processes `ragon` descends from that could be the extension host.
+
+        Walking up from the process that started `ragon`, a candidate runs the editor binary
+        the runner reported and so does its parent: the editor's main process, whose parent is
+        the runner, is not one. A shell or wrapper is passed over, and a wrapper of an ordinary
+        program is never one, however it is nested.
 
         Args:
             created: `creations()` of the trace.
             paths: The last path each thread executed (`executions()`).
-            ragon: The thread that executed `ragon` first.
+            ragon: The thread that executed `ragon`.
+            editor: The editor binary the runner reported, as written and resolved.
 
         Returns:
-            str | None: The extension host's pid, or None when the trace does not show it.
+            list[str]: The candidates' pids, nearest first; more than one is ambiguous.
         """
         process = cls.process_of(created[ragon][0], created) if ragon in created else None
         seen: set[str] = set()
+        found: list[str] = []
         while process and process in created and process not in seen:
             seen.add(process)
             parent = cls.process_of(created[process][0], created)
-            mine = paths.get(process)
-            if parent and mine and mine in {SELF_EXE, paths.get(parent)}:
-                return process
+            if cls.runs_editor(process, created, paths, editor) and cls.runs_editor(
+                parent, created, paths, editor
+            ):
+                found.append(process)
             process = parent
-        return None
+        return found
 
     @classmethod
     def scope(cls, root: str, created: dict[str, tuple[str, bool]]) -> set[str]:
@@ -390,59 +437,107 @@ class IdeEditorSession:
 
     @classmethod
     def scoped(
-        cls, text: str, ragon_bin: str, reported_host: str | None
+        cls, text: str, ragon_bin: str, reported_host: str | None, editor: str | None = None
     ) -> tuple[str, str, str, str | None]:
         """Keep the extension host and what it started; say why when the trace cannot show it.
 
         The scope is the extension host the runner reported and everything below it; it must
-        hold the extension host the trace shows (`extension_host()`). A thread the trace
-        cannot tie to its first process (its creation was lost) is judged too: what cannot be
-        placed is never left out.
+        hold the one extension host the trace shows for the `ragon` it started
+        (`host_candidates()`, found with the editor binary the runner reported). Only a
+        `ragon` that host started is the audited one: another utility's `ragon` is judged
+        outside the scope and proves nothing. A thread the trace cannot tie to its first
+        process (its creation was lost) is judged too: what cannot be placed is never left out.
 
         Args:
             text: The raw trace.
             ragon_bin: The `ragon` executable the extension was pointed at.
             reported_host: The extension host's pid from the runner's result.
+            editor: The editor's executable from the runner's result.
 
         Returns:
             tuple[str, str, str, str | None]: The scoped trace, the trace outside the scope,
-            the part of `ragon` and what it started, and the reason the scope could not be
-            found (None when it was).
+            the lines of the audited `ragon` processes' own threads from their execve on (the
+            witness of model traffic), and the reason the scope could not be found (None when
+            it was).
         """
         created, reused = cls.creations(text)
-        executions = cls.executions(text)
+        executions = cls.executions_at(text)
         names = {ragon_bin, os.path.realpath(ragon_bin)}
-        ragon = next((tid for tid, path in executions if path in names), None)
-        host = cls.extension_host(created, dict(executions), ragon) if ragon else None
+        editors = {editor, os.path.realpath(editor)} if editor else set()
+        paths = {tid: path for _, tid, path in executions}
+        starts = [(index, tid) for index, tid, path in executions if path in names]
+        hosts = {
+            tid: cls.host_candidates(created, paths, tid, editors) for _, tid in starts if editors
+        }
         reason = None
         if not reported_host:
             reason = (
                 "the runner did not report the extension host's pid, so the scope cannot be shown"
             )
+        elif not editors:
+            reason = (
+                "the runner did not report the editor's executable, so the scope cannot be shown"
+            )
         elif reused:
             reason = f"thread id {min(reused)} was created twice in the trace, so the scope cannot be shown"
-        elif ragon is None:
+        elif not starts:
             reason = "the extension never started its `ragon` child"
-        elif host is None:
+        elif not any(hosts.values()):
             reason = "the trace does not show the editor process that started `ragon`"
-        if reason or ragon is None:
+        elif all(len(found) != 1 for found in hosts.values()):
+            reason = "the trace shows more than one editor process that could have started `ragon`"
+        if reason or not starts:
             return "", text, "", reason
         inside = cls.scope(str(reported_host), created)
-        if host not in inside:
+        chosen = [
+            (index, tid)
+            for index, tid in starts
+            if len(hosts[tid]) == 1 and hosts[tid][0] in inside
+        ]
+        if not chosen:
+            shown = next(found[0] for found in hosts.values() if len(found) == 1)
             return (
                 "",
                 text,
                 "",
                 (
                     f"the extension host the runner reported (pid {reported_host}) is not the editor "
-                    f"process that started `ragon` (pid {host}) or above it"
+                    f"process that started `ragon` (pid {shown}) or above it"
                 ),
             )
         tids = [tid for tid in (cls.thread_of(line) for line in text.splitlines()) if tid]
         placed = cls.scope(tids[0], created) if tids else set()
         inside |= set(tids) - placed
         kept, rest = cls.split(text, inside)
-        return kept, rest, cls.split(text, cls.scope(ragon, created))[0], None
+        return kept, rest, cls.witness(text, created, chosen), None
+
+    @classmethod
+    def witness(
+        cls, text: str, created: dict[str, tuple[str, bool]], chosen: list[tuple[int, str]]
+    ) -> str:
+        """The lines of the audited `ragon` processes themselves, from their execve on.
+
+        What `ragon` started is judged for egress but is no proof that `ragon` reached the
+        model server, and nor is what the process did before it became `ragon`.
+
+        Args:
+            text: The raw trace.
+            created: `creations()` of the trace.
+            chosen: The line index and thread id of each audited `ragon` execve.
+
+        Returns:
+            str: Those lines.
+        """
+        started: dict[str, int] = {}
+        for index, tid in chosen:
+            started.setdefault(str(cls.process_of(tid, created)), index)
+        kept = []
+        for index, raw in enumerate(text.splitlines()):
+            thread = cls.thread_of(raw)
+            process = cls.process_of(thread, created) if thread else None
+            if process is not None and process in started and index >= started[process]:
+                kept.append(raw)
+        return "\n".join(kept) + "\n"
 
     @classmethod
     def thread_of(cls, line: str) -> str | None:
@@ -495,6 +590,23 @@ class IdeEditorSession:
             "dns_names": outside.dns_names,
         }
         Path(path).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+
+    @classmethod
+    def editor_of(cls, work_dir: str) -> str | None:
+        """The editor's executable the runner reported in its result.
+
+        Args:
+            work_dir: The audit's scratch directory.
+
+        Returns:
+            str | None: The path, or None when the result does not name one.
+        """
+        try:
+            result = json.loads(Path(work_dir, "ide-result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        path = result.get("editor_executable") if isinstance(result, dict) else None
+        return path if isinstance(path, str) and path.startswith("/") else None
 
     @classmethod
     def wait(cls, process: subprocess.Popen) -> int | None:
