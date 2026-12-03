@@ -582,11 +582,15 @@ class NightShiftRunner:
 
         List[Dict[str, Any]]: Queued and interrupted tasks of every repository, oldest first.
         """
-        return [
+        waiting = [
             task
             for task in NightShiftQueue.tasks(night_dir)
             if task.get("status") in RUNNABLE_STATUSES
         ]
+        # A rank set on the Admin page puts a task ahead of the unranked; the sort is stable.
+        return sorted(
+            waiting, key=lambda task: (not isinstance(task.get("rank"), int), task.get("rank") or 0)
+        )
 
     @classmethod
     def round_robin(cls, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
