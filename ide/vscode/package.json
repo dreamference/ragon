@@ -6,7 +6,9 @@
   "version": "0.9.10",
   "license": "AGPL-3.0-or-later",
   "private": true,
-  "engines": { "vscode": "^1.96.0" },
+  "engines": {
+    "vscode": "^1.96.0"
+  },
   "main": "./dist/extension.js",
   "activationEvents": [],
   "scripts": {
@@ -16,7 +18,40 @@
   },
   "devDependencies": {
     "@types/node": "24.13.3",
+    "@types/vscode": "1.96.0",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ragon",
+          "title": "Ragon",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "ragon": [
+        {
+          "id": "ragon.panel",
+          "name": "Ragon",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ragon.openInTab",
+        "title": "Ragon: Open in editor tab"
+      }
+    ]
   }
 }
