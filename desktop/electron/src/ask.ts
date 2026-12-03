@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import type { PromptSource } from "./policy";
+import type { PromptSource } from "../../shared/policy";
 
 /** The largest image an attachment may be (`ragon web`'s `IMAGE_CAP`). */
 export const IMAGE_CAP = 20 * 1024 * 1024;

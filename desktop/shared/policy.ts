@@ -1,4 +1,4 @@
-// What the Ragon UI may say to `ragon app-server`, enforced in the app's main process
+// What the Ragon UI may say to `ragon app-server`, enforced in the desktop app's main process and the editor extension's host
 // (specs/DREAMFERENCE_RAGON_ASK.md §2.3, §3.2): a port of `ragon-rs/web/src/policy.rs`, reading
 // the same `policy.json` and held to the same conformance cases (`ragon-rs/web/vectors/`), so the
 // browser's host and the app's cannot drift.
@@ -16,7 +16,7 @@
 // by the level of the thread it names (`airgapThread`; §14.13). No Electron here, so this tests on its own.
 
 // Compiled in, as the Rust crate compiles it in: a running app cannot be pointed at a weaker file.
-import policyFile from "../../../ragon-rs/web/policy.json";
+import policyFile from "../../ragon-rs/web/policy.json";
 
 type JsonObject = Record<string, unknown>;
 

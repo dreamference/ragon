@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { vetOutgoing, type PromptSource, type WorkspaceSandbox } from "./policy";
+import { vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
 import { RequestRouter, WindowHub, type WindowKind } from "./windows";
 import routing from "./windows.vectors.json";
 

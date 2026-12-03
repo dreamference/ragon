@@ -39,7 +39,7 @@ import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightSta
 import { applyTask, taskNote } from "./night";
 import { signIn } from "./login";
 import { accountState, signOut } from "./account";
-import { POLICY, vetDesktopAccount } from "./policy";
+import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";

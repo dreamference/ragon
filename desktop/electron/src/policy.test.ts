@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { POLICY, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "./policy";
+import { POLICY, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 

@@ -20,7 +20,7 @@ import readline from "node:readline";
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel } from "./bridge";
-import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "./policy";
+import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
 
 export interface ServerEvents {

@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { BusyTracker, busyMarker, classify, findRagon, servedModel } from "./bridge";
-import { vetOutgoing as vet, type PromptSource } from "./policy";
+import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
 const NO_PROMPTS: PromptSource = {
