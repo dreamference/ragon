@@ -311,7 +311,7 @@ class NodeRoleProvisioner:
             bool: True when the installed helper is the rendered one.
         """
         password = self.provisioner.passwords.get(session.host)
-        wanted = HostRootHelper.render()
+        wanted = self._pinned_helper(session, password)
         refused = self._untrusted_folder(session, HELPER_PATH, password)
         if refused:
             return self.provisioner._fail(
@@ -324,6 +324,32 @@ class NodeRoleProvisioner:
             f"install {HELPER_PATH} (root:root 0755)",
             lambda: self._root_file(session, HELPER_PATH, wanted, "0755", check='sh -n "$f"'),
         )
+
+    @staticmethod
+    def _pinned_helper(session: FleetSession, password: str | None) -> str:
+        """Render the helper with the pins the node's safe, installed copy carries.
+
+        As `HostRootHelper.install` does for the ticket key (and `status` for the desktop
+        profile): a role run must not drop what A6 pinned. A node with no safe helper, or one
+        whose pins no longer render, gets the unpinned helper.
+
+        Args:
+            session: The open session.
+            password: [redacted] for `sudo -S`.
+
+        Returns:
+            str: The helper text to install.
+        """
+        text = NodeRoleProvisioner._safe_text(session, HELPER_PATH, 0o755, password)
+        if text is None:
+            return HostRootHelper.render()
+        pinned = HostRootHelper.installed_pins(text)
+        try:
+            return HostRootHelper.render(
+                pinned.get("ticket_key", "").strip() or None, pinned.get("desktop_profile", "")
+            )
+        except ValueError:
+            return HostRootHelper.render()
 
     def sudoers(self, host: str, session: FleetSession) -> bool:
         """Install the sudoers drop-in that allows the root helper alone, checked by `visudo -c`.
@@ -698,13 +724,30 @@ class NodeRoleProvisioner:
         Returns:
             bool: True when the file may be kept as it is.
         """
-        if session.sudo(f"cat {path}", password).stdout != wanted:
-            return False
+        return NodeRoleProvisioner._safe_text(session, path, mode, password) == wanted
+
+    @staticmethod
+    def _safe_text(session: FleetSession, path: str, mode: int, password: str | None) -> str | None:
+        """Return an installed root file's text when the file is safe, else None.
+
+        Safe is `HostRootHelper._installed`'s rule: a regular file (not a link), owned by root,
+        with exactly `mode`.
+
+        Args:
+            session: The open session.
+            path: The installed file.
+            mode: The octal mode it must have.
+            password: [redacted] for `sudo -S`.
+
+        Returns:
+            str | None: The text, or None when the file is missing or not safe.
+        """
         # `stat` without `-L` describes a link itself, so a symlink is never "regular file".
         found = session.sudo(f"stat -c '%F|%u|%a' -- {path}", password)
-        if found.returncode != 0:
-            return False
-        return found.stdout.strip() == f"regular file|0|{mode:o}"
+        if found.returncode != 0 or found.stdout.strip() != f"regular file|0|{mode:o}":
+            return None
+        text = session.sudo(f"cat {path}", password)
+        return text.stdout if text.returncode == 0 else None
 
     def _root_file(
         self,

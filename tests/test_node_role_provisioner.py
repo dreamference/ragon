@@ -465,3 +465,25 @@ def test_trusted_folders_leave_the_helper_and_dropin_to_the_file_checks(role_fle
     assert provision() == 0
     assert any(f"stat -c '%F|%u|%a' -- {HELPER_DIR}" in c for c in machine.commands)
     assert not any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+def test_a_pinned_node_keeps_its_pins_after_a_role_run(role_fleet):
+    ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
+    profile = "profile desktop {\n}\n"
+    pinned = HostRootHelper.render(ticket, profile)
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: pinned}
+    assert provision() == 0
+    assert machine.files[HELPER_PATH] == pinned
+    assert not any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+def test_a_stale_pinned_helper_is_rewritten_with_its_pins(role_fleet):
+    ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
+    stale = HostRootHelper.render(ticket, "profile desktop {\n}\n").replace("set -", "set -e\n#", 1)
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: stale}
+    assert provision() == 0
+    now = HostRootHelper.installed_pins(machine.files[HELPER_PATH])
+    assert now["ticket_key"].strip() == ticket
+    assert now["desktop_profile"] == "profile desktop {\n}\n"
