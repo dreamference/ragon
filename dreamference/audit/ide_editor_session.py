@@ -104,6 +104,20 @@ EXECVE_RESUMED: Final[re.Pattern] = re.compile(_TID + r"<\.\.\. execve resumed>(
 # An execve that succeeded: `= 0` at the end of its line.
 SUCCEEDED: Final[re.Pattern] = re.compile(r"=\s*0\s*$")
 ANY_TID: Final[re.Pattern] = re.compile(_TID)
+# How the editor identifies its extension host in `execve` (direct `--type=extensionHost`, or
+# Electron's `node.mojom.NodeService` utility carrying VS Code's extension-host entry point).
+TYPE_SWITCH: Final[str] = "--type="
+SUBTYPE_SWITCH: Final[str] = "--utility-sub-type="
+EXTENSION_HOST_TYPE: Final[str] = "extensionHost"
+UTILITY_TYPE: Final[str] = "utility"
+NODE_SERVICE_SUBTYPE: Final[str] = "node.mojom.NodeService"
+VSCODE_PROCESS_TYPE_ENV: Final[str] = "VSCODE_CRASH_REPORTER_PROCESS_TYPE"
+VSCODE_ENTRYPOINT_ENVS: Final[tuple[str, ...]] = (
+    "VSCODE_ESM_ENTRYPOINT",
+    "VSCODE_AMD_ENTRYPOINT",
+)
+EXTENSION_HOST_ENTRYPOINT: Final[str] = "vs/workbench/api/node/extensionHostProcess"
+EXECVE_LIST: Final[re.Pattern] = re.compile(r'\[(?:[^"\[\]\\]|"(?:[^"\\]|\\.)*")*\]')
 
 
 class IdeEditorSession:
@@ -287,26 +301,132 @@ class IdeEditorSession:
         Returns:
             list[tuple[int, str, str]]: The line index, the thread id and the path it executed.
         """
-        found: list[tuple[int, str, str]] = []
-        pending: dict[str, str] = {}
+        return [(end, tid, path) for _, end, tid, path, _, _ in cls.exec_records(text)]
+
+    @classmethod
+    def exec_lists(cls, rest: str) -> tuple[list[str], list[str]]:
+        """Extract `argv` and `envp` string arrays from the tail of an `execve` trace line.
+
+        Args:
+            rest: Everything printed after `execve("<path>"`.
+
+        Returns:
+            tuple[list[str], list[str]]: Decoded `argv` and `envp` strings (empty when abbreviated).
+        """
+        decoded = [
+            [val.decode("utf-8", "replace") for val in StraceParser.strings_in(group)]
+            for group in EXECVE_LIST.findall(rest)
+        ]
+        argv = decoded[0] if decoded else []
+        envp = decoded[1] if len(decoded) > 1 else []
+        return argv, envp
+
+    @classmethod
+    def exec_records(cls, text: str) -> list[tuple[int, int, str, str, list[str], list[str]]]:
+        """Every successful `execve` with its start/end line indices, thread, path, argv and envp.
+
+        Args:
+            text: The raw trace.
+
+        Returns:
+            list[tuple[int, int, str, str, list[str], list[str]]]: The parsed executions.
+        """
+        found: list[tuple[int, int, str, str, list[str], list[str]]] = []
+        pending: dict[str, tuple[int, str, str]] = {}
         for index, raw in enumerate(text.splitlines()):
             line = raw.strip()
             resumed = EXECVE_RESUMED.match(line)
             match = None if resumed else EXECVE_PATH.match(line)
             if resumed:
                 tid = resumed.group(1) or resumed.group(2)
-                path, rest = pending.pop(tid, ""), resumed.group(3)
+                if tid not in pending:
+                    continue
+                start_index, path, prefix = pending.pop(tid)
+                rest = prefix + resumed.group(3)
             elif match:
                 tid = match.group(1) or match.group(2)
-                path, rest = match.group(3), match.group(4)
+                raw_path, rest = match.group(3), match.group(4)
+                decoded = StraceParser.strings_in(f'"{raw_path}"')
+                path = decoded[0].decode("utf-8", "replace") if decoded else raw_path
                 if rest.rstrip().endswith(UNFINISHED):
-                    pending[tid] = path
+                    pending[tid] = (index, path, rest.rstrip()[: -len(UNFINISHED)])
                     continue
+                start_index = index
             else:
                 continue
             if path and SUCCEEDED.search(rest):
-                found.append((index, tid, path))
+                argv, envp = cls.exec_lists(rest)
+                found.append((start_index, index, tid, path, argv, envp))
         return found
+
+    @classmethod
+    def is_extension_host_exec(cls, argv: list[str], envp: list[str]) -> bool:
+        """Whether an editor process's `execve` arguments and environment show the extension host.
+
+        Args:
+            argv: The `execve` argument vector.
+            envp: The `execve` environment vector.
+
+        Returns:
+            bool: True only when the process carries unambiguous extension-host role evidence.
+        """
+        types = [arg[len(TYPE_SWITCH) :] for arg in argv if arg.startswith(TYPE_SWITCH)]
+        subtypes = [arg[len(SUBTYPE_SWITCH) :] for arg in argv if arg.startswith(SUBTYPE_SWITCH)]
+        kinds = [
+            entry.split("=", 1)[1]
+            for entry in envp
+            if entry.startswith(f"{VSCODE_PROCESS_TYPE_ENV}=")
+        ]
+        entrypoints = [
+            entry.split("=", 1)[1]
+            for entry in envp
+            for key in VSCODE_ENTRYPOINT_ENVS
+            if entry.startswith(f"{key}=")
+        ]
+        if any(kind != EXTENSION_HOST_TYPE for kind in kinds):
+            return False
+        if any(point != EXTENSION_HOST_ENTRYPOINT for point in entrypoints):
+            return False
+        if types == [EXTENSION_HOST_TYPE] and not subtypes:
+            return True
+        return (
+            types == [UTILITY_TYPE]
+            and subtypes == [NODE_SERVICE_SUBTYPE]
+            and (bool(kinds) or bool(entrypoints))
+        )
+
+    @classmethod
+    def active_executions(
+        cls,
+        records: list[tuple[int, int, str, str, list[str], list[str]]],
+        created: dict[str, tuple[str, bool]],
+        at_index: int | None = None,
+    ) -> tuple[dict[str, str], set[str]]:
+        """The image each process ran (up to `at_index` when given), and extension-host roles.
+
+        Args:
+            records: `exec_records()` of the trace.
+            created: `creations()` of the trace.
+            at_index: Optional trace line upper bound.
+
+        Returns:
+            tuple[dict[str, str], set[str]]: Active path per process, and verified extension-host
+            process ids.
+        """
+        paths: dict[str, str] = {}
+        roles: set[str] = set()
+        for _, end_index, tid, path, argv, envp in records:
+            if at_index is not None and end_index > at_index:
+                break
+            process = cls.process_of(tid, created)
+            if process is None:
+                continue
+            paths[process] = path
+            if cls.is_extension_host_exec(argv, envp):
+                roles.add(process)
+            else:
+                roles.discard(process)
+        return paths, roles
 
     @classmethod
     def process_of(cls, tid: str, created: dict[str, tuple[str, bool]]) -> str | None:
@@ -340,7 +460,7 @@ class IdeEditorSession:
         Args:
             process: A process id.
             created: `creations()` of the trace.
-            paths: The last path each thread executed (`executions()`).
+            paths: The active path each process executed.
             editor: The editor binary the runner reported, as written and resolved.
 
         Returns:
@@ -372,7 +492,7 @@ class IdeEditorSession:
 
         Args:
             created: `creations()` of the trace.
-            paths: The last path each thread executed (`executions()`).
+            paths: The active path each process executed.
             ragon: The thread that executed `ragon`.
             editor: The editor binary the runner reported, as written and resolved.
 
@@ -436,17 +556,55 @@ class IdeEditorSession:
         return "\n".join(kept) + "\n", "\n".join(rest) + "\n"
 
     @classmethod
+    def _scope_problem(
+        cls,
+        reported_host: str | None,
+        editors: set[str],
+        reused: set[str],
+        starts: list[tuple[int, str]],
+        candidates: list[list[str]],
+        verified: list[str],
+    ) -> str | None:
+        """Say why the extension-host scope cannot be established from the trace, or None."""
+        reused_tid = min(reused) if reused else ""
+        checks = (
+            (
+                not reported_host,
+                "the runner did not report the extension host's pid, so the scope cannot be shown",
+            ),
+            (
+                not editors,
+                "the runner did not report the editor's executable, so the scope cannot be shown",
+            ),
+            (
+                bool(reused),
+                f"thread id {reused_tid} was created twice in the trace, so the scope cannot be shown",
+            ),
+            (not starts, "the extension never started its `ragon` child"),
+            (
+                not any(candidates),
+                "the trace does not show the editor process that started `ragon`",
+            ),
+            (
+                all(len(found) != 1 for found in candidates),
+                "the trace shows more than one editor process that could have started `ragon`",
+            ),
+            (not verified, "the trace does not show an extension host that started `ragon`"),
+        )
+        return next((message for failed, message in checks if failed), None)
+
+    @classmethod
     def scoped(
         cls, text: str, ragon_bin: str, reported_host: str | None, editor: str | None = None
     ) -> tuple[str, str, str, str | None]:
         """Keep the extension host and what it started; say why when the trace cannot show it.
 
-        The scope is the extension host the runner reported and everything below it; it must
-        hold the one extension host the trace shows for the `ragon` it started
-        (`host_candidates()`, found with the editor binary the runner reported). Only a
-        `ragon` that host started is the audited one: another utility's `ragon` is judged
-        outside the scope and proves nothing. A thread the trace cannot tie to its first
-        process (its creation was lost) is judged too: what cannot be placed is never left out.
+        The scope is the extension host the runner reported and everything below it; that
+        reported pid must itself be the verified extension-host process the trace shows for the
+        `ragon` it started (`host_candidates()` + `is_extension_host_exec()`). Only a `ragon`
+        that verified host started is the audited one: another utility's `ragon` stays outside
+        the scope and proves nothing. A thread the trace cannot tie to its first process (its
+        creation was lost) is judged too: what cannot be placed is never left out.
 
         Args:
             text: The raw trace.
@@ -456,86 +614,116 @@ class IdeEditorSession:
 
         Returns:
             tuple[str, str, str, str | None]: The scoped trace, the trace outside the scope,
-            the lines of the audited `ragon` processes' own threads from their execve on (the
+            the lines of the audited `ragon` processes' own threads while running `ragon` (the
             witness of model traffic), and the reason the scope could not be found (None when
             it was).
         """
         created, reused = cls.creations(text)
-        executions = cls.executions_at(text)
+        records = cls.exec_records(text)
         names = {ragon_bin, os.path.realpath(ragon_bin)}
         editors = {editor, os.path.realpath(editor)} if editor else set()
-        paths = {tid: path for _, tid, path in executions}
-        starts = [(index, tid) for index, tid, path in executions if path in names]
-        hosts = {
-            tid: cls.host_candidates(created, paths, tid, editors) for _, tid in starts if editors
-        }
-        reason = None
-        if not reported_host:
-            reason = (
-                "the runner did not report the extension host's pid, so the scope cannot be shown"
-            )
-        elif not editors:
-            reason = (
-                "the runner did not report the editor's executable, so the scope cannot be shown"
-            )
-        elif reused:
-            reason = f"thread id {min(reused)} was created twice in the trace, so the scope cannot be shown"
-        elif not starts:
-            reason = "the extension never started its `ragon` child"
-        elif not any(hosts.values()):
-            reason = "the trace does not show the editor process that started `ragon`"
-        elif all(len(found) != 1 for found in hosts.values()):
-            reason = "the trace shows more than one editor process that could have started `ragon`"
+        starts = [(end, tid) for _, end, tid, path, _, _ in records if path in names]
+        all_paths, _ = cls.active_executions(records, created)
+        candidates: list[list[str]] = []
+        verified_by_start: dict[tuple[int, str], str] = {}
+        for end, tid in starts:
+            if not editors:
+                continue
+            found = cls.host_candidates(created, all_paths, tid, editors)
+            candidates.append(found)
+            paths_at, roles_at = cls.active_executions(records, created, end)
+            if (
+                len(found) == 1
+                and found[0] in roles_at
+                and cls.runs_editor(found[0], created, paths_at, editors)
+            ):
+                verified_by_start[(end, tid)] = found[0]
+        verified = list(verified_by_start.values())
+        reason = cls._scope_problem(reported_host, editors, reused, starts, candidates, verified)
         if reason or not starts:
             return "", text, "", reason
-        inside = cls.scope(str(reported_host), created)
+        reported = str(reported_host)
         chosen = [
-            (index, tid)
-            for index, tid in starts
-            if len(hosts[tid]) == 1 and hosts[tid][0] in inside
+            start
+            for start, host in verified_by_start.items()
+            if host == reported and cls.process_of(reported, created) == reported
         ]
         if not chosen:
-            shown = next(found[0] for found in hosts.values() if len(found) == 1)
+            shown = verified[0]
             return (
                 "",
                 text,
                 "",
                 (
-                    f"the extension host the runner reported (pid {reported_host}) is not the editor "
-                    f"process that started `ragon` (pid {shown}) or above it"
+                    f"the extension host the runner reported (pid {reported_host}) is not the "
+                    f"extension host that started `ragon` (pid {shown})"
                 ),
             )
+        inside = cls.scope(reported, created)
         tids = [tid for tid in (cls.thread_of(line) for line in text.splitlines()) if tid]
         placed = cls.scope(tids[0], created) if tids else set()
         inside |= set(tids) - placed
         kept, rest = cls.split(text, inside)
-        return kept, rest, cls.witness(text, created, chosen), None
+        return kept, rest, cls.witness(text, created, chosen, names, records), None
 
     @classmethod
     def witness(
-        cls, text: str, created: dict[str, tuple[str, bool]], chosen: list[tuple[int, str]]
+        cls,
+        text: str,
+        created: dict[str, tuple[str, bool]],
+        chosen: list[tuple[int, str]],
+        names: set[str] | None = None,
+        records: list[tuple[int, int, str, str, list[str], list[str]]] | None = None,
     ) -> str:
-        """The lines of the audited `ragon` processes themselves, from their execve on.
+        """The lines of the audited `ragon` processes themselves while running `ragon`.
 
         What `ragon` started is judged for egress but is no proof that `ragon` reached the
-        model server, and nor is what the process did before it became `ragon`.
+        model server, and nor is what the process did before it became `ragon` or after a
+        later `execve` replaced the `ragon` image.
 
         Args:
             text: The raw trace.
             created: `creations()` of the trace.
-            chosen: The line index and thread id of each audited `ragon` execve.
+            chosen: The completion line index and thread id of each audited `ragon` execve.
+            names: The configured `ragon` path and its resolved target.
+            records: `exec_records()` of the trace, computed when omitted.
 
         Returns:
             str: Those lines.
         """
-        started: dict[str, int] = {}
-        for index, tid in chosen:
-            started.setdefault(str(cls.process_of(tid, created)), index)
+        parsed = cls.exec_records(text) if records is None else records
+        chosen_ends = {
+            (cls.process_of(tid, created), end)
+            for end, tid in chosen
+            if cls.process_of(tid, created) is not None
+        }
+        ragon_paths = names or {
+            path
+            for _, end, tid, path, _, _ in parsed
+            if (cls.process_of(tid, created), end) in chosen_ends
+        }
+        by_process: dict[str, list[tuple[int, int, str]]] = {}
+        for start_idx, end_idx, tid, path, _, _ in parsed:
+            proc = cls.process_of(tid, created)
+            if proc is not None:
+                by_process.setdefault(proc, []).append((start_idx, end_idx, path))
+        windows: dict[str, list[tuple[int, int | None]]] = {}
+        for proc, events in by_process.items():
+            open_from: int | None = None
+            for start_idx, end_idx, path in events:
+                if open_from is not None and path not in ragon_paths:
+                    windows.setdefault(proc, []).append((open_from, start_idx))
+                    open_from = None
+                if (proc, end_idx) in chosen_ends and open_from is None:
+                    open_from = end_idx
+            if open_from is not None:
+                windows.setdefault(proc, []).append((open_from, None))
         kept = []
         for index, raw in enumerate(text.splitlines()):
             thread = cls.thread_of(raw)
             process = cls.process_of(thread, created) if thread else None
-            if process is not None and process in started and index >= started[process]:
+            spans = windows.get(process, []) if process is not None else []
+            if any(low <= index and (high is None or index < high) for low, high in spans):
                 kept.append(raw)
         return "\n".join(kept) + "\n"
 
