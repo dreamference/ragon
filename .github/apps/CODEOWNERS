@@ -97,6 +97,7 @@
 /scripts/gen_admin_reference.py                 @dreamference/release
 /specs/DREAMFERENCE_RELEASE_*.md                @dreamference/release
 /specs/DREAMFERENCE_RELEASE_SIGNING.md          @dreamference/release @dreamference/security
+/specs/DREAMFERENCE_FIT_CARD.md                 @dreamference/release
 /ragon-rs/release-signing.pub                    @dreamference/release @dreamference/security
 /ragon-rs/src/update.rs                          @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
