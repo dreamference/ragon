@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.admin import catalogue
+from dreamference.config.admin_settings import AdminSettings
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = ROOT / "ragon-rs" / "web" / "policy.json"
@@ -270,3 +271,25 @@ def test_the_settings_writer_is_planned_until_its_fields_are_listed():
             "settings.set", {"section": "web", "values": {"gate": True}}, None, listed
         )
     assert SECTION["actions"]["cert.revoke"]["cuts"] is True
+
+
+def test_settings_fields_equal_the_admin_settings_table():
+    """Drift guard: policy.json's settingsFields is AdminSettings.settings_fields(), nothing else."""
+    assert SECTION["settingsFields"] == AdminSettings.settings_fields()
+    for fields in SECTION["settingsFields"].values():
+        for kind in fields.values():
+            assert kind == "bool" or kind.startswith("int:")
+
+
+def test_every_listed_setting_is_accepted_and_one_past_its_range_refused():
+    for section, fields in SECTION["settingsFields"].items():
+        for name, kind in fields.items():
+            good = True if kind == "bool" else int(kind.removeprefix("int:").split("..")[1])
+            catalogue.vet_action_inputs(
+                "settings.set", {"section": section, "values": {name: good}}, None, SECTION
+            )
+            bad = 1 if kind == "bool" else good + 1
+            with pytest.raises(catalogue.AdminRefusalError):
+                catalogue.vet_action_inputs(
+                    "settings.set", {"section": section, "values": {name: bad}}, None, SECTION
+                )
