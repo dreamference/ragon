@@ -123,9 +123,10 @@ probe_memory_bytes() { # nominal memory as honestly as the platform allows (spec
         if fixtures; then info=$(fx meminfo); else info=$(if [ -r /proc/meminfo ]; then cat /proc/meminfo; fi); fi
         kb=$(printf '%s\n' "$info" | sed -n 's/^MemTotal: *\([0-9][0-9]*\).*/\1/p' | head -1)
         [ -n "$kb" ] || return 0
-        # amdgpu: the BIOS carve-out for the GPU is missing from MemTotal
-        if fixtures; then vram=$(fx vram); else
-            vram=0
+        # amdgpu on the Ryzen AI Max: the BIOS carve-out for the GPU is missing from MemTotal
+        vram=0
+        if ! printf '%s\n' "$CPU" | grep -Eiq 'Ryzen AI Max'; then :
+        elif fixtures; then vram=$(fx vram); else
             for f in /sys/class/drm/card*/device/mem_info_vram_total; do
                 if [ -r "$f" ]; then vram=$((vram + $(cat "$f"))); fi
             done
@@ -212,7 +213,7 @@ family_of() { # first family whose match block fits this machine; sets FAM (a ta
         if [ -n "$f_pci" ] || [ -n "$f_gpu" ]; then
             hit=
             if [ -n "$f_pci" ] && printf '%s\n' "$PCI" | grep -qi "^$f_pci\$"; then hit=1; fi
-            if [ -n "$f_gpu" ] && printf '%s\n' "$GPU_NAME" | grep -qi "$f_gpu"; then hit=1; fi
+            if [ -n "$f_gpu" ] && printf '%s\n' "$GPU_NAME" | grep -qiw "$f_gpu"; then hit=1; fi
             [ -n "$hit" ] || continue
         fi
         f_re=$(jstr cpu_brand_re "$line" | sed 's/\\\\/\\/g')
@@ -293,7 +294,7 @@ print_json() {
     printf '{"schema": 1, "release": "%s", "tier": "%s", "reason_key": "%s",\n' "$RELEASE" "$TIER" "$REASON"
     printf ' "facts": {"os": "%s", "os_version": "%s", "chip": "%s", "gpu_cores": %s,\n' \
         "$OS" "$(json_str "$OS_VER")" "$(json_str "$CHIP")" "${GPU_CORES:-null}"
-    printf '           "memory_gb": %s, "disk_free_gb": %s},\n' "$MEM_GB" "${DISK_FREE:-null}"
+    printf '           "memory_gb": %s, "disk_free_gb": %s},\n' "${MEM_JSON:-null}" "${DISK_FREE:-null}"
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
@@ -307,14 +308,15 @@ sentence() {
     case "$REASON" in
         fc.full)  echo "$noun runs Ragon as a full node." ;;
         fc.entry) echo "$noun runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once." ;;
-        fc.client_memory) echo "$MEM_GB GB is not enough to hold the model with room to work; $noun_l can use Ragon as a client of a node." ;;
+        fc.client_memory) echo "$(printf '%s' "$MEM_LABEL" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }') is not enough to hold the model with room to work; $noun_l can use Ragon as a client of a node." ;;
         fc.client_memory_48) echo "48 GB is under study; today the model does not fit with room for a conversation. $noun can use Ragon as a client of a node." ;;
         fc.client_os)
-            after="a node"
-            if [ -n "$MEM_TIER" ] && [ "$MEM_TIER" != client ]; then
-                if [ "$MEM_TIER" = full ]; then after="a full node"; else after="an entry node"; fi
-            fi
-            echo "The Mac engine needs macOS ${MIN_OS%%.*} or later; $noun_l has macOS $OS_VER. After an update it runs Ragon as $after." ;;
+            have="its macOS version could not be read"
+            if [ -n "$OS_VER" ]; then have="$noun_l has macOS $OS_VER"; fi
+            after="After an update it can use Ragon as a client of a node."
+            if [ "$MEM_TIER" = full ]; then after="After an update it runs Ragon as a full node."; fi
+            if [ "$MEM_TIER" = entry ]; then after="After an update it runs Ragon as an entry node."; fi
+            echo "The Mac engine needs macOS ${MIN_OS%%.*} or later; $have. $after" ;;
         fc.client_chip_generation) echo "Ragon has not yet been checked on this chip generation ($CHIP); for now it can use Ragon as a client of a node." ;;
         *) echo "Ragon's model server does not run on this chip yet; $noun_l can use Ragon as a client of a node." ;;
     esac
@@ -326,8 +328,7 @@ print_text() {
     printf 'Ragon fit check (release %s)\n' "$RELEASE"
     line="  $CHIP"
     if [ -n "$GPU_CORES" ]; then line="$line, $GPU_CORES-core GPU"; fi
-    line="$line $MIDDOT $MEM_GB GB"
-    if [ "$MEM_GB" = 0 ]; then line="  $CHIP $MIDDOT memory not read"; fi
+    line="$line $MIDDOT $MEM_LABEL"
     if [ -n "$OS_VER" ]; then
         if [ "$OS" = macos ]; then line="$line $MIDDOT macOS $OS_VER"; else line="$line $MIDDOT $OS_VER"; fi
     fi
@@ -362,8 +363,8 @@ print_text() {
         else printf '    conversations at once: not measured yet\n'; fi
         printf '\n'
     fi
-    case "$NEXT_KEY" in
-        fc.next_node) printf '  Next: install the node with install.sh --role node (from the latest Ragon release).\n' ;;
+    case "$TIER" in
+        full|entry) printf '  Next: install the node with install.sh --role node (from the latest Ragon release).\n' ;;
         *)            printf '  Next: install the client with install.sh, and use a node on your network.\n' ;;
     esac
     if [ "$DISK_SHORT" -gt 0 ]; then
@@ -394,6 +395,11 @@ load_table
 MEM_GB=$(nominal_gb "$MEM_BYTES")
 MEM_TIER=
 if [ "$MEM_GB" -gt 0 ]; then MEM_TIER=$(tier_for_gb "$MEM_GB"); fi
+# the size as shown: a reading under the smallest step is "under 16 GB", no reading is "memory not read"
+MEM_LABEL="$MEM_GB GB"
+if [ "$MEM_GB" = 0 ]; then
+    if [ -n "$MEM_BYTES" ]; then MEM_LABEL="under $(printf '%s\n' "$SIZES" | awk '{ print $1 }') GB"; else MEM_LABEL="memory not read"; fi
+fi
 decide
 
 CHIP=$CPU
@@ -411,6 +417,8 @@ fi
 
 DISK_SHORT=0
 if [ -n "$DISK_FREE" ] && [ "$DISK_FREE" -lt "$DISK_NEEDED" ]; then DISK_SHORT=$((DISK_NEEDED - DISK_FREE)); fi
+MEM_JSON=
+if [ -n "$MEM_BYTES" ]; then MEM_JSON=$MEM_GB; fi
 if [ "$TIER" = client ]; then NEXT_KEY=fc.next_client; else NEXT_KEY=fc.next_node; fi
 if [ "$DISK_SHORT" -gt 0 ]; then NEXT_KEY=fc.next_free_disk; fi
 

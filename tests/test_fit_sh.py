@@ -193,7 +193,7 @@ def test_an_unknown_fact_never_raises_the_tier(tmp_path):
     )
     got = json.loads(done.stdout)
     assert got["tier"] == "client"
-    assert got["facts"]["memory_gb"] == 0
+    assert got["facts"]["memory_gb"] is None
 
 
 def test_an_unknown_argument_is_refused():
@@ -245,3 +245,43 @@ def test_the_table_reader_uses_the_embedded_table_without_fixtures_table(tmp_pat
     got = json.loads(done.stdout)
     assert got["tier"] == "full"
     assert got["expect"]["read_tps"]["value"] == 934
+
+
+def _variant(base: str, tmp_path: Path, **files: str) -> dict:
+    work = tmp_path / "variant"
+    shutil.copytree(FIXTURES / base, work)
+    shutil.copy(TABLE, work / "fit-table.json")
+    for name, text in files.items():
+        (work / name).write_text(text)
+    env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
+    done = subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, env=env, check=False)
+    as_json = subprocess.run(
+        ["sh", str(SCRIPT), "--json"], capture_output=True, text=True, env=env, check=False
+    )
+    return {"text": done.stdout, "json": json.loads(as_json.stdout)}
+
+
+def test_a_short_disk_still_points_to_the_node_install(tmp_path):
+    out = _run("disk-short", tmp_path).stdout
+    assert "Next: install the node" in out
+    assert "install the client" not in out
+
+
+def test_an_old_macos_on_a_small_mac_does_not_promise_a_node(tmp_path):
+    got = _variant("m5max-128-macos15", tmp_path, memsize=str(32 * 1073741824) + "\n")
+    assert "After an update it can use Ragon as a client of a node." in got["text"]
+    got = _variant("m5max-128-macos15", tmp_path / "b", sw_vers="\n")
+    assert "its macOS version could not be read" in got["text"]
+
+
+def test_a_reading_under_the_smallest_step_is_not_unknown_memory(tmp_path):
+    got = _variant("m5max-128-macos26", tmp_path, memsize=str(8 * 1073741824) + "\n")
+    assert got["json"]["facts"]["memory_gb"] == 0
+    assert "Under 16 GB is not enough" in got["text"]
+    assert "under 16 GB" in got["text"]
+
+
+def test_video_memory_is_added_only_on_the_ryzen_ai_max(tmp_path):
+    got = _variant("x86-linux-32", tmp_path, vram=str(96 * 1073741824) + "\n")
+    assert got["json"]["facts"]["memory_gb"] == 32
+    assert got["json"]["tier"] == "client"
