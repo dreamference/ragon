@@ -522,10 +522,10 @@ pub fn node_peers(status: &str) -> Vec<Node> {
             continue;
         }
         skip_space(&mut chars);
-        if let Some(node) = string(&mut chars).as_deref().and_then(node_peer) {
-            if !found.iter().any(|known| known.remote == node.remote) {
-                found.push(node);
-            }
+        if let Some(node) = string(&mut chars).as_deref().and_then(node_peer)
+            && !found.iter().any(|known| known.remote == node.remote)
+        {
+            found.push(node);
         }
     }
     found
