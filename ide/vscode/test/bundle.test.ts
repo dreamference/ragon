@@ -102,11 +102,13 @@ const NETWORK_CODE: readonly RegExp[] = [
   /\bWebSocket\b/,
   /\bEventSource\b/,
   /\bsendBeacon\b/,
-  /\brequire\s*\(\s*[^"'`\s)]/,
-  /\bimport\s*\(\s*[^"'`\s)]/,
   /\bcreateRequire\b/,
   /\bprocess\.binding\s*\(/,
 ];
+
+/** A call to `import(` or `require(` and what follows it, to be one plain literal. */
+const MODULE_CALL = /\b(?:import|require)\s*\(/g;
+const PLAIN_LITERAL = /^\s*(?:"[^"\\\n]*"|'[^'\\\n]*'|`[^`\\$]*`)\s*[,)]/;
 
 /** The packager's own exclusions, applied before `.vscodeignore`. */
 const PACKAGER_IGNORES = [".vscode-test/**", ".vscode-test-web/**", "**/.git/**", "**/*.vsix"];
@@ -117,28 +119,78 @@ interface Entry {
   text: string;
 }
 
-/** Turn one ignore pattern into a regular expression over a path relative to the root. */
-function ignoreRegex(pattern: string): RegExp {
-  const body = pattern
-    .replace(/^\//, "")
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*\//g, "\u0000")
-    .replace(/\*\*/g, "\u0001")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]")
-    .replace(/\u0000/g, "(?:.*/)?")
-    .replace(/\u0001/g, ".*");
-  return new RegExp(`^${body}(?:/.*)?$`);
+/** One glob as the body of a regular expression: `*`, `**`, `?`, `[...]` and `{a,b}` groups. */
+function globBody(pattern: string): string {
+  let out = "";
+  let depth = 0;
+  let at = 0;
+  while (at < pattern.length) {
+    const c = pattern[at];
+    if (c === "*") {
+      if (pattern[at + 1] === "*") {
+        const slash = pattern[at + 2] === "/";
+        out += slash ? "(?:.*/)?" : ".*";
+        at += slash ? 3 : 2;
+      } else {
+        out += "[^/]*";
+        at += 1;
+      }
+    } else if (c === "?") {
+      out += "[^/]";
+      at += 1;
+    } else if (c === "[" && pattern.indexOf("]", at + 2) > 0) {
+      const end = pattern.indexOf("]", at + 2);
+      let body = pattern.slice(at + 1, end).replace(/\\/g, "\\\\");
+      if (body[0] === "!" || body[0] === "^") body = `^${body.slice(1)}`;
+      out += `[${body}]`;
+      at = end + 1;
+    } else if (c === "{") {
+      depth += 1;
+      out += "(?:";
+      at += 1;
+    } else if (c === "}" && depth > 0) {
+      depth -= 1;
+      out += ")";
+      at += 1;
+    } else if (c === "," && depth > 0) {
+      out += "|";
+      at += 1;
+    } else if (c === "\\" && at + 1 < pattern.length) {
+      out += pattern[at + 1].replace(/[.+^${}()|[\]\\*?]/g, "\\$&");
+      at += 2;
+    } else {
+      out += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+      at += 1;
+    }
+  }
+  return out + ")".repeat(depth);
 }
 
-/** Whether the packager leaves `name` out: the last matching rule decides, a `!` rule keeps it. */
+/** Turn one ignore pattern into a regular expression over a path relative to the root. */
+function ignoreRegex(pattern: string): RegExp {
+  return new RegExp(`^${globBody(pattern.replace(/^\//, ""))}(?:/.*)?$`);
+}
+
+/** Glob syntax the translation above does not read: extglobs and brace ranges. */
+function unreadable(pattern: string): boolean {
+  return /\(/.test(pattern) || /\{[^}]*\.\.[^}]*\}/.test(pattern);
+}
+
+/**
+ * Whether the packager leaves `name` out: the last matching rule decides, a `!` rule keeps it.
+ * A re-including rule this reader cannot translate keeps every file: a file is never left
+ * unscanned on a guess.
+ */
 export function ignored(name: string, lines: string[]): boolean {
   let out = false;
+  let unsure = false;
   for (const line of [...PACKAGER_IGNORES, ...lines]) {
     const negated = line.startsWith("!");
-    if (ignoreRegex(negated ? line.slice(1) : line).test(name)) out = !negated;
+    const pattern = negated ? line.slice(1) : line;
+    if (negated && unreadable(pattern)) unsure = true;
+    if (ignoreRegex(pattern).test(name)) out = !negated;
   }
-  return out;
+  return out && !unsure;
 }
 
 /** Every file under `dir`, as paths relative to the root with `/` separators. */
@@ -201,30 +253,64 @@ export function packedVsix(names: string[], fromEnv: string | undefined): string
 }
 
 /** What the tests read: the `.vsix`'s entries (names without `extension/`), or the staged files. */
-function scanned(): { entries: Entry[]; packed: boolean } {
+function scanned(): { entries: Entry[]; packed: boolean; archive: Entry[] } {
   const vsix = packedVsix(readdirSync(ROOT), process.env.RAGON_VSIX);
-  if (!vsix) return { entries: stagedEntries(), packed: false };
-  const entries = zipEntries(readFileSync(vsix)).map(({ name, text }) => ({
+  if (!vsix) return { entries: stagedEntries(), packed: false, archive: [] };
+  const archive = zipEntries(readFileSync(vsix));
+  const entries = archive.map(({ name, text }) => ({
     name: name.replace(/^extension\//, ""),
     text,
   }));
-  return { entries, packed: true };
+  return { entries, packed: true, archive };
+}
+
+/** The manifest of a packed archive: exactly one `extension/package.json`, and no other at its root. */
+export function packedManifest(archive: Entry[]): Record<string, unknown> {
+  const clean = (name: string) => name.replace(/\\/g, "/").replace(/^(?:\.?\/)+/, "").replace(/\/{2,}/g, "/");
+  const own = archive.filter((entry) => clean(entry.name) === "extension/package.json");
+  const root = archive.filter((entry) => clean(entry.name).toLowerCase() === "package.json");
+  if (own.length !== 1 || root.length !== 0) {
+    throw new Error(`the archive must hold exactly one extension/package.json and no root package.json (found ${own.length} and ${root.length})`);
+  }
+  return JSON.parse(own[0].text);
 }
 
 /** The manifest the package carries: the `.vsix`'s own, else the folder's. */
 function manifest(): Record<string, unknown> {
-  const { entries } = scanned();
-  const packed = entries.find((entry) => entry.name === "package.json");
-  return JSON.parse(packed ? packed.text : readFileSync(join(ROOT, "package.json"), "utf8"));
+  const { packed, archive } = scanned();
+  return packed ? packedManifest(archive) : JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 }
 
-/** Every URL in the entries outside the allowlist, as `file: url`. */
+/** The text with its JavaScript and JSON escapes decoded, to a fixed point (escapes nest). */
+export function decodeEscapes(text: string): string {
+  let current = text;
+  for (let round = 0; round < 8; round += 1) {
+    const next = current.replace(
+      /\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})|\\([0-3]?[0-7]{1,2})(?![0-9])/g,
+      (whole, braced, unicode, hex, octal) => {
+        const code = braced ? parseInt(braced, 16) : unicode ? parseInt(unicode, 16) : hex ? parseInt(hex, 16) : parseInt(octal, 8);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      },
+    );
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/** Every URL in the entries outside the allowlist, as `file: url`; the decoded strings count too. */
 export function foreignUrls(entries: Entry[]): string[] {
   const found: string[] = [];
   for (const { name, text } of entries) {
-    for (const match of text.matchAll(URL_PATTERN)) {
-      const url = match[0].replace(/\\\//g, "/").replace(/[.:]+$/, "");
-      if (!URL_ALLOWLIST.has(url)) found.push(`${name}: ${url}`);
+    const seen = new Set<string>();
+    for (const source of [text, decodeEscapes(text)]) {
+      for (const match of source.matchAll(URL_PATTERN)) {
+        const url = match[0].replace(/\\\//g, "/").replace(/[.:]+$/, "");
+        if (!URL_ALLOWLIST.has(url) && !seen.has(url)) {
+          seen.add(url);
+          found.push(`${name}: ${url}`);
+        }
+      }
     }
   }
   return found;
@@ -247,6 +333,12 @@ export function networkCode(name: string, text: string): string[] {
     }
   }
   for (const rule of NETWORK_CODE) if (rule.test(text)) found.push(`${name}: ${rule.source}`);
+  // A dynamic import or require is one plain literal the specifier check has already judged:
+  // a computed argument, or a literal with anything joined to it, names a module nobody read.
+  for (const call of text.matchAll(MODULE_CALL)) {
+    const rest = text.slice((call.index ?? 0) + call[0].length);
+    if (!PLAIN_LITERAL.test(rest)) found.push(`${name}: a computed module name after ${call[0].trim()}`);
+  }
   return found;
 }
 
@@ -330,6 +422,40 @@ test("the scan reads inside deflated entries and catches every network scheme", 
   ]);
 });
 
+test("a URL written with escapes is decoded and caught", () => {
+  const escaped = [
+    'const a = "\\u0068ttps://e.invalid/x";',
+    'const b = "h\\u{74}tps://f.invalid";',
+    'const c = "\\x68ttp://g.invalid";',
+    'const d = "\\150ttps://h.invalid";',
+    'const e = "https\\u003a//i.invalid";',
+    '{"u": "\\\\u0068ttps://j.invalid"}',
+  ];
+  expect(foreignUrls(escaped.map((text, index) => ({ name: `e${index}`, text })))).toEqual([
+    "e0: https://e.invalid/x",
+    "e1: https://f.invalid",
+    "e2: http://g.invalid",
+    "e3: https://h.invalid",
+    "e4: https://i.invalid",
+    "e5: https://j.invalid",
+  ]);
+  expect(foreignUrls([{ name: "ok", text: '"https://github.com/dreamference/ragon/releases"' }])).toEqual([]);
+});
+
+test("a packed archive needs exactly one extension/package.json and no root one", () => {
+  const entry = (name: string, text = "{}") => ({ name, text });
+  expect(packedManifest([entry("extension/package.json", '{"a":1}')])).toEqual({ a: 1 });
+  expect(() => packedManifest([entry("package.json"), entry("extension/package.json")])).toThrow(/exactly one/);
+  expect(() => packedManifest([entry("extension/package.json"), entry("extension/package.json")])).toThrow(/exactly one/);
+  expect(() => packedManifest([entry("extension//package.json"), entry("./package.json")])).toThrow(/exactly one/);
+  expect(() => packedManifest([entry("extension/other.json")])).toThrow(/exactly one/);
+  // A root manifest first with the dependencies, the real one clean: still refused.
+  const archive = zipEntries(
+    zipOf({ "package.json": '{"extensionPack":["x.y"]}', "extension/package.json": "{}" }),
+  );
+  expect(() => packedManifest(archive)).toThrow(/exactly one/);
+});
+
 test("two packages are refused rather than one picked", () => {
   expect(() => packedVsix(["ragon-0.9.9.vsix", "ragon-0.9.10.vsix"], undefined)).toThrow(/more than one/);
   expect(packedVsix(["ragon-0.9.10.vsix", "a.ts"], undefined)).toBe(join(ROOT, "ragon-0.9.10.vsix"));
@@ -342,6 +468,18 @@ test("a file a negation keeps in the package is scanned", () => {
   expect(ignored("media/y.js", ["media/**", "!media/x.js"])).toBe(true);
   expect(ignored(".vscode-test/vscode/code", [])).toBe(true);
   expect(ignored("test/bundle.test.ts", [])).toBe(false);
+});
+
+test("a negation with a brace group or a character class keeps its file in the staged scan", () => {
+  expect(ignored("media/x.js", ["media/**", "!media/{x,y}.js"])).toBe(false);
+  expect(ignored("media/z.js", ["media/**", "!media/{x,y}.js"])).toBe(true);
+  expect(ignored("media/a1.js", ["media/**", "!media/a[0-9].js"])).toBe(false);
+  expect(ignored("media/ab.js", ["media/**", "!media/a[0-9].js"])).toBe(true);
+  expect(ignored("media/ab.js", ["media/**", "!media/a[!0-9].js"])).toBe(false);
+  expect(ignored("src/x.ts", ["src/**", "!src/{a,b}/**/*.ts", "!src/x.ts"])).toBe(false);
+  // A re-including rule this reader cannot translate keeps every file.
+  expect(ignored("media/x.js", ["media/**", "!media/+(x|y).js"])).toBe(false);
+  expect(ignored("media/x.js", ["media/**"])).toBe(true);
 });
 
 test("the manifest's dependencies are within the allowlist and pull in no other extension", () => {
@@ -388,9 +526,15 @@ test("the network code check catches what it is for", () => {
     "src/d.ts": "const r = require; const m = r(name); require(name);",
     "src/e.ts": 'import { lookup } from "node:dns";',
     "src/f.ts": 'import got from "got";',
+    "src/g.ts": 'const m = await import("vscode" + name);',
+    "src/h.ts": "const m = require('./a' + name);",
+    "src/i.ts": "const m = await import(`path${name}`);",
+    "src/j.ts": 'const m = require("fs"+x);',
+    "src/k.ts": 'const m = import(cond ? "vscode" : name);',
   };
   for (const [name, text] of Object.entries(cases)) expect(networkCode(name, text), name).not.toEqual([]);
   expect(networkCode("src/ipc.ts", 'import * as net from "node:net";')).toEqual([]);
+  expect(networkCode("src/ok.ts", 'const m = await import("vscode"); const n = require("node:path");')).toEqual([]);
   expect(networkCode("src/ok.ts", 'import * as vscode from "vscode"; import { a } from "./a";')).toEqual([]);
 });
 
