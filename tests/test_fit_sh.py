@@ -18,7 +18,7 @@ SCRIPT = ROOT / "scripts" / "fit" / "fit.sh"
 FIXTURES = ROOT / "tests" / "fixtures" / "fit"
 TABLE = FIXTURES / "fit-table.json"
 
-PLANTED = ["zebra-host-77", "mallory", "C02XQ9ZZ1234", "aa:bb:cc:dd:ee:ff", "10.77.88.99"]
+PLANTED = ["zebra-host-77", "jane", "C02XQ9ZZ1234", "aa:bb:cc:dd:ee:ff", "10.77.88.99"]
 
 # case -> (tier, reason key, memory GB, expectation values or None, next key, disk short)
 CASES = {

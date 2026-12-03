@@ -161,7 +161,7 @@ def test_the_first_account_cannot_be_forged_local_from_another_machine(node, mon
         node,
         "POST",
         "/ragon/v1/users",
-        {"username": "t-mallory", "password": PASSWORD},
+        {"username": "t-jane", "password": PASSWORD},
         headers={"X-Ragon-Local": "1"},
     )
     assert status == 403

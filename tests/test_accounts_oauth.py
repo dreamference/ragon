@@ -645,7 +645,7 @@ def test_the_setup_route_says_whether_the_first_account_is_still_to_make(oauth, 
 
 def test_the_first_account_is_refused_from_another_machine_with_a_plain_message(oauth, store):
     status, _, body = post_json(
-        oauth, "/ragon/v1/users", {"username": "t-mallory", "password": "m-pw"}
+        oauth, "/ragon/v1/users", {"username": "t-jane", "password": "m-pw"}
     )
     assert status == 403
     message = body["error"]["message"]
@@ -656,7 +656,7 @@ def test_the_first_account_is_refused_from_another_machine_with_a_plain_message(
         "/oauth/token",
         {
             "grant_type": "password",
-            "username": "t-mallory",
+            "username": "t-jane",
             "password": "m-pw",
             "client_id": CODEX_CLIENT,
             "create": "1",
