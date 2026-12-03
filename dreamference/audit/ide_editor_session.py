@@ -100,6 +100,7 @@ CREATED: Final[re.Pattern] = re.compile(
 # The path a child of Chromium's process launcher executes: the same binary as its parent.
 SELF_EXE: Final[str] = "/proc/self/exe"
 EXECVE_PATH: Final[re.Pattern] = re.compile(_TID + r'execve\("((?:[^"\\]|\\.)*)"(.*)$')
+EXECVE_PID_CHANGED: Final[re.Pattern] = re.compile(r"<pid changed to (\d+) \.\.\.>\s*$")
 EXECVE_RESUMED: Final[re.Pattern] = re.compile(_TID + r"<\.\.\. execve resumed>(.*)$")
 # An execve that succeeded: `= 0` at the end of its line.
 SUCCEEDED: Final[re.Pattern] = re.compile(r"=\s*0\s*$")
@@ -350,6 +351,11 @@ class IdeEditorSession:
                 path = decoded[0].decode("utf-8", "replace") if decoded else raw_path
                 if rest.rstrip().endswith(UNFINISHED):
                     pending[tid] = (index, path, rest.rstrip()[: -len(UNFINISHED)])
+                    continue
+                changed = EXECVE_PID_CHANGED.search(rest)
+                if changed:
+                    # A worker thread's exec: the leader finishes it as `<... execve resumed>`.
+                    pending[changed.group(1)] = (index, path, rest[: changed.start()])
                     continue
                 start_index = index
             else:
