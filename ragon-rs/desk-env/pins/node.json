@@ -1,0 +1,27 @@
+{
+  "version": "24.23.0",
+  "license": "MIT",
+  "checksums": "https://nodejs.org/dist/v24.23.0/SHASUMS256.txt",
+  "archives": {
+    "aarch64-apple-darwin": {
+      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-darwin-arm64.tar.gz",
+      "sha256": "fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.xz",
+      "sha256": "2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b"
+    },
+    "x86_64-apple-darwin": {
+      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-darwin-x64.tar.gz",
+      "sha256": "fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666"
+    },
+    "x86_64-pc-windows-msvc": {
+      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip",
+      "sha256": "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-x64.tar.xz",
+      "sha256": "2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"
+    }
+  }
+}

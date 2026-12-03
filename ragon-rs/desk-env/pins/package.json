@@ -1,0 +1,13 @@
+{
+  "name": "desk-node",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "fontkit": "3.0.0",
+    "linebreak": "2.0.0",
+    "mathjax-full": "3.2.2",
+    "pptxgenjs": "4.0.1",
+    "prismjs": "1.30.0",
+    "skia-canvas": "4.0.1"
+  }
+}
