@@ -2,7 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { RootBody } from "./RootStep";
-import { HELPER_INSTALL_COMMAND, mockRoot, resolveRootStep, runRootStep, type RootStepSpec } from "./rootStep";
+import { HELPER_INSTALL_COMMAND, mockRoot, resolveRootStep, runRootStep, type RootStepSpec } from "./rootFlow";
 
 const step: RootStepSpec = { verb: "power", args: ["reboot"], manual: "sudo ragon-node-root power reboot" };
 const noop = () => {};

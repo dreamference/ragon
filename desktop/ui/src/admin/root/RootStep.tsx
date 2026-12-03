@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "../ActionForm";
 import type { NodeInfo } from "../transport";
-import { resolveRootStep, rootMessage, runRootStep, type Approve, type RootState, type RootStepSpec, type RootTransport } from "./rootStep";
+import { resolveRootStep, rootMessage, runRootStep, type Approve, type RootState, type RootStepSpec, type RootTransport } from "./rootFlow";
 import { rootText as t } from "./text";
 
 /** The view of a state, with no hooks: the dialog body and the tests share it. No field takes a system password. */
