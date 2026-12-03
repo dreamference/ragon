@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, expect, test } from "vitest";
 import { FakeWebview, registered, reset, Uri } from "../test/mocks/vscode";
 import { activate, deactivate, OPEN_TAB_COMMAND, TAB_VIEW_TYPE, VIEW_ID } from "./extension";
+import { STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -63,5 +64,15 @@ test("the bundle is empty and the page has no inline script or handler", () => {
   const view = { webview: new FakeWebview() };
   (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
   expect(view.webview.html).not.toMatch(/<script>|\son\w+=/);
-  expect(readFileSync(new URL("../media/main.js", import.meta.url), "utf8").trim().startsWith("/*")).toBe(true);
+  for (const file of ["main.js", "main.css"]) {
+    const text = readFileSync(new URL(`../media/${file}`, import.meta.url), "utf8");
+    expect(text.replace(/\/\*[\s\S]*?\*\//g, "").trim()).toBe("");
+  }
+});
+
+test("the manifest's titles are the strings module's", () => {
+  expect(manifest.contributes.viewsContainers.activitybar[0].title).toBe(STRINGS.viewContainerTitle);
+  expect(Object.values(manifest.contributes.views).flat()[0]).toMatchObject({ name: STRINGS.panelTitle });
+  expect(manifest.contributes.commands[0].title).toBe(STRINGS.openInTabTitle);
+  expect(manifest.displayName).toBe(STRINGS.panelTitle);
 });
