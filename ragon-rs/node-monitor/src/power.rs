@@ -348,4 +348,47 @@ mod tests {
         assert!(items.iter().any(|i| i.name == "restarts"));
         assert!(items.iter().any(|i| i.name == "power" && i.state == State::Off));
     }
+
+    #[test]
+    fn the_record_window_has_edges() {
+        let boot = 1_000_000;
+        let rec = |at: i64| format!(r#"{{"expected":[{{"at":{at}}}]}}"#);
+        assert!(recorded_before(&rec(boot - 3600), boot));
+        assert!(!recorded_before(&rec(boot - 3601), boot));
+        assert!(recorded_before(&rec(boot + 120), boot));
+        assert!(!recorded_before(&rec(boot + 121), boot));
+        assert!(!recorded_before("not json", boot));
+        assert!(!recorded_before(r#"{"expected":3}"#, boot));
+    }
+
+    #[test]
+    fn a_corrupt_state_file_counts_as_a_first_look() {
+        let h = boot("id-2").file("/h/.local/share/dreamference/monitor/boot.json", "{trunc");
+        assert_eq!(restart(&h, &paths()).state, State::Ok);
+        assert_eq!(h.written.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_fault_through_the_probe_and_unknown_health_and_missing_capacity() {
+        let h = supply(boot("a"), "ups0", "UPS", "Charging", "100", "Overheat");
+        assert_eq!(item(&probe_at(&h, &paths()), "power:ups0").state, State::Down);
+        let h = supply(boot("a"), "ups0", "UPS", "Charging", "100", "Unknown");
+        assert_eq!(item(&supplies(&h, &paths()), "power:ups0").state, State::Ok);
+        let h = boot("a")
+            .file("/sys/class/power_supply/b/type", "Battery")
+            .file("/sys/class/power_supply/b/status", "Discharging")
+            .dir("/sys/class/power_supply", &["b"]);
+        assert_eq!(item(&supplies(&h, &paths()), "power:b").state, State::Degraded);
+    }
+
+    #[test]
+    fn the_probe_writes_only_its_own_state_file() {
+        let h = boot("id-2").file(
+            "/h/.local/share/dreamference/monitor/boot.json",
+            r#"{"boot_id":"id-1","boot_at":1,"asked":true}"#,
+        );
+        probe_at(&h, &paths());
+        let written = h.written.borrow();
+        assert!(written.iter().all(|(p, _)| p == "/h/.local/share/dreamference/monitor/boot.json"));
+    }
 }

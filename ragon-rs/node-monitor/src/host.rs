@@ -211,7 +211,10 @@ impl Host for RealHost {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(target, text)
+        // Written beside and renamed, so a crash never leaves half a file.
+        let partial = target.with_extension("partial");
+        std::fs::write(&partial, text)?;
+        std::fs::rename(partial, target)
     }
 
     fn psi_trigger_armable(&self) -> io::Result<()> {
