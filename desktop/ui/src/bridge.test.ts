@@ -71,6 +71,13 @@ describe("the app's host", () => {
     expect(git.available()).toBe(false);
     expect(await forgeAvailable()).toBe(false);
     await expect(upload("thread-1", new Blob([new Uint8Array([1])]), "file", "a.txt")).rejects.toThrow(/editor/);
+    await expect(transcribe(new Blob([new Uint8Array([1])]))).rejects.toThrow(/editor/);
+  });
+
+  it("opens a link through the host message in ide, never window.open", async () => {
+    const { sent } = stubWindow("ide");
+    await openWebLink("https://example.org/", "t1");
+    expect(sent).toEqual([{ type: "open/url", url: "https://example.org/", thread: "t1" }]);
   });
 
   it("is a browser everywhere else", () => {

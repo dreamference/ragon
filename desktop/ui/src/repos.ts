@@ -650,7 +650,7 @@ export async function executeGitAction(
         const openTab = options.openTab ?? ((url: string) => {
           // The app denies window.open (its links go through bridge.openWebLink, which GitBar passes in);
           // only a browser tab, `ragon web`, has a window to open.
-          if (typeof window !== "undefined" && window.ragonWindowType !== "electron" && typeof window.open === "function") {
+          if (typeof window !== "undefined" && window.ragonWindowType !== "electron" && window.ragonWindowType !== "ide" && typeof window.open === "function") {
             window.open(url, "_blank", "noopener,noreferrer");
           }
         });

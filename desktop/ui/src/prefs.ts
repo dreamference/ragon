@@ -172,7 +172,7 @@ export function sanitize(stored: unknown): Prefs {
 }
 
 export async function loadPrefs(): Promise<Prefs> {
-  if (bridge.host() === "electron") {
+  if (bridge.host() !== "web") {
     try {
       return sanitize(await bridge.readPrefs());
     } catch {
@@ -189,7 +189,7 @@ export async function loadPrefs(): Promise<Prefs> {
 /** Saves some preferences; resolves with all of them as stored. */
 export async function savePrefs(current: Prefs, values: Partial<Prefs>): Promise<Prefs> {
   const next = { ...current, ...values };
-  if (bridge.host() === "electron") return sanitize(await bridge.writePrefs(values as Record<string, unknown>));
+  if (bridge.host() !== "web") return sanitize(await bridge.writePrefs(values as Record<string, unknown>));
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {

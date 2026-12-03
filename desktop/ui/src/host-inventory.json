@@ -1,4 +1,5 @@
 {
+ "comment": "Spec 3.3 counted 37 host()===electron sites; this list is every place that tests the host, including web tests and theme, phone, resume (57 at the 12-03 base). Checked by host-inventory.test.ts: messages and sites must match the code exactly.",
  "messages": {
   "account/signIn": {
    "ide": "real"
@@ -397,345 +398,402 @@
  "sites": [
   {
    "file": "App.tsx",
-   "text": "if (bridge.host() !== \"electron\") return reply(\"The preview's console is only in the Ragon",
+   "in": "App",
+   "text": "if (bridge.host() !== \"electron\") return reply(\"The preview's console is only in the Ragon desktop a",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "App.tsx",
+   "in": "App",
    "text": "if (bridge.host() === \"web\") {",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "App.tsx",
-   "text": "if (state.server !== \"ready\" || !prefsIn || bridge.host() !== \"electron\" || POPOUT) return",
+   "in": "App",
+   "text": "if (state.server !== \"ready\" || !prefsIn || bridge.host() !== \"electron\" || POPOUT) return;",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "App.tsx",
-   "text": "const windowToolFields = (): Record<string, unknown> => (prefsRef.current.agentReadsWindow",
+   "in": "App",
+   "text": "const windowToolFields = (): Record<string, unknown> => (prefsRef.current.agentReadsWindow ? { windo",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "App.tsx",
+   "in": "App",
    "text": "if (bridge.host() === \"electron\") await bridge.popOut(thread.id);",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "App.tsx",
+   "in": "App",
    "text": "{selected && view === \"work\" && bridge.host() === \"electron\" ? (",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "ApprovalStrip.tsx",
-   "text": "const shouldShow = approvalRequested || (host === \"web\" && requests.length > 0);",
+   "in": "ApprovalStrip",
+   "text": "const shouldShow = approvalRequested || (host !== \"electron\" && requests.length > 0);",
    "decision": "ide",
-   "note": "approvals show in the editor panel too; I7 wires the strip"
+   "note": "approvals show in the editor: the strip shows server requests in every host but the app"
   },
   {
    "file": "ExportDialog.tsx",
+   "in": "ExportDialog",
    "text": "if (bridge.host() === \"electron\") {",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "GitBar.tsx",
+   "in": "GitBar",
    "text": "if (bridge.host() !== \"web\" || !props.thread || !props.state) return null;",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "GitBar.tsx",
+   "in": "GitBar",
    "text": "if (bridge.host() === \"electron\") {",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "ReposView.tsx",
+   "in": "ReposView",
    "text": "if (bridge.host() !== \"web\") return null;",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "SettingsDialog.tsx",
-   "text": "{bridge.host() === \"electron\" ? <button disabled={busy} onClick={() => bridge.chooseFolder",
+   "in": "Documents",
+   "text": "{bridge.host() === \"electron\" ? <button disabled={busy} onClick={() => bridge.chooseFolder().then((c",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "WorktreeControls.tsx",
+   "in": "WorktreeHeader",
    "text": "if (bridge.host() === \"web\" && !chatRepo) return null;",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "WorktreeControls.tsx",
+   "in": "WorktreeHeader",
    "text": "if (chatRepo && bridge.host() === \"web\") {",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "bridge.ts",
-   "text": "return window.ragonWindowType === \"electron\" || window.ragonWindowType === \"ide\" ? window.",
+   "in": "host",
+   "text": "return window.ragonWindowType === \"electron\" || window.ragonWindowType === \"ide\" ? window.ragonWindo",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "the definition of host() itself: reads window.ragonWindowType"
   },
   {
    "file": "bridge.ts",
-   "text": "export const folderExists = (dir: string) => (host() === \"electron\" ? send<boolean>({ type",
+   "in": "folderExists",
+   "text": "export const folderExists = (dir: string) => (host() === \"electron\" ? send<boolean>({ type: \"folder/",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "git",
    "text": "available: (cwd?: string | null) => host() === \"electron\" || isChatRepoCwd(cwd),",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "git",
    "text": "if (host() === \"electron\") return send<string[]>({ type: \"git/repos\", cwd });",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
-   "text": "missing: () => (host() === \"electron\" ? send<string | null>({ type: \"git/missing\" }) : Pro",
+   "in": "git",
+   "text": "missing: () => (host() === \"electron\" ? send<string | null>({ type: \"git/missing\" }) : Promise.resol",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "git",
    "text": "if (host() === \"electron\") return send<GitStatus>({ type: \"git/status\", root });",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
-   "text": "if (host() === \"electron\") return send<{ scope: GitScope; diff: string; against: string | ",
+   "in": "git",
+   "text": "if (host() === \"electron\") return send<{ scope: GitScope; diff: string; against: string | null }>({ ",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "git",
    "text": "if (host() === \"electron\") return send<GitCommit[]>({ type: \"git/log\", root });",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
-   "text": "if (host() === \"electron\") return send<{ added: number; removed: number }>({ type: \"git/ch",
+   "in": "git",
+   "text": "if (host() === \"electron\") return send<{ added: number; removed: number }>({ type: \"git/changes\", ro",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "openDocument",
    "text": "if (host() === \"electron\") return send<null>({ type: \"docs/open\", doc });",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
-   "text": "if (host() === \"electron\") return send<string>({ type: \"open/url\", url, thread });",
-   "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
-  },
-  {
-   "file": "bridge.ts",
-   "text": "if (host() !== \"electron\") return null;",
+   "in": "openWebLink",
+   "text": "if (host() !== \"web\") return send<string>({ type: \"open/url\", url, thread });",
    "decision": "ide",
-   "note": "web branch would fetch; ide branch returns false or rejects (no connect-src)"
+   "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
   },
   {
    "file": "bridge.ts",
+   "in": "fileSize",
+   "text": "if (host() !== \"electron\") return null;",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "toggleFullScreen",
    "text": "if (host() === \"electron\") return send<void>({ type: \"window/fullscreen\" });",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
-   "text": "export const quitApp = () => (host() === \"electron\" ? send<void>({ type: \"app/quit\" }) : P",
+   "in": "quitApp",
+   "text": "export const quitApp = () => (host() === \"electron\" ? send<void>({ type: \"app/quit\" }) : Promise.res",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "popOut",
    "text": "if (host() === \"electron\") return send<void>({ type: \"window/popout\", thread });",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "windows",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "terminals",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "knowledge",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "forgeAvailable",
    "text": "if (host() !== \"web\") return false;",
-   "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "decision": "ide",
+   "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
   },
   {
    "file": "bridge.ts",
+   "in": "docsCall",
    "text": "if (host() === \"electron\") return send<T>(electron);",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
-   "text": "if (host() !== \"electron\") throw new Error(\"Pasted images reach Work in the desktop app; i",
+   "in": "workAttach",
+   "text": "if (host() !== \"electron\") throw new Error(\"Pasted images reach Work in the desktop app; in a browse",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "incognito",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "account",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "memoryFiles",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "mcpBundles",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "recall",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "upload",
    "text": "if (host() === \"electron\") {",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "transcribe",
    "text": "if (host() === \"electron\") {",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "office",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "preview",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "prs",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "readBoards",
    "text": "if (host() !== \"electron\") return [];",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "bridge.ts",
+   "in": "telegram",
    "text": "if (host() === \"electron\") return false;",
    "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "note": "Electron-only: ide takes the non-electron branch; the surface is hidden in ide (spec 3.3)"
   },
   {
    "file": "phone.ts",
+   "in": "DrawerFiles",
    "text": "if (activeHost !== \"web\" || props.open === false || props.view !== \"work\" || !props.cwd) {",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "prefs.ts",
-   "text": "if (bridge.host() === \"electron\") {",
+   "in": "loadPrefs",
+   "text": "if (bridge.host() !== \"web\") {",
    "decision": "ide",
-   "note": "prefs/read and prefs/write are answered by the ide host (extension settings)"
+   "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
   },
   {
    "file": "prefs.ts",
-   "text": "if (bridge.host() === \"electron\") return sanitize(await bridge.writePrefs(values as Record",
+   "in": "savePrefs",
+   "text": "if (bridge.host() !== \"web\") return sanitize(await bridge.writePrefs(values as Record<string, unknow",
    "decision": "ide",
-   "note": "prefs/read and prefs/write are answered by the ide host (extension settings)"
+   "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
   },
   {
    "file": "repos.ts",
-   "text": "if (typeof window !== \"undefined\" && window.ragonWindowType !== \"electron\" && typeof windo",
-   "decision": "keep",
-   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+   "in": "executeGitAction",
+   "text": "if (typeof window !== \"undefined\" && window.ragonWindowType !== \"electron\" && window.ragonWindowType",
+   "decision": "ide",
+   "note": "the web-only window.open is skipped in ide (an ide link goes through openWebLink)"
   },
   {
    "file": "resume.ts",
+   "in": "attachVisibilityResume",
    "text": "if (host !== \"web\") {",
    "decision": "keep",
-   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+   "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch, and the view is hidden"
   },
   {
    "file": "theme.ts",
-   "text": "if (page.host === \"electron\" && (preset === \"light\" || preset === \"dark\")) this.fromApp = ",
+   "in": "resolveTheme",
+   "text": "if (page.host === \"electron\" && (preset === \"light\" || preset === \"dark\")) this.fromApp = preset;",
    "decision": "keep",
-   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+   "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   },
   {
    "file": "theme.ts",
+   "in": "resolveTheme",
    "text": "if (page.host !== \"electron\") {",
    "decision": "keep",
-   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+   "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   },
   {
    "file": "theme.ts",
+   "in": "resolveTheme",
    "text": "if (page.host === \"electron\") page.onMessage((data) => {",
    "decision": "keep",
-   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+   "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   },
   {
    "file": "theme.ts",
+   "in": "resolveTheme",
    "text": "return this.page.host === \"electron\" ? this.fromApp ?? own : own;",
    "decision": "keep",
-   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+   "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   },
   {
    "file": "theme.ts",
+   "in": "resolveTheme",
    "text": "if (this.page.host === \"electron\") this.fromApp = next === \"system\" ? null : next;",
    "decision": "keep",
-   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+   "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   }
  ]
 }

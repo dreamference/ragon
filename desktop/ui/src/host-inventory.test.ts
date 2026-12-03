@@ -15,16 +15,23 @@ describe("host inventory", () => {
     const answered = Object.values(inventory.messages).filter((m) => m.ide === "real");
     expect(answered.length).toBeLessThanOrEqual(25);
   });
-  it("names every host() site", () => {
+  it("lists every host test, each with a decision", () => {
     const re = /(bridge\.host\(\)|\bhost\(\)|page\.host|window\.ragonWindowType|activeHost|\bhost) [!=]== "(electron|web)"/;
-    const per = new Map<string, number>();
-    for (const s of inventory.sites) per.set(s.file, (per.get(s.file) ?? 0) + 1);
-    const actual = new Map<string, number>();
-    for (const file of readdirSync(new URL("./", import.meta.url))) {
-      if (!/\.tsx?$/.test(file) || file.includes(".test.") || file === "approvals.ts" || file === "PreviewTab.tsx") continue;
-      const n = readFileSync(new URL(`./${file}`, import.meta.url), "utf8").split("\n").filter((l) => re.test(l)).length;
-      if (n > 0) actual.set(file, n);
+    const actual: string[] = [];
+    for (const file of readdirSync(new URL("./", import.meta.url)).sort()) {
+      if (!/\.tsx?$/.test(file) || file.includes(".test.")) continue;
+      for (const line of readFileSync(new URL(`./${file}`, import.meta.url), "utf8").split("\n")) {
+        if (re.test(line)) actual.push(`${file}: ${line.trim().slice(0, 100)}`);
+      }
     }
-    expect(Object.fromEntries([...actual].sort())).toEqual(Object.fromEntries([...per].sort()));
+    expect(inventory.sites.map((s) => `${s.file}: ${s.text}`)).toEqual(actual);
+    for (const site of inventory.sites) {
+      expect(["keep", "ide"], site.text).toContain(site.decision);
+      expect(site.note.length, site.text).toBeGreaterThan(10);
+      if (site.decision === "ide") expect(site.text, "an ide site must not be an Electron-only test").toMatch(/!== "(web|electron)"/);
+    }
+  });
+  it("gives every message a known ide answer", () => {
+    for (const [type, entry] of Object.entries(inventory.messages)) expect(["real", "stub", "none"], type).toContain(entry.ide);
   });
 });

@@ -92,7 +92,7 @@ export function ApprovalStrip({
   openThread,
   doc,
 }: ApprovalStripProps) {
-  const shouldShow = approvalRequested || (host === "web" && requests.length > 0);
+  const shouldShow = approvalRequested || (host !== "electron" && requests.length > 0);
   if (!shouldShow) return null;
 
   const rows = approvalStripRows(requests, threads, { approvalRequested, selectedThreadId });

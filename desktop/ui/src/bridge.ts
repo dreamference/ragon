@@ -392,7 +392,7 @@ export function openDocument(doc: string, page: number | null): Promise<null> {
  * `ragon web` in a new tab, with no opener and no referrer.
  */
 export function openWebLink(url: string, thread: string | null): Promise<unknown> {
-  if (host() === "electron") return send<string>({ type: "open/url", url, thread });
+  if (host() !== "web") return send<string>({ type: "open/url", url, thread });
   window.open(url, "_blank", "noopener,noreferrer");
   return Promise.resolve(null);
 }
@@ -811,6 +811,7 @@ export async function transcribe(recording: Blob): Promise<string> {
     const answer = await send<{ text: string }>({ type: "voice/transcribe", mime, data: await base64(recording) });
     return answer.text;
   }
+  if (host() === "ide") throw new Error("Voice input is not in the editor.");
   const response = await fetch("/api/transcribe", { method: "POST", body: recording, headers: { "Content-Type": mime }, credentials: "same-origin" });
   const answer = (await response.json().catch(() => ({}))) as { text?: string; error?: string };
   if (!response.ok || typeof answer.text !== "string") throw new Error(answer.error || `transcription failed (${response.status})`);
