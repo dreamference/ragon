@@ -20,5 +20,6 @@
   "docs-map.build_1": "Architektur",
   "docs-map.build_2": "Messungen",
   "docs-map.build_3": "Verlauf der SWE-bench-Ergebnisse",
-  "docs-map.build_4": "Fahrplan"
+  "docs-map.build_4": "Fahrplan",
+  "docs-map.lede": "Von der ersten Installation bis zum Betrieb eines eigenen Knotens decken die Anleitungen jeden Teil des Systems ab."
 }

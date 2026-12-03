@@ -4,5 +4,7 @@
   "hero.install": "Instalar",
   "hero.docs": "Documentación",
   "hero.demo_pill": "Demostración en vivo",
-  "hero.requirements": "Comprueba si tu equipo puede ejecutar Ragon"
+  "hero.requirements": "Comprueba si tu equipo puede ejecutar Ragon",
+  "hero.intro": "Ragon ejecuta IA en tu propio equipo, sin cuenta en la nube.",
+  "hero.github": "GitHub"
 }

@@ -9,5 +9,17 @@
   "faq.q4": "Algo sai alguma vez para a internet?",
   "faq.a4": "Só o que você ou o auxiliar pedir: uma busca na web por um serviço de busca que roda na sua máquina, e os downloads no primeiro uso. Com <code>/airgapped on</code>, tudo isso fica desligado.",
   "faq.q5": "Qual modelo ele roda?",
-  "faq.a5": "Qwen3.8-27B, no formato de 4 bits da NVIDIA, NVFP4, servido pelo nosso próprio motor, ragon-serve, com um pequeno auxiliar de adivinhação chamado rascunhador. Escolhemos e ajustamos tudo para a DGX Spark. Os pesos ocupam cerca de 20 GB, e enquanto roda, cerca de 38 GB da memória da máquina ficam livres."
+  "faq.a5": "Qwen3.8-27B, no formato de 4 bits da NVIDIA, NVFP4, servido pelo nosso próprio motor, ragon-serve, com um pequeno auxiliar de adivinhação chamado rascunhador. Escolhemos e ajustamos tudo para a DGX Spark. Os pesos ocupam cerca de 20 GB, e enquanto roda, cerca de 38 GB da memória da máquina ficam livres.",
+  "faq.q6": "Posso usar um laptop como cliente?",
+  "faq.a6": "Sim. Ative o nó no seu DGX Spark, instale o cliente no laptop e faça o pareamento dos dois na sua rede local. O DGX Spark executa o modelo.",
+  "faq.q7": "Posso usar o Ragon em um navegador?",
+  "faq.a7": "Execute <code>ragon web start</code> e <code>ragon web open</code> na sua máquina para abrir Ask and Work no navegador.",
+  "faq.q8": "Qual é a diferença entre Ask and Work?",
+  "faq.a8": "Use Ask para perguntas. Use Work para executar um agente em um projeto, revisar as alterações e responder quando ele pedir aprovação.",
+  "faq.q9": "O que acontece com as alterações feitas durante a noite?",
+  "faq.a9": "O Night Shift trabalha em um branch separado. Abra <code>/night report</code> pela manhã, revise o resultado e escolha se deseja aplicá-lo.",
+  "faq.q10": "Posso manter uma sessão offline?",
+  "faq.a10": "Ative <code>/airgapped on</code> para bloquear o acesso à rede dos comandos em sandbox e desligar as ferramentas web integradas nessa sessão.",
+  "faq.q11": "Onde posso inspecionar o código-fonte?",
+  "faq.a11": "O launcher, as ferramentas do agente e a interface de desktop estão no <a href=\"https://github.com/dreamference/ragon\">repositório do Ragon</a>."
 }

@@ -37,5 +37,9 @@
   "surfaces.term_ask": "ঝুঁকিপূর্ণ কমান্ডের আগে জিজ্ঞেস করা হচ্ছে",
   "surfaces.diff_del": "- retry = 0",
   "surfaces.diff_add": "+ retry = 3",
-  "surfaces.diff_run": "  run = tests()"
+  "surfaces.diff_run": "  run = tests()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Thread: parser-kit\nAnswering: yes\nAir gap: off",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "হাই!"
 }

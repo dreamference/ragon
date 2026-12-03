@@ -24,5 +24,8 @@
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "ప్రతి సాధనం ఎక్కడ నడుస్తుందో, దాని సాఫ్ట్‌వేర్‌కు ఏ లైసెన్స్ ఉందో, నెట్‌వర్క్ వినియోగం గురించి దాని ప్రాజెక్ట్ ఏమి నమోదు చేసిందో పోల్చండి.",
+  "comparison.select": "పోలికను ఎంచుకోండి",
+  "comparison.select_hint": "Ragon తో పాటు ప్రచురించిన వివరాలను చూడటానికి ఒక ప్రాజెక్ట్‌ను ఎంచుకోండి."
 }

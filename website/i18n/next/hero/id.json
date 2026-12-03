@@ -4,5 +4,7 @@
   "hero.install": "Instal",
   "hero.docs": "Dokumentasi",
   "hero.demo_pill": "Demo langsung",
-  "hero.requirements": "Periksa apakah komputer Anda dapat menjalankan Ragon"
+  "hero.requirements": "Periksa apakah komputer Anda dapat menjalankan Ragon",
+  "hero.intro": "Ragon menjalankan AI di mesin Anda sendiri, tanpa akun cloud.",
+  "hero.github": "GitHub"
 }

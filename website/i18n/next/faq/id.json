@@ -9,5 +9,17 @@
   "faq.q4": "Apakah ada yang keluar ke internet?",
   "faq.a4": "Hanya yang Anda atau asisten minta: pencarian web lewat layanan pencarian yang berjalan di mesin Anda sendiri, dan unduhan saat pertama kali dipakai. Dengan <code>/airgapped on</code>, semuanya dimatikan.",
   "faq.q5": "Model apa yang dijalankannya?",
-  "faq.a5": "Qwen3.8-27B, dalam format 4-bit NVIDIA, NVFP4, dilayani oleh mesin kami sendiri, ragon-serve, dengan pembantu penebak kecil bernama drafter. Kami memilih dan menyetel semuanya untuk DGX Spark. Bobotnya memakan sekitar 20 GB, dan saat berjalan, sekitar 38 GB memori mesin tetap kosong."
+  "faq.a5": "Qwen3.8-27B, dalam format 4-bit NVIDIA, NVFP4, dilayani oleh mesin kami sendiri, ragon-serve, dengan pembantu penebak kecil bernama drafter. Kami memilih dan menyetel semuanya untuk DGX Spark. Bobotnya memakan sekitar 20 GB, dan saat berjalan, sekitar 38 GB memori mesin tetap kosong.",
+  "faq.q6": "Bisakah saya memakai laptop sebagai klien?",
+  "faq.a6": "Bisa. Aktifkan node di DGX Spark Anda, instal klien di laptop, lalu pasangkan keduanya di jaringan lokal Anda. DGX Spark yang menjalankan model.",
+  "faq.q7": "Bisakah saya memakai Ragon dari browser?",
+  "faq.a7": "Jalankan <code>ragon web start</code> dan <code>ragon web open</code> di mesin Anda untuk membuka Ask and Work di browser.",
+  "faq.q8": "Apa perbedaan Ask and Work?",
+  "faq.a8": "Gunakan Ask untuk pertanyaan. Gunakan Work untuk menjalankan agen di sebuah proyek, meninjau perubahannya, dan merespons saat agen meminta persetujuan.",
+  "faq.q9": "Apa yang terjadi pada perubahan semalam?",
+  "faq.a9": "Night Shift bekerja di cabang terpisah. Buka <code>/night report</code> di pagi hari, tinjau hasilnya, dan putuskan apakah akan menerapkannya.",
+  "faq.q10": "Bisakah saya menjaga sesi tetap offline?",
+  "faq.a10": "Aktifkan <code>/airgapped on</code> untuk memblokir akses jaringan bagi perintah dalam sandbox dan mematikan alat web bawaan selama sesi itu.",
+  "faq.q11": "Di mana saya bisa memeriksa kode sumbernya?",
+  "faq.a11": "Peluncur, alat agen, dan antarmuka desktop ada di <a href=\"https://github.com/dreamference/ragon\">repositori Ragon</a>."
 }

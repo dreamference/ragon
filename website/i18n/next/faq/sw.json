@@ -9,5 +9,17 @@
   "faq.q4": "Je, chochote kinaenda mtandaoni?",
   "faq.a4": "Ni kile tu wewe au msaidizi mnachoomba: utafutaji wa wavuti kupitia huduma ya utafutaji inayoendeshwa kwenye mashine yako, na upakuaji wa matumizi ya kwanza. Kwa <code>/airgapped on</code>, yote hayo yanazimwa.",
   "faq.q5": "Modeli gani inaendesha?",
-  "faq.a5": "Qwen3.8-27B, katika muundo wa biti 4 wa NVIDIA NVFP4, inahudumiwa na injini yetu wenyewe, ragon-serve, pamoja na msaidizi mdogo wa kubahatisha aitwaye drafter. Tulichagua na kuirekebisha yote kwa DGX Spark. Uzito unachukua takriban GB 20, na wakati inaendesha, takriban GB 38 ya kumbukumbu ya mashine inabaki huru."
+  "faq.a5": "Qwen3.8-27B, katika muundo wa biti 4 wa NVIDIA NVFP4, inahudumiwa na injini yetu wenyewe, ragon-serve, pamoja na msaidizi mdogo wa kubahatisha aitwaye drafter. Tulichagua na kuirekebisha yote kwa DGX Spark. Uzito unachukua takriban GB 20, na wakati inaendesha, takriban GB 38 ya kumbukumbu ya mashine inabaki huru.",
+  "faq.q6": "Je, naweza kutumia kompyuta mpakato kama mteja?",
+  "faq.a6": "Ndiyo. Washa nodi kwenye DGX Spark yako, sakinisha mteja kwenye kompyuta mpakato yako na uunganishe hizo mbili kwenye mtandao wako wa ndani. DGX Spark huendesha modeli.",
+  "faq.q7": "Je, naweza kutumia Ragon kutoka kivinjari?",
+  "faq.a7": "Endesha <code>ragon web start</code> na <code>ragon web open</code> kwenye mashine yako ili kufungua Ask and Work kwenye kivinjari chako.",
+  "faq.q8": "Ask and Work zinatofautianaje?",
+  "faq.a8": "Tumia Ask kwa maswali. Tumia Work kuendesha wakala kwenye mradi, kukagua mabadiliko yake na kujibu anapoomba idhini.",
+  "faq.q9": "Nini hutokea kwa mabadiliko ya usiku?",
+  "faq.a9": "Night Shift hufanya kazi kwenye tawi tofauti. Fungua <code>/night report</code> asubuhi, kagua matokeo na uchague kama utayatumia.",
+  "faq.q10": "Je, naweza kuweka kipindi nje ya mtandao?",
+  "faq.a10": "Washa <code>/airgapped on</code> ili kuzuia ufikiaji wa mtandao kwa amri zilizo kwenye sandbox na kuzima zana za wavuti zilizojengewa ndani kwa kipindi hicho.",
+  "faq.q11": "Naweza kukagua msimbo chanzo wapi?",
+  "faq.a11": "Kizinduzi, zana za wakala na kiolesura cha eneo-kazi viko kwenye <a href=\"https://github.com/dreamference/ragon\">hazina ya Ragon</a>."
 }

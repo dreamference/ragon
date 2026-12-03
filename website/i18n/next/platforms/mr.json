@@ -4,5 +4,15 @@
   "platforms.tile_node": "NVIDIA DGX Spark नोड",
   "platforms.tile_linux": "Linux लॅपटॉप क्लायंट",
   "platforms.tile_mac": "Mac क्लायंट",
-  "platforms.tile_windows": "Windows 11 क्लायंट (पूर्वावलोकन)"
+  "platforms.tile_windows": "Windows 11 क्लायंट (पूर्वावलोकन)",
+  "platforms.hardware": "DGX Spark आणि सुसंगत मशीन",
+  "platforms.hardware_note": "ही मशीन DGX Spark ची रचना सामायिक करतात: तीच चिप आणि 128 GB युनिफाइड मेमरी.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

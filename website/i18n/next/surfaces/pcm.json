@@ -37,5 +37,9 @@
   "surfaces.term_ask": "dey ask before risky command",
   "surfaces.diff_del": "- tries = 0",
   "surfaces.diff_add": "+ tries = 3",
-  "surfaces.diff_run": "  dey run = tests()"
+  "surfaces.diff_run": "  dey run = tests()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Thread: parser-kit\nAnswering: yes\nAir gap: off",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "Hello o!"
 }

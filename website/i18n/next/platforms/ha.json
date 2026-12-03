@@ -4,5 +4,15 @@
   "platforms.tile_node": "Nodin NVIDIA DGX Spark",
   "platforms.tile_linux": "Kwamfutar tafi-da-gidanka ta Linux",
   "platforms.tile_mac": "Abokin ciniki na Mac",
-  "platforms.tile_windows": "Abokin ciniki na Windows 11 (samfoti)"
+  "platforms.tile_windows": "Abokin ciniki na Windows 11 (samfoti)",
+  "platforms.hardware": "DGX Spark da na'urori masu dacewa",
+  "platforms.hardware_note": "Waɗannan na'urori suna da tsarin DGX Spark ɗaya: guntu ɗaya da 128 GB na ma'adanar da aka haɗa.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

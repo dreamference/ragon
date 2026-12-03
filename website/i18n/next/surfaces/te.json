@@ -37,5 +37,9 @@
   "surfaces.term_ask": "ప్రమాదకర ఆదేశానికి ముందు అడుగుతోంది",
   "surfaces.diff_del": "- ప్రయత్నాలు = 0",
   "surfaces.diff_add": "+ ప్రయత్నాలు = 3",
-  "surfaces.diff_run": "  రన్ = పరీక్షలు()"
+  "surfaces.diff_run": "  రన్ = పరీక్షలు()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "థ్రెడ్: parser-kit\nసమాధానమిస్తోంది: అవును\nఎయిర్ గ్యాప్: ఆఫ్",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "హాయ్!"
 }

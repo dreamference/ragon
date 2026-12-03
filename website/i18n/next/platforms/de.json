@@ -4,5 +4,15 @@
   "platforms.tile_node": "NVIDIA-DGX Spark-Knoten",
   "platforms.tile_linux": "Linux-Laptop als Client",
   "platforms.tile_mac": "Mac als Client",
-  "platforms.tile_windows": "Windows-11-Client (Vorschau)"
+  "platforms.tile_windows": "Windows-11-Client (Vorschau)",
+  "platforms.hardware": "DGX Spark und kompatible Rechner",
+  "platforms.hardware_note": "Diese Rechner teilen sich das Design des DGX Spark: denselben Chip und 128 GB einheitlichen Speicher.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

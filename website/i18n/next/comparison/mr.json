@@ -24,5 +24,8 @@
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "प्रत्येक टूल कुठे चालतो, त्याचे सॉफ्टवेअर कोणत्या परवान्याखाली आहे आणि त्याचा प्रकल्प नेटवर्क वापराबद्दल काय नोंदवतो, याची तुलना करा.",
+  "comparison.select": "तुलना निवडा",
+  "comparison.select_hint": "एखादा प्रकल्प निवडा आणि त्याचा प्रकाशित तपशील Ragon सोबत पहा."
 }

@@ -9,5 +9,17 @@
   "faq.q4": "¿Sale algo alguna vez a internet?",
   "faq.a4": "Solo lo que usted o el asistente piden: una búsqueda web a través de un servicio de búsqueda que se ejecuta en su propio equipo, y las descargas la primera vez que se usa. Con <code>/airgapped on</code>, todo eso se desactiva.",
   "faq.q5": "¿Qué modelo se ejecuta?",
-  "faq.a5": "Qwen3.8-27B, en el formato de 4 bits de NVIDIA NVFP4, servido por nuestro propio motor, ragon-serve, con un pequeño asistente de adivinanza llamado drafter. Lo elegimos y ajustamos todo para la DGX Spark. Los pesos ocupan unos 20 GB, y mientras se ejecuta quedan libres unos 38 GB de la memoria del equipo."
+  "faq.a5": "Qwen3.8-27B, en el formato de 4 bits de NVIDIA NVFP4, servido por nuestro propio motor, ragon-serve, con un pequeño asistente de adivinanza llamado drafter. Lo elegimos y ajustamos todo para la DGX Spark. Los pesos ocupan unos 20 GB, y mientras se ejecuta quedan libres unos 38 GB de la memoria del equipo.",
+  "faq.q6": "¿Puedo usar un portátil como cliente?",
+  "faq.a6": "Sí. Activa el nodo en tu DGX Spark, instala el cliente en tu portátil y empareja ambos en tu red local. El DGX Spark ejecuta el modelo.",
+  "faq.q7": "¿Puedo usar Ragon desde un navegador?",
+  "faq.a7": "Ejecuta <code>ragon web start</code> y <code>ragon web open</code> en tu equipo para abrir Ask and Work en el navegador.",
+  "faq.q8": "¿En qué se diferencian Ask and Work?",
+  "faq.a8": "Usa Ask para preguntas. Usa Work para ejecutar un agente en un proyecto, revisar sus cambios y responder cuando pida aprobación.",
+  "faq.q9": "¿Qué ocurre con los cambios de la noche?",
+  "faq.a9": "Night Shift trabaja en una rama aparte. Abre <code>/night report</code> por la mañana, revisa el resultado y decide si lo aplicas.",
+  "faq.q10": "¿Puedo mantener una sesión sin conexión?",
+  "faq.a10": "Activa <code>/airgapped on</code> para bloquear el acceso a la red de los comandos en el entorno aislado y desactivar las herramientas web integradas en esa sesión.",
+  "faq.q11": "¿Dónde puedo inspeccionar el código fuente?",
+  "faq.a11": "El lanzador, las herramientas del agente y la interfaz de escritorio están en el <a href=\"https://github.com/dreamference/ragon\">repositorio de Ragon</a>."
 }

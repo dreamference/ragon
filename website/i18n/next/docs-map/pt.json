@@ -20,5 +20,6 @@
   "docs-map.build_1": "Arquitetura",
   "docs-map.build_2": "Medições de desempenho",
   "docs-map.build_3": "Histórico do SWE-bench",
-  "docs-map.build_4": "Roteiro"
+  "docs-map.build_4": "Roteiro",
+  "docs-map.lede": "Da primeira instalação até a execução do seu próprio nó, os guias cobrem cada parte do sistema."
 }

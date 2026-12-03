@@ -4,5 +4,15 @@
   "platforms.tile_node": "Узел NVIDIA DGX Spark",
   "platforms.tile_linux": "Клиент для ноутбука на Linux",
   "platforms.tile_mac": "Клиент для Mac",
-  "platforms.tile_windows": "Клиент для Windows 11 (превью)"
+  "platforms.tile_windows": "Клиент для Windows 11 (превью)",
+  "platforms.hardware": "DGX Spark и совместимые машины",
+  "platforms.hardware_note": "Эти машины построены по схеме DGX Spark: тот же чип и 128 ГБ единой памяти.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

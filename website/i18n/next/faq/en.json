@@ -9,5 +9,17 @@
   "faq.q4": "Does anything ever go out to the internet?",
   "faq.a4": "Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With <code>/airgapped on</code>, all of it is off.",
   "faq.q5": "Which model does it run?",
-  "faq.a5": "Qwen3.8-27B, in NVIDIA's 4-bit format NVFP4, served by our own engine, ragon-serve, with a small guessing helper called a drafter. We chose and tuned all of it for the DGX Spark. The weights take about 20 GB, and while it runs, about 38 GB of the machine's memory stays free."
+  "faq.a5": "Qwen3.8-27B, in NVIDIA's 4-bit format NVFP4, served by our own engine, ragon-serve, with a small guessing helper called a drafter. We chose and tuned all of it for the DGX Spark. The weights take about 20 GB, and while it runs, about 38 GB of the machine's memory stays free.",
+  "faq.q6": "Can I use a laptop as a client?",
+  "faq.a6": "Yes. Enable the node on your DGX Spark, install the client on your laptop and pair the two on your local network. The DGX Spark runs the model.",
+  "faq.q7": "Can I use Ragon from a browser?",
+  "faq.a7": "Run <code>ragon web start</code> and <code>ragon web open</code> on your machine to open Ask and Work in your browser.",
+  "faq.q8": "How do Ask and Work differ?",
+  "faq.a8": "Use Ask for questions. Use Work to run an agent in a project, review its changes and respond when it requests approval.",
+  "faq.q9": "What happens to overnight changes?",
+  "faq.a9": "Night Shift works on a separate branch. Open <code>/night report</code> in the morning, review the result and choose whether to apply it.",
+  "faq.q10": "Can I keep a session offline?",
+  "faq.a10": "Turn on <code>/airgapped on</code> to block network access for sandboxed commands and switch off the built-in web tools for that session.",
+  "faq.q11": "Where can I inspect the source?",
+  "faq.a11": "The launcher, the agent tools and the desktop interface are in the <a href=\"https://github.com/dreamference/ragon\">Ragon repository</a>."
 }

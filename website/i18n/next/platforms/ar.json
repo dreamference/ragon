@@ -4,5 +4,15 @@
   "platforms.tile_node": "عقدة NVIDIA DGX Spark",
   "platforms.tile_linux": "حاسوب محمول بنظام Linux (عميل)",
   "platforms.tile_mac": "عميل macOS",
-  "platforms.tile_windows": "عميل Windows 11 (معاينة)"
+  "platforms.tile_windows": "عميل Windows 11 (معاينة)",
+  "platforms.hardware": "DGX Spark والأجهزة المتوافقة",
+  "platforms.hardware_note": "تشترك هذه الأجهزة في تصميم DGX Spark: الشريحة نفسها وذاكرة موحّدة سعتها 128 GB.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

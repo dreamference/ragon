@@ -4,5 +4,15 @@
   "platforms.tile_node": "Nút NVIDIA DGX Spark",
   "platforms.tile_linux": "Máy tính xách tay Linux",
   "platforms.tile_mac": "Máy Mac",
-  "platforms.tile_windows": "Máy Windows 11 (bản xem trước)"
+  "platforms.tile_windows": "Máy Windows 11 (bản xem trước)",
+  "platforms.hardware": "DGX Spark và các máy tương thích",
+  "platforms.hardware_note": "Các máy này dùng chung thiết kế của DGX Spark: cùng một chip và 128 GB bộ nhớ hợp nhất.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

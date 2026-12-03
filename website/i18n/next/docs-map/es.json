@@ -20,5 +20,6 @@
   "docs-map.build_1": "Arquitectura",
   "docs-map.build_2": "Mediciones de rendimiento",
   "docs-map.build_3": "Historial de SWE-bench",
-  "docs-map.build_4": "Hoja de ruta"
+  "docs-map.build_4": "Hoja de ruta",
+  "docs-map.lede": "Desde la primera instalación hasta ejecutar tu propio nodo, las guías cubren cada parte del sistema."
 }

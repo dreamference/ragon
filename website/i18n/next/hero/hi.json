@@ -4,5 +4,7 @@
   "hero.install": "इंस्टॉल करें",
   "hero.docs": "दस्तावेज़",
   "hero.demo_pill": "लाइव डेमो",
-  "hero.requirements": "देखें कि आपका कंप्यूटर Ragon चला सकता है या नहीं"
+  "hero.requirements": "देखें कि आपका कंप्यूटर Ragon चला सकता है या नहीं",
+  "hero.intro": "Ragon आपकी अपनी मशीन पर AI चलाता है, बिना किसी क्लाउड खाते के।",
+  "hero.github": "GitHub"
 }

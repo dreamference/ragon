@@ -16,13 +16,16 @@
   "comparison.llamacpp.where": "for your machine and for cloud",
   "comparison.llamacpp.phone_home": "no dey talk am",
   "comparison.sources.heading": "Where we take am",
-  "comparison.sources.ollama_licence": "Licence MIT",
+  "comparison.sources.ollama_licence": "MIT licence wey dem give",
   "comparison.sources.ollama_wording": "wording for homepage",
-  "comparison.sources.llamacpp_licence": "Licence MIT",
+  "comparison.sources.llamacpp_licence": "MIT licence wey dem give",
   "comparison.sources.llamacpp_wording": "wording for README",
   "comparison.sources.lmstudio_wording": "wording for homepage \"Natively local\"; app licence no dey clear",
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "Compare where each tool dey run, how dem license im software and wetin im project write down about network use.",
+  "comparison.select": "Choose one comparison",
+  "comparison.select_hint": "Select one project make you see wetin dem don publish about am beside Ragon."
 }

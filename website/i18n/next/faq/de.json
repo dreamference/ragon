@@ -9,5 +9,17 @@
   "faq.q4": "Geht irgendetwas ins Internet?",
   "faq.a4": "Nur, was Sie oder der Helfer anfordern: eine Websuche über einen Suchdienst, der auf Ihrem eigenen Rechner läuft, und die Downloads bei der ersten Verwendung. Mit <code>/airgapped on</code> ist all das aus.",
   "faq.q5": "Welches Modell läuft?",
-  "faq.a5": "Qwen3.8-27B im 4-Bit-Format NVFP4 von NVIDIA, bereitgestellt von unserer eigenen Engine ragon-serve, mit einem kleinen Vorschlags-Helfer namens drafter. Wir haben alles für die DGX Spark ausgewählt und abgestimmt. Die Gewichte brauchen rund 20 GB, und während es läuft, bleiben rund 38 GB des Arbeitsspeichers frei."
+  "faq.a5": "Qwen3.8-27B im 4-Bit-Format NVFP4 von NVIDIA, bereitgestellt von unserer eigenen Engine ragon-serve, mit einem kleinen Vorschlags-Helfer namens drafter. Wir haben alles für die DGX Spark ausgewählt und abgestimmt. Die Gewichte brauchen rund 20 GB, und während es läuft, bleiben rund 38 GB des Arbeitsspeichers frei.",
+  "faq.q6": "Kann ich einen Laptop als Client verwenden?",
+  "faq.a6": "Ja. Aktiviere den Knoten auf deinem DGX Spark, installiere den Client auf deinem Laptop und koppele beide in deinem lokalen Netzwerk. Der DGX Spark führt das Modell aus.",
+  "faq.q7": "Kann ich Ragon in einem Browser verwenden?",
+  "faq.a7": "Führe auf deinem Rechner <code>ragon web start</code> und <code>ragon web open</code> aus, um Ask and Work im Browser zu öffnen.",
+  "faq.q8": "Worin unterscheiden sich Ask and Work?",
+  "faq.a8": "Nutze Ask für Fragen. Nutze Work, um einen Agenten in einem Projekt auszuführen, seine Änderungen zu prüfen und zu antworten, wenn er eine Freigabe anfordert.",
+  "faq.q9": "Was passiert mit den Änderungen über Nacht?",
+  "faq.a9": "Night Shift arbeitet auf einem separaten Branch. Öffne am Morgen <code>/night report</code>, prüfe das Ergebnis und entscheide, ob du es übernimmst.",
+  "faq.q10": "Kann ich eine Sitzung offline halten?",
+  "faq.a10": "Schalte <code>/airgapped on</code> ein, um den Netzwerkzugriff für Befehle in der Sandbox zu sperren und die eingebauten Web-Werkzeuge für diese Sitzung auszuschalten.",
+  "faq.q11": "Wo kann ich den Quellcode einsehen?",
+  "faq.a11": "Der Launcher, die Agent-Werkzeuge und die Desktop-Oberfläche liegen im <a href=\"https://github.com/dreamference/ragon\">Ragon-Repository</a>."
 }

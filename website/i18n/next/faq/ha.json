@@ -9,5 +9,17 @@
   "faq.q4": "Akwai abin da ke fita zuwa intanet?",
   "faq.a4": "Kawai abin da kai ko mataimaki suka nema: binciken yanar gizo ta hanyar sabis na bincike da ke gudana a na'urarka, da saukarwa a karon farko da aka yi amfani. Tare da <code>/airgapped on</code>, duk wannan yana kashe.",
   "faq.q5": "Wane samfuri yake gudanarwa?",
-  "faq.a5": "Qwen3.8-27B, a tsarin 4-bit na NVIDIA NVFP4, injinmu ragon-serve ne ke aiki da shi, tare da ƙaramin mataimakin hasashe da ake kira drafter. Mun zaɓa mun kuma daidaita duka don DGX Spark. Nauyin samfurin yana ɗaukar kimanin 20 GB, kuma yayin da yake gudana, kimanin 38 GB na ƙwaƙwalwar na'urar yana zama kyauta."
+  "faq.a5": "Qwen3.8-27B, a tsarin 4-bit na NVIDIA NVFP4, injinmu ragon-serve ne ke aiki da shi, tare da ƙaramin mataimakin hasashe da ake kira drafter. Mun zaɓa mun kuma daidaita duka don DGX Spark. Nauyin samfurin yana ɗaukar kimanin 20 GB, kuma yayin da yake gudana, kimanin 38 GB na ƙwaƙwalwar na'urar yana zama kyauta.",
+  "faq.q6": "Zan iya amfani da kwamfutar tafi-da-gidanka a matsayin abokin ciniki?",
+  "faq.a6": "Eh. Kunna node a DGX Spark ɗinka, shigar da abokin ciniki a kwamfutar tafi-da-gidanka, sannan ka haɗa su biyu a cibiyar sadarwarka ta gida. DGX Spark ne yake gudanar da samfurin.",
+  "faq.q7": "Zan iya amfani da Ragon daga mashigar yanar gizo?",
+  "faq.a7": "Gudanar da <code>ragon web start</code> da <code>ragon web open</code> a na'urarka don buɗe Ask and Work a mashigarka.",
+  "faq.q8": "Ta yaya Ask and Work suka bambanta?",
+  "faq.a8": "Yi amfani da Ask don tambayoyi. Yi amfani da Work don gudanar da wakili a cikin aiki, duba canje-canjensa, da amsawa idan ya nemi amincewa.",
+  "faq.q9": "Me yake faruwa da canje-canjen dare?",
+  "faq.a9": "Night Shift yana aiki a wani reshe daban. Buɗe <code>/night report</code> da safe, duba sakamakon, sannan ka zaɓi ko za ka yi amfani da shi.",
+  "faq.q10": "Zan iya barin zama a layi-ba-intanet?",
+  "faq.a10": "Kunna <code>/airgapped on</code> don toshe samun hanyar sadarwa ga umarni a cikin akwatin yashi da kashe kayan aikin yanar gizo da aka gina a cikin wannan zaman.",
+  "faq.q11": "A ina zan duba tushen lambar?",
+  "faq.a11": "Mai ƙaddamarwa, kayan aikin wakili da mu'amalar kwamfutar tebur suna cikin <a href=\"https://github.com/dreamference/ragon\">ma'ajiyar Ragon</a>."
 }

@@ -195,7 +195,7 @@ def test_size_budget_names_the_page_and_its_size(
     first = f"next/{CODES[0]}/index.html"
     assert first in message, message
     assert re.search(rf"{first} with its assets is \d{{6,}} bytes", message), message
-    assert "KB" in message and "230" in message, message
+    assert "KB" in message and "250" in message, message
     assert not (tmp_path / "next" / CODES[0] / "index.html").exists()
 
 

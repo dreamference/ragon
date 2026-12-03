@@ -37,5 +37,9 @@
   "surfaces.term_ask": "inauliza kabla ya amri hatarishi",
   "surfaces.diff_del": "- majaribio upya = 0",
   "surfaces.diff_add": "+ majaribio upya = 3",
-  "surfaces.diff_run": "  endesha = majaribio()"
+  "surfaces.diff_run": "  endesha = majaribio()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Mazungumzo: parser-kit\nInajibu: ndiyo\nUtengaji wa mtandao: imezimwa",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "Habari!"
 }

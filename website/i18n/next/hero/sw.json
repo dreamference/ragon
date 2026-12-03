@@ -4,5 +4,7 @@
   "hero.install": "Sakinisha",
   "hero.docs": "Nyaraka",
   "hero.demo_pill": "Onyesho la moja kwa moja",
-  "hero.requirements": "Angalia kama kompyuta yako inaweza kuendesha Ragon"
+  "hero.requirements": "Angalia kama kompyuta yako inaweza kuendesha Ragon",
+  "hero.intro": "Ragon huendesha AI kwenye mashine yako mwenyewe, bila akaunti ya wingu.",
+  "hero.github": "GitHub"
 }

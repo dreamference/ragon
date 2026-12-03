@@ -37,5 +37,9 @@
   "surfaces.term_ask": "perguntando antes de um comando arriscado",
   "surfaces.diff_del": "- tentativas = 0",
   "surfaces.diff_add": "+ tentativas = 3",
-  "surfaces.diff_run": "  rodar = testes()"
+  "surfaces.diff_run": "  rodar = testes()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Conversa: parser-kit\nRespondendo: sim\nIsolamento de rede: desligado",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "Olá!"
 }

@@ -4,5 +4,7 @@
   "hero.install": "Cài đặt",
   "hero.docs": "Tài liệu",
   "hero.demo_pill": "Demo trực tiếp",
-  "hero.requirements": "Kiểm tra xem máy tính của bạn có chạy được Ragon không"
+  "hero.requirements": "Kiểm tra xem máy tính của bạn có chạy được Ragon không",
+  "hero.intro": "Ragon chạy AI ngay trên máy của bạn, không cần tài khoản đám mây.",
+  "hero.github": "GitHub"
 }

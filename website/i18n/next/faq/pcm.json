@@ -9,5 +9,17 @@
   "faq.q4": "Anything dey go di internet?",
   "faq.a4": "Na only wetin you or di helper ask for: web search through search service wey dey run for your own machine, and di downloads for di first use. With <code>/airgapped on</code>, all of am dey off.",
   "faq.q5": "Which model e dey run?",
-  "faq.a5": "Qwen3.8-27B, for NVIDIA 4-bit format NVFP4, dem serve am with our own engine, ragon-serve, with small guessing helper wey dem call drafter. We choose and tune all of am for di DGX Spark. Di weights dey take about 20 GB, and while e dey run, about 38 GB of di machine memory dey free."
+  "faq.a5": "Qwen3.8-27B, for NVIDIA 4-bit format NVFP4, dem serve am with our own engine, ragon-serve, with small guessing helper wey dem call drafter. We choose and tune all of am for di DGX Spark. Di weights dey take about 20 GB, and while e dey run, about 38 GB of di machine memory dey free.",
+  "faq.q6": "I fit use laptop as client?",
+  "faq.a6": "Yes. Turn on di node for your DGX Spark, install di client for your laptop and pair di two for your local network. Na di DGX Spark dey run di model.",
+  "faq.q7": "I fit use Ragon from browser?",
+  "faq.a7": "Run <code>ragon web start</code> and <code>ragon web open</code> for your machine make e open Ask and Work for your browser.",
+  "faq.q8": "How Ask and Work take differ?",
+  "faq.a8": "Use Ask for questions. Use Work to run agent inside project, check wetin e change and reply when e ask for approval.",
+  "faq.q9": "Wetin go happen to di changes wey dem make for night?",
+  "faq.a9": "Night Shift dey work for separate branch. Open <code>/night report</code> for morning, check di result and choose whether you go apply am.",
+  "faq.q10": "I fit keep session offline?",
+  "faq.a10": "Turn on <code>/airgapped on</code> to block network access for sandboxed commands and switch off di built-in web tools for dat session.",
+  "faq.q11": "Where I fit check di source?",
+  "faq.a11": "Di launcher, di agent tools and di desktop interface dey inside di <a href=\"https://github.com/dreamference/ragon\">Ragon repository</a>."
 }

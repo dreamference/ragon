@@ -4,5 +4,7 @@
   "hero.install": "تثبيت",
   "hero.docs": "التوثيق",
   "hero.demo_pill": "عرض مباشر",
-  "hero.requirements": "تحقق مما إذا كان جهازك يستطيع تشغيل Ragon"
+  "hero.requirements": "تحقق مما إذا كان جهازك يستطيع تشغيل Ragon",
+  "hero.intro": "يشغّل Ragon الذكاء الاصطناعي على جهازك الخاص، دون حساب سحابي.",
+  "hero.github": "GitHub"
 }

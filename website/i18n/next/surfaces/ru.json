@@ -37,5 +37,9 @@
   "surfaces.term_ask": "спрашиваю перед рискованной командой",
   "surfaces.diff_del": "- попытки = 0",
   "surfaces.diff_add": "+ попытки = 3",
-  "surfaces.diff_run": "  запуск = тесты()"
+  "surfaces.diff_run": "  запуск = тесты()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Диалог: parser-kit\nОтвечает: да\nИзоляция сети: выкл.",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "Привет!"
 }

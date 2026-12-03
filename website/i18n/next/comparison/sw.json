@@ -24,5 +24,8 @@
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "Linganisha kila zana inapoendeshwa, programu yake inavyopewa leseni na kile ambacho mradi wake unaandika kuhusu matumizi ya mtandao.",
+  "comparison.select": "Chagua ulinganisho",
+  "comparison.select_hint": "Chagua mradi ili uone maelezo yake yaliyochapishwa pamoja na Ragon."
 }

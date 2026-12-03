@@ -37,5 +37,9 @@
   "surfaces.term_ask": "जोखिम भरे कमांड से पहले पूछ रहा है",
   "surfaces.diff_del": "- retry = 0",
   "surfaces.diff_add": "+ retry = 3",
-  "surfaces.diff_run": "  run = tests()"
+  "surfaces.diff_run": "  run = tests()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Thread: parser-kit\nAnswering: yes\nAir gap: off",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "नमस्ते!"
 }

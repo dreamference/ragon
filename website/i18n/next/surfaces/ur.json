@@ -37,5 +37,9 @@
   "surfaces.term_ask": "خطرناک کمانڈ سے پہلے پوچھا جا رہا ہے",
   "surfaces.diff_del": "- retry = 0",
   "surfaces.diff_add": "+ retry = 3",
-  "surfaces.diff_run": "  run = tests()"
+  "surfaces.diff_run": "  run = tests()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "تھریڈ: parser-kit\nجواب دے رہا ہے: ہاں\nایئر گیپ: بند",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "ہیلو!"
 }

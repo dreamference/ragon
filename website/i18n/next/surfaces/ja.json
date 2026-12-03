@@ -3,7 +3,7 @@
   "surfaces.terminal.title": "ターミナルエージェント",
   "surfaces.terminal.body": "ragon はコードを読み、コマンドとテストを実行し、リポジトリに変更を加えます。危険な操作の前には必ず確認します。モデルはお使いのマシン上で動きます。",
   "surfaces.terminal.alt": "リポジトリで作業中の ragon を動かしているターミナル",
-  "surfaces.web.title": "Web UI",
+  "surfaces.web.title": "ウェブ画面",
   "surfaces.web.body": "ragon web でブラウザの Ask と Work を使います。Web 検索、画像検索、音声入力付きの質問と、プロジェクトでのエージェントのセッションを、すべて同じローカルモデルが処理します。",
   "surfaces.web.alt": "質問と回答の行があるブラウザのページ",
   "surfaces.desktop.title": "デスクトップアプリ",
@@ -37,5 +37,9 @@
   "surfaces.term_ask": "危険なコマンドの前に確認中",
   "surfaces.diff_del": "- retry = 0",
   "surfaces.diff_add": "+ retry = 3",
-  "surfaces.diff_run": "  run = tests()"
+  "surfaces.diff_run": "  run = tests()",
+  "surfaces.status_command": "/status",
+  "surfaces.phone_reply": "Thread: parser-kit\nAnswering: yes\nAir gap: off",
+  "surfaces.client_command": "ragon exec \"say hi\"",
+  "surfaces.client_answer": "こんにちは！"
 }

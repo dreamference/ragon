@@ -24,5 +24,8 @@
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "Kwatanta inda kowane kayan aiki yake gudana, yadda ake ba da lasisin manhajarsa, da abin da aikinsa ya rubuta game da amfani da hanyar sadarwa.",
+  "comparison.select": "Zaɓi kwatance",
+  "comparison.select_hint": "Zaɓi aiki don ganin bayanansa da aka wallafa tare da Ragon."
 }

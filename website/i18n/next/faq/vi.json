@@ -9,5 +9,17 @@
   "faq.q4": "Có gì được gửi ra internet không?",
   "faq.a4": "Chỉ những gì bạn hoặc trợ lý yêu cầu: tìm kiếm web qua một dịch vụ tìm kiếm chạy trên máy của bạn, và các tệp tải về lần đầu sử dụng. Với <code>/airgapped on</code>, tất cả đều tắt.",
   "faq.q5": "Nó chạy mô hình nào?",
-  "faq.a5": "Qwen3.8-27B, ở định dạng 4-bit NVFP4 của NVIDIA, được phục vụ bởi động cơ riêng của chúng tôi, ragon-serve, cùng một bộ dự đoán nhỏ gọi là drafter. Chúng tôi chọn và tinh chỉnh tất cả cho DGX Spark. Trọng số chiếm khoảng 20 GB, và khi chạy, khoảng 38 GB bộ nhớ của máy vẫn trống."
+  "faq.a5": "Qwen3.8-27B, ở định dạng 4-bit NVFP4 của NVIDIA, được phục vụ bởi động cơ riêng của chúng tôi, ragon-serve, cùng một bộ dự đoán nhỏ gọi là drafter. Chúng tôi chọn và tinh chỉnh tất cả cho DGX Spark. Trọng số chiếm khoảng 20 GB, và khi chạy, khoảng 38 GB bộ nhớ của máy vẫn trống.",
+  "faq.q6": "Tôi có thể dùng laptop làm máy khách không?",
+  "faq.a6": "Có. Hãy bật node trên DGX Spark của bạn, cài máy khách trên laptop và ghép đôi hai máy trong mạng cục bộ. DGX Spark chạy mô hình.",
+  "faq.q7": "Tôi có thể dùng Ragon từ trình duyệt không?",
+  "faq.a7": "Chạy <code>ragon web start</code> và <code>ragon web open</code> trên máy của bạn để mở Ask và Work trong trình duyệt.",
+  "faq.q8": "Ask và Work khác nhau thế nào?",
+  "faq.a8": "Dùng Ask để đặt câu hỏi. Dùng Work để chạy một tác tử trong dự án, xem lại các thay đổi của nó và phản hồi khi nó yêu cầu phê duyệt.",
+  "faq.q9": "Điều gì xảy ra với các thay đổi qua đêm?",
+  "faq.a9": "Night Shift làm việc trên một nhánh riêng. Sáng ra hãy mở <code>/night report</code>, xem lại kết quả và chọn có áp dụng hay không.",
+  "faq.q10": "Tôi có thể giữ một phiên ở chế độ ngoại tuyến không?",
+  "faq.a10": "Bật <code>/airgapped on</code> để chặn truy cập mạng của các lệnh trong sandbox và tắt các công cụ web tích hợp trong phiên đó.",
+  "faq.q11": "Tôi có thể xem mã nguồn ở đâu?",
+  "faq.a11": "Trình khởi chạy, các công cụ của tác tử và giao diện máy tính để bàn nằm trong <a href=\"https://github.com/dreamference/ragon\">kho mã Ragon</a>."
 }

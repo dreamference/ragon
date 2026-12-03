@@ -24,5 +24,8 @@
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "তুলনা করুন প্রতিটি টুল কোথায় চলে, তার সফটওয়্যার কোন লাইসেন্সে দেওয়া এবং তার প্রকল্প নেটওয়ার্ক ব্যবহার সম্পর্কে কী নথিভুক্ত করেছে।",
+  "comparison.select": "একটি তুলনা বেছে নিন",
+  "comparison.select_hint": "একটি প্রকল্প বেছে নিন এবং Ragon-এর পাশাপাশি তার প্রকাশিত বিবরণ দেখুন।"
 }

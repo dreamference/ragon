@@ -4,5 +4,15 @@
   "platforms.tile_node": "Nœud NVIDIA DGX Spark",
   "platforms.tile_linux": "Portable Linux en client",
   "platforms.tile_mac": "Mac en client",
-  "platforms.tile_windows": "Client Windows 11 (préversion)"
+  "platforms.tile_windows": "Client Windows 11 (préversion)",
+  "platforms.hardware": "DGX Spark et machines compatibles",
+  "platforms.hardware_note": "Ces machines partagent la conception du DGX Spark : la même puce et 128 Go de mémoire unifiée.",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }

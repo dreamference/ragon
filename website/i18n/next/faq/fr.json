@@ -9,5 +9,17 @@
   "faq.q4": "Quelque chose part-il sur Internet ?",
   "faq.a4": "Seulement ce que vous ou l'assistant demandez : une recherche web passant par un service de recherche qui tourne sur votre propre machine, et les téléchargements à la première utilisation. Avec <code>/airgapped on</code>, tout cela est coupé.",
   "faq.q5": "Quel modèle fonctionne ?",
-  "faq.a5": "Qwen3.8-27B, au format 4 bits NVIDIA NVFP4, servi par notre propre moteur, ragon-serve, avec un petit assistant de prédiction appelé drafter. Nous avons choisi et réglé l'ensemble pour la DGX Spark. Les poids occupent environ 20 GB, et pendant son fonctionnement environ 38 GB de la mémoire de la machine restent libres."
+  "faq.a5": "Qwen3.8-27B, au format 4 bits NVIDIA NVFP4, servi par notre propre moteur, ragon-serve, avec un petit assistant de prédiction appelé drafter. Nous avons choisi et réglé l'ensemble pour la DGX Spark. Les poids occupent environ 20 GB, et pendant son fonctionnement environ 38 GB de la mémoire de la machine restent libres.",
+  "faq.q6": "Puis-je utiliser un ordinateur portable comme client ?",
+  "faq.a6": "Oui. Activez le nœud sur votre DGX Spark, installez le client sur votre portable et associez les deux sur votre réseau local. Le DGX Spark exécute le modèle.",
+  "faq.q7": "Puis-je utiliser Ragon depuis un navigateur ?",
+  "faq.a7": "Lancez <code>ragon web start</code> et <code>ragon web open</code> sur votre machine pour ouvrir Ask and Work dans votre navigateur.",
+  "faq.q8": "En quoi Ask and Work diffèrent-ils ?",
+  "faq.a8": "Utilisez Ask pour poser des questions. Utilisez Work pour lancer un agent dans un projet, examiner ses modifications et répondre quand il demande une approbation.",
+  "faq.q9": "Que deviennent les modifications faites pendant la nuit ?",
+  "faq.a9": "Night Shift travaille sur une branche séparée. Ouvrez <code>/night report</code> le matin, examinez le résultat et décidez de l'appliquer ou non.",
+  "faq.q10": "Puis-je garder une session hors ligne ?",
+  "faq.a10": "Activez <code>/airgapped on</code> pour bloquer l'accès au réseau des commandes en bac à sable et désactiver les outils web intégrés pour cette session.",
+  "faq.q11": "Où puis-je consulter le code source ?",
+  "faq.a11": "Le lanceur, les outils de l'agent et l'interface de bureau se trouvent dans le <a href=\"https://github.com/dreamference/ragon\">dépôt Ragon</a>."
 }

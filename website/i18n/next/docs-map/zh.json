@@ -20,5 +20,6 @@
   "docs-map.build_1": "架构",
   "docs-map.build_2": "基准测试",
   "docs-map.build_3": "SWE-bench 历史",
-  "docs-map.build_4": "路线图"
+  "docs-map.build_4": "路线图",
+  "docs-map.lede": "从首次安装到运行你自己的节点，这些指南涵盖系统的每个部分。"
 }

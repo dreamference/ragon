@@ -20,5 +20,6 @@
   "docs-map.build_1": "आर्किटेक्चर",
   "docs-map.build_2": "बेंचमार्क",
   "docs-map.build_3": "SWE-bench इतिहास",
-  "docs-map.build_4": "रोडमैप"
+  "docs-map.build_4": "रोडमैप",
+  "docs-map.lede": "पहले इंस्टॉल से लेकर अपना नोड चलाने तक, गाइड सिस्टम के हर हिस्से को कवर करते हैं।"
 }

@@ -24,5 +24,8 @@
   "comparison.sources.ollama_repo": "github.com/ollama/ollama",
   "comparison.sources.ollama_site": "ollama.com",
   "comparison.sources.llamacpp_repo": "github.com/ggml-org/llama.cpp",
-  "comparison.sources.lmstudio_site": "lmstudio.ai"
+  "comparison.sources.lmstudio_site": "lmstudio.ai",
+  "comparison.lead": "Vergleiche, wo jedes Werkzeug läuft, wie seine Software lizenziert ist und was sein Projekt zur Netzwerknutzung dokumentiert.",
+  "comparison.select": "Vergleich auswählen",
+  "comparison.select_hint": "Wähle ein Projekt, um seine veröffentlichten Angaben neben Ragon zu sehen."
 }

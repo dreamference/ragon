@@ -20,5 +20,6 @@
   "docs-map.build_1": "Kiến trúc",
   "docs-map.build_2": "Benchmark",
   "docs-map.build_3": "Lịch sử SWE-bench",
-  "docs-map.build_4": "Lộ trình"
+  "docs-map.build_4": "Lộ trình",
+  "docs-map.lede": "Từ lần cài đặt đầu tiên đến việc chạy node của riêng bạn, các hướng dẫn bao quát từng phần của hệ thống."
 }

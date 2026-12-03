@@ -9,7 +9,7 @@
   "docs-map.start_3": "デスクトップアプリ",
   "docs-map.start_4": "プライバシーとセキュリティ",
   "docs-map.use_1": "ターミナルエージェント",
-  "docs-map.use_2": "Web UI",
+  "docs-map.use_2": "ウェブ画面",
   "docs-map.use_3": "お手元のドキュメント",
   "docs-map.use_4": "電話からのメッセージ",
   "docs-map.use_5": "外出先から",
@@ -20,5 +20,6 @@
   "docs-map.build_1": "アーキテクチャ",
   "docs-map.build_2": "ベンチマーク",
   "docs-map.build_3": "SWE-bench の履歴",
-  "docs-map.build_4": "ロードマップ"
+  "docs-map.build_4": "ロードマップ",
+  "docs-map.lede": "最初のインストールから自分のノードの運用まで、ガイドがシステムの各部分を扱います。"
 }

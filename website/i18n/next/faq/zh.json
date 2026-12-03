@@ -9,5 +9,17 @@
   "faq.q4": "有什么内容会发送到互联网吗？",
   "faq.a4": "只有您或助手请求的内容：通过运行在您自己机器上的搜索服务进行网页搜索，以及首次使用时的下载。使用 <code>/airgapped on</code> 后，这些全部关闭。",
   "faq.q5": "运行的是哪个模型？",
-  "faq.a5": "Qwen3.8-27B，采用 NVIDIA 的 4 位格式 NVFP4，由我们自己的引擎 ragon-serve 提供服务，并配有一个称为 drafter 的小型预测助手。我们为 DGX Spark 选择并调优了全部内容。权重约占 20 GB，运行时机器约有 38 GB 内存保持空闲。"
+  "faq.a5": "Qwen3.8-27B，采用 NVIDIA 的 4 位格式 NVFP4，由我们自己的引擎 ragon-serve 提供服务，并配有一个称为 drafter 的小型预测助手。我们为 DGX Spark 选择并调优了全部内容。权重约占 20 GB，运行时机器约有 38 GB 内存保持空闲。",
+  "faq.q6": "可以把笔记本电脑用作客户端吗？",
+  "faq.a6": "可以。在你的 DGX Spark 上启用节点，在笔记本电脑上安装客户端，然后在本地网络中将两者配对。模型由 DGX Spark 运行。",
+  "faq.q7": "可以在浏览器中使用 Ragon 吗？",
+  "faq.a7": "在你的机器上运行 <code>ragon web start</code> 和 <code>ragon web open</code>，即可在浏览器中打开 Ask 和 Work。",
+  "faq.q8": "Ask 和 Work 有什么区别？",
+  "faq.a8": "提问请用 Ask。若要在项目中运行智能体、审阅其更改并在其请求批准时作出回应，请用 Work。",
+  "faq.q9": "通宵所做的更改会如何处理？",
+  "faq.a9": "Night Shift 在单独的分支上工作。早上打开 <code>/night report</code>，审阅结果，再决定是否应用。",
+  "faq.q10": "可以让会话保持离线吗？",
+  "faq.a10": "开启 <code>/airgapped on</code>，即可阻止沙盒命令访问网络，并在该会话中关闭内置的网络工具。",
+  "faq.q11": "在哪里可以查看源代码？",
+  "faq.a11": "启动器、智能体工具和桌面界面都在 <a href=\"https://github.com/dreamference/ragon\">Ragon 代码仓库</a>中。"
 }

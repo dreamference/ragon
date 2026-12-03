@@ -81,9 +81,9 @@ COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
 RBRB_DATA: Final[Path] = WEBSITE_DIR.parent / "docs" / "rbrb.json"
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
-# 230 KB (was 200 KB): the install box and the makers' logos (Dec 1 steps 3 and 4) weigh about 20 KB, and the
-# Devanagari pages, whose letters take three bytes each, had no room left.
-SIZE_BUDGET_BYTES: Final[int] = 230 * 1024
+# 250 KB (was 200 KB, then 230 KB): the install box and the makers' logos (Dec 1 steps 3 and 4) weigh about 20 KB;
+# the Devanagari and Telugu pages, whose letters take three bytes each, outgrew 230 KB once every string was translated.
+SIZE_BUDGET_BYTES: Final[int] = 250 * 1024
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.

@@ -4,5 +4,7 @@
   "hero.install": "Shigar",
   "hero.docs": "Takardu",
   "hero.demo_pill": "Demo kai tsaye",
-  "hero.requirements": "Duba ko kwamfutarka za ta iya gudanar da Ragon"
+  "hero.requirements": "Duba ko kwamfutarka za ta iya gudanar da Ragon",
+  "hero.intro": "Ragon yana gudanar da AI a na'urarka, ba tare da asusun gajimare ba.",
+  "hero.github": "GitHub"
 }

@@ -1,6 +1,1 @@
-{
-  "surfaces.status_command": "/status",
-  "surfaces.phone_reply": "Thread: parser-kit\nAnswering: yes\nAir gap: off",
-  "surfaces.client_command": "ragon exec \"say hi\"",
-  "surfaces.client_answer": "Hi!"
-}
+{}

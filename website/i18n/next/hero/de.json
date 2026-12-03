@@ -4,5 +4,7 @@
   "hero.install": "Installieren",
   "hero.docs": "Dokumentation",
   "hero.demo_pill": "Live-Vorführung",
-  "hero.requirements": "Prüfen, ob Ragon auf deinem Gerät läuft"
+  "hero.requirements": "Prüfen, ob Ragon auf deinem Gerät läuft",
+  "hero.intro": "Ragon führt KI auf deinem eigenen Rechner aus, ohne Cloud-Konto.",
+  "hero.github": "GitHub"
 }

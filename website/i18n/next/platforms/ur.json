@@ -4,5 +4,15 @@
   "platforms.tile_node": "NVIDIA DGX Spark نوڈ",
   "platforms.tile_linux": "Linux لیپ ٹاپ کلائنٹ",
   "platforms.tile_mac": "Mac کلائنٹ",
-  "platforms.tile_windows": "Windows 11 کلائنٹ (پریویو)"
+  "platforms.tile_windows": "Windows 11 کلائنٹ (پریویو)",
+  "platforms.hardware": "DGX Spark اور ہم آہنگ مشینیں",
+  "platforms.hardware_note": "یہ مشینیں DGX Spark کا ڈیزائن شیئر کرتی ہیں: وہی چپ اور 128 GB یونیفائیڈ میموری۔",
+  "platforms.node0": "NVIDIA DGX Spark",
+  "platforms.node1": "Acer Veriton GN100",
+  "platforms.node2": "ASUS Ascent GX10",
+  "platforms.node3": "Dell Pro Max with GB10",
+  "platforms.node4": "Gigabyte AI TOP ATOM",
+  "platforms.node5": "HP ZGX Nano",
+  "platforms.node6": "Lenovo ThinkStation PGX",
+  "platforms.node7": "MSI EdgeXpert"
 }
