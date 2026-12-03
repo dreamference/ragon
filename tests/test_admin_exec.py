@@ -377,3 +377,36 @@ def test_the_api_key_input_never_reaches_the_command(monkeypatch):
     )
     assert out["ok"] is False and out["refused"] == "inputs"
     assert "sk_APIKEYVALUE" not in json.dumps(out)
+
+
+def test_a_list_pick_without_its_list_is_refused(monkeypatch):
+    # Review round 2, BLOCKING 1: `list:pick:` inputs get the same no-list refusal as `pick:`.
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: pytest.fail("ran"))
+    out = AdminRunner.run(
+        {"action": "node.migrate", "inputs": {"secondary": ["node-b"]}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert out["ok"] is False and out["refused"] == "inputs"
+
+
+def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
+    # Review round 2, BLOCKING 2: the list is checked by name, not derived from `noKey`
+    # (matrix.add-user prints the password it generates and is not a noKey action).
+    from dreamference.admin.runner import SECRET_OUTPUT
+
+    printed_secrets = {
+        "node.join-code",
+        "node.user.invite",
+        "node.user.key",
+        "node.user.reset",
+        "node.service-key.rotate",
+        "remote.code",
+        "chat.telegram.pair",
+        "signal.pair-code",
+        "chat.pair-code",
+        "forge.password",
+        "admin.key.mint",
+        "matrix.add-user",
+    }
+    assert printed_secrets <= SECRET_OUTPUT

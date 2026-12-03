@@ -87,6 +87,8 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
     "signal.",
     "diffusion-model.",
 )
+# The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
+PICK: Final[str] = "pick:"
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
@@ -102,6 +104,7 @@ SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "chat.pair-code",
         "forge.password",
         "admin.key.mint",
+        "matrix.add-user",
     }
 )
 # `noKey` actions whose output holds no secret.
@@ -485,9 +488,10 @@ class AdminRunner:
         spec = section["actions"][action]["inputs"]
         for field, value in inputs.items():
             kind = str(spec.get(field, ""))
-            if not kind.startswith("pick:") or value in (None, "", []):
+            # `pick:<list>` and `list:pick:<list>` alike: a pick is refused without its list.
+            if PICK not in kind or value in (None, "", []):
                 continue
-            if kind.removeprefix("pick:").rstrip("?") in lists:
+            if kind.split(PICK, 1)[1].rstrip("?") in lists:
                 continue
             chain = cls._route(action)
             option = cls._option(chain[-1][0], cls._dest(action, field)) if chain else None
