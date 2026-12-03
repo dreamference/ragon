@@ -23,9 +23,12 @@ def app_config() -> dict:
 
 
 def electron_sources() -> str:
-    return "\n".join(
-        path.read_text(encoding="utf-8") for path in sorted((ELECTRON / "src").glob("*.ts"))
-    )
+    # desktop/shared holds the modules the editor extension's host loads too (the policy filter).
+    sources = [
+        *sorted((ELECTRON / "src").glob("*.ts")),
+        *sorted((ELECTRON.parent / "shared").glob("*.ts")),
+    ]
+    return "\n".join(path.read_text(encoding="utf-8") for path in sources)
 
 
 def test_the_app_names_one_window_and_no_web_page():
