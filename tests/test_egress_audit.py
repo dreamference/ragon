@@ -1751,20 +1751,26 @@ def test_egress_audit_trace_session_tui_reports_failure_when_popen_raises_oserro
 # (201) starts the extension host (300), whose worker thread (301) is made by a clone3 split over
 # two lines; the extension host starts `ragon` (400), which starts git (500). The editor's own
 # main process reaches its update server, which is outside the scope.
-IDE_TRACE = """\
+IDE_HOST_EXEC = (
+    '300 execve("/opt/editor/code", ["code", "--type=utility", '
+    '"--utility-sub-type=node.mojom.NodeService"], '
+    '["VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess", '
+    '"VSCODE_CRASH_REPORTER_PROCESS_TYPE=extensionHost"]) = 0'
+)
+IDE_TRACE = f"""\
 100 execve("/usr/bin/node", ["node", "egress-run.mjs"], 0x1 /* 9 vars */) = 0
 100 clone(child_stack=NULL, flags=SIGCHLD) = 200
 200 execve("/opt/editor/code", ["code"], 0x1 /* 9 vars */) = 0
-200 connect(41, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("13.107.5.93")}, 16) = -1 EINPROGRESS
-200 clone3({flags=CLONE_VM|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0} => {parent_tid=[201]}, 88) = 201
+200 connect(41, {{sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("13.107.5.93")}}, 16) = -1 EINPROGRESS
+200 clone3({{flags=CLONE_VM|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0}} => {{parent_tid=[201]}}, 88) = 201
 201 clone(child_stack=NULL, flags=SIGCHLD) = 300
-300 execve("/opt/editor/code", ["code", "--type=utility"], 0x1 /* 9 vars */) = 0
-300 clone3({flags=CLONE_VM|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0} <unfinished ...>
-300 <... clone3 resumed> => {parent_tid=[301]}, 88) = 301
-300 clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD} <unfinished ...>
+{IDE_HOST_EXEC}
+300 clone3({{flags=CLONE_VM|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0}} <unfinished ...>
+300 <... clone3 resumed> => {{parent_tid=[301]}}, 88) = 301
+300 clone3({{flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD}} <unfinished ...>
 400 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */) = 0
-300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 400
-400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+300 <... clone3 resumed> => {{parent_tid=[0]}}, 88) = 400
+400 connect(9, {{sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}}, 16) = 0
 400 vfork() = 500
 500 execve("/usr/bin/git", ["git", "status"], 0x1 /* 9 vars */) = 0
 """
@@ -1814,17 +1820,14 @@ def test_a_connection_from_a_process_ragon_started_fails_the_ide_audit():
     assert any("140.82.112.3:443" in problem for problem in verdict.problems)
 
 
-def test_a_reported_extension_host_can_widen_the_ide_scope_but_never_narrow_it():
-    # The editor's main process as the reported root: its update check is now judged.
-    trace, outside, reason = _ide_scoped(IDE_TRACE, reported="200")
-    assert reason is None and outside.destinations == {}
-    assert EgressAudit.judge(trace, ALLOWED, replied=True).status == FAIL
-    # `ragon` itself, or a pid the trace never shows, would leave the extension host unjudged.
-    for reported in ("400", "999"):
+def test_a_reported_extension_host_must_be_the_verified_extension_host_itself():
+    # Neither the editor's main process above the host, nor `ragon` below it, nor an unknown pid
+    # is the verified extension host.
+    for reported in ("200", "400", "999"):
         trace, outside, reason = _ide_scoped(IDE_TRACE + IDE_WORKER_LOOKUP, reported=reported)
         assert (
             reason is not None
-            and "is not the editor process that started `ragon` (pid 300)" in reason
+            and "is not the extension host that started `ragon` (pid 300)" in reason
         )
         assert trace.destinations == {} and trace.dns_names == {}
         assert outside.dns_names == {"example.com": 1}
@@ -1880,6 +1883,7 @@ def _fake_ide_run(text: str, replied: bool = True, reported: str | None = "300")
             "trace=connect,sendto,sendmsg,sendmmsg,execve,write,writev,clone,clone3,fork,vfork"
             in strace
         )
+        assert "abbrev=!execve" in strace
         assert env["DREAMFERENCE_VLLM_HOST"] == "http://localhost:8000"
         assert env["HOME"].endswith("home-dir") and env["CODEX_HOME"] != env["HOME"]
         Path(strace[strace.index("-o") + 1]).write_text(text)
@@ -2082,7 +2086,7 @@ def test_a_shell_between_the_extension_host_and_ragon_keeps_the_host_judged():
     assert EgressAudit.judge(trace, ALLOWED, replied=True).status == FAIL
     # The shell reported as the extension host would leave the host's worker unjudged: refused.
     _, outside, reason = _ide_scoped(shell + IDE_WORKER_LOOKUP, reported="350")
-    assert reason is not None and "(pid 300) or above it" in reason
+    assert reason is not None and "extension host that started `ragon` (pid 300)" in reason
     assert outside.dns_names == {"example.com": 1}
 
 
@@ -2194,7 +2198,7 @@ def test_a_nested_wrapper_of_an_ordinary_program_is_never_the_extension_host():
         "360 vfork() = 400",
     )
     trace, outside, reason = _ide_scoped(nested + IDE_WORKER_LOOKUP, reported="360")
-    assert reason is not None and "(pid 300) or above it" in reason
+    assert reason is not None and "extension host that started `ragon` (pid 300)" in reason
     assert trace.dns_names == {} and outside.dns_names == {"example.com": 1}
     trace, _, reason = _ide_scoped(nested + IDE_WORKER_LOOKUP, reported="300")
     assert reason is None and trace.dns_names == {"example.com": 1}
@@ -2271,3 +2275,128 @@ def test_a_ragon_another_editor_utility_started_does_not_supply_the_model_eviden
     # Its connections are listed outside the scope, not judged.
     _, outside, _ = _ide_scoped(first)
     assert outside.destinations.get("127.0.0.1:8000") == 1
+
+
+def test_an_editor_utility_without_the_extension_host_role_is_refused():
+    # A utility running the editor binary below the editor, with another service role (or none),
+    # is never the extension host, even when the runner reports its pid.
+    for wrong in (
+        '300 execve("/opt/editor/code", ["code", "--type=utility"], 0x1 /* 9 vars */) = 0',
+        '300 execve("/opt/editor/code", ["code", "--type=gpu-process"], 0x1 /* 9 vars */) = 0',
+        '300 execve("/opt/editor/code", ["code", "--type=renderer"], 0x1 /* 9 vars */) = 0',
+        (
+            '300 execve("/opt/editor/code", ["code", "--type=utility", '
+            '"--utility-sub-type=network.mojom.NetworkService"], 0x1 /* 9 vars */) = 0'
+        ),
+        (
+            '300 execve("/opt/editor/code", ["code", "--type=utility", '
+            '"--utility-sub-type=node.mojom.NodeService"], '
+            '["VSCODE_ESM_ENTRYPOINT=vs/platform/terminal/node/ptyHostMain", '
+            '"VSCODE_CRASH_REPORTER_PROCESS_TYPE=ptyHost"]) = 0'
+        ),
+        (
+            '300 execve("/opt/editor/code", ["code", "--type=extensionHost"], '
+            '["VSCODE_CRASH_REPORTER_PROCESS_TYPE=ptyHost"]) = 0'
+        ),
+    ):
+        trace, _, reason = _ide_scoped(IDE_TRACE.replace(IDE_HOST_EXEC, wrong), reported="300")
+        assert reason == "the trace does not show an extension host that started `ragon`", wrong
+        assert trace.destinations == {}
+    # Classic `--type=extensionHost` and `/proc/self/exe` split across lines both qualify.
+    for valid_exec in (
+        '300 execve("/opt/editor/code", ["code", "--type=extensionHost"], 0x1 /* 9 vars */) = 0',
+        (
+            '300 execve("/proc/self/exe", ["code", "--type=utility", '
+            '"--utility-sub-type=node.mojom.NodeService"], '
+            '["VSCODE_CRASH_REPORTER_PROCESS_TYPE=extensionHost"] <unfinished ...>\n'
+            "300 <... execve resumed>) = 0"
+        ),
+    ):
+        trace, _, reason = _ide_scoped(IDE_TRACE.replace(IDE_HOST_EXEC, valid_exec), reported="300")
+        assert reason is None and trace.destinations == {"127.0.0.1:8000": 1}
+    # Neither the main editor process nor a worker thread has the extension-host role.
+    for reported in ("200", "301"):
+        trace, _, reason = _ide_scoped(IDE_TRACE, reported=reported)
+        assert reason is not None and trace.destinations == {}, reported
+
+
+def test_a_common_editor_ancestor_cannot_use_a_sibling_utility_s_ragon_as_model_evidence(
+    monkeypatch, capsys
+):
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    # The editor (200) makes no outside connection; the extension host's `ragon` (400) stays
+    # silent, while a sibling utility (600) starts its own `ragon` (700) that reaches `:8000`.
+    editor_update = (
+        '200 connect(41, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("13.107.5.93")}, '
+        "16) = -1 EINPROGRESS\n"
+    )
+    ragon_gate = (
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, '
+        "16) = 0\n"
+    )
+    silent_host = IDE_TRACE.replace(editor_update, "").replace(ragon_gate, "")
+    pty_host = (
+        '600 execve("/opt/editor/code", ["code", "--type=utility", '
+        '"--utility-sub-type=node.mojom.NodeService"], '
+        '["VSCODE_CRASH_REPORTER_PROCESS_TYPE=ptyHost"]) = 0\n'
+    )
+    for sibling_exec in (pty_host, IDE_HOST_EXEC.replace("300 execve", "600 execve") + "\n"):
+        sibling = (
+            "200 clone(child_stack=NULL, flags=SIGCHLD) = 600\n"
+            + sibling_exec
+            + "600 vfork() = 700\n"
+            + '700 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */) = 0\n'
+            + '700 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n'
+        )
+        combined = silent_host + sibling
+        reason, witness = _ide_witness(combined, reported="200")
+        assert reason is not None and witness.destinations == {}
+        monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+        monkeypatch.setattr(
+            IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
+        )
+        monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run(combined, reported="200"))
+        monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
+        assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+        capsys.readouterr()
+
+
+def test_the_model_witness_ends_when_the_ragon_process_executes_another_image(monkeypatch, capsys):
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    # PID 400 executes `/opt/ragon`, stays silent, then replaces its image in the same PID (or
+    # from a thread of PID 400) and connects to the model gate only afterward: not `ragon`.
+    ragon_gate = (
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, '
+        "16) = 0"
+    )
+    for replacement in (
+        '400 execve("/usr/bin/curl", ["curl", "http://127.0.0.1:8000"], 0x1 /* 9 vars */) = 0\n'
+        + ragon_gate,
+        (
+            "400 clone3({flags=CLONE_VM|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0} => "
+            "{parent_tid=[401]}, 88) = 401\n"
+            '401 execve("/usr/bin/curl", ["curl", "http://127.0.0.1:8000"], 0x1 /* 9 vars */) = 0\n'
+            + ragon_gate.replace("400 connect", "401 connect")
+        ),
+    ):
+        replaced = IDE_TRACE.replace(ragon_gate, replacement)
+        reason, witness = _ide_witness(replaced)
+        assert reason is None and witness.destinations == {}
+        monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+        monkeypatch.setattr(
+            IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
+        )
+        monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run(replaced))
+        monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
+        assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+        assert "never reached the model server" in capsys.readouterr().out
+    # A failed execve in `ragon` does not replace its image, so its later gate connection counts.
+    failed_exec = IDE_TRACE.replace(
+        ragon_gate,
+        '400 execve("/usr/bin/missing", ["missing"], 0x1 /* 9 vars */) = -1 ENOENT (No such file)\n'
+        + ragon_gate,
+    )
+    reason, witness = _ide_witness(failed_exec)
+    assert reason is None and witness.destinations == {"127.0.0.1:8000": 1}
