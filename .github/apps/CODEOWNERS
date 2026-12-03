@@ -259,8 +259,10 @@
 /ragon-rs/web/vectors/admin.json                 @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
+/dreamference/admin/runner.py                      @dreamference/security @dreamference/web
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /tests/test_admin_catalogue.py                   @dreamference/security @dreamference/web
+/tests/test_admin_exec.py                         @dreamference/security @dreamference/web
 /codex-patches/0013-*                           @dreamference/security @dreamference/agent
 /codex-patches/0015-*                           @dreamference/security @dreamference/agent
 /codex-patches/0016-*                           @dreamference/security @dreamference/agent

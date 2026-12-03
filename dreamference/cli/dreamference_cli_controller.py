@@ -187,6 +187,7 @@ _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
+_ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
 _ARG_SWE_BENCH_CMD: Final[str] = "swe-bench"
 _ARG_SYNC_MODEL: Final[str] = "sync-model"
@@ -2780,6 +2781,10 @@ class DreamferenceCLIController:
         # Command: ragon-admin forge (the node's Forgejo; specs/DREAMFERENCE_RAGON_FORGEJO.md §7)
         ForgeCommand.add_parser(subparsers)
 
+        # Command: ragon-admin admin-exec (hidden): the Admin mode runner, one request on standard
+        # input and one result on standard output (specs/DREAMFERENCE_RAGON_ADMIN_UI.md section 4).
+        subparsers.add_parser(_ARG_ADMIN_EXEC, help=argparse.SUPPRESS)
+
         # Command: ragon-admin profile: forwards everything to the ragon-profile binary, which
         # owns the options (and rejects unknown ones). `benchmark_server` is not here any more;
         # run_cli answers it with a pointer.
@@ -4548,18 +4553,24 @@ class DreamferenceCLIController:
             print(BINARIES_MISSING_LINE, file=sys.stderr)
 
     @classmethod
-    def run_cli(cls, argv: list[str] | None = None) -> None:
+    def run_cli(cls, argv: list[str] | None = None, args: argparse.Namespace | None = None) -> None:
         """Main execution entrypoint for CLI command parsing and subcommand dispatching.
 
         Args:
             argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
+            args: A Namespace already built (the admin runner's); nothing is parsed then.
         """
         parser = cls.build_parser()
         raw_argv = list(sys.argv[1:] if argv is None else argv)
         if _ARG_BENCHMARK_SERVER in raw_argv:
             print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
             sys.exit(2)
-        args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        if args is None:
+            args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        if args.command == _ARG_ADMIN_EXEC:
+            from dreamference.admin.runner import AdminRunner
+
+            sys.exit(AdminRunner.main())
 
         # Loopback and the model server never go through a proxy a shell left set, for every request
         # made here and every process started from here (specs/DREAMFERENCE_RAGON_EGRESS.md §11).
