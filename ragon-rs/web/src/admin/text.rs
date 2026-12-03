@@ -13,6 +13,8 @@ pub const UNKNOWN_NODE: &str = "admin.unknownNode";
 pub const SAME_NONCE_RUNNING: &str = "admin.sameNonceRunning";
 pub const WRONG_TYPE: &str = "admin.wrongContentType";
 pub const WRONG_ORIGIN: &str = "admin.wrongOrigin";
+pub const NO_SUCH_JOB: &str = "admin.noSuchJob";
+pub const JOB_UNREADABLE: &str = "admin.jobUnreadable";
 
 /// The English text of a key.
 pub fn english(key: &str) -> &'static str {
@@ -29,6 +31,8 @@ pub fn english(key: &str) -> &'static str {
         SAME_NONCE_RUNNING => "That request is still running.",
         WRONG_TYPE => "Admin requests are JSON.",
         WRONG_ORIGIN => "Requests from other sites are refused.",
+        NO_SUCH_JOB => "No such job.",
+        JOB_UNREADABLE => "The job could not be read now: its node may be off the network.",
         _ => "",
     }
 }

@@ -19,6 +19,7 @@
 pub mod alerts;
 mod arrival;
 mod audit;
+pub mod jobs;
 mod lock;
 pub mod placement;
 mod seams;
@@ -51,6 +52,9 @@ pub use arrival::classify;
 pub use audit::AuditFile;
 pub use audit::AuditSink;
 pub use audit::SECRET;
+pub use jobs::JobBoard;
+pub use jobs::JobError;
+pub use jobs::LogChunk;
 pub use lock::Clock;
 pub use seams::Boxed;
 pub use seams::Directory;
@@ -115,6 +119,8 @@ impl AuditSink for NoAudit {
 /// Admin mode's state on the primary.
 pub struct Admin {
     pub clock: Clock,
+    /// The job store and the live-log tickets (row A19).
+    pub jobs: jobs::Jobs,
     parts: RwLock<Parts>,
     state: Mutex<lock::State>,
 }
@@ -128,6 +134,7 @@ impl Admin {
         };
         Admin {
             clock: Clock::default(),
+            jobs: jobs::Jobs::new(),
             parts: RwLock::new(Parts {
                 runner: Arc::new(seams::NoRunner),
                 step_up: Arc::new(seams::NoStepUp),
@@ -402,6 +409,13 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     let peer: Option<IpAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
     let interface = head.extensions.get::<Interface>().map(|interface| interface.0);
     let reach = classify(peer, interface, server.through_proxy(&head.headers));
+    // The live log's WebSocket carries no Authorization header (a browser cannot set one): its
+    // single-use ticket is the credential, checked in `jobs::log_socket`.
+    if head.method == Method::GET {
+        if let Some(id) = jobs::socket_job(&rest) {
+            return jobs::log_socket(&server, head, id).await;
+        }
+    }
     let caller = match admit(&server, &head.headers, reach, &path).await {
         Ok(caller) => caller,
         Err(hidden) => return hidden,
@@ -433,8 +447,19 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             run(&server, &caller, &bytes).await
         }
+        (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
+        (&Method::GET, "job") => jobs::one(&server, &head.uri).await,
+        (&Method::POST, "logTicket" | "cancel") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            if rest == "cancel" { jobs::cancel(&server, &caller, &bytes).await } else { jobs::ticket(&server, &caller, &bytes).await }
+        }
         // Known to the catalogue, built by later rows: answered after every check above.
-        (&Method::POST, "stepUp" | "cancel" | "logTicket") | (&Method::GET, "jobs" | "job" | "audit" | "pick") => {
+        (&Method::POST, "stepUp") | (&Method::GET, "audit" | "pick") => {
             failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
         }
         _ => not_found(),

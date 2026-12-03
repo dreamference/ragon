@@ -1,0 +1,393 @@
+//! The Jobs API and the live log socket (ADMIN_UI §5.3, §10.1, §10.2; row A19).
+//!
+//! `GET jobs` and `GET job` read the primary's index and a node's record, `POST cancel` stops a
+//! job's unit (a nonce, like `run`), and `POST logTicket` hands out a ticket that opens one
+//! WebSocket, `GET /api/admin/jobs/<id>/log`: single use, 60 seconds, bound to the job and to the
+//! user who asked. A browser cannot put an `Authorization` header on a WebSocket, so the socket is
+//! the one admin route whose credential is the ticket; it is checked after `Origin` and answers
+//! every failure with the 404 of an unknown path.
+//!
+//! The job store and the member hop are not here: [`JobBoard`] is the seam they plug into (the
+//! primary's index and `admin-job status|log|cancel` over the pairing), refused until then.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
+use std::time::Duration;
+
+use axum::extract::FromRequestParts;
+use axum::extract::Query;
+use axum::extract::ws::Message;
+use axum::extract::ws::WebSocket;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::http::StatusCode;
+use axum::http::Uri;
+use axum::http::request::Parts as RequestParts;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use rand::RngCore;
+use serde_json::Value;
+use serde_json::json;
+
+use super::Caller;
+use super::Record;
+use super::lock;
+use super::seams::Boxed;
+use super::text;
+use crate::policy::AdminLists;
+use crate::server::Server;
+
+/// How long a log ticket opens a socket.
+pub const TICKET_LIFE: u64 = 60;
+/// How often an open socket asks the board for new lines.
+const POLL: Duration = Duration::from_millis(500);
+/// The longest line a socket relays; the rest of a longer one is cut.
+const LINE_CAP: usize = 64 * 1024;
+/// The states of a job that is still going (`unknown` is a member that could not be read).
+const ACTIVE: [&str; 3] = ["queued", "running", "unknown"];
+
+/// Why the board could not answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobError {
+    /// Nothing is connected to read jobs yet.
+    Unavailable,
+    /// No such job.
+    Missing,
+    /// The job's node could not be reached.
+    Unreadable,
+    /// The job may not be cancelled now: a line for people.
+    Refused(String),
+}
+
+/// What a socket follows: the lines from a point on.
+#[derive(Clone, Debug, Default)]
+pub struct LogChunk {
+    pub lines: Vec<String>,
+    /// The job had ended when the chunk was read, so `lines` hold its tail and nothing follows.
+    pub ended: bool,
+}
+
+/// The primary's view of jobs on every node.
+pub trait JobBoard: Send + Sync {
+    /// The index entries (id, node, action, admin, started, ended, state), optionally of one node.
+    fn list(&self, node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>>;
+    /// One job's record: secrets already replaced.
+    fn job(&self, id: &str) -> Boxed<Result<Value, JobError>>;
+    /// Stops the job's unit; the record after it, with its `node` and `state`.
+    fn cancel(&self, id: &str, by_id: &str, by_name: &str) -> Boxed<Result<Value, JobError>>;
+    /// The log's lines from line `from` (zero-based).
+    fn log(&self, id: &str, from: usize) -> Boxed<Result<LogChunk, JobError>>;
+}
+
+/// The board of a primary with no job store connected.
+pub struct NoBoard;
+
+impl JobBoard for NoBoard {
+    fn list(&self, _node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>> {
+        Box::pin(async { Err(JobError::Unavailable) })
+    }
+    fn job(&self, _id: &str) -> Boxed<Result<Value, JobError>> {
+        Box::pin(async { Err(JobError::Unavailable) })
+    }
+    fn cancel(&self, _id: &str, _by_id: &str, _by_name: &str) -> Boxed<Result<Value, JobError>> {
+        Box::pin(async { Err(JobError::Unavailable) })
+    }
+    fn log(&self, _id: &str, _from: usize) -> Boxed<Result<LogChunk, JobError>> {
+        Box::pin(async { Err(JobError::Unavailable) })
+    }
+}
+
+/// Who a ticket was handed to.
+struct Ticket {
+    job: String,
+    user_id: String,
+    username: String,
+    expires: u64,
+}
+
+/// Jobs state on the primary: the board and the live tickets.
+pub struct Jobs {
+    board: RwLock<Arc<dyn JobBoard>>,
+    tickets: Mutex<HashMap<String, Ticket>>,
+    poll: RwLock<Duration>,
+}
+
+impl Jobs {
+    pub fn new() -> Jobs {
+        Jobs { board: RwLock::new(Arc::new(NoBoard)), tickets: Mutex::default(), poll: RwLock::new(POLL) }
+    }
+
+    /// Connects the job store (the owning rows at start-up, and tests).
+    pub fn set_board(&self, board: Arc<dyn JobBoard>) {
+        *self.board.write().unwrap_or_else(std::sync::PoisonError::into_inner) = board;
+    }
+
+    /// How often an open socket looks for new lines (tests make it short).
+    pub fn set_poll(&self, every: Duration) {
+        *self.poll.write().unwrap_or_else(std::sync::PoisonError::into_inner) = every;
+    }
+
+    fn board(&self) -> Arc<dyn JobBoard> {
+        self.board.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn poll(&self) -> Duration {
+        *self.poll.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn tickets(&self) -> std::sync::MutexGuard<'_, HashMap<String, Ticket>> {
+        self.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new single-use ticket for `job`, bound to the user.
+    fn issue(&self, job: &str, user_id: &str, username: &str, now: u64) -> String {
+        let mut bytes = [0u8; 24];
+        rand::rng().fill_bytes(&mut bytes);
+        let ticket: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut live = self.tickets();
+        live.retain(|_, held| held.expires > now);
+        live.insert(ticket.clone(), Ticket { job: job.to_string(), user_id: user_id.to_string(), username: username.to_string(), expires: now + TICKET_LIFE });
+        ticket
+    }
+
+    /// Uses a ticket for this job: the user it was handed to. A ticket is gone after one try, right
+    /// or wrong, so a guess for the wrong job burns it.
+    fn redeem(&self, ticket: &str, job: &str, now: u64) -> Option<(String, String)> {
+        let held = self.tickets().remove(ticket)?;
+        (held.job == job && held.expires > now).then_some((held.user_id, held.username))
+    }
+}
+
+impl Default for Jobs {
+    fn default() -> Jobs {
+        Jobs::new()
+    }
+}
+
+fn is_job_id(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn active(state: &str) -> bool {
+    ACTIVE.contains(&state)
+}
+
+fn state_of(entry: &Value) -> &str {
+    entry.get("state").and_then(Value::as_str).unwrap_or("unknown")
+}
+
+/// What a read of the board that failed says.
+fn board_failure(error: &JobError) -> Response {
+    match error {
+        JobError::Unavailable => super::failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+        JobError::Missing => super::failure(StatusCode::NOT_FOUND, text::NO_SUCH_JOB, json!({})),
+        JobError::Unreadable => super::failure(StatusCode::BAD_GATEWAY, text::JOB_UNREADABLE, json!({})),
+        JobError::Refused(reason) => super::answer(StatusCode::CONFLICT, json!({ "error": reason })),
+    }
+}
+
+/// A job that has ended lets go of its node's change lock (the runner tells the board, the board
+/// tells the next read).
+fn release_ended(server: &Server, entries: &[Value]) {
+    for entry in entries {
+        if active(state_of(entry)) {
+            continue;
+        }
+        if let (Some(node), Some(id)) = (entry.get("node").and_then(Value::as_str), entry.get("id").and_then(Value::as_str)) {
+            server.admin.finished(node, id);
+        }
+    }
+}
+
+/// A message of the catalogue, from the query of a GET or the body of a POST.
+fn vet(server: &Server, kind: &str, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let mut message = fields.clone();
+    // The catalogue types a job id as a UUID, the job store's ids are 16 hex characters (§5.1):
+    // the id is checked here, and the catalogue vets the rest of the message with a stand-in.
+    if let Some(id) = message.get("job") {
+        if !id.as_str().is_some_and(is_job_id) {
+            return Err("`job` is not a job id".to_string());
+        }
+        message.insert("job".to_string(), json!("00000000-0000-4000-8000-000000000000"));
+    }
+    message.insert("type".to_string(), json!(kind));
+    server.policy.admin_actions.vet_message(&Value::Object(message), &AdminLists::new())
+}
+
+fn query_of(uri: &Uri) -> Option<serde_json::Map<String, Value>> {
+    let Query(pairs) = Query::<HashMap<String, String>>::try_from_uri(uri).ok()?;
+    Some(pairs.into_iter().map(|(name, value)| (name, Value::String(value))).collect())
+}
+
+fn bad_request(why: &str) -> Response {
+    super::failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": why }))
+}
+
+/// `GET jobs`: running jobs first, then the history, newest first; filtered by node and state.
+pub async fn list(server: &Arc<Server>, uri: &Uri) -> Response {
+    let Some(mut query) = query_of(uri) else { return bad_request("query") };
+    // The catalogue's `state` has no `?`, but a page that names no state wants every job.
+    query.entry("state").or_insert_with(|| json!("all"));
+    if let Err(why) = vet(server, "admin/jobs", &query) {
+        return bad_request(&why);
+    }
+    let wanted = query.get("state").and_then(Value::as_str).unwrap_or("all");
+    let node = query.get("node").and_then(Value::as_str);
+    let mut entries = match server.admin.jobs.board().list(node).await {
+        Ok(entries) => entries,
+        Err(error) => return board_failure(&error),
+    };
+    release_ended(server, &entries);
+    entries.retain(|entry| node.is_none_or(|node| entry.get("node").and_then(Value::as_str) == Some(node)));
+    entries.retain(|entry| match wanted {
+        "running" => active(state_of(entry)),
+        "ended" => !active(state_of(entry)),
+        _ => true,
+    });
+    let started = |entry: &Value| entry.get("started").and_then(Value::as_str).unwrap_or_default().to_string();
+    entries.sort_by(|a, b| active(state_of(b)).cmp(&active(state_of(a))).then_with(|| started(b).cmp(&started(a))));
+    super::answer(StatusCode::OK, json!({ "jobs": entries }))
+}
+
+/// `GET job`: one job's record.
+pub async fn one(server: &Arc<Server>, uri: &Uri) -> Response {
+    let Some(query) = query_of(uri) else { return bad_request("query") };
+    if let Err(why) = vet(server, "admin/job", &query) {
+        return bad_request(&why);
+    }
+    let id = query.get("job").and_then(Value::as_str).unwrap_or_default();
+    match server.admin.jobs.board().job(id).await {
+        Ok(record) => {
+            release_ended(server, std::slice::from_ref(&record));
+            super::answer(StatusCode::OK, json!({ "job": record }))
+        }
+        Err(error) => board_failure(&error),
+    }
+}
+
+fn parse_body(bytes: &[u8]) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(Value::Object(body)) => Some(body),
+        _ => None,
+    }
+}
+
+/// `POST logTicket`: a ticket for the job's log socket, for this admin only.
+pub(super) async fn ticket(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
+    let admin = &server.admin;
+    let Some(body) = parse_body(bytes) else { return bad_request("body") };
+    if let Err(why) = vet(server, "admin/logTicket", &body) {
+        return bad_request(&why);
+    }
+    let id = body.get("job").and_then(Value::as_str).unwrap_or_default().to_string();
+    // A ticket is handed out only for a job the board knows.
+    let record = match admin.jobs.board().job(&id).await {
+        Ok(record) => record,
+        Err(error) => return board_failure(&error),
+    };
+    let node = record.get("node").and_then(Value::as_str).unwrap_or("-").to_string();
+    let now = admin.clock.now();
+    let ticket = admin.jobs.issue(&id, &caller.user_id, &caller.username, now);
+    admin.write(caller, Record { node: &node, action: "admin/logTicket", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(&id) });
+    super::answer(StatusCode::OK, json!({ "ticket": ticket, "expiresIn": TICKET_LIFE }))
+}
+
+/// `POST cancel`: stops a job's unit. A repeated nonce gets the first answer, like `run`.
+pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
+    let admin = &server.admin;
+    let Some(body) = parse_body(bytes) else { return bad_request("body") };
+    if let Err(why) = vet(server, "admin/cancel", &body) {
+        return bad_request(&why);
+    }
+    let id = body.get("job").and_then(Value::as_str).unwrap_or_default().to_string();
+    let nonce = body.get("nonce").and_then(Value::as_str).unwrap_or_default().to_string();
+    let now = admin.clock.now();
+    let record = |node: &str, result: &str| admin.write(caller, Record { node, action: "admin/cancel", inputs: json!({}), risk: "change", step_up: false, result: result.to_string(), job: Some(&id) });
+    match admin.state().peek(&caller.user_id, &nonce, now) {
+        lock::Claim::Answered(first) => return super::answer(StatusCode::OK, first),
+        lock::Claim::Running => return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({})),
+        lock::Claim::Fresh => {}
+    }
+    if !matches!(admin.state().claim(&caller.user_id, &nonce, now), lock::Claim::Fresh) {
+        return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
+    }
+    match admin.jobs.board().cancel(&id, &caller.user_id, &caller.username).await {
+        Ok(updated) => {
+            let node = updated.get("node").and_then(Value::as_str).unwrap_or("-").to_string();
+            admin.finished(&node, &id);
+            record(&node, "ok");
+            let first = json!({ "ok": true, "job": id, "state": updated.get("state").cloned().unwrap_or_else(|| json!("cancelled")) });
+            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            super::answer(StatusCode::OK, first)
+        }
+        Err(error) => {
+            admin.state().forget(&caller.user_id, &nonce);
+            record("-", "failed");
+            board_failure(&error)
+        }
+    }
+}
+
+/// `GET jobs/<id>/log`: the WebSocket. The ticket is the credential; `Origin` is checked before it
+/// is used, so another site cannot burn a ticket. Every failure is the 404 of an unknown path.
+pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) -> Response {
+    let hidden = super::not_found;
+    if !is_job_id(id) || !super::own_origin(server, &head.headers) {
+        return hidden();
+    }
+    let query = head.uri.query().and_then(|_| Query::<HashMap<String, String>>::try_from_uri(&head.uri).ok()).map(|Query(pairs)| pairs).unwrap_or_default();
+    let Some(given) = query.get("ticket").filter(|given| !given.is_empty()) else { return hidden() };
+    let from = query.get("from").and_then(|from| from.parse::<usize>().ok()).unwrap_or(0);
+    // The upgrade is taken first: it has no side effect, and a ticket is not spent on a request that cannot open a socket.
+    let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut head, &()).await else { return hidden() };
+    let admin = &server.admin;
+    let Some((user_id, username)) = admin.jobs.redeem(given, id, admin.clock.now()) else { return hidden() };
+    let caller = Caller { user_id, username, key: None, client: super::client_kind(&head.headers, false), reach: reach_of(server, &head), owner: false };
+    admin.write(&caller, Record { node: "-", action: "admin/log", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(id) });
+    let (board, poll, id) = (admin.jobs.board(), admin.jobs.poll(), id.to_string());
+    upgrade.on_upgrade(move |socket| follow(socket, board, id, from, poll)).into_response()
+}
+
+fn reach_of(server: &Server, head: &RequestParts) -> super::Reach {
+    let peer = head.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    let interface = head.extensions.get::<super::Interface>().map(|interface| interface.0);
+    super::classify(peer, interface, server.through_proxy(&head.headers))
+}
+
+/// Relays a job's log, one text frame per line, until the job has ended and its tail is sent, or
+/// the page goes away. The page counts the lines it has and reopens from there.
+async fn follow(mut socket: WebSocket, board: Arc<dyn JobBoard>, id: String, mut from: usize, poll: Duration) {
+    loop {
+        let chunk = match board.log(&id, from).await {
+            Ok(chunk) => chunk,
+            Err(_) => {
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+        };
+        for line in chunk.lines {
+            let line: String = line.chars().take(LINE_CAP).collect();
+            if socket.send(Message::Text(line.into())).await.is_err() {
+                return;
+            }
+            from += 1;
+        }
+        if chunk.ended {
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(poll) => {}
+            frame = socket.recv() => match frame {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+/// Whether `rest` (the path after `/api/admin/`) is a job's log socket: its job id.
+pub fn socket_job(rest: &str) -> Option<&str> {
+    rest.strip_prefix("jobs/")?.strip_suffix("/log").filter(|id| !id.contains('/'))
+}
