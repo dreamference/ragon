@@ -99,6 +99,11 @@ Wants=network-online.target
 
 [Service]
 ExecStart=/usr/local/lib/ragon/ragon-signal serve --state /var/lib/ragon-signal-%i
+SyslogIdentifier=ragon-signal
+EnvironmentFile=-/etc/dreamference/log.env
+LogExtraFields=RAGON_COMPONENT=signal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=20000
 DynamicUser=yes
 StateDirectory=ragon-signal-%i
 StateDirectoryMode=0700
