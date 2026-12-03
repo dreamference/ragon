@@ -215,6 +215,11 @@ class Session:
             [], self.update_code if "dist-upgrade" in line else 0, "", ""
         )
 
+    def run(self, script, **kwargs):
+        """Records a plain command apart from the sudo lines."""
+        self.commands = [*getattr(self, "commands", []), script]
+        return subprocess.CompletedProcess([], 0, "", "")
+
     def run_admin(self, args, docker=False):
         """Records an admin command."""
         self.ran.append(" ".join(args))
@@ -274,6 +279,7 @@ def test_an_os_update_stops_a_running_server_and_fails_when_the_machine_does_not
     session = Session()
     assert provisioner._step_os_update("node-b", session) is False
     assert session.ran[0] == "server stop" and session.ran[-2:] == ["systemctl reboot", "close"]
+    assert "reboots.json" in session.commands[0] and '"update"' in session.commands[0]
     assert (
         provisioner.results["node-b"]["reason"] == "the machine did not come back after the reboot"
     )

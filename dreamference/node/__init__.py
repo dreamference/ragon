@@ -22,6 +22,7 @@ from dreamference.node.node_power_cycle import NodePowerCycle
 from dreamference.node.node_power_settings import NodePowerSettings
 from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_provisioner import NodeProvisioner
+from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_remote import NodeRemote
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_serve import NodeServe
@@ -50,6 +51,7 @@ __all__ = [
     "NodePowerSettings",
     "NodePrepare",
     "NodeProvisioner",
+    "NodeRebootRecord",
     "NodeRemote",
     "NodeRoleProvisioner",
     "NodeServe",

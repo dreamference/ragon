@@ -55,6 +55,10 @@ pub trait Host {
     fn now_unix(&self) -> u64;
     /// Whether a kernel PSI trigger can be armed on /proc/pressure/memory (§3.5).
     fn psi_trigger_armable(&self) -> io::Result<()>;
+    /// Replaces a file inside the monitor's own state folder (the only write a probe may make).
+    fn write_file(&self, _path: &str, _text: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 fn request(
@@ -200,6 +204,14 @@ impl Host for RealHost {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
+    }
+
+    fn write_file(&self, path: &str, text: &str) -> io::Result<()> {
+        let target = self.root.join(path.trim_start_matches('/'));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, text)
     }
 
     fn psi_trigger_armable(&self) -> io::Result<()> {

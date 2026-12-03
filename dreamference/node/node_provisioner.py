@@ -43,6 +43,7 @@ from dreamference.node.fleet_model_plan import GIB, FleetModelPlan
 from dreamference.node.fleet_probe import FleetProbe
 from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 
 FLAG_SET: Final[str] = "1"
@@ -400,6 +401,8 @@ class NodeProvisioner:
                 "the update failed",
                 f"ragon-admin node provision {host} --os-update",
             )
+        # Best effort: the monitor calls a restart without a record unexpected (FLEET_MONITORING §5.7).
+        session.run(NodeRebootRecord.remote_line("update"), timeout=30)
         session.sudo("systemctl reboot", password)
         session.close()
         if not self._wait_for_ssh(session):

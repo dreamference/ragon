@@ -25,6 +25,8 @@ pub struct FakeHost {
     pub now: u64,
     /// `Some(true)` arms, `Some(false)` is refused, `None` has no PSI.
     pub psi_trigger: Option<bool>,
+    /// Every file written, as `(path, text)`.
+    pub written: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 impl FakeHost {
@@ -138,6 +140,10 @@ impl Host for FakeHost {
     }
     fn now_unix(&self) -> u64 {
         self.now
+    }
+    fn write_file(&self, path: &str, text: &str) -> io::Result<()> {
+        self.written.borrow_mut().push((path.into(), text.into()));
+        Ok(())
     }
     fn psi_trigger_armable(&self) -> io::Result<()> {
         match self.psi_trigger {

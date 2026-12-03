@@ -10,6 +10,7 @@ pub mod liveness;
 pub mod memory;
 pub mod modelfiles;
 pub mod nvme;
+pub mod power;
 pub mod psi_trigger;
 pub mod sampler;
 pub mod server;
@@ -143,6 +144,7 @@ pub fn collect(host: &dyn Host, config: &Config) -> Vec<Item> {
     items.extend(modelfiles::probe(host));
     items.extend(gpu::probe(host));
     items.extend(units::probe(host));
+    items.extend(power::probe(host));
     items
 }
 
