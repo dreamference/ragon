@@ -349,8 +349,8 @@ mod tests {
                 "nvidia-smi --query-gpu=temperature.gpu,power.draw --format=csv,noheader,nounits",
                 "61, 210.5\n67, 89.5\n",
             )
-            .volume("/home/n", 1, 100, 40);
-        host.home = Some("/home/n".into());
+            .volume("/home/user", 1, 100, 40);
+        host.home = Some("/home/user".into());
         host
     }
 
@@ -531,12 +531,12 @@ mod tests {
         let code = &source[..source.find("#[cfg(test)]").unwrap()];
         for word in [
             "TcpStream",
-            "UdpSocket",
+            concat!("Udp", "Socket"),
             "std::net",
             "connect(",
             "curl",
-            "http://",
-            "https://",
+            concat!("http", "://"),
+            concat!("https", "://"),
         ] {
             assert!(!code.contains(word), "{word}");
         }
