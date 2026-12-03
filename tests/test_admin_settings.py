@@ -1,0 +1,74 @@
+"""Admin settings (row A42): safe ranges, help, the restart note, the raw view; no real machine."""
+
+import copy
+from pathlib import Path
+
+import pytest
+
+from dreamference.admin.catalogue import AdminRefusalError, load_catalogue, vet_action_inputs
+from dreamference.config import AdminSettings
+from dreamference.config.admin_settings import SECTIONS
+
+
+def _section() -> dict:
+    section = copy.deepcopy(load_catalogue())
+    section["settingsFields"] = AdminSettings.settings_fields()
+    return section
+
+
+def _cases():
+    for name, fields in SECTIONS.items():
+        for field in fields:
+            if field.kind == "bool":
+                yield name, field, True, ["yes", 0]
+            else:
+                low, high = (int(n) for n in field.kind.removeprefix("int:").split(".."))
+                yield name, field, low, [high + 1, low - 1, True, "3"]
+
+
+def _values(name: str, field, value) -> dict:
+    return {"section": name, "values": {field.name: value}}
+
+
+@pytest.mark.parametrize(("name", "field", "good", "bad"), list(_cases()))
+def test_the_catalogue_checker_refuses_every_out_of_range_value(name, field, good, bad):
+    section = _section()
+    vet_action_inputs("settings.set", _values(name, field, good), section=section)
+    for value in bad:
+        with pytest.raises(AdminRefusalError):
+            vet_action_inputs("settings.set", _values(name, field, value), section=section)
+        assert AdminSettings.why_not(field, value)
+
+
+def test_set_refuses_out_of_range_and_writes_nothing(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    assert AdminSettings.set("nightShift", {"bestOf": 10}, path)["error"]
+    assert (
+        AdminSettings.set("nightShift", {"autofillMax": 5, "bestOf": 0}, path)["field"] == "bestOf"
+    )
+    assert AdminSettings.set("server", {"nope": 1}, path)["field"] == "nope"
+    assert AdminSettings.set("web", {"port": 1}, path)["error"]
+    assert not path.exists()
+
+
+def test_set_writes_and_tells_whether_a_restart_is_needed(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    night = AdminSettings.set("nightShift", {"bestOf": 2}, path)
+    assert night["restart"] is False
+    server = AdminSettings.set("server", {"numSchedulerSteps": 4}, path)
+    assert server["restart"] is True
+    got = AdminSettings.get("nightShift", path)
+    assert {f["name"]: f["value"] for f in got["fields"]}["bestOf"] == 2
+    assert {f["name"]: f["value"] for f in AdminSettings.get("server", path)["fields"]}[
+        "numSchedulerSteps"
+    ] == 4
+
+
+def test_get_gives_help_ranges_defaults_and_a_raw_view_without_secrets(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    path.write_text('hf_token = "x"\nnum_scheduler_steps = 4\n', encoding="utf-8")
+    got = AdminSettings.get("server", path)
+    assert all(f["help"] and f["kind"] and "default" in f for f in got["fields"])
+    assert "num_scheduler_steps = 4" in got["raw"] and "hf_token" not in got["raw"]
+    assert AdminSettings.get("web", path)["note"]
+    assert AdminSettings.get("bogus", path)["error"]

@@ -1,0 +1,43 @@
+import { createElement as h } from "react";
+import { renderToStaticMarkup as render } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { SettingsForm } from "./SettingsPage";
+import { changes, needsRestart, refusal, save, type SettingField, type SettingsApi } from "./model";
+
+const steps: SettingField = { name: "numSchedulerSteps", kind: "int:1..64", value: 8, default: 8, help: "Steps per round.", restart: true };
+const best: SettingField = { name: "bestOf", kind: "int:1..9", value: 3, default: 3, help: "Attempts.", restart: false };
+const flag: SettingField = { name: "autofill", kind: "bool", value: false, default: false, help: "Autofill.", restart: false };
+
+describe("T15 settings cases", () => {
+  it("refuses an out-of-range value and sends nothing", async () => {
+    for (const bad of [0, 65, 1.5, "8", true, NaN, null]) expect(refusal(steps, bad)).not.toBeNull();
+    expect(refusal(steps, 64)).toBeNull();
+    expect(refusal(flag, "yes")).not.toBeNull();
+    const api: SettingsApi = { get: vi.fn(), set: vi.fn() };
+    expect((await save(api, "server", [steps], { numSchedulerSteps: 65 })).error).toBeTruthy();
+    expect(api.set).not.toHaveBeenCalled();
+  });
+
+  it("sends only changed fields and notes a restart", async () => {
+    const api: SettingsApi = { get: vi.fn(), set: vi.fn(async () => ({ summary: "ok", restart: true })) };
+    await save(api, "server", [steps], { numSchedulerSteps: 4 });
+    expect(api.set).toHaveBeenCalledWith("server", { numSchedulerSteps: 4 });
+    expect(changes([steps, best], { numSchedulerSteps: 8, bestOf: 2 })).toEqual({ bestOf: 2 });
+    expect(needsRestart([steps, best], { numSchedulerSteps: 4 })).toBe(true);
+    expect(needsRestart([steps, best], { bestOf: 2 })).toBe(false);
+  });
+
+  it("renders help, the range, the restart note and a read-only raw view", () => {
+    const html = render(h(SettingsForm, { section: "server", answer: { fields: [steps, flag], raw: "num_scheduler_steps = 4", note: "" } }));
+    expect(html).toContain("Steps per round.");
+    expect(html).toContain("Allowed: 1 to 64");
+    expect(html).toContain("Needs a restart");
+    expect(html).toContain("Takes effect at once");
+    expect(html).toMatch(/<textarea[^>]*readOnly=""|<textarea[^>]*readonly=""/i);
+    expect(html).toContain("num_scheduler_steps = 4");
+  });
+
+  it("says a section without settings has none", () => {
+    expect(render(h(SettingsForm, { section: "web", answer: { fields: [], raw: "", note: "" } }))).toContain("no settings yet");
+  });
+});
