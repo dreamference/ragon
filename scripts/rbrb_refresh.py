@@ -51,7 +51,8 @@ def refresh(commit: bool, today: datetime.date | None = None) -> int:
         done = subprocess.run(
             [gate, "--export", str(export), "--week", week], capture_output=True, text=True
         )
-        if done.returncode != 0 or not export.exists():
+        # rbrb-gate exits 1 when the week is below target; that is a verdict, not an export failure.
+        if not export.exists():
             print(f"rbrb-gate could not export {week}", file=sys.stderr)
             return 1
         if rbrb.main(["--ingest", str(export), "--provisional"]) != 0:
