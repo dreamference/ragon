@@ -22,7 +22,10 @@ from dreamference.hardware import adapter_signature
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server.host_root_helper import HostRootHelper
 
-pytestmark = pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen"),
+    pytest.mark.skipif(os.geteuid() == 0, reason="the helper would really run as root"),
+]
 
 NODE = "node-a"
 PROFILE = "profile ragon-desktop-test {\n}\n"
@@ -444,6 +447,38 @@ def test_five_wrong_emergency_codes_delete_the_file_even_for_the_right_one_after
     assert box.run("emergency-check", stdin="x\n").stdout == "no match\n"
     assert not path.exists()
     assert box.run("emergency-check", stdin="123456\n").stdout == "no match\n"
+
+
+def test_parallel_wrong_emergency_codes_still_stop_at_five(box):
+    path = _code_file(box, "123456")
+    env = {
+        "LOG": str(box.log),
+        "HOME_DIR": str(box.home),
+        "SUDO_USER": "ragon",
+        "PATH": f"{box.fakes}:/usr/bin:/bin",
+    }
+    procs = [
+        subprocess.Popen(
+            ["sh", str(box.script_path), "emergency-check"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        for _ in range(12)
+    ]
+    outs = [p.communicate("x\n")[0] for p in procs]
+    assert outs == ["no match\n"] * 12
+    assert not path.exists()
+    assert box.run("emergency-check", stdin="123456\n").stdout == "no match\n"
+
+
+def test_an_emergency_count_that_cannot_be_written_refuses_even_the_right_code(box):
+    path = _code_file(box, "123456")
+    (path.parent / "emergency-fails.new").mkdir()
+    out = box.run("emergency-check", stdin="123456\n")
+    assert (out.returncode, out.stdout) == (1, "no match\n"), out.stderr
+    assert path.exists()
 
 
 def test_an_expired_or_missing_emergency_code_is_no_match(box):

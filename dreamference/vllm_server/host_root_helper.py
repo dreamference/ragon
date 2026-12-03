@@ -391,6 +391,9 @@ case "$verb" in
         # No ticket: it runs when the primary is down, and compares a code with the root-owned
         # file the real sudo wrote (hash, expiry), uses it up and says only match or no match.
         code=$(head -c 256 | tr -d '\n')
+        install -d -m 0700 -o root -g root @STATE_DIR@
+        exec 8>> @EMERGENCY_FILE@.lock
+        flock 8
         [ -f @EMERGENCY_FILE@ ] && [ ! -L @EMERGENCY_FILE@ ] || { echo "no match"; exit 1; }
         read -r want expires < @EMERGENCY_FILE@ || true
         now=$(date +%s)
@@ -400,19 +403,25 @@ case "$verb" in
             echo "no match"
             exit 1
         fi
+        # The attempt is counted and written before the code is compared, under the lock, so
+        # parallel calls cannot share one count; a count that cannot be written refuses.
+        fails=$(cat @EMERGENCY_FAILS@ 2>/dev/null || echo 0)
+        case "$fails" in "" | *[!0-9]*) fails=0 ;; esac
+        fails=$((fails + 1))
+        tmp=@EMERGENCY_FAILS@.new
+        if ! { echo "$fails" > "$tmp" && mv -f "$tmp" @EMERGENCY_FAILS@; } 2>/dev/null; then
+            rm -f "$tmp" 2>/dev/null || true
+            echo "no match"
+            exit 1
+        fi
         have=$(printf '%s' "$code" | sha256sum | cut -d' ' -f1)
-        if [ -n "$code" ] && [ "$have" = "$want" ]; then
+        if [ -n "$code" ] && [ "$have" = "$want" ] && [ "$fails" -le 5 ]; then
             rm -f @EMERGENCY_FILE@ @EMERGENCY_FAILS@
             echo match
             exit 0
         fi
-        fails=$(cat @EMERGENCY_FAILS@ 2>/dev/null || echo 0)
-        case "$fails" in "" | *[!0-9]*) fails=0 ;; esac
-        fails=$((fails + 1))
         if [ "$fails" -ge 5 ]; then
             rm -f @EMERGENCY_FILE@ @EMERGENCY_FAILS@
-        else
-            echo "$fails" > @EMERGENCY_FAILS@
         fi
         echo "no match"
         exit 1
