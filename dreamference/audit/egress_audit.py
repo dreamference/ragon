@@ -1257,8 +1257,9 @@ class EgressAudit:
             env["HOME"] = str(scratch_home)
             trace_path = Path(work_dir, "trace.txt")
             strace = cls.strace_command(str(trace_path), f"{TRACED_SYSCALLS},{CREATION_SYSCALLS}")
-            # A creation inside another pid namespace (a sandboxed helper) also gives strace's own id.
-            strace.insert(1, "--pidns-translation")
+            # `--pidns-translation` gives strace's own id for sandboxed helpers; `abbrev=!execve`
+            # keeps the editor utility's environment so the extension host's role is in the trace.
+            strace[1:1] = ["--pidns-translation", "-e", "abbrev=!execve"]
             replied, reported = IdeEditorSession.run(
                 strace,
                 env,

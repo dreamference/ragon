@@ -108,6 +108,7 @@ RESUMED_SENDMMSG: Final[re.Pattern] = re.compile(
 )
 
 UNFINISHED: Final[str] = "<unfinished ...>"
+EXECVE_LIST: Final[re.Pattern] = re.compile(r'\[(?:[^"\[\]\\]|"(?:[^"\\]|\\.)*")*\]')
 
 SIMPLE_ESCAPES: Final[dict[str, int]] = {
     "n": 10,
@@ -312,11 +313,22 @@ class StraceParser:
         return match.group(1), match.group(2) or "", match.group(3) or ""
 
     @classmethod
+    def _before_envp(cls, rest: str) -> str:
+        """Keep `execve`'s path and `argv` array, dropping an unabbreviated `envp` list."""
+        head, sep, tail = rest.partition("[")
+        if not sep:
+            return rest
+        match = EXECVE_LIST.match(sep + tail)
+        return head + match.group(0) if match else rest
+
+    @classmethod
     def _read_execve(cls, rest: str, trace: EgressTrace) -> None:
         # A failed execve (`= -1 ENOENT`) is the shell walking PATH, not a program that ran.
         if re.search(r"\)\s*=\s*-1\b", rest):
             return
-        strings = [value.decode("utf-8", "replace") for value in cls.strings_in(rest)]
+        strings = [
+            value.decode("utf-8", "replace") for value in cls.strings_in(cls._before_envp(rest))
+        ]
         if not strings:
             return
         program, argv = strings[0], strings[1:]
