@@ -731,6 +731,7 @@ Unpair a node: remove the key on both sides.
 | Option | Description |
 |---|---|
 | `name` | The paired node. |
+| `--wipe` | Also delete the node's Ragon data. |
 
 #### `ragon-admin node set`
 
