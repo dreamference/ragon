@@ -64,6 +64,9 @@
 # Agent
 /ragon-rs/                                       @dreamference/agent
 /contracts/ragon-rs-automations/                 @dreamference/agent
+/ragon-rs/desk-env/bin/                           @dreamference/agent
+/ragon-rs/desk-env/README.md                      @dreamference/agent
+/tests/test_desk_env.py                          @dreamference/quality
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
 /codex-tests/                                   @dreamference/agent
