@@ -2405,6 +2405,12 @@ class DreamferenceCLIController:
             help="Trace the desktop app (ragon-app) with its window hidden, on the display DISPLAY names",
         )
         audit_egress_mode.add_argument(
+            "--ide",
+            action="store_true",
+            help="Trace the headless editor with the Ragon extension (its host and its ragon child), "
+            "on the display DISPLAY names",
+        )
+        audit_egress_mode.add_argument(
             "--web",
             action="store_true",
             help="Trace the web server, `ragon web serve`, answering one Ask thread instead of `ragon exec`",
@@ -4514,6 +4520,8 @@ class DreamferenceCLIController:
                 from dreamference.audit import SyncEgressAudit
 
                 sys.exit(SyncEgressAudit.from_cli(prompt=args.prompt, write_json=args.json))
+            if args.ide:
+                sys.exit(EgressAudit.run_ide(prompt=args.prompt, write_json=args.json))
             # 0 on a pass, 1 on an unexpected destination, 2 when the trace itself failed.
             sys.exit(
                 EgressAudit.run(
