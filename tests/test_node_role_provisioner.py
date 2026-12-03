@@ -80,6 +80,14 @@ class RoleSession(FakeSession):
         return super().run(script, input_text, terminal, secret_input, timeout)
 
     def sudo(self, line, password):
+        if line.startswith("stat "):
+            self.machine.commands.append(f"sudo {line}")
+            path = line.split()[-1]
+            if path not in self.files:
+                return subprocess.CompletedProcess(line, 1, "", "")
+            meta = self.machine.__dict__.get("meta", {}).get(path)
+            mode = 0o440 if path == SUDOERS_PATH else 0o755
+            return subprocess.CompletedProcess(line, 0, meta or f"regular file|0|{mode:o}\n", "")
         if line.startswith("cat "):
             self.machine.commands.append(f"sudo {line}")
             path = line.split()[1]
@@ -375,3 +383,43 @@ def test_the_key_is_appended_on_a_line_of_its_own_when_the_file_has_no_final_new
         check=True,
     )
     assert keys.read_text().splitlines() == ["ssh-ed25519 AAAAmine owner@laptop", PUBLIC_KEY]
+
+
+@pytest.mark.parametrize(
+    "meta",
+    ["regular file|1000|755\n", "regular file|0|775\n", "symbolic link|0|755\n"],
+    ids=["owner", "mode", "symlink"],
+)
+def test_an_unsafe_matching_helper_is_rewritten(role_fleet, meta):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: HostRootHelper.render()}
+    machine.meta = {HELPER_PATH: meta}
+    assert provision() == 0
+    assert any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+@pytest.mark.parametrize(
+    "meta",
+    ["regular file|1000|440\n", "regular file|0|644\n", "symbolic link|0|440\n"],
+    ids=["owner", "mode", "symlink"],
+)
+def test_an_unsafe_matching_sudoers_dropin_is_rewritten(role_fleet, meta):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {SUDOERS_PATH: NodeRoleProvisioner.render_sudoers("user")}
+    machine.meta = {SUDOERS_PATH: meta}
+    assert provision() == 0
+    assert any(SUDOERS_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+def test_a_stale_helper_content_is_rewritten(role_fleet):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: "old\n"}
+    assert provision() == 0
+    assert machine.files[HELPER_PATH] == HostRootHelper.render()
+
+
+def test_a_safe_matching_helper_is_kept(role_fleet):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: HostRootHelper.render()}
+    assert provision() == 0
+    assert not any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)

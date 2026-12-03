@@ -311,7 +311,7 @@ class NodeRoleProvisioner:
         """
         password = self.provisioner.passwords.get(session.host)
         wanted = HostRootHelper.render()
-        if session.sudo(f"cat {HELPER_PATH}", password).stdout == wanted:
+        if self._kept(session, HELPER_PATH, wanted, 0o755, password):
             return True
         return self._change(
             host,
@@ -343,7 +343,7 @@ class NodeRoleProvisioner:
             wanted = self.render_sudoers(session.user)
         except ValueError as error:
             return self.provisioner._fail(host, "sudoers", str(error), "")
-        if session.sudo(f"cat {SUDOERS_PATH}", password).stdout == wanted:
+        if self._kept(session, SUDOERS_PATH, wanted, 0o440, password):
             return True
         return self._change(
             host,
@@ -632,6 +632,33 @@ class NodeRoleProvisioner:
             host, what + (f" ({answer.stdout.strip()})" if answer.stdout.strip() else "")
         )
         return True
+
+    @staticmethod
+    def _kept(
+        session: FleetSession, path: str, wanted: str, mode: int, password: str | None
+    ) -> bool:
+        """Say whether an installed root file may stay: the text is as rendered and it is safe.
+
+        The same rule as `HostRootHelper._installed`: a regular file (not a link), owned by
+        root, with exactly `mode`. Anything else is rewritten by the caller.
+
+        Args:
+            session: The open session.
+            path: The installed file.
+            wanted: The text it must hold.
+            mode: The octal mode it must have.
+            password: [redacted] for `sudo -S`.
+
+        Returns:
+            bool: True when the file may be kept as it is.
+        """
+        if session.sudo(f"cat {path}", password).stdout != wanted:
+            return False
+        # `stat` without `-L` describes a link itself, so a symlink is never "regular file".
+        found = session.sudo(f"stat -c '%F|%u|%a' -- {path}", password)
+        if found.returncode != 0:
+            return False
+        return found.stdout.strip() == f"regular file|0|{mode:o}"
 
     def _root_file(
         self,
