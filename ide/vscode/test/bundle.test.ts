@@ -499,7 +499,7 @@ function readJsIdentifier(text: string, at: number): { value: string; next: numb
 }
 
 /** Tokenize JavaScript or TypeScript source, stripping comments and decoding string/identifier escapes. */
-export function tokenizeJs(text: string): JsToken[] {
+export function tokenizeJs(text: string, regexAfterClose = false): JsToken[] {
   const tokens: JsToken[] = [];
   const templateBraceStack: number[] = [];
   let braceDepth = 0;
@@ -566,7 +566,7 @@ export function tokenizeJs(text: string): JsToken[] {
       }
       if (braceDepth > 0) braceDepth -= 1;
       tokens.push({ kind: "punct", value: "}" });
-      canStartRegex = false;
+      canStartRegex = regexAfterClose;
       at += 1;
       continue;
     }
@@ -601,7 +601,7 @@ export function tokenizeJs(text: string): JsToken[] {
       continue;
     }
     tokens.push({ kind: "punct", value: ch });
-    canStartRegex = ch !== ")" && ch !== "]";
+    canStartRegex = ch === ")" ? regexAfterClose : ch !== "]";
     at += 1;
   }
   return tokens;
@@ -609,7 +609,12 @@ export function tokenizeJs(text: string): JsToken[] {
 
 /** Extract every decoded JavaScript string and template value (including nested encodings and static joins). */
 export function jsStrings(text: string): string[] {
-  const tokens = tokenizeJs(text);
+  // After `)` or `}` a `/` may open a regex (`if (a) /"/.test(s)`) or divide: read both ways.
+  return [...new Set([false, true].flatMap((regexAfterClose) => jsStringsOf(text, regexAfterClose)))];
+}
+
+function jsStringsOf(text: string, regexAfterClose: boolean): string[] {
+  const tokens = tokenizeJs(text, regexAfterClose);
   const rawValues: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
@@ -692,9 +697,15 @@ function isAllowedSpecifier(name: string, specifier: string): boolean {
 
 /** Every import outside the allowlist and every network API in a file, over its lexical tokens. */
 export function networkCode(name: string, text: string): string[] {
+  // The guess between a regex and a division after `)` or `}` cannot be settled lexically, so the
+  // code is read both ways and every finding of either reading counts.
+  return [...new Set([false, true].flatMap((regexAfterClose) => networkCodeOf(name, text, regexAfterClose)))];
+}
+
+function networkCodeOf(name: string, text: string, regexAfterClose: boolean): string[] {
   const found: string[] = [];
   for (const block of codeBlocks(name, text)) {
-    const tokens = tokenizeJs(block);
+    const tokens = tokenizeJs(block, regexAfterClose);
     for (let i = 0; i < tokens.length; i += 1) {
       const tok = tokens[i];
       const next = tokens[i + 1];
@@ -1069,8 +1080,14 @@ test("the network code check catches what it is for, including comment-separated
     "src/t.ts": "fe\\u0074ch(url);",
     "src/u.ts": 'globalThis["fe\\u0074ch"](url);',
     "src/v.ts": 'const m = import("vscode", options);',
+    "src/w.ts": 'if (a) /"/.test(s); fetch(u);',
+    "src/x.ts": 'if (a) /"/.test(s); require("https");',
+    "src/y.ts": 'function g(){} /"/.test(s); require("https");',
+    "dist/extension.js": 'function f(e){if(e)/"/.test(e);return require("node:https")}',
   };
   for (const [name, text] of Object.entries(cases)) expect(networkCode(name, text), name).not.toEqual([]);
+  // A division, a regex after `)` or `}`, and a quote in either stay quiet when nothing is imported.
+  expect(networkCode("src/div.ts", 'const r = (a + b) / 2; const s = "x" / 3; if (a) /"/.test(s);')).toEqual([]);
   expect(networkCode("src/ipc.ts", 'import * as net from "node:net";')).toEqual([]);
   expect(networkCode("src/ok.ts", 'const m = await import("vscode"); const n = require("node:path");')).toEqual([]);
   expect(networkCode("src/ok.ts", 'import * as vscode from "vscode"; import { a } from "./a";')).toEqual([]);
