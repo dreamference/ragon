@@ -1784,7 +1784,7 @@ def _ide_scoped(
 ) -> tuple[EgressTrace, EgressTrace, str | None]:
     from dreamference.audit.ide_editor_session import IdeEditorSession
 
-    kept, rest, reason = IdeEditorSession.scoped(text, "/opt/ragon", reported)
+    kept, rest, _, reason = IdeEditorSession.scoped(text, "/opt/ragon", reported)
     return StraceParser.parse(kept), StraceParser.parse(rest), reason
 
 
@@ -1821,7 +1821,10 @@ def test_a_reported_extension_host_can_widen_the_ide_scope_but_never_narrow_it()
     # `ragon` itself, or a pid the trace never shows, would leave the extension host unjudged.
     for reported in ("400", "999"):
         trace, outside, reason = _ide_scoped(IDE_TRACE + IDE_WORKER_LOOKUP, reported=reported)
-        assert reason is not None and "did not start `ragon`" in reason
+        assert (
+            reason is not None
+            and "is not the editor process that started `ragon` (pid 300)" in reason
+        )
         assert trace.destinations == {} and trace.dns_names == {}
         assert outside.dns_names == {"example.com": 1}
 
@@ -1835,7 +1838,7 @@ def test_an_ide_trace_without_the_ragon_child_or_its_parent_proves_nothing():
     assert outside.destinations == {"13.107.5.93:443": 1}
     orphan = "".join(line + "\n" for line in IDE_TRACE.splitlines() if "= 400" not in line)
     _, _, reason = _ide_scoped(orphan)
-    assert reason == "the trace does not show which process started `ragon`"
+    assert reason == "the trace does not show the editor process that started `ragon`"
 
 
 def test_only_the_nodes_exact_address_and_port_are_allowed_off_this_machine(monkeypatch):
@@ -1899,6 +1902,9 @@ def test_audit_egress_ide_judges_the_scope_and_lists_the_rest(
     from dreamference.audit.ide_editor_session import IdeEditorSession
 
     monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+    monkeypatch.setattr(
+        IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
+    )
     monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run(text, replied))
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == code
@@ -2072,6 +2078,10 @@ def test_a_shell_between_the_extension_host_and_ragon_keeps_the_host_judged():
     assert reason is None
     assert trace.dns_names == {"example.com": 1}
     assert EgressAudit.judge(trace, ALLOWED, replied=True).status == FAIL
+    # The shell reported as the extension host would leave the host's worker unjudged: refused.
+    _, outside, reason = _ide_scoped(shell + IDE_WORKER_LOOKUP, reported="350")
+    assert reason is not None and "(pid 300) or above it" in reason
+    assert outside.dns_names == {"example.com": 1}
 
 
 def test_an_ide_run_whose_ragon_never_reached_the_model_server_proves_nothing(monkeypatch, capsys):
@@ -2082,6 +2092,9 @@ def test_an_ide_run_whose_ragon_never_reached_the_model_server_proves_nothing(mo
         "",
     )
     monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+    monkeypatch.setattr(
+        IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
+    )
     monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run(silent))
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
@@ -2120,3 +2133,41 @@ def test_the_node_is_admitted_only_on_the_gates_port_and_recorded_in_the_result(
         "destinations": {"13.107.5.93:443": 1},
         "dns_names": {"x.invalid": 1},
     }
+
+
+def test_a_creation_inside_a_pid_namespace_is_read_by_strace_s_own_id():
+    # `ragon` (400) starts a sandboxed helper in its own pid namespace: the clone returns 2 there.
+    sandboxed = (
+        "400 clone(child_stack=NULL, flags=CLONE_NEWPID|SIGCHLD) = 2 /* 9000 in strace's PID NS */\n"
+        '9000 connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("140.82.112.3")}, '
+        "16) = -1 EINPROGRESS\n"
+    )
+    # The editor (200) once had a thread with the same id, outside the scope.
+    reuse = "200 clone3({flags=CLONE_VM|CLONE_THREAD, exit_signal=0} => {parent_tid=[9000]}, 88) = 9000\n"
+    trace, _, reason = _ide_scoped(IDE_TRACE + sandboxed)
+    assert reason is None and "140.82.112.3:443" in trace.destinations
+    _, _, reason = _ide_scoped(IDE_TRACE + reuse + sandboxed)
+    assert reason is not None and "thread id 9000 was created twice" in reason
+
+
+def test_only_the_ragon_the_extension_was_pointed_at_counts_and_must_reach_the_model(
+    monkeypatch, capsys
+):
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    other = IDE_TRACE.replace('400 execve("/opt/ragon"', '400 execve("/usr/local/bin/ragon"')
+    _, _, reason = _ide_scoped(other)
+    assert reason == "the extension never started its `ragon` child"
+    # The model port reached by the extension host, not by `ragon`, proves nothing.
+    host_only = IDE_TRACE.replace(
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0',
+        '300 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0',
+    )
+    monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+    monkeypatch.setattr(
+        IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
+    )
+    monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run(host_only))
+    monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
+    assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+    assert "never reached the model server" in capsys.readouterr().out
