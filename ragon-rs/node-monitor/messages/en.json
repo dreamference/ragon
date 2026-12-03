@@ -1,0 +1,17 @@
+{
+  "fleet.red": "{node}: red, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "open Health on {node}",
+  "fleet.red.group": "{count} red on {nodes}",
+  "fleet.still_red": "{node}: still red, day {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.morning_first": "Ragon fleet: still red, {component} on {node}, day {day}",
+  "fleet.morning_first.more": "Fleet: still red, {component} on {node}, day {day}, +{count}",
+  "fleet.morning_first.amber": "Ragon fleet: {count} amber",
+  "fleet.morning_first.green": "Ragon fleet: all green",
+  "fleet.green": "{node}: green again, {component} (red {day} days)",
+  "fleet.first_contact": "Ragon fleet: alerts will come here",
+  "fleet.phone_path": "Ragon fleet: nobody can be told",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "open Health on {node}"
+}
