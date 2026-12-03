@@ -4,7 +4,7 @@ Before Ragon reboots a node (the OS update step of `ragon-admin node provision`,
 `node shutdown` or an update restart) it leaves one record in
 `~/.local/share/dreamference/node/reboots.json`: `{"expected": [{"at": <unix seconds>, "reason":
 ...}]}`. `ragon-node-monitor`'s power probe (`ragon-rs/node-monitor/src/power.rs`) reads it: a boot
-id that changed with a record up to an hour before the boot is a restart Ragon asked for; any other
+id that changed with a record up to fifteen minutes before the boot is a restart Ragon asked for; any other
 change is "unexpected" (amber). One small writer (`record`, and `remote_line` for a node reached
 over ssh) and one reader (`expected`).
 """

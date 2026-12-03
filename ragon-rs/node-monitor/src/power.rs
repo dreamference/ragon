@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 /// A battery under this percentage on battery power is red (§5, row 5.7).
 const LOW_PERCENT: u64 = 20;
-/// A boot is "asked for" when a record was made at most this long before it.
-const RECORD_WINDOW_S: i64 = 3600;
+/// A boot is "asked for" when a record was made at most this long before it (the record is written just before the reboot, so a later crash is not excused).
+const RECORD_WINDOW_S: i64 = 900;
 /// Clock slack between the record and the boot time derived from the uptime.
 const SLACK_S: i64 = 120;
 /// How long an unexpected restart stays amber.
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn an_old_record_does_not_excuse_a_later_boot() {
-        let at = NOW as i64 - 600 - 7200;
+        let at = NOW as i64 - 600 - 1800;
         let h = boot("id-2")
             .file(
                 "/h/.local/share/dreamference/monitor/boot.json",
@@ -353,8 +353,8 @@ mod tests {
     fn the_record_window_has_edges() {
         let boot = 1_000_000;
         let rec = |at: i64| format!(r#"{{"expected":[{{"at":{at}}}]}}"#);
-        assert!(recorded_before(&rec(boot - 3600), boot));
-        assert!(!recorded_before(&rec(boot - 3601), boot));
+        assert!(recorded_before(&rec(boot - 900), boot));
+        assert!(!recorded_before(&rec(boot - 901), boot));
         assert!(recorded_before(&rec(boot + 120), boot));
         assert!(!recorded_before(&rec(boot + 121), boot));
         assert!(!recorded_before("not json", boot));
