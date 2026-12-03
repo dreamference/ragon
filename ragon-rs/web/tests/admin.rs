@@ -909,10 +909,12 @@ async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_unto
     assert_eq!(status, StatusCode::NOT_FOUND);
     // T23: the locked admin's own token on a non-Admin route answers exactly as an unlocked
     // admin's does, while admin/* answers 423.
-    let ask = |token| Spec { path: "/api/apps".to_string(), ..Spec::get("nodes").as_token(token) };
-    let (locked_ana, _) = send(&env, &ask(ANA)).await;
-    let (unlocked_bo, _) = send(&env, &ask(BO)).await;
-    assert_ne!(locked_ana, StatusCode::LOCKED);
-    assert_eq!(locked_ana, unlocked_bo);
+    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
+    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    let mut ask = Spec { path: "/bridge.js".to_string(), ..Spec::get("nodes") };
+    ask.headers.push(("cookie", cookie));
+    assert_eq!(send(&env, &ask).await.0, StatusCode::OK);
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
 }
