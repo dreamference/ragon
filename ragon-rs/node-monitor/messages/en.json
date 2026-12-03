@@ -3,6 +3,7 @@
   "fleet.red.reason": "{reason}",
   "fleet.red.hint": "open Health on {node}",
   "fleet.red.group": "{count} red on {nodes} nodes",
+  "fleet.red.group.one": "{count} red on {node}",
   "fleet.still_red": "{node}: still red, day {day}, {component}",
   "fleet.still_red.reason": "{reason}",
   "fleet.still_red.acked": "{node}: still red, day {day}, {component}, acknowledged",

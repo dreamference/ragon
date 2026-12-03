@@ -8,7 +8,7 @@ What the phone is told when a critical component of a node turns red, and how th
 
 | Kind | When | Keys |
 |---|---|---|
-| `red` | a critical component turns red, sent at once | `fleet.red` (first line), `.reason`, `.hint`, `.group` (several in 30 s: `3 red on 2 nodes`) |
+| `red` | a critical component turns red, sent at once | `fleet.red` (first line), `.reason`, `.hint`, `.group` (several in 30 s: `3 red on 2 nodes`; `.one` for a single node) |
 | `still_red` | one item of the morning message, with its day count | `fleet.still_red`, `.reason`, `.acked`, `.amber` (the amber lines), `.silenced` (a silence with its reason) |
 | `morning_first` | the morning message's first line, naming the worst red | `fleet.morning_first`, `.more` (`+2 more`, the second line, since the first line has no room for it), `.amber`, `.green` |
 | `green` | one line when a sent component recovers, with how long it was red | `fleet.green`, `.one` (a one-day red, singular) |

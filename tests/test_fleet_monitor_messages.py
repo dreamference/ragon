@@ -26,7 +26,7 @@ SAMPLE: Final[dict[str, str]] = {
 }
 DOCS_KEYS: Final[str] = json.dumps(
     [
-        "fleet.red", "fleet.red.reason", "fleet.red.hint", "fleet.red.group",
+        "fleet.red", "fleet.red.reason", "fleet.red.hint", "fleet.red.group", "fleet.red.group.one",
         "fleet.still_red", "fleet.still_red.reason", "fleet.still_red.acked",
         "fleet.still_red.amber", "fleet.still_red.silenced",
         "fleet.morning_first", "fleet.morning_first.more", "fleet.morning_first.amber",
@@ -47,6 +47,7 @@ FIRST_LINES: Final[tuple[str, ...]] = (
     "fleet.first_contact",
     "fleet.phone_path",
     "fleet.red.group",
+    "fleet.red.group.one",
 )
 
 
