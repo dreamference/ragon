@@ -260,3 +260,23 @@ def test_the_target_is_stored_and_drawn_only_from_four_points() -> None:
     assert 'class="tg"' in module.render(data) and ">target<" in module.render(data)
     data["points"] = data["points"][-3:]  # three points: nothing is drawn even with stored values
     assert 'class="tg"' not in module.render(data)
+
+
+def test_refresh_accepts_a_gate_that_exits_1_below_target(tmp_path: Path, monkeypatch) -> None:
+    """rbrb-gate exits 1 when the week is below target but still writes its export: that is not a failure."""
+    spec = importlib.util.spec_from_file_location(
+        "rbrb_refresh_script", ROOT / "scripts" / "rbrb_refresh.py"
+    )
+    assert spec is not None and spec.loader is not None
+    refresh = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    spec.loader.exec_module(refresh)
+    gate = tmp_path / "rbrb-gate"
+    gate.write_text('#!/bin/sh\necho "{}" > "$2"\nexit 1\n')
+    gate.chmod(0o755)
+    monkeypatch.setattr(refresh.shutil, "which", lambda _name: str(gate))
+    ingested: list[list[str]] = []
+    monkeypatch.setattr(refresh.rbrb, "main", lambda argv: ingested.append(argv) or 0)
+    monkeypatch.setattr(refresh, "_git", lambda *a: "")
+    assert refresh.refresh(commit=False) == 0
+    assert ingested and ingested[0][0] == "--ingest"
