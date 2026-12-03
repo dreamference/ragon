@@ -115,6 +115,7 @@ nav:
       - Desktop app:
           - Install: apps/desktop/install.md
           - Use: apps/desktop/use.md
+      - VS Code extension: ide.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md
           - Signal: apps/messengers/signal.md

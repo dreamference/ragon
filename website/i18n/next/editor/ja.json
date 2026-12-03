@@ -4,5 +4,7 @@
   "editor.label_vscode": "VS Code",
   "editor.label_jetbrains": "JetBrains",
   "editor.explain": "VS Code と JetBrains の拡張機能は、このマシン上の Ragon と連携します。プロジェクトのフォルダで Ragon を起動してください。エージェントは作業ツリーを直接編集するので、エディタにすべての変更がすぐ表示されます。",
+  "editor.extension": "0.9.10 から、VS Code 用の Ragon 拡張機能がエディタに Ragon パネルを追加します。スレッド、受け入れるか却下する差分、承認リクエストを扱えます。Open VSX からインストールするか、オフラインでは GitHub のリリースにある .vsix ファイルからインストールします。マシンにインストール済みの ragon を使い、テレメトリは送信せず、このマシンとノードにだけ接続します。",
+  "editor.extension_link": "VS Code 拡張機能をインストール",
   "editor.snippet": "cd ~/my-project\nragon"
 }

@@ -4,5 +4,7 @@
   "editor.label_vscode": "VS Code",
   "editor.label_jetbrains": "JetBrains",
   "editor.explain": "Kari-kari na VS Code da JetBrains suna aiki da Ragon a wannan na'ura. Fara Ragon a babban fayil ɗin aikinka: wakilin yana gyara rajistar aikinka a wurin, don haka editanka yana nuna kowane canji nan take.",
+  "editor.extension": "Daga 0.9.10, karin Ragon don VS Code yana ƙara allon Ragon a cikin edita: zarenka, bambance-bambancen da kake karɓa ko ƙi, da amincewa. Ka girka shi daga Open VSX, ko ba tare da intanet ba daga fayil ɗin .vsix a fitowar GitHub. Yana amfani da ragon da aka riga aka girka a na'urarka, ba ya aika bayanan sa ido, kuma yana haɗuwa ne kawai da na'urarka da kumburinka.",
+  "editor.extension_link": "Girka karin VS Code",
   "editor.snippet": "cd ~/my-project\nragon"
 }
