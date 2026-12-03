@@ -262,6 +262,16 @@ service_user() {
     id "$user" > /dev/null
 }
 
+# The helper's own marker (root-owned, in a root-owned folder; the job unit's wrapper writes it,
+# one job id per line, around every admin job). `power` refuses while it names a job other than
+# the ticket's own, so the reboot job itself is not refused. A marker that is not a plain file
+# counts as a running job (the stricter reading); `--force` is the way past.
+other_job_running() {
+    [ -e @JOB_MARKER@ ] || [ -L @JOB_MARKER@ ] || return 1
+    [ -f @JOB_MARKER@ ] && [ ! -L @JOB_MARKER@ ] || return 0
+    head -c 4096 @JOB_MARKER@ | awk -v j="$job" 'NF && $1 != j { found = 1 } END { exit !found }'
+}
+
 # Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
 # this content a verb may trust. Never read from a file the node's user can write.
 @PINS@
@@ -499,7 +509,7 @@ case "$verb" in
     power)
         work=$(mktemp -d)
         need_ticket power "$@"
-        if [ -e @JOB_MARKER@ ] && [ "${2:-}" != --force ]; then
+        if [ "${2:-}" != --force ] && other_job_running; then
             die "refused: a job is running (the ticket does not name --force)"
         fi
         systemctl "$1"

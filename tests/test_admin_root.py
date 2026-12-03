@@ -542,3 +542,50 @@ def test_the_verbs_without_a_ticket_are_still_the_ones_of_the_first_section(box)
         )
     assert box.run("probe").stdout == "ok\n"
     assert os.access(box.script_path, os.R_OK)
+
+
+# --- the helper's own job marker: `power` refuses while it names a job other than the ticket's --
+
+
+def _power(box, *args, job="job-1"):
+    return box.run("power", *args, stdin=box.ticket("power", list(args), job=job))
+
+
+def _job_marker(box, text):
+    marker = box.path("run/ragon-node-root/job")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(text)
+    return marker
+
+
+def test_power_refuses_while_the_marker_names_another_job_unless_forced(box):
+    _job_marker(box, "job-other\n")
+    refused = _power(box, "reboot", job="job-1")
+    assert refused.returncode == 1 and "a job is running" in refused.stderr
+    assert not box.system_calls()
+    assert _power(box, "reboot", "--force", job="job-2").returncode == 0
+    assert box.system_calls() == ["systemctl reboot"]
+
+
+def test_power_is_not_refused_by_the_tickets_own_job_or_an_empty_marker(box):
+    _job_marker(box, "job-1\n")
+    assert _power(box, "reboot", job="job-1").returncode == 0
+    _job_marker(box, "\n")
+    assert _power(box, "reboot", job="job-2").returncode == 0
+
+
+def test_power_passes_with_no_marker_and_refuses_a_marker_that_is_a_link(box):
+    assert _power(box, "reboot", job="job-1").returncode == 0
+    target = box.path("elsewhere")
+    target.write_text("")
+    folder = box.path("run/ragon-node-root")
+    folder.mkdir(parents=True)
+    (folder / "job").symlink_to(target)
+    assert _power(box, "reboot", job="job-2").returncode == 1
+    assert _power(box, "reboot", "--force", job="job-3").returncode == 0
+
+
+def test_the_job_runner_writes_no_marker_the_helper_trusts(tmp_path):
+    from dreamference.admin.jobs import AdminJobs
+
+    assert not hasattr(AdminJobs, "mark_running")
