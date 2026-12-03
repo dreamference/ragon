@@ -307,8 +307,9 @@ class NodeServe:
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
             return cls.set_model(arguments[0])
-        if operation == WIPE_OPERATION and len(arguments) == 1:
-            return cls.wipe(arguments[0], key_tag or "")
+        if operation == WIPE_OPERATION and not arguments:
+            # The token comes on standard input, never in the argument list (spec §10.5).
+            return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
             removed = cls.unauthorize(key_tag or "")
             _say("unpaired" if removed else "no such key")

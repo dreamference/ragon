@@ -64,7 +64,9 @@ class NodeRemove:
         Returns:
             dict[str, Any]: `removed` (the pairing was removed), `wiped` (the node confirmed the
             wipe), `revoked` (what was revoked: `pairing`, `host-key`, `service-key`,
-            `forgejo-client`, `certificates`), `failed` (what could not be revoked: nothing is
+            `forgejo-client`, `certificates`; `pairing` only when the node confirmed it dropped the key),
+            `unconfirmed` (`node-key` when the node did not confirm: its authorized_keys may still
+            hold the key), `failed` (what could not be revoked: nothing is
             removed then) and `message`.
         """
         # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
@@ -88,7 +90,8 @@ class NodeRemove:
                     False, False, [], [], MESSAGES["node.remove.no_token"].format(name=label)
                 )
             # Under the pairing key, so before it goes; the node drops its own key line on success.
-            wiped = NodePairing.run(record, f"{WIPE_OPERATION} {token}").returncode == 0
+            # The token goes on standard input: an argument list is readable in /proc (spec §10.5).
+            wiped = NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode == 0
             if not wiped:
                 return cls.answer(
                     False, False, [], [], MESSAGES["node.remove.wipe_failed"].format(name=label)
@@ -109,10 +112,24 @@ class NodeRemove:
             return cls.answer(
                 False, wiped, revoked, failed, MESSAGES["node.remove.failed"].format(name=label)
             )
-        NodePairing.forget(record, ask_node=not wiped)
-        revoked = ["pairing", "host-key", *revoked]
-        key = "node.remove.wiped" if wiped else "node.remove.detached"
-        return cls.answer(True, wiped, revoked, [], MESSAGES[key].format(name=label))
+        return cls.finish(record, label, wiped, revoked)
+
+    @classmethod
+    def finish(
+        cls, record: dict[str, Any], label: str, wiped: bool, revoked: list[str]
+    ) -> dict[str, Any]:
+        """Forgets the pairing and answers; a node that did not confirm is `unconfirmed`, not revoked."""
+        warning = NodePairing.forget(record, ask_node=not wiped)
+        message = MESSAGES["node.remove.wiped" if wiped else "node.remove.detached"].format(
+            name=label
+        )
+        # A dead node stays removable, but its own key line is not reported as revoked.
+        revoked = ["host-key", *revoked] if warning else ["pairing", "host-key", *revoked]
+        result = cls.answer(
+            True, wiped, revoked, [], f"{message} {warning}" if warning else message
+        )
+        result["unconfirmed"] = ["node-key"] if warning else []
+        return result
 
     @classmethod
     def answer(

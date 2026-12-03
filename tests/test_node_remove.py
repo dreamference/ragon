@@ -65,7 +65,7 @@ def paired(monkeypatch):
     requests: list[str] = []
 
     def run(cls, rec, request, **kw):
-        requests.append(request)
+        requests.append(request if not kw.get("input_text") else (request, kw["input_text"]))
         return subprocess.CompletedProcess([], 0, "", "")
 
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
@@ -115,7 +115,7 @@ def test_wipe_revokes_too_and_sends_the_token_and_skips_unpair(paired, store):
     assert {"pairing", "host-key", "service-key", "forgejo-client", "certificates"} <= set(
         result["revoked"]
     )
-    assert paired == ["wipe tok"]
+    assert paired == [("wipe", "tok\n")]  # the token is not in the request string
     assert not _key_live(store) and NodePairing.paired() == []
     assert not any(file.exists() for file in certificates)
 
@@ -181,19 +181,30 @@ def test_wipe_here_leaves_no_ragon_data_in_the_mocked_home(tmp_path):
     assert other.exists()
 
 
+def _wipe(token, tag):
+    import io
+    import sys
+
+    real, sys.stdin = sys.stdin, io.StringIO(token + "\n")
+    try:
+        return NodeServe.node_operation("wipe", [], tag)
+    finally:
+        sys.stdin = real
+
+
 def test_the_wipe_verb_needs_the_token_issued_to_that_key(monkeypatch):
     wiped = []
     monkeypatch.setattr(
         NodeRemove, "wipe_here", classmethod(lambda cls, home=None: wiped.append(1) or True)
     )
     token = NodeServe.issue_wipe_token(TAG)
-    assert NodeServe.node_operation("wipe", ["wrong"], TAG) == 1
-    assert NodeServe.node_operation("wipe", [token], "f" * 16) == 1  # another key
-    assert NodeServe.node_operation("wipe", [], TAG) is None
+    assert _wipe("wrong", TAG) == 1
+    assert _wipe(token, "f" * 16) == 1  # another key
+    assert NodeServe.node_operation("wipe", [token], TAG) is None  # never from the arguments
     assert wiped == []
-    assert NodeServe.node_operation("wipe", [token], TAG) == 0
+    assert _wipe(token, TAG) == 0
     assert wiped == [1]
-    assert NodeServe.node_operation("wipe", [token], TAG) == 1  # spent
+    assert _wipe(token, TAG) == 1  # spent
 
 
 def test_a_failed_wipe_keeps_the_key_and_the_token_for_a_retry(monkeypatch):
@@ -203,7 +214,7 @@ def test_a_failed_wipe_keeps_the_key_and_the_token_for_a_retry(monkeypatch):
     )
     monkeypatch.setattr(NodeRemove, "wipe_here", classmethod(lambda cls, home=None: False))
     token = NodeServe.issue_wipe_token(TAG)
-    assert NodeServe.node_operation("wipe", [token], TAG) == 1
+    assert _wipe(token, TAG) == 1
     assert unpaired == []
     assert NodeServe.consume_wipe_token(TAG, token, spend=False)
 
@@ -216,3 +227,24 @@ def test_authorize_prints_a_token_the_pairing_keeps(capsys):
     shown = NodePairing.keep_wipe_token(record, out)
     assert len(record["wipe_token"]) == 48 and "wipe-token" not in shown
     assert NodeServe.consume_wipe_token(NodeServe.key_tag(key), record["wipe_token"], spend=False)
+
+
+def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
+    paired, store, monkeypatch
+):
+    """review-adm-A12-r2 node_remove.py:112: the forget warning must reach the answer."""
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(lambda cls, rec, request, **kw: subprocess.CompletedProcess([], 1, "", "")),
+    )
+    result = NodeRemove.remove("spark-2", store, wipe=False)
+    assert result["removed"] and NodePairing.paired() == []  # a dead node stays removable
+    assert "pairing" not in result["revoked"] and result["unconfirmed"] == ["node-key"]
+    assert "did not confirm" in result["message"] and "authorized_keys" in result["message"]
+
+
+def test_r2_blocking_the_wipe_token_is_never_in_the_request_string(paired, store):
+    """review-adm-A12-r2 node_remove.py:91: secrets travel on stdin (spec 10.5)."""
+    NodeRemove.remove("spark-2", store, wipe=True)
+    assert paired == [("wipe", "tok\n")] and "tok" not in paired[0][0]

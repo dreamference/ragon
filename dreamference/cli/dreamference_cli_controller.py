@@ -5025,7 +5025,7 @@ class DreamferenceCLIController:
 
                 outcome = NodeRemove.remove(args.name, AccountsStore(), wipe=args.wipe)
                 print(outcome["message"])
-                sys.exit(0 if outcome["removed"] else 1)
+                sys.exit(0 if outcome["removed"] and not outcome.get("unconfirmed") else 1)
             if args.node_command == _ARG_SET:
                 sys.exit(NodeRemote.set_model(args.name, args.model))
             if args.node_command == _ARG_START:
