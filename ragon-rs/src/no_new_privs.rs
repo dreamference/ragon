@@ -54,11 +54,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    if starts_agents(args) {
-        set()
-    } else {
-        Ok(())
-    }
+    if starts_agents(args) { set() } else { Ok(()) }
 }
 
 /// Tells whether this process carries the flag (always true where the platform has none).
