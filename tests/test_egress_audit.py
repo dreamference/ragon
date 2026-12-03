@@ -1780,7 +1780,7 @@ IDE_GIT_REMOTE = (
 
 
 def _ide_scoped(
-    text: str, reported: str | None = None
+    text: str, reported: str | None = "300"
 ) -> tuple[EgressTrace, EgressTrace, str | None]:
     from dreamference.audit.ide_editor_session import IdeEditorSession
 
@@ -1869,7 +1869,7 @@ def test_only_the_nodes_exact_address_and_port_are_allowed_off_this_machine(monk
     assert IdeEditorSession.node_destinations("http://localhost:8000") == frozenset()
 
 
-def _fake_ide_run(text: str, replied: bool = True, reported: str | None = None):
+def _fake_ide_run(text: str, replied: bool = True, reported: str | None = "300"):
     def run(cls, strace, env, *rest):
         # The trace goes where the strace command says, as strace -o would write it.
         assert (
@@ -2018,3 +2018,105 @@ def test_ragon_admin_audit_egress_ide_runs_the_editor_session():
         with pytest.raises(SystemExit) as exit_info:
             DreamferenceCLIController.run_cli(["audit", "egress", "--ide", "--app"])
         assert exit_info.value.code == 2
+
+
+def test_an_ide_scope_needs_the_reported_extension_host_and_unique_thread_ids():
+    _, _, reason = _ide_scoped(IDE_TRACE, reported=None)
+    assert (
+        reason == "the runner did not report the extension host's pid, so the scope cannot be shown"
+    )
+    # The editor's main process makes a thread whose id an extension host thread had.
+    _, _, reason = _ide_scoped(IDE_TRACE + "200 clone(child_stack=NULL, flags=SIGCHLD) = 301\n")
+    assert reason is not None and "thread id 301 was created twice" in reason
+
+
+def test_a_thread_the_trace_cannot_place_is_judged_not_dropped():
+    unplaced = (
+        '777 connect(5, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("93.184.216.34")}, '
+        "16) = -1 EINPROGRESS\n"
+    )
+    trace, outside, reason = _ide_scoped(IDE_TRACE + unplaced)
+    assert reason is None
+    assert (
+        "93.184.216.34:443" in trace.destinations
+        and "93.184.216.34:443" not in outside.destinations
+    )
+    assert EgressAudit.judge(trace, ALLOWED, replied=True).status == FAIL
+
+
+def test_only_a_successful_execve_of_ragon_counts():
+    failed = IDE_TRACE.replace(
+        '400 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */) = 0',
+        '400 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */) = -1 ENOENT (No such file)',
+    )
+    _, _, reason = _ide_scoped(failed)
+    assert reason == "the extension never started its `ragon` child"
+    split = IDE_TRACE.replace(
+        '400 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */) = 0',
+        '400 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */ <unfinished ...>\n'
+        "400 <... execve resumed>) = 0",
+    )
+    trace, _, reason = _ide_scoped(split)
+    assert reason is None and trace.destinations == {"127.0.0.1:8000": 1}
+
+
+def test_a_shell_between_the_extension_host_and_ragon_keeps_the_host_judged():
+    # The extension host (300) starts a shell (350), which starts `ragon` (400).
+    shell = IDE_TRACE.replace(
+        "300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 400",
+        "300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 350\n"
+        '350 execve("/bin/sh", ["sh", "-c", "ragon app-server"], 0x1 /* 9 vars */) = 0\n'
+        "350 vfork() = 400",
+    )
+    trace, _, reason = _ide_scoped(shell + IDE_WORKER_LOOKUP)
+    assert reason is None
+    assert trace.dns_names == {"example.com": 1}
+    assert EgressAudit.judge(trace, ALLOWED, replied=True).status == FAIL
+
+
+def test_an_ide_run_whose_ragon_never_reached_the_model_server_proves_nothing(monkeypatch, capsys):
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    silent = IDE_TRACE.replace(
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n',
+        "",
+    )
+    monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+    monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run(silent))
+    monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
+    assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+    assert "never reached the model server" in capsys.readouterr().out
+
+
+def test_the_node_is_admitted_only_on_the_gates_port_and_recorded_in_the_result(
+    tmp_path, monkeypatch
+):
+    import socket
+
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", port))
+        ],
+    )
+    assert IdeEditorSession.node_destinations("http://10.1.2.3:443") == frozenset()
+    node = IdeEditorSession.node_destinations("http://10.1.2.3:8000")
+    trace = EgressTrace(destinations={"10.1.2.3:8000": 1})
+    assert IdeEditorSession.reached_model(trace, "http://10.1.2.3:8000", node)
+    assert not IdeEditorSession.reached_model(EgressTrace(), "http://10.1.2.3:8000", node)
+    result = tmp_path / "result.json"
+    result.write_text('{"verdict": "pass"}')
+    IdeEditorSession.annotate(
+        str(result),
+        node,
+        EgressTrace(destinations={"13.107.5.93:443": 1}, dns_names={"x.invalid": 1}),
+    )
+    written = json.loads(result.read_text())
+    assert written["node_gate_destinations"] == ["10.1.2.3:8000"]
+    assert written["outside_scope"] == {
+        "destinations": {"13.107.5.93:443": 1},
+        "dns_names": {"x.invalid": 1},
+    }
