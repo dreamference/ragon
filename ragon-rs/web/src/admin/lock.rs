@@ -14,6 +14,8 @@ use serde_json::Value;
 pub const NONCE_KEEP: u64 = 10 * 60;
 /// How long an admin counts as on the page after the last request.
 pub const PRESENT_FOR: u64 = 60;
+/// Admin locks after this long without admin activity (RQ-37.1).
+pub const IDLE_LOCK: u64 = 30 * 60;
 
 /// The time source, with a skew a test moves.
 #[derive(Default)]
@@ -60,6 +62,8 @@ pub struct State {
     locks: HashMap<String, Holder>,
     nonces: HashMap<String, Vec<(u64, String, Option<Value>)>>,
     presence: HashMap<String, (String, u64)>,
+    /// The last admin activity of each user, in seconds.
+    active: HashMap<String, u64>,
 }
 
 impl State {
@@ -67,6 +71,22 @@ impl State {
     pub fn touch(&mut self, user_id: &str, username: &str, now: u64) {
         self.presence.retain(|_, (_, at)| now.saturating_sub(*at) < PRESENT_FOR * 10);
         self.presence.insert(user_id.to_string(), (username.to_string(), now));
+    }
+
+    /// Whether the user's Admin mode is locked for idleness. A user not seen yet is not locked:
+    /// the page's sign-in is the start of their time.
+    pub fn idle_locked(&self, user_id: &str, now: u64) -> bool {
+        self.active.get(user_id).is_some_and(|at| now.saturating_sub(*at) >= IDLE_LOCK)
+    }
+
+    /// Notes admin activity (a request a person made, or the unlock), which restarts the 30 minutes.
+    pub fn active(&mut self, user_id: &str, now: u64) {
+        self.active.insert(user_id.to_string(), now);
+    }
+
+    /// Starts the first 30 minutes of a user not seen before, and leaves a running one alone.
+    pub fn first_seen(&mut self, user_id: &str, now: u64) {
+        self.active.entry(user_id.to_string()).or_insert(now);
     }
 
     /// The usernames of the admins on the page in the last minute, in order.

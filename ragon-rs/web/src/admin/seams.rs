@@ -63,20 +63,14 @@ pub enum StepUpFail {
 pub trait StepUp: Send + Sync {
     /// Whether the account has a password a step-up can check (an empty one proves nothing).
     fn has_password(&self, user_id: &str) -> bool;
+    /// Notes what the live profile said about the account's password (default: nothing kept).
+    fn note_password(&self, _user_id: &str, _has_password: bool) {}
+    /// A token for exactly this request, once the accounts service accepted the password.
+    fn mint(&self, _user_id: &str, _action: &str, _inputs_hash: &str, _node: &str) -> Option<String> {
+        None
+    }
     /// Uses a token for exactly this request.
     fn consume(&self, user_id: &str, action: &str, inputs_hash: &str, node: &str, token: &str) -> Result<(), StepUpFail>;
-}
-
-/// No step-up service yet: no token is accepted.
-pub struct NoStepUp;
-
-impl StepUp for NoStepUp {
-    fn has_password(&self, _user_id: &str) -> bool {
-        true
-    }
-    fn consume(&self, _user_id: &str, _action: &str, _inputs_hash: &str, _node: &str, _token: &str) -> Result<(), StepUpFail> {
-        Err(StepUpFail::Invalid)
-    }
 }
 
 /// One node of the group.

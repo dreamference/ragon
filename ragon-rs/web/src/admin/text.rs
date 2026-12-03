@@ -15,6 +15,8 @@ pub const WRONG_TYPE: &str = "admin.wrongContentType";
 pub const WRONG_ORIGIN: &str = "admin.wrongOrigin";
 pub const NO_SUCH_JOB: &str = "admin.noSuchJob";
 pub const JOB_UNREADABLE: &str = "admin.jobUnreadable";
+pub const LOCKED_IDLE: &str = "admin.lockedIdle";
+pub const WRONG_PASSWORD: &str = "admin.wrongPassword";
 
 /// The English text of a key.
 pub fn english(key: &str) -> &'static str {
@@ -33,6 +35,8 @@ pub fn english(key: &str) -> &'static str {
         WRONG_ORIGIN => "Requests from other sites are refused.",
         NO_SUCH_JOB => "No such job.",
         JOB_UNREADABLE => "The job could not be read now: its node may be off the network.",
+        LOCKED_IDLE => "Admin mode locked after 30 minutes without activity. Type your password to continue.",
+        WRONG_PASSWORD => "The password is wrong.",
         _ => "",
     }
 }

@@ -27,6 +27,10 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 
+# What `password_state` answers.
+PASSWORD_OK: Final[str] = "ok"
+PASSWORD_WRONG: Final[str] = "wrong"
+PASSWORD_EMPTY: Final[str] = "empty"
 ROLE_ADMIN: Final[str] = "admin"
 ROLE_USER: Final[str] = "user"
 USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
@@ -258,6 +262,34 @@ class AccountsStore:
             return None
         self.audit("signin", name, client, "ok")
         return self._public(row)
+
+    def password_state(self, name: str, password: str) -> str:
+        """Checks a typed password for a step-up, without a sign-in audit line.
+
+        Args:
+            name: The username.
+            password: The password typed again.
+
+        Returns:
+            str: `empty` when the account has no password (a step-up then proves nothing, so even
+                a typed empty string is not accepted), `ok` when it matches, otherwise `wrong`.
+        """
+        row = self.db.execute(
+            "SELECT password_hash, service FROM users WHERE username_lower = ? AND removed IS NULL",
+            (name.lower(),),
+        ).fetchone()
+        if row is None or row["service"]:
+            return PASSWORD_WRONG
+        try:
+            self._hasher.verify(row["password_hash"], "")
+            return PASSWORD_EMPTY
+        except (VerificationError, InvalidHashError):
+            pass
+        try:
+            self._hasher.verify(row["password_hash"], password)
+        except (VerificationError, InvalidHashError):
+            return PASSWORD_WRONG
+        return PASSWORD_OK
 
     def set_password(self, name: str, password: str) -> None:
         """Sets a new password and clears the must-change flag."""

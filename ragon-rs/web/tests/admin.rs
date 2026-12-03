@@ -152,6 +152,15 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                     .unwrap_or_default();
                 let found = users.lock().unwrap().get(&token).cloned();
                 let (status, body) = match found {
+                    Some(_) if head.starts_with("POST /ragon/v1/users/me/step-up ") => {
+                        let typed = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["password"].as_str().map(str::to_string)).unwrap_or_default();
+                        match typed.as_str() {
+                            "pw" => ("200 OK", json!({ "ok": true }).to_string()),
+                            "nopass" => ("403 Forbidden", json!({ "error": { "code": "no_password" } }).to_string()),
+                            "locked" => ("429 Too Many Requests", json!({ "error": { "code": "step_up_locked" } }).to_string()),
+                            _ => ("403 Forbidden", json!({ "error": { "code": "invalid_password" } }).to_string()),
+                        }
+                    }
                     Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
@@ -753,4 +762,149 @@ async fn a_resets_answer_and_audit_hold_no_link() {
     assert!(body.contains("\"channel\":\"signal\""));
     assert!(!last_audit(&env).to_string().contains("planted-token"));
     assert_eq!(last_audit(&env)["stepUp"], true);
+}
+
+
+// T7 (row A15): the password typed again becomes a token bound to one request.
+
+fn real_step_up(env: &Env) {
+    let tokens = Arc::new(auth::StepUps::new(env.server.admin.clock.clone()));
+    env.server.admin.set_parts(move |parts| parts.step_up = tokens);
+}
+
+fn hash_of(inputs: &Value) -> String {
+    auth::sha256_hex(&inputs.to_string())
+}
+
+fn step_body(action: &str, node: &str, inputs: &Value, password: &str) -> Value {
+    json!({ "action": action, "node": node, "inputsHash": hash_of(inputs), "password": password })
+}
+
+async fn token_for(env: &Env, action: &str, node: &str, inputs: &Value) -> String {
+    let (status, body) = send(env, &Spec::post("stepUp", step_body(action, node, inputs, "pw"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    json_of(&body)["token"].as_str().unwrap().to_string()
+}
+
+fn run_with(action: &str, node: &str, inputs: Value, nonce: u32, token: &str) -> Spec {
+    let mut body = run_body(node, action, inputs, nonce);
+    body["stepUp"] = json!(token);
+    Spec::post("run", body)
+}
+
+#[tokio::test]
+async fn a_step_up_token_runs_exactly_the_request_it_was_minted_for_and_once() {
+    let env = env("t7-bound", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({});
+    let token = token_for(&env, "node.disable", N1, &inputs).await;
+    // Another node, another action, another input, another admin: each refused, and each spends the token.
+    for (action, node, inp, who) in [("node.disable", N2, json!({}), ANA), ("node.remove", N1, json!({}), ANA), ("node.disable", N1, json!({ "x": 1 }), ANA), ("node.disable", N1, json!({}), BO)] {
+        let token = token_for(&env, "node.disable", N1, &inputs).await;
+        let (status, _) = send(&env, &run_with(action, node, inp, 50, &token).as_token(who)).await;
+        assert_ne!(status, StatusCode::OK, "{action} {node}");
+    }
+    assert_eq!(runs(&env), 0);
+    // The right request runs, and the same token again does not.
+    assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 1, &token)).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["stepUp"], true);
+    assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &token)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), 1);
+}
+
+#[tokio::test]
+async fn a_step_up_token_dies_after_two_minutes() {
+    let env = env("t7-expiry", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({});
+    let late = token_for(&env, "node.disable", N1, &inputs).await;
+    let fresh = token_for(&env, "node.disable", N1, &inputs).await;
+    env.server.admin.clock.advance(119);
+    assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 1, &fresh)).await.0, StatusCode::OK);
+    env.server.admin.clock.advance(2);
+    assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &late)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runs(&env), 1);
+}
+
+#[tokio::test]
+async fn the_step_up_route_says_why_a_password_was_not_accepted_and_mints_nothing() {
+    let env = env("t7-password", true, &[]).await;
+    real_step_up(&env);
+    let inputs = json!({});
+    for (typed, status) in [("wrong", StatusCode::FORBIDDEN), ("nopass", StatusCode::FORBIDDEN), ("locked", StatusCode::TOO_MANY_REQUESTS), ("", StatusCode::FORBIDDEN)] {
+        let (got, body) = send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, typed))).await;
+        assert_eq!(got, status, "{typed}");
+        assert!(json_of(&body)["token"].is_null());
+    }
+    let (_, body) = send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, "nopass"))).await;
+    assert_eq!(json_of(&body)["needsPassword"], true);
+    // The lock is written to the audit.
+    send(&env, &Spec::post("stepUp", step_body("node.disable", N1, &inputs, "locked"))).await;
+    assert_eq!(last_audit(&env)["result"], "refused: step-up locked");
+    // A bad shape, an action the catalogue does not know, an unknown node and a key all get no token.
+    assert_eq!(send(&env, &Spec::post("stepUp", json!({ "password": "pw" }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&env, &Spec::post("stepUp", step_body("no.such", N1, &inputs, "pw"))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&env, &Spec::post("stepUp", step_body("node.disable", "nope", &inputs, "pw"))).await.0, StatusCode::NOT_FOUND);
+    let mut keyed = Spec::post("stepUp", step_body("node.disable", N1, &inputs, "pw"));
+    keyed.headers.push(("x-ragon-tool", "1"));
+    assert_eq!(send(&env, &keyed).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn an_account_whose_profile_says_it_has_no_password_cannot_step_up() {
+    let env = env("t7-bare", true, &[]).await;
+    real_step_up(&env);
+    env.users.lock().unwrap().insert(ANA.into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "has_password": false }));
+    let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 1))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json_of(&body)["needsPassword"], true);
+    // The password is set: the same request now asks for step-up.
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "ana", "admin"));
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 2))).await.0, StatusCode::PRECONDITION_REQUIRED);
+}
+
+// T23 (row A15): the idle lock.
+
+#[tokio::test]
+async fn admin_locks_after_thirty_minutes_without_activity_and_unlocks_with_the_password() {
+    let env = env("t23-idle", true, &[]).await;
+    let mut n = 0;
+    let mut read = || {
+        n += 1;
+        Spec::post("run", run_body(N1, "dashboard.summary", json!({}), n))
+    };
+    assert_eq!(send(&env, &read()).await.0, StatusCode::OK);
+    env.server.admin.clock.advance(29 * 60);
+    assert_eq!(send(&env, &read()).await.0, StatusCode::OK, "activity restarts the 30 minutes");
+    env.server.admin.clock.advance(30 * 60);
+    let (status, body) = send(&env, &read()).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    assert_eq!(json_of(&body)["locked"], "idle");
+    assert_eq!(last_audit(&env)["result"], "refused: idle lock");
+    assert_eq!(send(&env, &Spec::get("catalogue")).await.0, StatusCode::LOCKED);
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
+    // Another admin is not locked by this one's idleness.
+    assert_eq!(send(&env, &read().as_token(BO)).await.0, StatusCode::OK);
+    // A wrong password keeps it locked; the right one opens it and restarts the time.
+    assert_eq!(send(&env, &Spec::post("unlock", json!({ "password": "wrong" }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
+    assert_eq!(send(&env, &Spec::post("unlock", json!({ "password": "pw" }))).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &read()).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 4, "the locked requests ran nothing");
+}
+
+#[tokio::test]
+async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_untouched() {
+    let env = env("t23-poll", true, &[]).await;
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1))).await.0, StatusCode::OK);
+    for _ in 0..40 {
+        env.server.admin.clock.advance(60);
+        let _ = send(&env, &Spec::get("nodes")).await;
+    }
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
+    // The admin's token is still good for everything outside Admin mode: the locked answer is only
+    // Admin's, and the owner's other routes do not pass through it.
+    let (status, _) = send(&env, &Spec::get("no-such-thing").as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

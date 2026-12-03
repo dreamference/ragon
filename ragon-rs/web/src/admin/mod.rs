@@ -120,7 +120,7 @@ impl AuditSink for NoAudit {
 
 /// Admin mode's state on the primary.
 pub struct Admin {
-    pub clock: Clock,
+    pub clock: Arc<Clock>,
     /// The job store and the live-log tickets (row A19).
     pub jobs: jobs::Jobs,
     parts: RwLock<Parts>,
@@ -134,18 +134,19 @@ impl Admin {
             Some(path) => Arc::new(AuditFile::new(path)),
             None => Arc::new(NoAudit),
         };
+        let clock = Arc::new(Clock::default());
         Admin {
-            clock: Clock::default(),
             jobs: jobs::Jobs::new(),
             parts: RwLock::new(Parts {
                 runner: Arc::new(seams::NoRunner),
-                step_up: Arc::new(seams::NoStepUp),
+                step_up: Arc::new(crate::auth::StepUps::new(clock.clone())),
                 fleet: Arc::new(LocalNode),
                 keys: Arc::new(seams::NoKeys),
                 directory: Arc::new(seams::NoDirectory),
                 audit,
             }),
             state: Mutex::new(lock::State::default()),
+            clock,
         }
     }
 
@@ -206,6 +207,8 @@ struct Profile {
     key_name: Option<String>,
     /// A service account (`ragon-node-*`), a `forwarder` or a disabled account.
     unfit: bool,
+    /// False for an account whose password is empty: step-up proves nothing for it.
+    has_password: bool,
 }
 
 fn not_found() -> Response {
@@ -262,6 +265,7 @@ async fn live_profile(server: &Server, token: &str) -> Option<Profile> {
         role: profile.get("role").and_then(Value::as_str).unwrap_or("user").to_string(),
         key_name: profile.get("key_name").and_then(Value::as_str).map(str::to_string),
         unfit,
+        has_password: profile.get("has_password").and_then(Value::as_bool).unwrap_or(true),
     })
 }
 
@@ -386,6 +390,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         return Err(refused(who, "token audience"));
     }
     let key = profile.key_name.is_some();
+    server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
     Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, client: client_kind(headers, key), reach, owner: false })
 }
 
@@ -433,6 +438,23 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     }
     let now = server.admin.clock.now();
     server.admin.state().touch(&caller.user_id, &caller.username, now);
+    // The idle lock (RQ-37.1): a person's Admin mode locks after 30 minutes without admin activity,
+    // on the LAN and over the overlay alike, and asks for the password; Ask and Work do not pass here.
+    // Reading the lists a page polls is no activity. Keys and the accounts-off owner have no password.
+    let by_person = caller.key.is_none() && !caller.owner;
+    if by_person {
+        let unlocking = method == Method::POST && rest == "unlock";
+        let mut state = server.admin.state();
+        state.first_seen(&caller.user_id, now);
+        if state.idle_locked(&caller.user_id, now) && !unlocking {
+            drop(state);
+            server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
+            return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
+        }
+        if !unlocking && (method != Method::GET || rest == "catalogue") {
+            state.active(&caller.user_id, now);
+        }
+    }
     // An admin API key reaches `run` and nothing else.
     if caller.key.is_some() && !(method == Method::POST && rest == "run") {
         return not_found();
@@ -460,11 +482,113 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             if rest == "cancel" { jobs::cancel(&server, &caller, &bytes).await } else { jobs::ticket(&server, &caller, &bytes).await }
         }
+        (&Method::POST, "stepUp") | (&Method::POST, "unlock") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            step_up_route(&server, &caller, &headers, rest == "unlock", &bytes).await
+        }
         // Known to the catalogue, built by later rows: answered after every check above.
-        (&Method::POST, "stepUp") | (&Method::GET, "audit" | "pick") => {
+        (&Method::GET, "audit" | "pick") => {
             failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
         }
         _ => not_found(),
+    }
+}
+
+/// What the accounts service said to a typed password.
+enum Typed {
+    Right,
+    Wrong,
+    NoPassword,
+    Locked,
+    Unavailable,
+}
+
+/// Asks the accounts service to check the password the admin typed again, as the admin.
+async fn check_password(server: &Server, headers: &HeaderMap, typed: &str) -> Typed {
+    let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return Typed::Wrong };
+    let body = json!({ "password": typed });
+    match server.login.as_user("POST", "/ragon/v1/users/me/step-up", token, Some(&body)).await {
+        Ok((200, _)) => Typed::Right,
+        Ok((429, _)) => Typed::Locked,
+        Ok((403, answer)) if answer.pointer("/error/code").and_then(Value::as_str) == Some("no_password") => Typed::NoPassword,
+        Ok((403, _)) => Typed::Wrong,
+        _ => Typed::Unavailable,
+    }
+}
+
+/// `admin/stepUp` (the password typed again, answered with a token for one request) and
+/// `admin/unlock` (the same check, ending the idle lock).
+async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, unlock: bool, bytes: &[u8]) -> Response {
+    let admin = &server.admin;
+    let name = if unlock { "admin/unlock" } else { "admin/stepUp" };
+    let write = |node: &str, action: &str, result: &str| admin.write(caller, Record { node, action, inputs: json!({}), risk: "read", step_up: false, result: result.to_string(), job: None });
+    if caller.owner {
+        // Accounts off: the node's name is the confirmation and there is no password to check.
+        return not_found();
+    }
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
+        write("-", name, "refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let text_of = |field: &str| body.get(field).and_then(Value::as_str).map(str::to_string);
+    let Some(typed) = text_of("password") else {
+        write("-", name, "refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let (mut node, mut action, mut hash) = (String::new(), String::new(), String::new());
+    if !unlock {
+        let (Some(a), Some(n), Some(h)) = (text_of("action"), text_of("node"), text_of("inputsHash")) else {
+            write("-", name, "refused: bad request");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        };
+        let hex = h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        if !hex || !server.policy.admin_actions.actions().contains_key(&a) {
+            write(&n.chars().take(80).collect::<String>(), &a.chars().take(80).collect::<String>(), "refused: bad request");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+        if !admin.parts().fleet.nodes().iter().any(|known| known.id == n) {
+            write(&n.chars().take(80).collect::<String>(), &a, "refused: unknown node");
+            return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+        }
+        (node, action, hash) = (n, a, h.to_ascii_lowercase());
+    }
+    let (shown_node, shown_action) = if unlock { ("-", name) } else { (node.as_str(), action.as_str()) };
+    match check_password(server, headers, &typed).await {
+        Typed::Right => {}
+        Typed::Wrong => {
+            write(shown_node, shown_action, "refused: wrong password");
+            return failure(StatusCode::FORBIDDEN, text::WRONG_PASSWORD, json!({}));
+        }
+        Typed::NoPassword => {
+            write(shown_node, shown_action, "refused: no password");
+            return failure(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, json!({ "needsPassword": true }));
+        }
+        Typed::Locked => {
+            write(shown_node, shown_action, "refused: step-up locked");
+            return failure(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, json!({}));
+        }
+        Typed::Unavailable => {
+            write(shown_node, shown_action, "refused: accounts unavailable");
+            return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
+        }
+    }
+    if unlock {
+        let now = admin.clock.now();
+        admin.state().active(&caller.user_id, now);
+        write("-", name, "ok");
+        return answer(StatusCode::OK, json!({ "ok": true }));
+    }
+    match admin.parts().step_up.mint(&caller.user_id, &action, &hash, &node) {
+        Some(token) => {
+            write(&node, &action, "ok");
+            answer(StatusCode::OK, json!({ "token": token, "expiresIn": crate::auth::STEP_UP_LIFETIME }))
+        }
+        None => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
     }
 }
 

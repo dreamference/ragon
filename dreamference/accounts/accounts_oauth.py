@@ -20,6 +20,15 @@ from dreamference.accounts.accounts_device import GRANT_AUTH_CODE, GRANT_DEVICE,
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import CLIENT_ID_PREFIX, AccountsForgejoClient
 from dreamference.accounts.accounts_jwt import ACCESS_LIFETIME_S, RAGON_AUTH_CLAIM, AccountsJwt
+from dreamference.accounts.accounts_step_up import (
+    LOCKED,
+    NO_PASSWORD,
+    OK,
+    AccountsStepUp,
+)
+from dreamference.accounts.accounts_step_up import (
+    TEXT as STEP_UP_TEXT,
+)
 from dreamference.accounts.accounts_store import (
     KEY_PREFIX,
     ROLE_ADMIN,
@@ -31,6 +40,13 @@ GRANT_PASSWORD: Final[str] = "password"
 GRANT_REFRESH: Final[str] = "refresh_token"
 JSON_TYPE: Final[str] = "application/json"
 RESERVED_CLIENT: Final[str] = "ragon-web"
+
+
+def reserved_lookalike(client_id: str) -> bool:
+    """Whether a client id spells the reserved one differently (case, spaces): refused everywhere."""
+    return client_id != RESERVED_CLIENT and client_id.strip().lower() == RESERVED_CLIENT
+
+
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 ME_PATH: Final[str] = "/ragon/v1/users/me"
 USERS_PATH: Final[str] = "/ragon/v1/users"
@@ -121,6 +137,7 @@ class AccountsOauth:
             issuer, f"{self.web_root}/device", forgejo=store.forgejo_client
         )
         self.bindings = AccountsBindings(store)
+        self.step_up = AccountsStepUp(store, log=self.log)
         self.usage = AccountsUsage(store)
         # The fixed routes: path -> (the methods allowed, the answer).
         self.routes: dict[str, tuple[tuple[str, ...], Route]] = {
@@ -348,13 +365,14 @@ class AccountsOauth:
     def password_grant(self, fields: dict[str, Any]) -> Answer:
         """Signs in with a username and password (possibly empty); `create` makes the account."""
         values = self.text_fields(fields, "username", "password", "client_id")
-        if values is None:
+        if values is None or reserved_lookalike(values[2]):
             return self.oauth_error(
-                400, "invalid_request", "username, password and client_id are required."
+                400, "invalid_request", "username, password and a valid client_id are required."
             )
         username, password, client_id = values
         machine = str(fields.get("machine") or "")
-        if self.is_true(fields.get("create")):
+        creating = self.is_true(fields.get("create"))
+        if creating:
             first = self.store.first_account_open()
             try:
                 self.store.create_user(username, password)
@@ -363,7 +381,7 @@ class AccountsOauth:
             if first:
                 self.first_made()
         user = self.store.verify_password(username, password, client="ragon")
-        if user is None:
+        if user is None or self.empty_password_refused(user, password, client_id, creating):
             return self.oauth_error(400, "invalid_grant", SIGNIN_FAILED)
         if user["must_change"]:
             new_password = fields.get("new_password")
@@ -383,6 +401,21 @@ class AccountsOauth:
             user = {**user, "must_change": False}
         return 200, {}, self.new_session(user, client_id, machine)
 
+    def empty_password_refused(
+        self, user: dict[str, Any], password: str, client_id: str, creating: bool
+    ) -> bool:
+        """Whether an empty password is refused: for ragon web's client and an admin's sign-in.
+
+        The node's first-account `create` still works; the Admin banner asks for a password
+        (ADMIN_UI §3.5).
+        """
+        if password or not (
+            client_id == RESERVED_CLIENT or (user["role"] == ROLE_ADMIN and not creating)
+        ):
+            return False
+        self.store.audit("signin", user["username"], "ragon", "empty_password_refused")
+        return True
+
     def refresh_grant(self, fields: dict[str, Any]) -> Answer:
         """Codex's refresh: a new access and id token, the refresh token returned unchanged."""
         values = self.text_fields(fields, "refresh_token")
@@ -394,7 +427,9 @@ class AccountsOauth:
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
         client_id = fields.get("client_id")
         client = client_id if isinstance(client_id, str) and client_id else session["client_id"]
-        if client == RESERVED_CLIENT and session["client_id"] != RESERVED_CLIENT:
+        if reserved_lookalike(client) or (
+            client == RESERVED_CLIENT and session["client_id"] != RESERVED_CLIENT
+        ):
             # Only ragon web's own password grant opens a ragon-web session.
             self.store.audit("refresh", "-", "ragon", "invalid_grant")
             return self.oauth_error(400, "invalid_grant", "The refresh token is not valid.")
@@ -417,7 +452,7 @@ class AccountsOauth:
         values = None if fields is None else self.text_fields(fields, "client_id")
         if values is None:
             return self.oauth_error(400, "invalid_request", "client_id is required.")
-        if values[0] == RESERVED_CLIENT:
+        if values[0] == RESERVED_CLIENT or reserved_lookalike(values[0]):
             return self.reserved_client_refused()
         return 200, {}, self.device.codex_usercode(values[0])
 
@@ -436,7 +471,7 @@ class AccountsOauth:
         values = None if fields is None else self.text_fields(fields, "client_id")
         if values is None:
             return self.oauth_error(400, "invalid_request", "client_id is required.")
-        if values[0] == RESERVED_CLIENT:
+        if values[0] == RESERVED_CLIENT or reserved_lookalike(values[0]):
             return self.reserved_client_refused()
         return 200, {}, self.device.standard_code(values[0])
 
@@ -445,7 +480,7 @@ class AccountsOauth:
         values = self.text_fields(fields, "device_code", "client_id")
         if values is None:
             return self.oauth_error(400, "invalid_request", "device_code and client_id needed.")
-        if values[1] == RESERVED_CLIENT:
+        if values[1] == RESERVED_CLIENT or reserved_lookalike(values[1]):
             return self.reserved_client_refused()
         word, entry = self.device.device_grant(values[0], values[1])
         if entry is None or entry.user is None:
@@ -712,6 +747,7 @@ class AccountsOauth:
                 DELETE: lambda: self.delete_account(user),
             },
             ME_PATH + "/password": {POST: lambda: self.change_password(user, headers, body)},
+            ME_PATH + "/step-up": {POST: lambda: self.step_up_check(user, sid, headers, body)},
             ME_PATH + "/sessions": {
                 GET: lambda: (200, {}, {"sessions": self.session_list(user, sid)}),
                 DELETE: lambda: self.end_all_sessions(user),
@@ -778,6 +814,7 @@ class AccountsOauth:
             "email": f"{user['username']}@{primary}.local",
             "primary_name": primary,
             "must_change": user["must_change"],
+            "has_password": self.step_up.has_password(user["username"]),
             # Only for an API key: its name, so `ragon web` knows a bridge's binding key (§14.1).
             **({"key_name": user["key_name"]} if user.get("key_name") else {}),
         }
@@ -788,6 +825,31 @@ class AccountsOauth:
             {**session, "current": session["id"] == current}
             for session in self.store.sessions(user["user_id"])
         ]
+
+    def step_up_check(
+        self, user: dict[str, Any], sid: int | None, headers: dict[str, str], body: bytes
+    ) -> Answer:
+        """`POST /ragon/v1/users/me/step-up`: the admin's password typed again (ADMIN_UI §10).
+
+        Answers `{"ok": true}` or an error: 403 for a wrong password, an account with none or an
+        API key, 429 after five wrong ones within ten minutes.
+        """
+        if sid is None or user["role"] != ROLE_ADMIN:
+            return self.api_error(
+                403, "step_up_refused", STEP_UP_TEXT["accounts.stepUp.notForKeys"]
+            )
+        fields = self.parse_body(headers, body)
+        typed = None if fields is None else fields.get("password")
+        if not isinstance(typed, str):
+            return self.api_error(400, "invalid_request", "password is required.")
+        result = self.step_up.check(user["username"], typed)
+        if result == OK:
+            return 200, {}, {"ok": True}
+        if result == LOCKED:
+            return self.api_error(429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"])
+        if result == NO_PASSWORD:
+            return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
+        return self.api_error(403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"])
 
     def change_password(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`{current, new}`; either may be empty; clears the must-change flag."""

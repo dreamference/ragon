@@ -72,6 +72,73 @@ pub fn same_secret(a: &str, b: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// How long a step-up token lives (ADMIN_UI §10: two minutes).
+pub const STEP_UP_LIFETIME: u64 = 2 * 60;
+/// The most step-up tokens held at once; an admin has no use for more.
+const STEP_UP_HELD: usize = 512;
+
+/// What a step-up token was minted for.
+struct Binding {
+    user_id: String,
+    action: String,
+    inputs_hash: String,
+    node: String,
+    expires: u64,
+}
+
+/// Step-up tokens of the primary (row A15): minted after the accounts service accepted the password
+/// typed again, single use, two minutes, bound to the user, the action, the hash of the inputs and
+/// the node. Only a hash of a token is kept; a token that is tried is spent whether or not it fits.
+pub struct StepUps {
+    clock: std::sync::Arc<crate::admin::Clock>,
+    tokens: std::sync::Mutex<std::collections::HashMap<String, Binding>>,
+    passwordless: std::sync::Mutex<BTreeSet<String>>,
+}
+
+impl StepUps {
+    pub fn new(clock: std::sync::Arc<crate::admin::Clock>) -> StepUps {
+        StepUps { clock, tokens: Default::default(), passwordless: Default::default() }
+    }
+}
+
+impl crate::admin::StepUp for StepUps {
+    fn has_password(&self, user_id: &str) -> bool {
+        !self.passwordless.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(user_id)
+    }
+
+    fn note_password(&self, user_id: &str, has_password: bool) {
+        let mut set = self.passwordless.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if has_password {
+            set.remove(user_id);
+        } else {
+            set.insert(user_id.to_string());
+        }
+    }
+
+    fn mint(&self, user_id: &str, action: &str, inputs_hash: &str, node: &str) -> Option<String> {
+        let now = self.clock.now();
+        let mut tokens = self.tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        tokens.retain(|_, held| held.expires > now);
+        if tokens.len() >= STEP_UP_HELD {
+            return None;
+        }
+        let token = random_hex(32);
+        let binding = Binding { user_id: user_id.to_string(), action: action.to_string(), inputs_hash: inputs_hash.to_string(), node: node.to_string(), expires: now + STEP_UP_LIFETIME };
+        tokens.insert(sha256_hex(&token), binding);
+        Some(token)
+    }
+
+    fn consume(&self, user_id: &str, action: &str, inputs_hash: &str, node: &str, token: &str) -> Result<(), crate::admin::StepUpFail> {
+        let now = self.clock.now();
+        let mut tokens = self.tokens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        tokens.retain(|_, held| held.expires > now);
+        // Removed first: a token that is tried is spent, so a wrong binding cannot be probed.
+        let Some(held) = tokens.remove(&sha256_hex(token)) else { return Err(crate::admin::StepUpFail::Invalid) };
+        let fits = same_secret(&held.user_id, user_id) && same_secret(&held.action, action) && same_secret(&held.inputs_hash, inputs_hash) && same_secret(&held.node, node);
+        if fits { Ok(()) } else { Err(crate::admin::StepUpFail::Invalid) }
+    }
+}
+
 /// Creates a folder private to the user (0700), parents included.
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
