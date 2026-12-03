@@ -907,4 +907,12 @@ async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_unto
     // Admin's, and the owner's other routes do not pass through it.
     let (status, _) = send(&env, &Spec::get("no-such-thing").as_token(CY)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // T23: the locked admin's own token on a non-Admin route answers exactly as an unlocked
+    // admin's does, while admin/* answers 423.
+    let ask = |token| Spec { path: "/api/apps".to_string(), ..Spec::get("nodes").as_token(token) };
+    let (locked_ana, _) = send(&env, &ask(ANA)).await;
+    let (unlocked_bo, _) = send(&env, &ask(BO)).await;
+    assert_ne!(locked_ana, StatusCode::LOCKED);
+    assert_eq!(locked_ana, unlocked_bo);
+    assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
 }

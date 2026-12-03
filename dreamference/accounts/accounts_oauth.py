@@ -381,7 +381,7 @@ class AccountsOauth:
             if first:
                 self.first_made()
         user = self.store.verify_password(username, password, client="ragon")
-        if user is None or self.empty_password_refused(user, password, client_id, creating):
+        if user is None:
             return self.oauth_error(400, "invalid_grant", SIGNIN_FAILED)
         if user["must_change"]:
             new_password = fields.get("new_password")
@@ -400,21 +400,6 @@ class AccountsOauth:
                 return self.oauth_error(400, "invalid_request", str(error))
             user = {**user, "must_change": False}
         return 200, {}, self.new_session(user, client_id, machine)
-
-    def empty_password_refused(
-        self, user: dict[str, Any], password: str, client_id: str, creating: bool
-    ) -> bool:
-        """Whether an empty password is refused: for ragon web's client and an admin's sign-in.
-
-        The node's first-account `create` still works; the Admin banner asks for a password
-        (ADMIN_UI §3.5).
-        """
-        if password or not (
-            client_id == RESERVED_CLIENT or (user["role"] == ROLE_ADMIN and not creating)
-        ):
-            return False
-        self.store.audit("signin", user["username"], "ragon", "empty_password_refused")
-        return True
 
     def refresh_grant(self, fields: dict[str, Any]) -> Answer:
         """Codex's refresh: a new access and id token, the refresh token returned unchanged."""

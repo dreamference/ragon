@@ -123,14 +123,12 @@ def test_only_a_signed_in_admin_session_may_ask(oauth, store, admin):
     assert step(oauth, "garbage", ADMIN_PW)[0] == 401
 
 
-def test_the_password_grant_refuses_an_empty_password_for_an_admin_and_for_ragon_web(oauth, store):
+def test_sign_in_keeps_accepting_an_empty_password_for_every_client(oauth, store):
     store.create_user("t-first", "")  # the first account is the admin
-    assert store.verify_password("t-first", "")["role"] == "admin"
-    assert token_for(oauth, "t-first", "", client="ragon")[0] == 400
-    assert token_for(oauth, "t-first", "", client="ragon-web")[0] == 400
     store.create_user("t-plain", "")
-    assert token_for(oauth, "t-plain", "", client="ragon")[0] == 200
-    assert token_for(oauth, "t-plain", "", client="ragon-web")[0] == 400
+    for name in ("t-first", "t-plain"):
+        for client in ("ragon", "ragon-web"):
+            assert token_for(oauth, name, "", client=client)[0] == 200
 
 
 @pytest.mark.parametrize("client", ["Ragon-Web", " ragon-web", "RAGON-WEB ", "ragon-web\t"])
@@ -142,16 +140,14 @@ def test_a_lookalike_of_the_reserved_client_is_refused_everywhere(oauth, admin, 
         assert status == 400 and answer["error"] == "unauthorized_client"
 
 
-def test_the_first_account_can_still_be_made_with_an_empty_password_but_not_for_ragon_web(oauth):
+def test_the_first_account_made_with_an_empty_password_gets_its_session_on_ragon_web(oauth):
     fields = {
         "grant_type": "password",
         "username": "t-first",
         "password": "",
-        "client_id": "ragon",
+        "client_id": "ragon-web",
         "create": "true",
     }
     body = urllib.parse.urlencode(fields).encode()
     headers = {"content-type": "application/x-www-form-urlencoded", "x-ragon-local": "1"}
-    status, _, _ = oauth.handle("POST", "/oauth/token", headers, body)
-    assert status == 200
-    assert token_for(oauth, "t-first", "", client="ragon")[0] == 400
+    assert oauth.handle("POST", "/oauth/token", headers, body)[0] == 200
