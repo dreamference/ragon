@@ -49,7 +49,11 @@ pub const DEFAULT_EXCLUDES: &[(&str, &str)] = &[
     ),
     (
         "the egress allowlists and the egress audit",
-        "desktop/electron/src/policy.ts",
+        "desktop/shared/policy.ts",
+    ),
+    (
+        "the egress allowlists and the egress audit",
+        "ide/vscode/src/policy.ts",
     ),
     ("keys and credentials", "**/*.pub"),
     ("keys and credentials", "**/*.pem"),
