@@ -54,6 +54,7 @@ ADMIN_COMMANDS: Final[dict] = {
 INFO_OPERATION: Final[str] = "info"
 SET_MODEL_OPERATION: Final[str] = "set-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
+WIPE_OPERATION: Final[str] = "wipe"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
 MODEL_RECEIVE_ARGUMENTS: Final[int] = 2  # <key> <size>
 JOB_SUBMIT: Final[str] = "job-submit"
@@ -224,6 +225,13 @@ class NodeServe:
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
             return cls.set_model(arguments[0])
+        if operation == WIPE_OPERATION and not arguments:
+            from dreamference.node.node_remove import NodeRemove
+
+            cls.unauthorize(key_tag or "")
+            wiped = NodeRemove.wipe_here()
+            _say("wiped" if wiped else "not wiped")
+            return 0 if wiped else 1
         if operation == UNPAIR_OPERATION and not arguments:
             removed = cls.unauthorize(key_tag or "")
             _say("unpaired" if removed else "no such key")
