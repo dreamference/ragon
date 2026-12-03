@@ -65,6 +65,14 @@ describe("the app's host", () => {
     expect(views).toEqual(["ask", "work"]);
   });
 
+  it("is the editor's webview when the preload says ide, with no Electron-only surface and no fetch", async () => {
+    stubWindow("ide");
+    expect(host()).toBe("ide");
+    expect(git.available()).toBe(false);
+    expect(await forgeAvailable()).toBe(false);
+    await expect(upload("thread-1", new Blob([new Uint8Array([1])]), "file", "a.txt")).rejects.toThrow(/editor/);
+  });
+
   it("is a browser everywhere else", () => {
     stubWindow(undefined);
     expect(host()).toBe("web");

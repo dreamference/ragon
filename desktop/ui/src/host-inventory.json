@@ -1,0 +1,741 @@
+{
+ "messages": {
+  "account/signIn": {
+   "ide": "real"
+  },
+  "account/signOut": {
+   "ide": "real"
+  },
+  "account/state": {
+   "ide": "real"
+  },
+  "app/home": {
+   "ide": "none"
+  },
+  "app/quit": {
+   "ide": "none"
+  },
+  "app/relaunch": {
+   "ide": "none"
+  },
+  "ask/forget": {
+   "ide": "none"
+  },
+  "ask/incognito": {
+   "ide": "none"
+  },
+  "ask/upload": {
+   "ide": "none"
+  },
+  "board/read": {
+   "ide": "none"
+  },
+  "config/open": {
+   "ide": "none"
+  },
+  "context-menu": {
+   "ide": "stub"
+  },
+  "dialog/open-folder": {
+   "ide": "none"
+  },
+  "dialog/open-image": {
+   "ide": "none"
+  },
+  "dialog/save-text": {
+   "ide": "none"
+  },
+  "docs/add": {
+   "ide": "none"
+  },
+  "docs/open": {
+   "ide": "none"
+  },
+  "docs/reindex": {
+   "ide": "none"
+  },
+  "docs/remove": {
+   "ide": "none"
+  },
+  "docs/status": {
+   "ide": "none"
+  },
+  "editor/open": {
+   "ide": "real"
+  },
+  "editors/list": {
+   "ide": "none"
+  },
+  "env/list": {
+   "ide": "none"
+  },
+  "env/write": {
+   "ide": "none"
+  },
+  "file/size": {
+   "ide": "stub"
+  },
+  "folder/check": {
+   "ide": "stub"
+  },
+  "git/apply": {
+   "ide": "none"
+  },
+  "git/branches": {
+   "ide": "none"
+  },
+  "git/changes": {
+   "ide": "none"
+  },
+  "git/commit": {
+   "ide": "none"
+  },
+  "git/diff": {
+   "ide": "none"
+  },
+  "git/discard": {
+   "ide": "none"
+  },
+  "git/log": {
+   "ide": "none"
+  },
+  "git/missing": {
+   "ide": "none"
+  },
+  "git/origin": {
+   "ide": "none"
+  },
+  "git/pull-request": {
+   "ide": "none"
+  },
+  "git/push": {
+   "ide": "none"
+  },
+  "git/repos": {
+   "ide": "none"
+  },
+  "git/stage": {
+   "ide": "none"
+  },
+  "git/status": {
+   "ide": "none"
+  },
+  "git/unstage": {
+   "ide": "none"
+  },
+  "insights": {
+   "ide": "none"
+  },
+  "mcpb/install": {
+   "ide": "none"
+  },
+  "mcpb/list": {
+   "ide": "none"
+  },
+  "mcpb/pick": {
+   "ide": "none"
+  },
+  "mcpb/remove": {
+   "ide": "none"
+  },
+  "memories/files": {
+   "ide": "none"
+  },
+  "memories/save": {
+   "ide": "none"
+  },
+  "monitor/status": {
+   "ide": "none"
+  },
+  "night/add": {
+   "ide": "none"
+  },
+  "night/apply": {
+   "ide": "none"
+  },
+  "night/archive": {
+   "ide": "none"
+  },
+  "night/details": {
+   "ide": "none"
+  },
+  "night/drop": {
+   "ide": "none"
+  },
+  "night/every-add": {
+   "ide": "none"
+  },
+  "night/every-drop": {
+   "ide": "none"
+  },
+  "night/every-list": {
+   "ide": "none"
+  },
+  "night/list": {
+   "ide": "none"
+  },
+  "night/note": {
+   "ide": "none"
+  },
+  "night/report": {
+   "ide": "none"
+  },
+  "night/run": {
+   "ide": "none"
+  },
+  "night/status": {
+   "ide": "none"
+  },
+  "node/list": {
+   "ide": "none"
+  },
+  "node/use": {
+   "ide": "none"
+  },
+  "notify/test": {
+   "ide": "none"
+  },
+  "office/preview": {
+   "ide": "none"
+  },
+  "open/editor": {
+   "ide": "real"
+  },
+  "open/folder": {
+   "ide": "none"
+  },
+  "open/reveal": {
+   "ide": "none"
+  },
+  "open/terminal": {
+   "ide": "none"
+  },
+  "open/url": {
+   "ide": "real"
+  },
+  "personal/read": {
+   "ide": "none"
+  },
+  "personal/write": {
+   "ide": "none"
+  },
+  "pr/activity": {
+   "ide": "none"
+  },
+  "pr/create": {
+   "ide": "none"
+  },
+  "pr/diff": {
+   "ide": "none"
+  },
+  "pr/list": {
+   "ide": "none"
+  },
+  "pr/review": {
+   "ide": "none"
+  },
+  "pr/status": {
+   "ide": "none"
+  },
+  "pr/view": {
+   "ide": "none"
+  },
+  "prefs/read": {
+   "ide": "real"
+  },
+  "prefs/write": {
+   "ide": "real"
+  },
+  "preview/allow-once": {
+   "ide": "none"
+  },
+  "preview/clear": {
+   "ide": "none"
+  },
+  "preview/close": {
+   "ide": "none"
+  },
+  "preview/console": {
+   "ide": "none"
+  },
+  "preview/devtools": {
+   "ide": "none"
+  },
+  "preview/go": {
+   "ide": "none"
+  },
+  "preview/navigate": {
+   "ide": "none"
+  },
+  "preview/open": {
+   "ide": "none"
+  },
+  "preview/pick": {
+   "ide": "none"
+  },
+  "preview/place": {
+   "ide": "none"
+  },
+  "preview/reload": {
+   "ide": "none"
+  },
+  "project/knowledge-add": {
+   "ide": "none"
+  },
+  "project/knowledge-list": {
+   "ide": "none"
+  },
+  "project/knowledge-remove": {
+   "ide": "none"
+  },
+  "quick/status": {
+   "ide": "none"
+  },
+  "recall/index": {
+   "ide": "none"
+  },
+  "recall/prune": {
+   "ide": "none"
+  },
+  "recall/write": {
+   "ide": "none"
+  },
+  "status/text": {
+   "ide": "real"
+  },
+  "task/run": {
+   "ide": "none"
+  },
+  "task/stop": {
+   "ide": "none"
+  },
+  "telegram/back-button": {
+   "ide": "none"
+  },
+  "terminal/backlog": {
+   "ide": "none"
+  },
+  "terminal/forget": {
+   "ide": "none"
+  },
+  "terminal/list": {
+   "ide": "none"
+  },
+  "terminal/publish": {
+   "ide": "none"
+  },
+  "voice/transcribe": {
+   "ide": "none"
+  },
+  "window/always-on-top": {
+   "ide": "none"
+  },
+  "window/fullscreen": {
+   "ide": "none"
+  },
+  "window/new": {
+   "ide": "none"
+  },
+  "window/popout": {
+   "ide": "none"
+  },
+  "window/show-thread": {
+   "ide": "none"
+  },
+  "window/showing": {
+   "ide": "stub"
+  },
+  "window/state": {
+   "ide": "stub"
+  },
+  "window/take": {
+   "ide": "none"
+  },
+  "work/airgapped": {
+   "ide": "real"
+  },
+  "work/airgapped-default": {
+   "ide": "real"
+  },
+  "work/attach": {
+   "ide": "real"
+  },
+  "work/send": {
+   "ide": "real"
+  },
+  "work/start": {
+   "ide": "real"
+  },
+  "work/stop": {
+   "ide": "real"
+  },
+  "work/target": {
+   "ide": "real"
+  },
+  "worktree/bind": {
+   "ide": "none"
+  },
+  "worktree/branch": {
+   "ide": "none"
+  },
+  "worktree/create": {
+   "ide": "none"
+  },
+  "worktree/handoff": {
+   "ide": "none"
+  },
+  "worktree/list": {
+   "ide": "none"
+  },
+  "worktree/remove": {
+   "ide": "none"
+  },
+  "worktree/restore": {
+   "ide": "none"
+  }
+ },
+ "sites": [
+  {
+   "file": "App.tsx",
+   "text": "if (bridge.host() !== \"electron\") return reply(\"The preview's console is only in the Ragon",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "App.tsx",
+   "text": "if (bridge.host() === \"web\") {",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "App.tsx",
+   "text": "if (state.server !== \"ready\" || !prefsIn || bridge.host() !== \"electron\" || POPOUT) return",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "App.tsx",
+   "text": "const windowToolFields = (): Record<string, unknown> => (prefsRef.current.agentReadsWindow",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "App.tsx",
+   "text": "if (bridge.host() === \"electron\") await bridge.popOut(thread.id);",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "App.tsx",
+   "text": "{selected && view === \"work\" && bridge.host() === \"electron\" ? (",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "ApprovalStrip.tsx",
+   "text": "const shouldShow = approvalRequested || (host === \"web\" && requests.length > 0);",
+   "decision": "ide",
+   "note": "approvals show in the editor panel too; I7 wires the strip"
+  },
+  {
+   "file": "ExportDialog.tsx",
+   "text": "if (bridge.host() === \"electron\") {",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "GitBar.tsx",
+   "text": "if (bridge.host() !== \"web\" || !props.thread || !props.state) return null;",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "GitBar.tsx",
+   "text": "if (bridge.host() === \"electron\") {",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "ReposView.tsx",
+   "text": "if (bridge.host() !== \"web\") return null;",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "SettingsDialog.tsx",
+   "text": "{bridge.host() === \"electron\" ? <button disabled={busy} onClick={() => bridge.chooseFolder",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "WorktreeControls.tsx",
+   "text": "if (bridge.host() === \"web\" && !chatRepo) return null;",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "WorktreeControls.tsx",
+   "text": "if (chatRepo && bridge.host() === \"web\") {",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "return window.ragonWindowType === \"electron\" || window.ragonWindowType === \"ide\" ? window.",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "export const folderExists = (dir: string) => (host() === \"electron\" ? send<boolean>({ type",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: (cwd?: string | null) => host() === \"electron\" || isChatRepoCwd(cwd),",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<string[]>({ type: \"git/repos\", cwd });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "missing: () => (host() === \"electron\" ? send<string | null>({ type: \"git/missing\" }) : Pro",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<GitStatus>({ type: \"git/status\", root });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<{ scope: GitScope; diff: string; against: string | ",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<GitCommit[]>({ type: \"git/log\", root });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<{ added: number; removed: number }>({ type: \"git/ch",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<null>({ type: \"docs/open\", doc });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<string>({ type: \"open/url\", url, thread });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() !== \"electron\") return null;",
+   "decision": "ide",
+   "note": "web branch would fetch; ide branch returns false or rejects (no connect-src)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<void>({ type: \"window/fullscreen\" });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "export const quitApp = () => (host() === \"electron\" ? send<void>({ type: \"app/quit\" }) : P",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<void>({ type: \"window/popout\", thread });",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() !== \"web\") return false;",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return send<T>(electron);",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() !== \"electron\") throw new Error(\"Pasted images reach Work in the desktop app; i",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") {",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") {",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() !== \"electron\") return [];",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "bridge.ts",
+   "text": "if (host() === \"electron\") return false;",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "phone.ts",
+   "text": "if (activeHost !== \"web\" || props.open === false || props.view !== \"work\" || !props.cwd) {",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "prefs.ts",
+   "text": "if (bridge.host() === \"electron\") {",
+   "decision": "ide",
+   "note": "prefs/read and prefs/write are answered by the ide host (extension settings)"
+  },
+  {
+   "file": "prefs.ts",
+   "text": "if (bridge.host() === \"electron\") return sanitize(await bridge.writePrefs(values as Record",
+   "decision": "ide",
+   "note": "prefs/read and prefs/write are answered by the ide host (extension settings)"
+  },
+  {
+   "file": "repos.ts",
+   "text": "if (typeof window !== \"undefined\" && window.ragonWindowType !== \"electron\" && typeof windo",
+   "decision": "keep",
+   "note": "Electron-only: ide hidden or unavailable (spec 3.3 hidden list)"
+  },
+  {
+   "file": "resume.ts",
+   "text": "if (host !== \"web\") {",
+   "decision": "keep",
+   "note": "web-only (chat repos, phone, resume): ide takes the non-web branch"
+  },
+  {
+   "file": "theme.ts",
+   "text": "if (page.host === \"electron\" && (preset === \"light\" || preset === \"dark\")) this.fromApp = ",
+   "decision": "keep",
+   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+  },
+  {
+   "file": "theme.ts",
+   "text": "if (page.host !== \"electron\") {",
+   "decision": "keep",
+   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+  },
+  {
+   "file": "theme.ts",
+   "text": "if (page.host === \"electron\") page.onMessage((data) => {",
+   "decision": "keep",
+   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+  },
+  {
+   "file": "theme.ts",
+   "text": "return this.page.host === \"electron\" ? this.fromApp ?? own : own;",
+   "decision": "keep",
+   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+  },
+  {
+   "file": "theme.ts",
+   "text": "if (this.page.host === \"electron\") this.fromApp = next === \"system\" ? null : next;",
+   "decision": "keep",
+   "note": "ide takes the page's own theme path; the webview CSS follows the editor's theme class"
+  }
+ ]
+}

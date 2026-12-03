@@ -16,11 +16,16 @@ export interface Started {
   ask_root?: string | null;
 }
 
-/** Which host the page runs in: `ragon web` in a browser, or the desktop app's window (`app://`). */
-export type Host = "web" | "electron";
+/**
+ * Which host the page runs in: `ragon web` in a browser, the desktop app's window (`app://`), or the
+ * editor extension's webview (`ide`, specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.3). Each place that
+ * tests the host is listed with its decision in `host-inventory.json`.
+ */
+export type Host = "web" | "electron" | "ide";
 
 export function host(): Host {
-  return typeof window !== "undefined" && window.ragonWindowType === "electron" ? "electron" : "web";
+  if (typeof window === "undefined") return "web";
+  return window.ragonWindowType === "electron" || window.ragonWindowType === "ide" ? window.ragonWindowType : "web";
 }
 
 export interface WorkTarget {
@@ -621,7 +626,7 @@ export interface DocsStatus {
  * node has a forge and this device may see it signed in (`control`). The app's window has none yet.
  */
 export async function forgeAvailable(): Promise<boolean> {
-  if (host() === "electron") return false;
+  if (host() !== "web") return false;
   const response = await fetch("/api/forge", { credentials: "same-origin" });
   if (!response.ok) return false;
   const answer = (await response.json().catch(() => ({}))) as { available?: boolean; control?: boolean };
@@ -630,6 +635,7 @@ export async function forgeAvailable(): Promise<boolean> {
 
 async function docsCall<T>(electron: object, method: "GET" | "POST", url: string, body?: object): Promise<T> {
   if (host() === "electron") return send<T>(electron);
+  if (host() === "ide") throw new Error("The local file index is not in the editor.");
   const response = await fetch(url, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const answer = (await response.json().catch(() => ({}))) as T & { error?: string; said?: string };
   if (!response.ok) throw new Error(answer.error || `the local file index did not answer (${response.status})`);
@@ -787,6 +793,7 @@ export async function upload(thread: string, file: Blob & { name?: string }, kin
   if (host() === "electron") {
     return send<Uploaded>({ type: "ask/upload", thread, name: fileName, kind, data: await base64(file) });
   }
+  if (host() === "ide") throw new Error("Uploads are not in the editor.");
   const query = new URLSearchParams({ thread, name: fileName, kind });
   const response = await fetch(`/api/upload?${query.toString()}`, { method: "POST", body: file, credentials: "same-origin" });
   if (!response.ok) throw new Error((await response.text()).trim() || `the upload failed (${response.status})`);
