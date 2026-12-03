@@ -41,7 +41,11 @@ TICKET_VERB_ARGS = {
 }
 FAKES = {
     "id": 'if [ "${1:-}" = -u ]; then echo 0; else echo "id $*" >> "$LOG"; fi',
-    "systemctl": 'echo "systemctl $*" >> "$LOG"',
+    # `list-units` is the power guard's read of the user's manager: no log line, the answer is the
+    # file $USER_UNITS (absent: no unit), `USER_UNITS_FAIL` makes it fail.
+    "systemctl": 'case "$*" in *list-units*) echo "list-units $*" >> "$LOG.units"; '
+    '[ -z "${USER_UNITS_FAIL:-}" ] || exit 1; cat "$USER_UNITS" 2>/dev/null || true;; '
+    '*) echo "systemctl $*" >> "$LOG";; esac',
     "apt-get": 'echo "apt-get $*" >> "$LOG"',
     "apparmor_parser": 'echo "apparmor_parser $*" >> "$LOG"',
     "getent": 'echo "ragon:x:1000:1000::$HOME_DIR:/bin/sh"',
@@ -141,8 +145,10 @@ class Box:
         )
         return body + _sign(body, key or self.ticket_key, "ragon-admin-ticket", self.root)
 
-    def run(self, *argv, stdin="", sudo_user="ragon"):
+    def run(self, *argv, stdin="", sudo_user="ragon", extra_env=None):
         env = {
+            **(extra_env or {}),
+            "USER_UNITS": str(self.root / "user-units"),
             "LOG": str(self.log),
             "HOME_DIR": str(self.home),
             "SUDO_USER": sudo_user,
@@ -583,6 +589,51 @@ def test_power_passes_with_no_marker_and_refuses_a_marker_that_is_a_link(box):
     (folder / "job").symlink_to(target)
     assert _power(box, "reboot", job="job-2").returncode == 1
     assert _power(box, "reboot", "--force", job="job-3").returncode == 0
+
+
+def _user_units(box, text):
+    (box.root / "user-units").write_text(text)
+
+
+UNIT = "ragon-admin-job@{}.service loaded active running Admin job\n"
+
+
+def test_power_refuses_while_a_user_side_admin_job_unit_runs_unless_forced(box):
+    _user_units(box, UNIT.format("other"))
+    refused = _power(box, "reboot", job="job-1")
+    assert refused.returncode == 1 and "a job is running" in refused.stderr
+    assert not box.system_calls()
+    assert _power(box, "reboot", "--force", job="job-2").returncode == 0
+    assert box.system_calls() == ["systemctl reboot"]
+    asked = (box.root / "log.units").read_text() if (box.root / "log.units").exists() else ""
+    assert "--user -M ragon@" in asked and "ragon-admin-job@*.service" in asked
+
+
+def test_power_is_not_refused_by_its_own_job_unit_or_an_empty_answer(box):
+    _user_units(box, UNIT.format("job-1"))
+    assert _power(box, "reboot", job="job-1").returncode == 0
+    _user_units(box, "")
+    assert _power(box, "reboot", job="job-2").returncode == 0
+    _user_units(box, UNIT.format("job-3") + UNIT.format("job-9"))
+    assert _power(box, "reboot", job="job-3").returncode == 1
+
+
+def test_power_counts_an_unreadable_user_manager_as_a_running_job(box):
+    refused = box.run(
+        "power",
+        "reboot",
+        stdin=box.ticket("power", ["reboot"], job="job-1"),
+        extra_env={"USER_UNITS_FAIL": "1"},
+    )
+    assert refused.returncode == 1 and "a job is running" in refused.stderr
+    assert not box.system_calls()
+
+
+def test_power_without_a_valid_sudo_user_counts_as_a_running_job(box):
+    refused = box.run(
+        "power", "reboot", stdin=box.ticket("power", ["reboot"], job="job-1"), sudo_user="root"
+    )
+    assert refused.returncode == 1 and not box.system_calls()
 
 
 def test_the_job_runner_writes_no_marker_the_helper_trusts(tmp_path):

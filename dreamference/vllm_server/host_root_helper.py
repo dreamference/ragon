@@ -328,6 +328,21 @@ other_job_running() {
     return 1
 }
 
+# Admin jobs also run as user units, `ragon-admin-job@<id>.service`, most of them without ever
+# calling the helper. `power` asks the user's own manager (read-only `list-units`) for any such
+# unit that is not the ticket's own job. The answer is user-controlled, so it can only add
+# refusals, never open a path for root; a user who is not a valid sudo caller, a manager that does
+# not answer or an output that cannot be read counts as a running job (fail closed).
+user_job_running() {
+    (service_user) 2> /dev/null || return 0
+    user=${SUDO_USER:-}
+    units=$(systemctl --user -M "$user@" list-units --plain --no-legend --all \
+        --state=active,activating,deactivating,reloading,refreshing 'ragon-admin-job@*.service' \
+        2> /dev/null) || return 0
+    printf '%s\n' "$units" | awk -v own="ragon-admin-job@$job.service" \
+        '$1 ~ /^ragon-admin-job@/ && $1 != own { found = 1 } END { exit !found }'
+}
+
 # Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
 # this content a verb may trust. Never read from a file the node's user can write.
 @PINS@
@@ -565,7 +580,7 @@ case "$verb" in
     power)
         work=$(mktemp -d)
         need_ticket power "$@"
-        if [ "${2:-}" != --force ] && other_job_running; then
+        if [ "${2:-}" != --force ] && { other_job_running || user_job_running; }; then
             die "refused: a job is running (the ticket does not name --force)"
         fi
         systemctl "$1"
