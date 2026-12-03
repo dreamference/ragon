@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 GIB = 1024**3
 CONVERSION_SECONDS = 60
@@ -34,7 +35,7 @@ def scope_for(cap: int) -> list[str]:
         if os.access(executable, os.X_OK):
             scope = [
                 "/usr/bin/env",
-                f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
+                f"DBUS_SESSION_BUS_ADDRESS=unix:path={quote(runtime)}/bus",
                 str(executable),
                 "--user",
                 "--scope",
@@ -68,7 +69,7 @@ def apply_address_limit(cap: int) -> None:
 @contextlib.contextmanager
 def conversion_lock(path: Path):
     """Hold the same advisory lock across office and PDF tools."""
-    with path.open("ab") as lock:
+    with path.open("r+b") as lock:
         if os.name == "nt":
             from desk_windows import lock_file
 

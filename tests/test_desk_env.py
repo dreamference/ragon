@@ -59,6 +59,7 @@ def _distribution(site: Path, name: str, version: str) -> None:
 def desk(tmp_path) -> Desk:
     root = tmp_path / "desk bundle"
     shutil.copytree(BIN, root / "bin", symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+    (root / ".conversion.lock").touch()
     native = tmp_path / "host-bin"
     native.mkdir()
     home = tmp_path / "home"
@@ -72,6 +73,11 @@ def desk(tmp_path) -> Desk:
     # The fixture delegates execution to pytest's Python while substituting the bundle's metadata.
     bootstrap = textwrap.dedent(f"""\
         import runpy, sys, sysconfig
+        from pathlib import Path
+        is_file = Path.is_file
+        Path.is_file = lambda path: (
+            is_file(path) and not path.is_relative_to("/Applications")
+        )
         sys.argv = sys.argv[1:]
         sysconfig.get_path = lambda *a, **k: {str(site)!r}
         sys.path.extend({dependency_paths!r})
@@ -373,6 +379,7 @@ def test_pdf_raster_formats_pages_cropbox_resolution_password_and_annotations(de
             "-singlefile",
             "-gray",
             "-hide-annotations",
+            "-cropbox",
             "-scale-to",
             "60",
             "-upw",
@@ -422,7 +429,7 @@ def test_pdf2image_calls_both_rasterizers_and_pdfinfo(desk, sample_pdf, monkeypa
             use_pdftocairo=cairo,
         )
         assert len(images) == 1
-        assert images[0].size == ((160, 100) if cairo else (200, 120))
+        assert images[0].size == (200, 120)
         images[0].close()
 
 
@@ -478,3 +485,39 @@ def test_conversion_timeout_kills_worker_and_returns_124(desk, monkeypatch, caps
     command = [sys.executable, "-c", "import time; time.sleep(20)"]
     assert convert(command, desk.env) == 124
     assert "exceeded" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["pdftoppm", "pdftocairo"])
+def test_pdf_fallback_defaults_to_inherited_media_box(desk, sample_pdf, command):
+    # The leaf gives PDFium a crop rectangle. The media rectangle lives on its parent.
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [-100 -200 1500 1800] >>",
+        b"<< /Type /Page /Parent 2 0 R /CropBox [0 0 160 100] >>",
+    )
+    document = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(document))
+        document.extend(f"{index} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(document)
+    document.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        document.extend(f"{offset:010d} 00000 n \n".encode())
+    document.extend(f"trailer << /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    sample_pdf.write_bytes(document)
+
+    prefix = sample_pdf.with_name("render")
+    for extra, expected in (([], (160, 200)), (["-cropbox"], (16, 10))):
+        result = desk.run(
+            command,
+            "-png",
+            "-singlefile",
+            "-r",
+            "7.2",
+            *extra,
+            str(sample_pdf),
+            str(prefix),
+        )
+        assert result.returncode == 0, result.stderr
+        assert _image_info(prefix.with_suffix(".png"))[0] == expected

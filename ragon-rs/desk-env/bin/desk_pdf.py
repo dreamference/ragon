@@ -106,8 +106,10 @@ def _render(command: str, args, document) -> None:
         pages = pages[:1]
     for index in pages:
         with contextlib.closing(document[index]) as page:
-            if command == "pdftoppm" and not args.cropbox:
-                page.set_cropbox(*page.get_mediabox())
+            if not args.cropbox:
+                media = page.get_mediabox(fallback_ok=False)
+                # PDFium clips to inherited media, but its getter only sees the leaf.
+                page.set_cropbox(*(media or (-1e20, -1e20, 1e20, 1e20)))
             width, height = page.get_size()
             target = _dimensions(args, width, height)
             # PDFium renders proportionally. Resize only if the requested axes differ.

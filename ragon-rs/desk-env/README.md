@@ -33,10 +33,11 @@ runs a bundled package's declared, same-name executable. `node` sets
 Run `python3 --memory-cap 512M script.py` to set the limit for one invocation.
 On Linux nodes the default and maximum are 4 GiB. Elsewhere Python is uncapped
 unless a size is configured or passed. Native and fallback converters share
-`.conversion.lock` in the bundle root, which must be writable from the desk
-sandbox. Keep it in place across concurrent conversions and do not put it in
-a working folder. Each conversion gets 1 GiB and 60 seconds once it holds the
-lock. Linux uses a user scope when available and POSIX falls back to an
+`.conversion.lock` in the bundle root. Setup must create this file ahead
+of time, and the desk sandbox should give conversions write access to this
+file while mounting the bundle directory and runtimes read-only. Keep the
+same lock file across concurrent conversions. Each conversion gets 1 GiB
+and 60 seconds once it holds the lock. Linux uses a user scope when available and POSIX falls back to an
 address-space limit. Windows uses a Job Object. LibreOffice gets a fresh
 profile for each invocation.
 
