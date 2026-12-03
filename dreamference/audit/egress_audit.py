@@ -1257,7 +1257,7 @@ class EgressAudit:
             env["HOME"] = str(scratch_home)
             trace_path = Path(work_dir, "trace.txt")
             strace = cls.strace_command(str(trace_path), f"{TRACED_SYSCALLS},{CREATION_SYSCALLS}")
-            # Thread ids inside another pid namespace (a sandboxed helper) printed as strace's own.
+            # A creation inside another pid namespace (a sandboxed helper) also gives strace's own id.
             strace.insert(1, "--pidns-translation")
             replied, reported = IdeEditorSession.run(
                 strace,
@@ -1268,14 +1268,16 @@ class EgressAudit:
                 prompt or DEFAULT_PROMPT,
             )
             raw = trace_path.read_text(errors="replace") if trace_path.is_file() else ""
-            kept, rest, unscoped = IdeEditorSession.scoped(raw, str(ragon_bin), reported)
+            kept, rest, ragon_part, unscoped = IdeEditorSession.scoped(
+                raw, str(ragon_bin), reported
+            )
             trace = StraceParser.parse(kept)
             outside = StraceParser.parse(rest)
             verdict = cls.judge(trace, allowed, replied, remote_allowed=node)
             if unscoped:
                 verdict = EgressVerdict(TRACE_FAILED, [unscoped])
             elif verdict.status == PASS and not IdeEditorSession.reached_model(
-                trace, vllm_host, node
+                StraceParser.parse(ragon_part), vllm_host, node
             ):
                 verdict = EgressVerdict(
                     TRACE_FAILED, ["the extension's `ragon` never reached the model server"]
