@@ -513,6 +513,7 @@ Trace one real ragon session and list every network destination and process, wit
 |---|---|
 | `--tui` | Trace the full-screen interface on a pseudo-terminal instead of `ragon exec` (needs pexpect and pyte) |
 | `--app` | Trace the desktop app (ragon-app) with its window hidden, on the display DISPLAY names. |
+| `--ide` | Trace the headless editor with the Ragon extension (its host and its ragon child), on the display DISPLAY names. |
 | `--web` | Trace the web server, `ragon web serve`, answering one Ask thread instead of `ragon exec`. |
 | `--compat` | Trace the compatibility mode's print mode, `ragon --compat claude -p`, in a repository with Claude Code's files. One of: `claude`. |
 | `--docs` | Trace the local file index instead: `ragon-docs index` and `search` over a fixture folder must reach nothing. |
