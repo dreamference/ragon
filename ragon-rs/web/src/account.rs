@@ -39,6 +39,17 @@ pub const RELAY_HEADER: &str = "x-ragon-peer";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Whether a path hands a one-time export to the person it was sent to (`/ragon/v1/export/<token>`).
+pub fn is_export_path(path: &str) -> bool {
+    path.strip_prefix("/ragon/v1/export/").is_some_and(|token| !token.is_empty() && !token.contains('/'))
+}
+
+/// Whether an answer must never be kept by a browser or a cache: a one-time link's content, and the
+/// account lifecycle's notices (a person's "An admin signed out this device", RQ-53.2).
+pub fn is_uncached_path(path: &str) -> bool {
+    is_export_path(path) || path == "/ragon/v1/users/me/notices"
+}
+
 /// Where the accounts service answers: host and port of the configured URL (plain HTTP only).
 pub fn upstream(accounts_url: Option<&str>) -> Option<String> {
     let url = accounts_url.unwrap_or(DEFAULT_ACCOUNTS_URL).trim().trim_end_matches('/');
@@ -71,6 +82,8 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
         return failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL.");
     };
     let (parts, body) = request.into_parts();
+    let uncached = is_uncached_path(parts.uri.path());
+    let disposition = is_export_path(parts.uri.path());
     let Ok(bytes) = axum::body::to_bytes(body, MAX_REQUEST).await else {
         return failure(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.");
     };
@@ -94,12 +107,19 @@ pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Respo
         Ok(Ok(response)) => {
             let status = response.status();
             let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
+            let attachment = response.headers().get(header::CONTENT_DISPOSITION).cloned().filter(|_| disposition);
             let Ok(collected) = axum::body::to_bytes(Body::new(response.into_body()), MAX_ANSWER).await else {
                 return failure(StatusCode::BAD_GATEWAY, "The accounts service's answer could not be read.");
             };
             let mut answer = (status, collected).into_response();
             if let Some(value) = content_type {
                 answer.headers_mut().insert(header::CONTENT_TYPE, value);
+            }
+            if let Some(value) = attachment {
+                answer.headers_mut().insert(header::CONTENT_DISPOSITION, value);
+            }
+            if uncached {
+                answer.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
             }
             answer
         }
@@ -130,5 +150,15 @@ mod tests {
         assert_eq!(upstream(Some("http://10.0.0.1:9/")).as_deref(), Some("10.0.0.1:9"));
         assert_eq!(upstream(Some("https://node:8000")), None);
         assert_eq!(upstream(Some("http://a@b")), None);
+    }
+
+    #[test]
+    fn an_export_link_is_one_token_and_never_cached() {
+        assert!(is_export_path("/ragon/v1/export/abc123"));
+        assert!(!is_export_path("/ragon/v1/export/"));
+        assert!(!is_export_path("/ragon/v1/export/a/b"));
+        assert!(is_uncached_path("/ragon/v1/export/abc123"));
+        assert!(is_uncached_path("/ragon/v1/users/me/notices"));
+        assert!(!is_uncached_path("/ragon/v1/users/me"));
     }
 }
