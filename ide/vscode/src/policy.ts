@@ -1,0 +1,188 @@
+// The extension host's filter between the Ragon panel and its `ragon app-server` child
+// (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.4): every frame, both ways, goes through the shared
+// policy module (desktop/shared/policy.ts), the one the desktop app's main process uses, which
+// compiles in `ragon-rs/web/policy.json`, the file `ragon web` enforces. The panel's requests are
+// vetted by `vetOutgoing`; an answer goes only to a request the server is still waiting on; a thread
+// opener loses the dropped thread fields; what is refused at `/airgapped on` is refused here too.
+// A refusal is answered the way the desktop app answers it (`{ __ragonFailed: message }`).
+// No editor API here, so this tests on its own.
+
+import {
+  POLICY,
+  airgapThread,
+  levelMatters,
+  namedPrompt,
+  threadPlace,
+  vetDesktopAccount,
+  vetOutgoing,
+  type Policy,
+  type PromptSource,
+  type WorkspaceSandbox,
+} from "../../../desktop/shared/policy";
+
+export { POLICY, airgapThread, levelMatters, namedPrompt };
+
+type JsonObject = Record<string, unknown>;
+
+/** The key of a refusal, as the desktop app's main process answers its window (desktop/electron/src/api.ts `FAILED`). */
+export const FAILED = "__ragonFailed";
+
+/** A refused frame's answer to the panel. */
+export type Refusal = { [FAILED]: string };
+
+/** The messages this module can put in front of the user. */
+export const TEXT = {
+  noAskThreads: "the editor's panel starts no Ask thread: open Ask in the Ragon app",
+  noPrompt: (name: string) => `the prompt ${name} could not be composed`,
+} as const;
+
+const isObject = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A refusal with its reason, never with what the frame carried beyond what the shared policy says. */
+export function refusal(error: unknown): Refusal {
+  return { [FAILED]: error instanceof Error ? error.message : String(error) };
+}
+
+/** Whether an answer to the panel is a refusal. */
+export function isRefusal(answer: unknown): answer is Refusal {
+  return isObject(answer) && typeof answer[FAILED] === "string";
+}
+
+/** What the host knows when one panel message is vetted; it resolves the air-gap level and the prompt first. */
+export interface EditorPromptsOptions {
+  /** The named prompt the message asks for (`namedPrompt`), composed beforehand by `ragon prompt show <name> --composed`. */
+  prompt: { name: string; text: string } | null;
+  /** Whether the level that judges the message is `on`; a host that could not tell passes true. */
+  airgapped: boolean;
+  /** An existing Ask thread's folder, or null for any other thread: the editor resumes Ask threads in their folder and sandbox. */
+  scratchFolderOf(threadId: string): string | null;
+  /** Whether `cwd` is a folder a Work thread may work in; without it an Ask thread's fork stays in its folder. */
+  workFolder?(cwd: string): boolean;
+  /** The user's workspace sandbox; without it no network and no extra roots. */
+  workspaceSandbox?(threadId: string): WorkspaceSandbox;
+}
+
+/**
+ * The policy's view of the editor while one panel message is vetted. The panel shows Work only
+ * (§3.3), so it starts no Ask thread; it is the owner's editor, never a phone bridge, and has no
+ * phone repository checkouts.
+ */
+export class EditorPrompts implements PromptSource {
+  constructor(private readonly options: EditorPromptsOptions) {}
+
+  composed(name: string): string {
+    const prompt = this.options.prompt;
+    if (prompt && prompt.name === name) return prompt.text;
+    throw new Error(TEXT.noPrompt(name));
+  }
+
+  newScratchFolder(): string {
+    throw new Error(TEXT.noAskThreads);
+  }
+
+  scratchFolderOf(threadId: string): string | null {
+    return this.options.scratchFolderOf(threadId);
+  }
+
+  airgappedOn(_threadId: string | null = null): boolean {
+    return this.options.airgapped;
+  }
+
+  repoCheckout(_cwd: string): boolean | null {
+    return null;
+  }
+
+  repoThreadCwd(_threadId: string): string | null {
+    return null;
+  }
+
+  repoThreadFullAccess(_threadId: string): boolean {
+    return false;
+  }
+
+  isBridge(): boolean {
+    return false;
+  }
+
+  workFolder(cwd: string): boolean {
+    return this.options.workFolder?.(cwd) ?? false;
+  }
+
+  workspaceSandbox(threadId: string): WorkspaceSandbox {
+    return this.options.workspaceSandbox?.(threadId) ?? { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+  }
+}
+
+/** What the child wrote, after the filter: a frame for the panel, or a line that is not the protocol. */
+export type FromServer = { deliver: JsonObject } | { protocolError: string };
+
+/** What the panel sent, after the filter: a frame for the child, or the refusal the panel gets instead. */
+export type FromPanel = { send: JsonObject } | { refuse: Refusal };
+
+/**
+ * The filter of one `ragon app-server` child: the server's requests still waiting on an answer and
+ * the folder of each thread the server named. A new child starts with a new filter (`reset`).
+ */
+export class PolicyFilter {
+  private readonly pending = new Set<string>();
+  private readonly places = new Map<string, string>();
+
+  constructor(private readonly policy: Policy = POLICY) {}
+
+  /** Forgets every pending request and thread folder: the child exited or a new one started. */
+  reset(): void {
+    this.pending.clear();
+    this.places.clear();
+  }
+
+  /** The server's requests still waiting on the panel's answer, by their JSON id. */
+  pendingRequests(): string[] {
+    return [...this.pending];
+  }
+
+  /** The folder the server named for a thread, where its air-gap level is read; null when unknown. */
+  placeOf(threadId: string): string | null {
+    return this.places.get(threadId) ?? null;
+  }
+
+  /** One line the child wrote on stdout. A server request is remembered until it is answered or resolved. */
+  fromServer(line: string): FromServer | null {
+    if (line.trim() === "") return null;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return { protocolError: line };
+    }
+    if (!isObject(value)) return { protocolError: line };
+    const method = typeof value.method === "string" ? value.method : undefined;
+    const hasId = "id" in value;
+    if (method === undefined && !(hasId && ("result" in value || "error" in value))) return { protocolError: line };
+    const place = threadPlace(value);
+    if (place) this.places.set(place.thread, place.cwd);
+    if (method !== undefined && hasId) this.pending.add(JSON.stringify(value.id));
+    if (method === "serverRequest/resolved" && !hasId && isObject(value.params) && "requestId" in value.params) {
+      // Answered elsewhere, or ended with its turn: it takes no answer any more.
+      this.pending.delete(JSON.stringify(value.params.requestId));
+    }
+    return { deliver: value };
+  }
+
+  /** One protocol message from the panel, vetted by the shared policy against this child's pending requests. */
+  fromPanel(message: unknown, prompts: PromptSource): FromPanel {
+    try {
+      return { send: vetOutgoing(message, this.pending, prompts, this.policy) };
+    } catch (error) {
+      return { refuse: refusal(error) };
+    }
+  }
+
+  /** One account message from the panel to the host, held to the fields `desktopAccount` names. */
+  account(message: unknown): { accept: JsonObject } | { refuse: Refusal } {
+    try {
+      return { accept: vetDesktopAccount(message, this.policy) };
+    } catch (error) {
+      return { refuse: refusal(error) };
+    }
+  }
+}
