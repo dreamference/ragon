@@ -6,7 +6,7 @@ symlinks intact. The launchers locate their runtimes relative to this directory.
 | Bundle path | Contents |
 | --- | --- |
 | `bin/` | The command names and their shared dispatcher |
-| `python/bin/python3` (`python/python.exe` on Windows) | Relocatable Python with the pinned wheels installed in its normal site-packages |
+| `python/bin/python3` (`python/python.exe` on Windows) | Relocatable Python with the pinned wheels installed in its normal site-packages. Remove the runtime's build-time pip and ensurepip before packaging. |
 | `extra/` | Optional additional Python packages installed by `ragon desk add` |
 | `node/bin/node` (`node/node.exe` on Windows) | Node runtime when the Node pack is included |
 | `node/node_modules/` | Pinned Node packages and their installed manifests |
@@ -22,7 +22,7 @@ The Python distribution must support the standard `-I -S` startup and standard
 library lookup. The POSIX shell launcher and symlinks are only needed on
 macOS and Linux.
 
-`pip install`, `uv pip install` and `npm install` acknowledge already-installed
+`pip install`, `python3 -m pip install`, `uv pip install` and `npm install` acknowledge already-installed
 packages from bundle metadata. Python accepts plain names and version
 constraints. Node accepts names and exact versions. Options, paths, URLs,
 extras and requirement files are refused. No installer is called and there
