@@ -1,0 +1,22 @@
+{
+  "name": "ragon",
+  "displayName": "Ragon",
+  "publisher": "dreamference",
+  "description": "Ragon, the local pair programmer, in the editor.",
+  "version": "0.9.10",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "engines": { "vscode": "^1.96.0" },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "scripts": {
+    "build": "tsc -p .",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "6.0.3",
+    "vitest": "5.0.3"
+  }
+}
