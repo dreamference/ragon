@@ -194,6 +194,7 @@ def test_an_unknown_fact_never_raises_the_tier(tmp_path):
     got = json.loads(done.stdout)
     assert got["tier"] == "client"
     assert got["facts"]["memory_gb"] is None
+    assert got["reason_key"] == "fc.client_memory_unknown"
 
 
 def test_an_unknown_argument_is_refused():
@@ -285,3 +286,22 @@ def test_video_memory_is_added_only_on_the_ryzen_ai_max(tmp_path):
     got = _variant("x86-linux-32", tmp_path, vram=str(96 * 1073741824) + "\n")
     assert got["json"]["facts"]["memory_gb"] == 32
     assert got["json"]["tier"] == "client"
+
+
+def test_a_client_is_not_told_to_free_disk(tmp_path):
+    got = _variant(
+        "m4pro-24-macos15",
+        tmp_path,
+        df="Filesystem 1024-blocks Used Available Capacity Mounted on\nx 100 0 1048576 1% /\n",
+    )
+    assert got["json"]["disk_short_gb"] == 0
+    assert "Free about" not in got["text"]
+
+
+def test_a_filesystem_name_with_a_space_does_not_shift_the_free_figure(tmp_path):
+    got = _variant(
+        "m5max-128-macos26",
+        tmp_path,
+        df="Filesystem 1024-blocks Used Available Capacity Mounted on\nnas share 976490576 1 314572800 5% /mnt\n",
+    )
+    assert got["json"]["facts"]["disk_free_gb"] == 300

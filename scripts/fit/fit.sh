@@ -137,7 +137,7 @@ probe_memory_bytes() { # nominal memory as honestly as the platform allows (spec
 
 probe_disk_free_gb() { # free space of the volume of the home folder, in whole GB
     if fixtures; then out=$(fx df); else out=$(fit_run df -Pk "${HOME:-/}"); fi
-    printf '%s\n' "$out" | awk 'NR > 1 && NF >= 4 { v = $4 } END { if (v != "") printf "%d\n", v / 1048576 }'
+    printf '%s\n' "$out" | awk 'NR > 1 && NF >= 4 { v = $(NF - 2) } END { if (v != "") printf "%d\n", v / 1048576 }'
 }
 
 # -- the table reader (no jq) ---------------------------------------------------------------
@@ -271,6 +271,7 @@ decide() { # sets TIER, REASON, and ROW
     fi
     if [ "$mem_tier" = client ] || [ -z "$mem_tier" ]; then
         REASON=fc.client_memory
+        if [ -z "$MEM_BYTES" ]; then REASON=fc.client_memory_unknown; fi
         # 48 GB is under study (FC1): a plainer sentence, still client only
         if [ "$MEM_GB" = 48 ]; then REASON=fc.client_memory_48; fi
         return 0
@@ -309,6 +310,7 @@ sentence() {
         fc.full)  echo "$noun runs Ragon as a full node." ;;
         fc.entry) echo "$noun runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once." ;;
         fc.client_memory) echo "$(printf '%s' "$MEM_LABEL" | awk '{ print toupper(substr($0, 1, 1)) substr($0, 2) }') is not enough to hold the model with room to work; $noun_l can use Ragon as a client of a node." ;;
+        fc.client_memory_unknown) echo "This machine's memory could not be read; for now it can use Ragon as a client of a node." ;;
         fc.client_memory_48) echo "48 GB is under study; today the model does not fit with room for a conversation. $noun can use Ragon as a client of a node." ;;
         fc.client_os)
             have="its macOS version could not be read"
@@ -416,7 +418,7 @@ if [ -n "$ROW" ]; then
 fi
 
 DISK_SHORT=0
-if [ -n "$DISK_FREE" ] && [ "$DISK_FREE" -lt "$DISK_NEEDED" ]; then DISK_SHORT=$((DISK_NEEDED - DISK_FREE)); fi
+if [ "$TIER" != client ] && [ -n "$DISK_FREE" ] && [ "$DISK_FREE" -lt "$DISK_NEEDED" ]; then DISK_SHORT=$((DISK_NEEDED - DISK_FREE)); fi
 MEM_JSON=
 if [ -n "$MEM_BYTES" ]; then MEM_JSON=$MEM_GB; fi
 if [ "$TIER" = client ]; then NEXT_KEY=fc.next_client; else NEXT_KEY=fc.next_node; fi
