@@ -43,6 +43,7 @@ TEXT: Final[dict[str, str]] = {
     "lifecycle.export_no_chat": "{name} has no chat bound, so the link cannot reach them.",
     "lifecycle.export_gone": "This export link is used up or has expired.",
     "lifecycle.export_message": "Your data export is ready. Open this link once: {link}",
+    "lifecycle.ambiguous": "More than one removed account is named {name}; name it by its user id.",
     "lifecycle.not_removed": "{name} is not among the removed accounts.",
     "lifecycle.keep_over": "The 30 days for {name} are over; the data is removed.",
     "lifecycle.name_taken": "A live account named {name} exists already.",
@@ -116,11 +117,18 @@ class AccountLifecycle:
         return hashlib.sha256(value.encode()).hexdigest()
 
     def _by_name(self, name: str) -> sqlite3.Row:
-        row = self.store.db.execute(
-            "SELECT * FROM lifecycle_removed WHERE lower(username) = ?", (name.lower(),)
-        ).fetchone()
-        if row is None:
+        rows = self.store.db.execute(
+            "SELECT * FROM lifecycle_removed WHERE user_id = ?", (name,)
+        ).fetchall()
+        if not rows:
+            rows = self.store.db.execute(
+                "SELECT * FROM lifecycle_removed WHERE lower(username) = ?", (name.lower(),)
+            ).fetchall()
+        if not rows:
             raise AccountsError(self.text("lifecycle.not_removed", name=name))
+        if len(rows) > 1:
+            raise AccountsError(self.text("lifecycle.ambiguous", name=name))
+        row = rows[0]
         if self.clock() >= row["purge_after"]:
             self._erase(row["user_id"], row["username"])
             raise AccountsError(self.text("lifecycle.keep_over", name=row["username"]))
@@ -175,10 +183,15 @@ class AccountLifecycle:
         """Lists the kept accounts (the picker of restore and purge); an expired one is erased first."""
         self.sweep()
         rows = self.store.db.execute(
-            "SELECT username, removed, purge_after FROM lifecycle_removed ORDER BY removed"
+            "SELECT user_id, username, removed, purge_after FROM lifecycle_removed ORDER BY removed"
         ).fetchall()
         return [
-            {"name": row["username"], "removed": row["removed"], "keptUntil": row["purge_after"]}
+            {
+                "userId": row["user_id"],
+                "name": row["username"],
+                "removed": row["removed"],
+                "keptUntil": row["purge_after"],
+            }
             for row in rows
         ]
 
@@ -209,7 +222,7 @@ class AccountLifecycle:
             "message": self.text("lifecycle.restored", name=row["username"]),
         }
 
-    def start_export(self, name: str, admin: str) -> dict[str, Any]:
+    def start_export(self, name: str, admin: str, base_url: str = "") -> dict[str, Any]:
         """Sends a one-time export link to the person's own bound chat; the admin never gets it.
 
         Returns:
@@ -229,7 +242,11 @@ class AccountLifecycle:
             (self._hash(token), row["user_id"], self.clock() + EXPORT_SECONDS),
         )
         self.store.db.commit()
-        self.send(kind, identity, self.text("lifecycle.export_message", link=EXPORT_PATH + token))
+        self.send(
+            kind,
+            identity,
+            self.text("lifecycle.export_message", link=base_url.rstrip("/") + EXPORT_PATH + token),
+        )
         self._audit("export-link", row["username"], admin)
         return {
             "sentTo": kind,
@@ -253,9 +270,9 @@ class AccountLifecycle:
             "SELECT user_id FROM lifecycle_exports WHERE token_hash = ?", (self._hash(token),)
         ).fetchone()["user_id"]
         kept = self.store.db.execute(
-            "SELECT username FROM lifecycle_removed WHERE user_id = ?", (user_id,)
+            "SELECT username, purge_after FROM lifecycle_removed WHERE user_id = ?", (user_id,)
         ).fetchone()
-        if kept is None:
+        if kept is None or self.clock() >= kept["purge_after"]:
             raise AccountsError(self.text("lifecycle.export_gone"))
         self.store.audit("export", kept["username"], "person", "ok")
         return self.export(user_id, kept["username"])

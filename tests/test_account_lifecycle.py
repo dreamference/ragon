@@ -159,3 +159,31 @@ def test_stop_refuses_unknown_targets(fx: Fixture) -> None:
         fx.life.stop("ana", "root", "device", "nothing")
     with pytest.raises(AccountsError):
         fx.life.stop("ana", "root", "tea", "x")
+
+
+def test_two_kept_accounts_with_one_name_are_never_guessed(fx: Fixture) -> None:
+    first = fx.uid
+    fx.life.remove("ana", "root")
+    fx.store.create_user("ana", "anapw2")
+    second = fx.store.user_by_name("ana")["user_id"]
+    fx.life.remove("ana", "root")
+    assert {row["userId"] for row in fx.life.removed()} == {first, second}
+    with pytest.raises(AccountsError):
+        fx.life.purge("ana", "root", "rootpw")
+    with pytest.raises(AccountsError):
+        fx.life.restore("ana", "root")
+    with pytest.raises(AccountsError):
+        fx.life.start_export("ana", "root")
+    fx.life.purge(second, "root", "rootpw")
+    assert [row["userId"] for row in fx.life.removed()] == [first]
+
+
+def test_export_link_carries_the_base_url_and_dies_with_the_keep(fx: Fixture) -> None:
+    fx.life.remove("ana", "root")
+    fx.life.start_export("ana", "root", base_url="https://node.example/")
+    assert "https://node.example" + EXPORT_PATH in fx.sent[0][2]
+    token = fx.sent[0][2].split(EXPORT_PATH)[1].split()[0]
+    fx.now += KEEP_SECONDS + 1
+    fx.store.db.execute("UPDATE lifecycle_exports SET expires = ?", (fx.now + DAY,))
+    with pytest.raises(AccountsError):
+        fx.life.redeem_export(token)
