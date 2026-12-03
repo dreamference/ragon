@@ -20,6 +20,7 @@ pub mod alerts;
 mod arrival;
 mod audit;
 mod lock;
+pub mod placement;
 mod seams;
 mod text;
 

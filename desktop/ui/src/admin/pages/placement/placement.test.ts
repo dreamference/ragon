@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { loadPlacement, mockPlacement, placementLines, reservedLabel, setDrain, setRule, type PlacementView } from "./placementFlow";
+import { placementText as t } from "./text";
+
+const view: PlacementView = {
+  nodes: [
+    { node: "alpha", accepts: true, reservedFor: null, drained: false },
+    { node: "beta", accepts: false, reservedFor: { kind: "group", name: "team" }, drained: true },
+  ],
+  recent: [{
+    task: "t1", action: "new", node: "alpha", why: "admin.placement.why.bestScore", text: "It went to the node with the most free sessions.",
+    waitSeconds: 0, skipped: [{ node: "beta", why: "admin.placement.skip.drained", text: "drained" }],
+  }],
+};
+
+describe("placement page flow", () => {
+  it("loads the shown rules and recent placements", async () => {
+    const loaded = await loadPlacement(mockPlacement(view));
+    expect(loaded).toEqual({ phase: "ready", view });
+  });
+  it("fails on an answer of another shape and on a transport error", async () => {
+    expect((await loadPlacement({ run: async () => ({ nodes: "x" }) })).phase).toBe("failed");
+    expect((await loadPlacement({ run: async () => ({ nodes: [{ node: 1 }], recent: [] }) })).phase).toBe("failed");
+    expect((await loadPlacement({ run: async () => { throw new Error("down"); } })).phase).toBe("failed");
+  });
+  it("sends the rule as placement.set, a reservation as one key", async () => {
+    const m = mockPlacement(view);
+    expect(await setRule(m, "alpha", false, { kind: "user", name: "ann" })).toBe(true);
+    expect(await setRule(m, "alpha", true, null)).toBe(true);
+    expect(m.calls).toEqual([
+      'placement.set {"node":"alpha","accepts":false,"reservedFor":{"user":"ann"}}',
+      'placement.set {"node":"alpha","accepts":true}',
+    ]);
+    expect(await setRule({ run: async () => { throw new Error("no"); } }, "alpha", true, null)).toBe(false);
+  });
+  it("drains and undrains only after the confirm", async () => {
+    const m = mockPlacement(view);
+    const lines: string[] = [];
+    expect(await setDrain(m, "alpha", true, async l => { lines.push(l); return false; })).toBe(false);
+    expect(m.calls).toEqual([]);
+    expect(await setDrain(m, "alpha", true, async l => { lines.push(l); return true; })).toBe(true);
+    expect(await setDrain(m, "beta", false, async () => true)).toBe(true);
+    expect(m.calls).toEqual(['node.drain {"name":"alpha"}', 'node.undrain {"name":"beta"}']);
+    expect(lines[0]).toBe(t["admin.placement.drainConfirm"]("alpha"));
+  });
+  it("shows the reason the primary gave and each node left out", () => {
+    expect(placementLines(view.recent[0])).toEqual([
+      "Placed on alpha.", "It went to the node with the most free sessions.", "beta: drained",
+    ]);
+    expect(placementLines({ ...view.recent[0], node: null, skipped: [] })[0]).toBe(t["admin.placement.noNode"]);
+  });
+  it("names who a node is reserved for", () => {
+    expect(reservedLabel(null)).toBe("Anyone");
+    expect(reservedLabel({ kind: "group", name: "team" })).toBe("Group team");
+    expect(reservedLabel({ kind: "user", name: "ann" })).toBe("User ann");
+  });
+});
