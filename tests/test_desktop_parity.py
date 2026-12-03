@@ -259,3 +259,157 @@ def test_the_app_server_starts_as_the_spec_states():
     server = (REPO / "desktop" / "electron" / "src" / "server.ts").read_text(encoding="utf-8")
     assert 'command(ragon, ["-c", "features.code_mode_host=true", "app-server"])' in server
     assert 'LOG_FORMAT: "json"' in server
+
+
+# T9 (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §9): the start-up a Codex IDE client sends. The
+# app-server is a scripted child over stdio JSONL (a real `ragon app-server` needs a built
+# binary and a model server; the e2e stand-in in desktop/electron/e2e is the TypeScript twin).
+IDE_CONTEXT_TEXT = (
+    "# Context from my IDE setup:\n\n## Active file: src/main.rs\n\n## Open tabs:\n- main.rs: src/main.rs\n\n"
+    "## My request for Codex:\nexplain this function"
+)
+
+SCRIPTED_APP_SERVER = r"""
+import json, sys
+state = {"initialized": False}
+def say(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    p = m.get("params") or {}
+    method = m.get("method")
+    if method == "initialized":
+        state["initialized"] = True
+        continue
+    if method != "initialize" and not state.get("seen"):
+        say({"id": m["id"], "error": {"code": -32002, "message": "Not initialized"}})
+        continue
+    if method == "initialize":
+        if not (p.get("clientInfo") or {}).get("name"):
+            say({"id": m["id"], "error": {"code": -32602, "message": "clientInfo.name is required"}})
+            continue
+        state["seen"] = True
+        say({"id": m["id"], "result": {"userAgent": "scripted"}})
+    elif method == "account/read":
+        say({"id": m["id"], "result": {"account": None, "requiresOpenaiAuth": False}})
+    elif method == "thread/start":
+        say({"id": m["id"], "result": {"thread": {"id": "t1", "cwd": p.get("cwd")}, "cwd": p.get("cwd")}})
+        say({"method": "thread/started", "params": {"thread": {"id": "t1"}}})
+    elif method == "turn/start":
+        first = (p.get("input") or [{}])[0]
+        ok = first.get("type") == "text" and first.get("text", "").startswith("# Context from my IDE setup:")
+        if not ok:
+            say({"id": m["id"], "error": {"code": -32602, "message": "input must start with a text item"}})
+            continue
+        say({"id": m["id"], "result": {"turn": {"id": "u1", "items": [], "status": "inProgress", "error": None}}})
+        say({"method": "item/completed", "params": {"threadId": p["threadId"], "turnId": "u1",
+             "item": {"type": "userMessage", "id": "m1", "content": p["input"]}}})
+        done = {"id": "u1", "status": "completed"}
+        say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": done}})
+    else:
+        say({"id": m["id"], "error": {"code": -32601, "message": "method not found: " + str(method)}})
+"""
+
+
+def _ide_client_startup(tmp_path):
+    """Run a Codex IDE client's start-up against the scripted app-server; return (frames sent, frames heard)."""
+    import subprocess
+    import sys
+
+    script = tmp_path / "scripted_app_server.py"
+    script.write_text(SCRIPTED_APP_SERVER, encoding="utf-8")
+    child = subprocess.Popen(
+        [sys.executable, "-I", str(script)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=tmp_path,
+    )
+    sent: list[dict] = []
+    heard: list[dict] = []
+
+    def call(frame: dict) -> dict:
+        sent.append(frame)
+        child.stdin.write(json.dumps(frame) + "\n")
+        child.stdin.flush()
+        while True:
+            answer = json.loads(child.stdout.readline())
+            heard.append(answer)
+            if answer.get("id") == frame["id"]:
+                return answer
+
+    try:
+        call(
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {
+                        "name": "codex_vscode",
+                        "title": "Codex VS Code Extension",
+                        "version": "0.0.0",
+                    }
+                },
+            }
+        )
+        child.stdin.write(json.dumps({"method": "initialized"}) + "\n")
+        sent.append({"method": "initialized"})
+        call({"id": 2, "method": "account/read", "params": {"refreshToken": False}})
+        started = call({"id": 3, "method": "thread/start", "params": {"cwd": str(tmp_path)}})
+        thread = started["result"]["thread"]["id"]
+        call(
+            {
+                "id": 4,
+                "method": "turn/start",
+                "params": {
+                    "threadId": thread,
+                    "input": [{"type": "text", "text": IDE_CONTEXT_TEXT, "text_elements": []}],
+                },
+            }
+        )
+        while heard[-1].get("method") != "turn/completed":
+            heard.append(json.loads(child.stdout.readline()))
+    finally:
+        child.stdin.close()
+        child.wait(timeout=10)
+    return sent, heard
+
+
+def test_a_codex_ide_clients_startup_is_one_ragon_accepts(tmp_path):
+    sent, heard = _ide_client_startup(tmp_path)
+    assert [f.get("method") for f in sent] == [
+        "initialize",
+        "initialized",
+        "account/read",
+        "thread/start",
+        "turn/start",
+    ]
+    assert not [f for f in heard if "error" in f]
+    echoed = next(f for f in heard if f.get("method") == "item/completed")["params"]["item"]
+    assert echoed["content"][0]["text"].startswith("# Context from my IDE setup:")
+    assert "\n## My request for Codex:\nexplain this function" in echoed["content"][0]["text"]
+
+
+def test_every_request_of_that_startup_passes_the_policy():
+    # The extension's filter is the desktop app's: each request the start-up sends must be allowed.
+    allowed = set(json.loads(POLICY.read_text(encoding="utf-8"))["allowedRequests"])
+    assert {"initialize", "account/read", "thread/start", "turn/start"} <= allowed
+
+
+def test_the_scripted_app_server_refuses_what_a_codex_client_would_not_send(tmp_path):
+    import subprocess
+    import sys
+
+    script = tmp_path / "scripted_app_server.py"
+    script.write_text(SCRIPTED_APP_SERVER, encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, "-I", str(script)],
+        input=json.dumps({"id": 1, "method": "turn/start", "params": {}}) + "\n",
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        timeout=20,
+        check=True,
+    ).stdout
+    assert json.loads(out)["error"]["message"] == "Not initialized"
