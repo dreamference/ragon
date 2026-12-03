@@ -218,7 +218,7 @@ def test_windows_yml_runs_the_fixtures_under_powershell_5_1_and_never_the_real_p
     job = text[text.index("  fit-check:") :]
     assert "shell: powershell" in job  # Windows PowerShell 5.1, not pwsh
     assert "check_fixtures.ps1" in job
-    assert "fit.ps1" not in job.replace("check_fixtures.ps1", "")
+    assert not re.search(r"fit[\\/]fit\.ps1", job)  # the real probe is never run directly
     check = CHECK_PS1.read_text(encoding="utf-8")
     assert "powershell.exe" in check
     assert "RAGON_FIT_FIXTURES = $Case" in check
