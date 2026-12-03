@@ -300,3 +300,7 @@
 /ragon-rs/src/signin_area_tests.rs               @dreamference/quality
 /ide/                                            @dreamference/desktop
 /tests/test_node_remove.py                         @dreamference/nodes
+/dreamference/admin/root_ticket.py             @dreamference/nodes @dreamference/security
+/tests/test_admin_ticket.py                    @dreamference/nodes @dreamference/security
+/tests/test_admin_root.py                      @dreamference/nodes @dreamference/security
+/dreamference/admin/root_ticket_error.py       @dreamference/nodes @dreamference/security

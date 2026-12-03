@@ -17,9 +17,12 @@ import pytest
 
 from dreamference.vllm_server import host_safety_setup
 from dreamference.vllm_server.host_root_helper import (
+    BRIDGE_UNIT_TEXT,
     HELPER_PATH,
     PACKAGES,
     PIN_BLOCK,
+    SSH_PUBLIC_KEY,
+    SSH_PUBLIC_KEY_ERE,
     VERBS,
     HostRootHelper,
 )
@@ -82,8 +85,17 @@ def test_the_helper_refuses_what_it_does_not_know_before_it_asks_for_root(helper
 
 @pytest.mark.parametrize("verb", VERBS)
 def test_every_verb_it_knows_needs_root(helper, verb):
-    argv = [verb, "vm.min_free_kbytes"] if verb == "sysctl" else [verb]
-    result = helper(*argv)
+    sample = {
+        "sysctl": ["vm.min_free_kbytes"],
+        "mdns-service": ["on"],
+        "bridge-unit": ["install", "work"],
+        "desktop-profile": ["load"],
+        "package": ["install", "socat"],
+        "power": ["reboot"],
+        "overlay-client": ["install", "0" * 64],
+        "primary-key": ["set", "ssh-ed25519 AAAA"],
+    }
+    result = helper(verb, *sample.get(verb, []))
     assert result.returncode == 1 and "must run as root" in result.stderr, result.stderr
 
 
@@ -475,6 +487,9 @@ def test_install_pins_the_release_keys_the_package_list_the_profile_and_the_tick
         "ticket_key": TICKET_KEY + "\n",
         "desktop_profile": PROFILE,
         "packages": "".join(f"{name}\n" for name in PACKAGES),
+        "node_id": "",
+        "mdns_service": "",
+        "bridge_unit": BRIDGE_UNIT_TEXT,
     }
     capsys.readouterr()
     assert _cli(["status"], monkeypatch, euid=1000) == 0
@@ -554,3 +569,37 @@ def test_every_refusal_install_raises_has_a_message_line():
         re.findall(r'HelperRefusedError\(\s*"([a-z_]+)"', inspect.getsource(host_root_helper))
     )
     assert keys and {f"refused.{key}" for key in keys} <= set(host_root_helper_cmds.MESSAGES)
+
+
+# Admin row A22: the node id and the service file are pinned too; a bad key shows as unreadable.
+
+
+def test_install_pins_the_node_id_and_the_service_file_and_keeps_them_on_the_next_run(
+    install_root,
+):
+    HostRootHelper.install("agent", ticket_key=TICKET_KEY, node_id="node-a")
+    pinned = HostRootHelper.installed_pins((install_root["sbin"] / "ragon-node-root").read_text())
+    assert pinned["node_id"] == "node-a\n"
+    assert "node=node-a" in pinned["mdns_service"] and "state=stopped" in pinned["mdns_service"]
+    assert HostRootHelper.install("agent") == []
+    assert HostRootHelper.status()["current"] is True
+
+
+def test_a_node_id_that_is_not_one_is_refused_before_anything_is_written(install_root):
+    with pytest.raises(ValueError, match="not a node id"):
+        HostRootHelper.install("agent", node_id="a b; rm")
+    assert list(install_root["sbin"].iterdir()) == []
+
+
+def test_a_malformed_key_in_the_installed_copy_shows_as_unreadable_not_as_a_traceback():
+    # The charset matches but the length is not a whole base64 block.
+    bad = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"
+    shown = HostRootHelper.fingerprints({"ticket_key": bad + "\n", "release_keys": bad + "\n"})
+    assert shown["ticket_key"] == "unreadable" and shown["release_keys"] == ["unreadable"]
+
+
+def test_the_helper_s_key_pattern_for_grep_is_the_one_python_checks_with():
+    import re
+
+    for line in (TICKET_KEY, "ecdsa-sha2-nistp256 AAAAB3Nz=", "ssh-rsa AAAA", "x y"):
+        assert bool(re.fullmatch(SSH_PUBLIC_KEY_ERE, line)) == bool(SSH_PUBLIC_KEY.fullmatch(line))

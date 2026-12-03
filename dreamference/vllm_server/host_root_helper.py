@@ -30,6 +30,7 @@ shows their fingerprints, read from the installed copy.
 """
 
 import base64
+import binascii
 import hashlib
 import os
 import re
@@ -53,9 +54,63 @@ VERBS: Final[tuple[str, ...]] = (
     "docker-group",
     "bubblewrap",
     "bwrap-profile",
+    "mdns-service",
+    "bridge-unit",
+    "desktop-profile",
+    "package",
+    "power",
+    "overlay-client",
+    "emergency-check",
+    "primary-key",
 )
+# The verbs of spec §6.2 that need a primary-signed ticket (`emergency-check` needs none).
+TICKET_FREE_VERB: Final[str] = "emergency-check"
+TICKET_VERBS: Final[tuple[str, ...]] = tuple(verb for verb in VERBS[8:] if verb != TICKET_FREE_VERB)
 # How the usage line shows a verb that takes an argument.
-VERB_USAGE: Final[dict[str, str]] = {"sysctl": "sysctl NAME"}
+VERB_USAGE: Final[dict[str, str]] = {
+    "sysctl": "sysctl NAME",
+    "mdns-service": "mdns-service on-or-off",
+    "bridge-unit": "bridge-unit install-or-remove NAME",
+    "desktop-profile": "desktop-profile load",
+    "package": "package install NAME",
+    "power": "power reboot-or-poweroff [--force]",
+    "overlay-client": "overlay-client install CA_SHA256",
+    "primary-key": "primary-key set KEY",
+}
+# What the §6.2 verbs write and read; root's alone (the state folder is 0700, the marker is in
+# /run so a reboot clears it). Rendered into the helper, so a test points them at its own folder
+# by replacing the prefix in the rendered text.
+STATE_DIR: Final[str] = "/var/lib/ragon-node-root"
+USED_IDS: Final[str] = f"{STATE_DIR}/used-jobs"
+EMERGENCY_FILE: Final[str] = f"{STATE_DIR}/emergency-code"
+EMERGENCY_FAILS: Final[str] = f"{STATE_DIR}/emergency-fails"
+JOB_MARKER: Final[str] = "/run/ragon-node-root/job"
+BRIDGE_BINARY: Final[str] = "/usr/local/lib/ragon/ragon-signal"
+BRIDGE_UNIT_PATH: Final[str] = "/etc/systemd/system/ragon-signal@.service"
+OVERLAY_CA_PATH: Final[str] = "/etc/netbird/ragon-ca.pem"
+OVERLAY_PACKAGE: Final[str] = "netbird"
+# Where the user's release folder keeps the bridge binary and its signed sums (under its home).
+RELEASE_BIN: Final[str] = ".local/share/dreamference/ragon/bin/ragon-signal"
+RELEASE_SUMS: Final[str] = ".local/share/dreamference/ragon/release/SHA256SUMS"
+BRIDGE_UNIT_TEXT: Final[str] = """[Unit]
+Description=Ragon Signal bridge (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/lib/ragon/ragon-signal serve --state /var/lib/ragon-signal-%i
+DynamicUser=yes
+StateDirectory=ragon-signal-%i
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+"""
 # The bubblewrap the profile attaches to: where Ubuntu installs it. A machine whose `bwrap` is
 # elsewhere is refused, and host setup's own commands, run from a terminal, still fix it.
 BWRAP: Final[str] = "/usr/bin/bwrap"
@@ -72,13 +127,28 @@ USAGE_LINE: Final[re.Pattern[str]] = re.compile(r'echo "usage: ragon-node-root (
 # `PIN_END`, so it is read back from the installed copy exactly as it was rendered.
 PIN_END: Final[str] = "RAGON_PIN_END"
 NUL: Final[str] = "\0"
-PINS: Final[tuple[str, ...]] = ("release_keys", "ticket_key", "desktop_profile", "packages")
+PINS: Final[tuple[str, ...]] = (
+    "release_keys",
+    "ticket_key",
+    "desktop_profile",
+    "packages",
+    "node_id",
+    "mdns_service",
+    "bridge_unit",
+)
 PIN_BLOCK: Final[re.Pattern[str]] = re.compile(
     rf"^pinned_([a-z_]+)\(\) \{{\n    cat <<'{PIN_END}'\n(.*?)^{PIN_END}\n\}}$",
     re.MULTILINE | re.DOTALL,
 )
-# The packages `package install` may install: today host setup's (A22 adds its own here).
-PACKAGES: Final[tuple[str, ...]] = ("sysstat", "earlyoom", "bubblewrap")
+# The packages `package install` may install: host setup's, `matrix.start`'s (`socat`) and the
+# overlay client's. `overlay-client install` takes its package from here too.
+PACKAGES: Final[tuple[str, ...]] = ("sysstat", "earlyoom", "bubblewrap", "socat", OVERLAY_PACKAGE)
+UNREADABLE_KEY: Final[str] = "unreadable"
+# The same pattern for `grep -E` in the helper (a test holds the two equal).
+SSH_PUBLIC_KEY_ERE: Final[str] = (
+    "(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:+-]+)?"
+)
+NODE_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 PACKAGE_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9+.-]*")
 SSH_PUBLIC_KEY: Final[re.Pattern[str]] = re.compile(
     r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}(?: [A-Za-z0-9@._:+-]+)?"
@@ -108,6 +178,85 @@ die() {
     exit 1
 }
 
+work=
+cleanup() {
+    [ -z "$work" ] || rm -rf "$work"
+}
+trap cleanup EXIT
+
+# The ticket check of spec §6.2 rule 2. Standard input is the ticket body, its armoured SSH
+# signature and, for `overlay-client`, the CA after it. The signature is checked with
+# `ssh-keygen -Y verify` against the pinned key only; every field is then compared, and the job
+# id is burned (written to the used-ids file, under a lock) before the verb runs.
+args_sha() {
+    printf '%s\0' "$@" | sha256sum | cut -d' ' -f1
+}
+need_ticket() {
+    tverb=$1
+    shift
+    key=$(pinned_ticket_key | head -n1 | cut -d' ' -f1,2)
+    node=$(pinned_node_id | head -n1)
+    [ -n "$key" ] || die "refused: no ticket key is pinned"
+    [ -n "$node" ] || die "refused: no node id is pinned"
+    head -c 65536 > "$work/in"
+    awk -v b="$work/body" -v s="$work/sig" -v p="$work/payload" '
+        BEGIN { phase = 0; printf "" > b; printf "" > s; printf "" > p }
+        phase == 0 && $0 == "-----BEGIN SSH SIGNATURE-----" { phase = 1 }
+        phase == 0 { print > b; next }
+        phase == 1 { print > s; if ($0 == "-----END SSH SIGNATURE-----") phase = 2; next }
+        { print > p }
+    ' "$work/in"
+    [ -s "$work/sig" ] || die "refused: no ticket"
+    printf 'admin-ticket namespaces="ragon-admin-ticket" %s\n' "$key" > "$work/signers"
+    ssh-keygen -Y verify -f "$work/signers" -I admin-ticket -n ragon-admin-ticket \
+        -s "$work/sig" < "$work/body" > /dev/null 2>&1 \
+        || die "refused: the ticket is not signed by the pinned key"
+    [ "$(wc -l < "$work/body")" -eq 6 ] || die "refused: malformed ticket"
+    {
+        IFS= read -r t_magic
+        IFS= read -r t_job
+        IFS= read -r t_node
+        IFS= read -r t_verb
+        IFS= read -r t_args
+        IFS= read -r t_exp
+    } < "$work/body"
+    [ "$t_magic" = "ragon-admin-ticket v1" ] || die "refused: malformed ticket"
+    job=${t_job#job: }
+    exp=${t_exp#expires: }
+    [ "$t_job" = "job: $job" ] && [ "$t_exp" = "expires: $exp" ] || die "refused: malformed ticket"
+    case "$job" in "" | *[!A-Za-z0-9_-]*) die "refused: malformed ticket" ;; esac
+    [ ${#job} -le 64 ] || die "refused: malformed ticket"
+    case "$exp" in "" | *[!0-9]*) die "refused: malformed ticket" ;; esac
+    [ ${#exp} -le 12 ] || die "refused: malformed ticket"
+    [ "$t_node" = "node: $node" ] || die "refused: the ticket is for another node"
+    [ "$t_verb" = "verb: $tverb" ] || die "refused: the ticket is for another verb"
+    [ "$t_args" = "args: $(args_sha "$@")" ] || die "refused: the ticket is for other arguments"
+    now=$(date +%s)
+    [ "$exp" -ge "$now" ] || die "refused: the ticket has expired"
+    [ "$exp" -le $((now + 600)) ] || die "refused: the ticket's life is too long"
+    install -d -m 0700 -o root -g root @STATE_DIR@
+    exec 9>> @USED_IDS@.lock
+    flock 9
+    [ -e @USED_IDS@ ] || install -m 0600 -o root -g root /dev/null @USED_IDS@
+    awk -v now="$now" '$2 + 60 >= now' @USED_IDS@ > "$work/used"
+    if awk -v j="$job" '$1 == j { found = 1 } END { exit !found }' "$work/used"; then
+        die "refused: this job id was used"
+    fi
+    echo "$job $exp" >> "$work/used"
+    cat "$work/used" > @USED_IDS@
+    exec 9>&-
+}
+listed() {
+    pinned_packages | grep -Fxq -- "$1"
+}
+service_user() {
+    user=${SUDO_USER:-}
+    case "$user" in
+        "" | root | [!a-z_]* | *[!a-z0-9_-]*) die "run it through sudo as the node's user" ;;
+    esac
+    id "$user" > /dev/null
+}
+
 # Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
 # this content a verb may trust. Never read from a file the node's user can write.
 @PINS@
@@ -116,8 +265,41 @@ die() {
 verb=$1
 shift
 case "$verb" in
-    probe | sysstat | earlyoom | swap | docker-group | bubblewrap | bwrap-profile)
+    probe | sysstat | earlyoom | swap | docker-group | bubblewrap | bwrap-profile | emergency-check)
         [ $# -eq 0 ] || usage
+        ;;
+    mdns-service)
+        [ $# -eq 1 ] || usage
+        case "$1" in on | off) ;; *) usage ;; esac
+        ;;
+    bridge-unit)
+        [ $# -eq 2 ] || usage
+        case "$1" in install | remove) ;; *) usage ;; esac
+        case "$2" in "" | [!a-z]* | *[!a-z0-9-]*) usage ;; esac
+        [ ${#2} -le 32 ] || usage
+        ;;
+    desktop-profile)
+        [ $# -eq 1 ] && [ "$1" = load ] || usage
+        ;;
+    package)
+        [ $# -eq 2 ] && [ "$1" = install ] || usage
+        case "$2" in "" | [!a-z0-9]* | *[!a-z0-9+.-]*) usage ;; esac
+        [ ${#2} -le 64 ] || usage
+        ;;
+    power)
+        [ $# -ge 1 ] && [ $# -le 2 ] || usage
+        case "$1" in reboot | poweroff) ;; *) usage ;; esac
+        [ $# -eq 1 ] || [ "$2" = --force ] || usage
+        ;;
+    overlay-client)
+        [ $# -eq 2 ] && [ "$1" = install ] || usage
+        case "$2" in *[!0-9a-f]*) usage ;; esac
+        [ ${#2} -eq 64 ] || usage
+        ;;
+    primary-key)
+        [ $# -eq 2 ] && [ "$1" = set ] || usage
+        [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] || usage
+        printf '%s\n' "$2" | grep -Eqx @KEY_PATTERN@ || usage
         ;;
     sysctl)
         [ $# -eq 1 ] || usage
@@ -205,6 +387,136 @@ case "$verb" in
         rm -f "$staged"
         apparmor_parser -r @PROFILE_PATH@
         ;;
+    emergency-check)
+        # No ticket: it runs when the primary is down, and compares a code with the root-owned
+        # file the real sudo wrote (hash, expiry), uses it up and says only match or no match.
+        code=$(head -c 256 | tr -d '\n')
+        [ -f @EMERGENCY_FILE@ ] && [ ! -L @EMERGENCY_FILE@ ] || { echo "no match"; exit 1; }
+        read -r want expires < @EMERGENCY_FILE@ || true
+        now=$(date +%s)
+        case "$expires" in "" | *[!0-9]*) expires=0 ;; esac
+        if [ "$expires" -lt "$now" ]; then
+            rm -f @EMERGENCY_FILE@ @EMERGENCY_FAILS@
+            echo "no match"
+            exit 1
+        fi
+        have=$(printf '%s' "$code" | sha256sum | cut -d' ' -f1)
+        if [ -n "$code" ] && [ "$have" = "$want" ]; then
+            rm -f @EMERGENCY_FILE@ @EMERGENCY_FAILS@
+            echo match
+            exit 0
+        fi
+        fails=$(cat @EMERGENCY_FAILS@ 2>/dev/null || echo 0)
+        case "$fails" in "" | *[!0-9]*) fails=0 ;; esac
+        fails=$((fails + 1))
+        if [ "$fails" -ge 5 ]; then
+            rm -f @EMERGENCY_FILE@ @EMERGENCY_FAILS@
+        else
+            echo "$fails" > @EMERGENCY_FAILS@
+        fi
+        echo "no match"
+        exit 1
+        ;;
+    mdns-service)
+        work=$(mktemp -d)
+        need_ticket mdns-service "$@"
+        case "$1" in
+            on)
+                pinned_mdns_service > "$work/service"
+                [ -s "$work/service" ] || die "no service file is pinned"
+                service_user
+                install -m 0644 -o "$user" -g root "$work/service" @SERVICE_PATH@
+                ;;
+            off)
+                rm -f @SERVICE_PATH@
+                ;;
+        esac
+        systemctl reload avahi-daemon
+        ;;
+    bridge-unit)
+        work=$(mktemp -d)
+        need_ticket bridge-unit "$@"
+        unit="ragon-signal@$2.service"
+        if [ "$1" = remove ]; then
+            systemctl disable --now "$unit" || true
+            exit 0
+        fi
+        service_user
+        home=$(getent passwd "$user" | cut -d: -f6)
+        [ -n "$home" ] && [ -d "$home" ] || die "no home folder for $user"
+        for rel in @RELEASE_BIN@ @RELEASE_SUMS@ @RELEASE_SUMS@.sig; do
+            [ -f "$home/$rel" ] && [ ! -L "$home/$rel" ] || die "$home/$rel is missing or a link"
+        done
+        # Copies first: what is checked is what is installed, whatever the user does after.
+        head -c 268435456 < "$home/"@RELEASE_BIN@ > "$work/binary"
+        head -c 1048576 < "$home/"@RELEASE_SUMS@ > "$work/sums"
+        head -c 65536 < "$home/"@RELEASE_SUMS@.sig > "$work/sums.sig"
+        : > "$work/release-signers"
+        pinned_release_keys | while read -r type blob _; do
+            [ -n "$type" ] && echo "release namespaces=\"ragon-release\" $type $blob"
+        done > "$work/release-signers"
+        [ -s "$work/release-signers" ] || die "no release key is pinned"
+        ssh-keygen -Y verify -f "$work/release-signers" -I release -n ragon-release \
+            -s "$work/sums.sig" < "$work/sums" > /dev/null 2>&1 \
+            || die "SHA256SUMS is not signed by the release key"
+        want=$(awk '$2 == "ragon-signal" || $2 == "*ragon-signal" { print $1; exit }' "$work/sums")
+        have=$(sha256sum "$work/binary" | cut -d' ' -f1)
+        [ -n "$want" ] && [ "$want" = "$have" ] || die "the bridge binary is not the one SHA256SUMS lists"
+        pinned_bridge_unit > "$work/unit"
+        install -D -m 0755 -o root -g root "$work/binary" @BRIDGE_BINARY@
+        install -m 0644 -o root -g root "$work/unit" @BRIDGE_UNIT_PATH@
+        systemctl daemon-reload
+        systemctl enable --now "$unit"
+        ;;
+    desktop-profile)
+        work=$(mktemp -d)
+        need_ticket desktop-profile "$@"
+        pinned_desktop_profile > "$work/profile"
+        [ -s "$work/profile" ] || die "no desktop profile is pinned"
+        install -m 0644 -o root -g root "$work/profile" @DESKTOP_PROFILE_PATH@
+        apparmor_parser -r @DESKTOP_PROFILE_PATH@
+        ;;
+    package)
+        work=$(mktemp -d)
+        need_ticket package "$@"
+        listed "$2" || die "$2 is not on the helper's package list"
+        apt-get install -y "$2"
+        ;;
+    power)
+        work=$(mktemp -d)
+        need_ticket power "$@"
+        if [ -e @JOB_MARKER@ ] && [ "${2:-}" != --force ]; then
+            die "refused: a job is running (the ticket does not name --force)"
+        fi
+        systemctl "$1"
+        ;;
+    overlay-client)
+        work=$(mktemp -d)
+        need_ticket overlay-client "$@"
+        [ -s "$work/payload" ] || die "no CA on standard input"
+        [ "$(grep -c 'BEGIN CERTIFICATE' "$work/payload")" -eq 1 ] || die "the CA is not one certificate"
+        [ "$(head -n1 "$work/payload")" = "-----BEGIN CERTIFICATE-----" ] \
+            || die "the CA is not a PEM certificate"
+        [ "$(sha256sum "$work/payload" | cut -d' ' -f1)" = "$2" ] \
+            || die "refused: the CA is not the one the ticket names"
+        listed @OVERLAY_PACKAGE@ || die "the overlay client is not on the helper's package list"
+        apt-get install -y @OVERLAY_PACKAGE@
+        install -D -m 0644 -o root -g root "$work/payload" @OVERLAY_CA_PATH@
+        ;;
+    primary-key)
+        work=$(mktemp -d)
+        need_ticket primary-key "$@"
+        awk -v key="$2" '
+            /^pinned_ticket_key\(\) \{$/ { print; getline; print; print key; skip = 1; next }
+            skip && $0 == "@PIN_END@" { skip = 0 }
+            skip { next }
+            { print }
+        ' @HELPER_PATH@ > "$work/helper"
+        sh -n "$work/helper"
+        staged=@HELPER_PATH@.$$.tmp
+        install -m 0755 -o root -g root "$work/helper" "$staged"
+        mv -f "$staged" @HELPER_PATH@
+        ;;
 esac
 """
 
@@ -224,13 +536,22 @@ class HostRootHelper:
     trust_root: str = "/"
 
     @classmethod
-    def render(cls, ticket_key: str | None = None, desktop_profile: str = "") -> str:
+    def render(
+        cls,
+        ticket_key: str | None = None,
+        desktop_profile: str = "",
+        node_id: str | None = None,
+        mdns_service: str = "",
+    ) -> str:
         """Return the helper script, with host setup's values and the pinned content written in.
 
         Args:
             ticket_key: The primary's `admin-ticket` OpenSSH public key; None pins none, and
                 every verb that needs a ticket is then refused.
             desktop_profile: The desktop sandbox profile text; empty pins none.
+            node_id: The node's id, which a ticket must name; None pins none (every ticket verb
+                is then refused).
+            mdns_service: The text `mdns-service on` writes; empty pins none.
 
         Returns:
             str: The file installed at `HELPER_PATH`.
@@ -239,6 +560,8 @@ class HostRootHelper:
             HelperRefusedError: A ticket key that is not one OpenSSH public key line, or pinned
                 content that holds the block's end marker.
         """
+        from dreamference.chat.desktop_installer import APPARMOR_PROFILE_PATH
+        from dreamference.node.node_service_file import NodeServiceFile
         from dreamference.vllm_server.host_safety_setup import (
             EARLYOOM_DEFAULTS,
             FSTAB,
@@ -280,6 +603,22 @@ class HostRootHelper:
             "PROFILE_PATH": shlex.quote(PROFILE_PATH),
             "PROFILE": SandboxPrerequisite.profile_text(BWRAP),
             "PROFILE_END": PROFILE_END,
+            "PIN_END": PIN_END,
+            "HELPER_PATH": shlex.quote(cls.helper_path),
+            "KEY_PATTERN": shlex.quote(SSH_PUBLIC_KEY_ERE),
+            "STATE_DIR": shlex.quote(STATE_DIR),
+            "USED_IDS": shlex.quote(USED_IDS),
+            "EMERGENCY_FILE": shlex.quote(EMERGENCY_FILE),
+            "EMERGENCY_FAILS": shlex.quote(EMERGENCY_FAILS),
+            "JOB_MARKER": shlex.quote(JOB_MARKER),
+            "SERVICE_PATH": shlex.quote(str(NodeServiceFile.service_path)),
+            "BRIDGE_BINARY": shlex.quote(BRIDGE_BINARY),
+            "BRIDGE_UNIT_PATH": shlex.quote(BRIDGE_UNIT_PATH),
+            "DESKTOP_PROFILE_PATH": shlex.quote(APPARMOR_PROFILE_PATH),
+            "OVERLAY_CA_PATH": shlex.quote(OVERLAY_CA_PATH),
+            "OVERLAY_PACKAGE": shlex.quote(OVERLAY_PACKAGE),
+            "RELEASE_BIN": shlex.quote(RELEASE_BIN),
+            "RELEASE_SUMS": shlex.quote(RELEASE_SUMS),
         }
         text = TEMPLATE
         for key, value in values.items():
@@ -287,15 +626,25 @@ class HostRootHelper:
         if PROFILE_END in values["PROFILE"] or re.search(r"@(?!PINS@)[A-Z_]+@", text):
             raise ValueError("the helper's template was not filled")
         # Last, so nothing in the pinned text is ever taken for a placeholder.
-        return text.replace("@PINS@", cls._render_pins(ticket_key, desktop_profile))
+        return text.replace(
+            "@PINS@", cls._render_pins(ticket_key, desktop_profile, node_id, mdns_service)
+        )
 
     @classmethod
-    def pins(cls, ticket_key: str | None, desktop_profile: str) -> dict[str, str]:
+    def pins(
+        cls,
+        ticket_key: str | None,
+        desktop_profile: str,
+        node_id: str | None = None,
+        mdns_service: str = "",
+    ) -> dict[str, str]:
         """Return the pinned content by name, as `render` writes it.
 
         Args:
             ticket_key: See `render`.
             desktop_profile: See `render`.
+            node_id: See `render`.
+            mdns_service: See `render`.
 
         Returns:
             dict[str, str]: One text per name of `PINS`, each empty or ending in a newline.
@@ -307,11 +656,16 @@ class HostRootHelper:
 
         if ticket_key is not None and not SSH_PUBLIC_KEY.fullmatch(ticket_key.strip()):
             raise HelperRefusedError("ticket_key")
+        if node_id is not None and not NODE_ID.fullmatch(node_id):
+            raise ValueError(f"not a node id: {node_id!r}")
         texts = {
             "release_keys": "".join(f"{key}\n" for key in RELEASE_KEYS),
             "ticket_key": "" if ticket_key is None else ticket_key.strip() + "\n",
             "desktop_profile": desktop_profile.rstrip("\n") + "\n" if desktop_profile else "",
             "packages": "".join(f"{name}\n" for name in PACKAGES),
+            "node_id": "" if node_id is None else node_id + "\n",
+            "mdns_service": mdns_service.rstrip("\n") + "\n" if mdns_service else "",
+            "bridge_unit": BRIDGE_UNIT_TEXT,
         }
         for name, text in texts.items():
             if PIN_END in text.splitlines() or NUL in text:
@@ -319,10 +673,16 @@ class HostRootHelper:
         return texts
 
     @classmethod
-    def _render_pins(cls, ticket_key: str | None, desktop_profile: str) -> str:
+    def _render_pins(
+        cls,
+        ticket_key: str | None,
+        desktop_profile: str,
+        node_id: str | None,
+        mdns_service: str,
+    ) -> str:
         blocks = [
             f"pinned_{name}() {{\n    cat <<'{PIN_END}'\n{text}{PIN_END}\n}}"
-            for name, text in cls.pins(ticket_key, desktop_profile).items()
+            for name, text in cls.pins(ticket_key, desktop_profile, node_id, mdns_service).items()
         ]
         return "\n".join(blocks)
 
@@ -354,11 +714,16 @@ class HostRootHelper:
 
         Returns:
             dict[str, list[str] | str | None]: `release_keys` (a list), `ticket_key`,
-            `desktop_profile` and `packages`; None for what is not pinned.
+            `desktop_profile` and `packages`; None for what is not pinned; a key that cannot be
+            read shows as "unreadable". The node id, the service file and the bridge unit are
+            pinned too and read by `installed_pins`; the command module shows only these four.
         """
 
         def key_print(line: str) -> str:
-            blob = base64.b64decode(line.split()[1], validate=False)
+            try:
+                blob = base64.b64decode(line.split()[1], validate=True)
+            except (ValueError, binascii.Error):
+                return UNREADABLE_KEY
             digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
             return f"SHA256:{digest}"
 
@@ -398,8 +763,50 @@ class HostRootHelper:
             return ""
 
     @classmethod
+    def user_node_id(cls, user: str) -> str | None:
+        """Return the node id in `user`'s `node-id` file, or None when there is none to pin.
+
+        Args:
+            user: The node's account.
+
+        Returns:
+            str | None: The id when the file holds one valid id.
+        """
+        import pwd
+
+        try:
+            home = Path(pwd.getpwnam(user).pw_dir)
+            with (home / ".config" / "dreamference" / "node-id").open(encoding="utf-8") as handle:
+                found = handle.read(256).strip()
+        except (KeyError, OSError, UnicodeDecodeError):
+            return None
+        return found if NODE_ID.fullmatch(found) else None
+
+    @classmethod
+    def mdns_service_text(cls, node_id: str) -> str:
+        """Return the service file `mdns-service on` writes: stopped, with the model port only.
+
+        `server start` rewrites it in place afterwards, as it does the file `node enable` makes.
+
+        Args:
+            node_id: The node's id.
+
+        Returns:
+            str: The Avahi service file's text.
+        """
+        from dreamference import __version__
+        from dreamference.config.ports import DEFAULT_MODEL_PORT
+        from dreamference.node.node_service_file import NodeServiceFile
+
+        return NodeServiceFile.render(DEFAULT_MODEL_PORT, node_id, __version__, "stopped")
+
+    @classmethod
     def install(
-        cls, user: str, ticket_key: str | None = None, desktop_profile: str | None = None
+        cls,
+        user: str,
+        ticket_key: str | None = None,
+        desktop_profile: str | None = None,
+        node_id: str | None = None,
     ) -> list[str]:
         """Install the helper, then the drop-in that lets `user` run it (and nothing else) as root.
 
@@ -412,6 +819,8 @@ class HostRootHelper:
             ticket_key: The primary's `admin-ticket` public key to pin; None keeps the one the
                 installed (safe) copy pins, if any.
             desktop_profile: The desktop sandbox profile text to pin; None renders this node's.
+            node_id: The node's id to pin (the id a ticket must name); None keeps the installed
+                (safe) copy's, else reads `user`'s `node-id` file.
 
         Returns:
             list[str]: The paths written; empty when both were already as rendered.
@@ -431,11 +840,16 @@ class HostRootHelper:
         for path in (cls.helper_path, cls.sudoers_path):
             cls._trusted_directory(Path(path).parent)
         text, safe = cls._installed(cls.helper_path, 0o755)
-        if ticket_key is None and text is not None and safe:
-            ticket_key = cls.installed_pins(text).get("ticket_key", "").strip() or None
+        kept = cls.installed_pins(text) if text is not None and safe else {}
+        if ticket_key is None:
+            ticket_key = kept.get("ticket_key", "").strip() or None
+        if node_id is None:
+            node_id = kept.get("node_id", "").strip() or cls.user_node_id(user)
         if desktop_profile is None:
             desktop_profile = cls.desktop_profile()
-        wanted = cls.render(ticket_key, desktop_profile)
+        wanted = cls.render(
+            ticket_key, desktop_profile, node_id, cls.mdns_service_text(node_id) if node_id else ""
+        )
         changed = []
         if not safe or text != wanted:
             cls._write(cls.helper_path, wanted, 0o755, [SH, "-n"])
@@ -513,7 +927,7 @@ class HostRootHelper:
         if safe:
             try:
                 cls._trusted_directory(Path(cls.helper_path).parent)
-            except ValueError:
+            except (ValueError, OSError):
                 safe = False
         installed = text is not None
         pinned = cls.installed_pins(text) if text is not None else {}
@@ -533,7 +947,10 @@ class HostRootHelper:
         if text is not None:
             try:
                 rendered = cls.render(
-                    pinned.get("ticket_key", "").strip() or None, pinned.get("desktop_profile", "")
+                    pinned.get("ticket_key", "").strip() or None,
+                    pinned.get("desktop_profile", ""),
+                    pinned.get("node_id", "").strip() or None,
+                    pinned.get("mdns_service", ""),
                 )
             except ValueError:
                 rendered = None
