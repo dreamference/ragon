@@ -5,7 +5,8 @@ release build can use `pip download --require-hashes --only-binary=:all:`
 with the file for its target, then install from the downloaded wheelhouse
 with `--no-index --require-hashes`. The chosen wheels use glibc 2.28 as the
 Linux compatibility baseline and macOS 14 for the macOS targets.
-The five targets include x86-64 Windows for the Windows preview.
+The Windows preview includes only x86-64. The Windows arm64 release target
+is outside the desk asset matrix.
 Use the same requirements files to get the distribution names for the
 desk `pip` and `uv` stand-ins. Treat names case-insensitively and
 normalize runs of `-`, `_` and `.` to a single hyphen.
@@ -14,11 +15,19 @@ The six dependencies beyond §4.1 are `cffi`, `charset-normalizer`,
 `cryptography`, `et-xmlfile`, `pycparser`, and `typing-extensions`.
 Intel macOS uses `cryptography` 48.0.1 because 51.0.0 has no compatible
 wheel. The other targets use 51.0.0. License comments record the Python
-distribution licenses from wheel metadata or license files. The NumPy
-2.5.5 Linux and Windows wheels also carry a separate GCC runtime notice in
-their bundled OpenBLAS license text (`GPL-3.0-or-later WITH
-GCC-exception-3.1`). Both selected macOS wheels use Accelerate instead of bundling OpenBLAS. The Linux and Windows wheel pins
-are candidates pending a decision on the spec's no-copyleft requirement.
+distribution licenses from wheel metadata or license files.
+`wheel-bundles.json` records the separately checked NumPy and ReportLab
+wheel contents by SHA-256. A `pending` entry blocks release use of that
+wheel under the spec's no-copyleft requirement.
+
+The Linux and Windows NumPy wheels bundle the GCC runtime in OpenBLAS
+(`GPL-3.0-or-later WITH GCC-exception-3.1`). The selected macOS NumPy
+wheels use Accelerate. The ReportLab wheel on all five targets includes
+the DarkGarden font, its metrics and source under GPL-2.0-or-later with a
+document-embedding exception. These entries require an explicit license
+decision or verified replacement wheels before packaging.
+[NumPy wheel artifacts](https://pypi.org/project/numpy/2.5.5/#files),
+[ReportLab wheel artifact](https://pypi.org/project/reportlab/5.1.2/#files).
 
 `node.json` pins the five runtime archives from the 24.x LTS release and
 records the publisher's SHA-256 manifest. Use `npm ci --ignore-scripts`

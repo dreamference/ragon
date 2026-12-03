@@ -1,0 +1,38 @@
+{
+  "704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507": {
+    "bundled_component": "GCC runtime in OpenBLAS",
+    "distribution": "numpy",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "release_status": "pending"
+  },
+  "8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e": {
+    "bundled_component": "DarkGarden font",
+    "distribution": "reportlab",
+    "license": "GPL-2.0-or-later with a document-embedding exception",
+    "release_status": "pending"
+  },
+  "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30": {
+    "bundled_component": "GCC runtime in OpenBLAS",
+    "distribution": "numpy",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "release_status": "pending"
+  },
+  "a0750f2156d53446caca85663d0b65d67214e1664b9050454a731ea1418d176a": {
+    "bundled_component": "GCC runtime in OpenBLAS",
+    "distribution": "numpy",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "release_status": "pending"
+  },
+  "a3856a97e48ed8371c680fb04120b99fbcc29f2076ebe6dc3deb34f77947c5ca": {
+    "bundled_component": null,
+    "distribution": "numpy",
+    "license": null,
+    "release_status": "clear"
+  },
+  "f5e8603f0892d1b848e12124863b5b29af72383ee9b25ddc6fe4967d4c1ee6ef": {
+    "bundled_component": null,
+    "distribution": "numpy",
+    "license": null,
+    "release_status": "clear"
+  }
+}
