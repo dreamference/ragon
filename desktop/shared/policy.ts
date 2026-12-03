@@ -313,7 +313,7 @@ const ADMIN_PATTERNS: Readonly<Record<string, RegExp>> = {
   username: /^[A-Za-z0-9._-]{1,32}$/,
   nodeId: UUID,
   uuid: UUID,
-  jobId: UUID,
+  jobId: /^[0-9a-f]{16}$/,
   hash: /^[0-9a-f]{64}$/,
   phone: /^\+[0-9]{6,15}$/,
   memory: /^[1-9][0-9]{0,3}G$/,

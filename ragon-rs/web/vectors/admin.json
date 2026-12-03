@@ -170,7 +170,7 @@
       "name": "one job",
       "message": {
         "type": "admin/job",
-        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+        "job": "7a6b5c4d3e2f4a1b"
       },
       "accept": true
     },
@@ -178,7 +178,23 @@
       "name": "a job id in upper case",
       "message": {
         "type": "admin/job",
-        "job": "7A6B5C4D-3E2F-4A1B-8C9D-0E1F2A3B4C5D"
+        "job": "7A6B5C4D3E2F4A1B"
+      },
+      "accept": false
+    },
+    {
+      "name": "a job id in the old UUID form",
+      "message": {
+        "type": "admin/job",
+        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+      },
+      "accept": false
+    },
+    {
+      "name": "a job id one digit short",
+      "message": {
+        "type": "admin/job",
+        "job": "7a6b5c4d3e2f4a1"
       },
       "accept": false
     },
@@ -186,7 +202,7 @@
       "name": "cancel",
       "message": {
         "type": "admin/cancel",
-        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d",
+        "job": "7a6b5c4d3e2f4a1b",
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
       "accept": true
@@ -195,7 +211,7 @@
       "name": "cancel with no nonce",
       "message": {
         "type": "admin/cancel",
-        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+        "job": "7a6b5c4d3e2f4a1b"
       },
       "accept": false
     },
@@ -203,7 +219,7 @@
       "name": "a log ticket",
       "message": {
         "type": "admin/logTicket",
-        "job": "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d"
+        "job": "7a6b5c4d3e2f4a1b"
       },
       "accept": true
     },

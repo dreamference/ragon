@@ -222,14 +222,6 @@ fn release_ended(server: &Server, entries: &[Value]) {
 /// A message of the catalogue, from the query of a GET or the body of a POST.
 fn vet(server: &Server, kind: &str, fields: &serde_json::Map<String, Value>) -> Result<(), String> {
     let mut message = fields.clone();
-    // The catalogue types a job id as a UUID, the job store's ids are 16 hex characters (§5.1):
-    // the id is checked here, and the catalogue vets the rest of the message with a stand-in.
-    if let Some(id) = message.get("job") {
-        if !id.as_str().is_some_and(is_job_id) {
-            return Err("`job` is not a job id".to_string());
-        }
-        message.insert("job".to_string(), json!("00000000-0000-4000-8000-000000000000"));
-    }
     message.insert("type".to_string(), json!(kind));
     server.policy.admin_actions.vet_message(&Value::Object(message), &AdminLists::new())
 }

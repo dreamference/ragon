@@ -761,6 +761,7 @@ macro_rules! admin_pattern {
 }
 
 admin_pattern!(UUID, r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
+admin_pattern!(JOB_ID, r"^[0-9a-f]{16}$");
 admin_pattern!(NAME, r"^[a-z0-9][a-z0-9-]{0,62}$");
 admin_pattern!(USERNAME, r"^[A-Za-z0-9._-]{1,32}$");
 admin_pattern!(HASH, r"^[0-9a-f]{64}$");
@@ -784,7 +785,8 @@ fn admin_pattern_of(kind: &str) -> Option<&'static std::sync::LazyLock<regex::Re
     Some(match kind {
         "name" => &NAME,
         "username" => &USERNAME,
-        "nodeId" | "uuid" | "jobId" => &UUID,
+        "nodeId" | "uuid" => &UUID,
+        "jobId" => &JOB_ID,
         "hash" => &HASH,
         "phone" => &PHONE,
         "memory" => &MEMORY,

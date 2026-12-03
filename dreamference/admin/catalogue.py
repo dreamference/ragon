@@ -53,7 +53,7 @@ _PATTERNS: Final[dict[str, re.Pattern[str]]] = {
     "username": re.compile(r"[A-Za-z0-9._-]{1,32}"),
     "nodeId": _UUID,
     "uuid": _UUID,
-    "jobId": _UUID,
+    "jobId": re.compile(r"[0-9a-f]{16}"),
     "hash": re.compile(r"[0-9a-f]{64}"),
     "phone": re.compile(r"\+[0-9]{6,15}"),
     "memory": re.compile(r"[1-9][0-9]{0,3}G"),
