@@ -223,3 +223,10 @@ def test_windows_yml_runs_the_fixtures_under_powershell_5_1_and_never_the_real_p
     assert "powershell.exe" in check
     assert "RAGON_FIT_FIXTURES = $Case" in check
     assert "expected.json" in check
+
+
+def test_the_script_is_ascii_so_no_encoding_can_mangle_it():
+    # Windows PowerShell 5.1 reads a file without a byte-order mark as Windows-1252, and `irm | iex`
+    # decodes a download by its charset header; the middle dot of the answer is built from its code point.
+    for path in (FIT_PS1, CHECK_PS1):
+        path.read_text(encoding="utf-8").encode("ascii")

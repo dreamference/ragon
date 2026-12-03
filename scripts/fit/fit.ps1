@@ -53,6 +53,7 @@ $FitTableJson = @'
 # ---- fit-table end ----
 
 $GiB = 1073741824.0
+$inv = [Globalization.CultureInfo]::InvariantCulture
 $InstallCommand = "& ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1)))"
 
 # ---- the facts: one function each ----
@@ -114,7 +115,9 @@ function Get-FitDiskFreeBytes {
             return [double]$d.FreeBytes
         }
         $letter = [Environment]::GetFolderPath("UserProfile").Substring(0, 1)
-        return [double](Get-PSDrive -Name $letter).Free
+        $free = (Get-PSDrive -Name $letter).Free
+        if ($null -eq $free) { return $null }
+        return [double]$free
     } catch { return $null }
 }
 
@@ -251,7 +254,8 @@ if ($Json) {
 # Human text, English.
 $memText = "memory not read"
 if ($null -ne $memGb) { $memText = "$memGb GB" }
-$line2 = "  $chipLabel · $memText · $osName"
+$dot = [string][char]0x00B7  # the middle dot, kept out of the file so no encoding can mangle it
+$line2 = "  $chipLabel $dot $memText $dot $osName"
 if ($null -ne $diskFreeGb) { $line2 += ", $diskFreeGb GB free" }
 
 switch ($tier) {
@@ -288,13 +292,13 @@ if ($expect.Count -gt 0) {
     $r = Get-Cell $row "read_tps"
     if ($r) {
         $secs = [math]::Round(32000 / [double]$r.value)
-        Write-Output ("    reading   about {0:N0} tokens/s   (a 32,000-token prompt in about {1} s)   {2}" -f [double]$r.value, $secs, (Format-Kind $r))
+        Write-Output ("    reading   about {0} tokens/s   (a 32,000-token prompt in about {1} s)   {2}" -f ([double]$r.value).ToString("N0", $inv), $secs, (Format-Kind $r))
     } else { Write-Output "    reading   not measured yet" }
     $w = Get-Cell $row "write_tps"
-    if ($w) { Write-Output ("    writing   about {0:N0} tokens/s   {1}" -f [double]$w.value, (Format-Kind $w)) }
+    if ($w) { Write-Output ("    writing   about {0} tokens/s   {1}" -f ([double]$w.value).ToString("N0", $inv), (Format-Kind $w)) }
     else { Write-Output "    writing   not measured yet" }
     $f = Get-Cell $row "first_token_2k_s"
-    if ($f) { Write-Output ("    first word after a short question: about {0} s   {1}" -f ([double]$f.value).ToString("0.0", [Globalization.CultureInfo]::InvariantCulture), (Format-Kind $f)) }
+    if ($f) { Write-Output ("    first word after a short question: about {0} s   {1}" -f ([double]$f.value).ToString("0.0", $inv), (Format-Kind $f)) }
     else { Write-Output "    first word after a short question: not measured yet" }
     $n = Get-Cell $row "conversations"
     if ($n) { Write-Output ("    conversations at once: about {0}   {1}" -f $n.value, (Format-Kind $n)) }
