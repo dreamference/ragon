@@ -1,5 +1,5 @@
 {
- "note": "Strings are literal; an object {\"repeat\": [text, n]} stands for text repeated n times; an array is concatenated. The first four cases are Codex's own tests in codex-rs/tui/src/ide_context/prompt.rs.",
+ "note": "Strings are literal; an object {\"repeat\": [text, n]} stands for text repeated n times; an array is concatenated. The cases named after Codex's tests (one selection with tabs, the literal delimiter, no editor) follow codex-rs/tui/src/ide_context/prompt.rs; the others are Ragon's.",
  "cases": [
   {
    "name": "no editor open: no block, the request unchanged",
@@ -172,7 +172,7 @@
     "diagnostics": []
    },
    "request": "go",
-   "expected": "# Context from my IDE setup:\n\n## Active file: a.ts\n\n## Active selection ranges:\n- a.ts: line 1, column 1 to line 1, column 4\n- a.ts: line 10, column 2 to line 11, column 1\n\n## Active selection of the file:\nfoo\n\n## My request for Codex:\ngo"
+   "expected": "# Context from my IDE setup:\n\n## Active file: a.ts\n\n## Active selection ranges:\n- a.ts: line 1, column 1 to line 1, column 4\n- a.ts: line 10, column 2 to line 11, column 1\n\n## Active selection of the file:\nfoo\n## My request for Codex:\ngo"
   },
   {
    "name": "a selection of exactly 40,000 characters is not truncated",

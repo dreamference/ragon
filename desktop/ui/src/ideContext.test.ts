@@ -39,6 +39,11 @@ describe("N2: the editor's context block folds into a chip", () => {
     expect(new TextDecoder().decode(bytes.slice(folded.requestOffset, folded.requestOffset + 8))).toBe("é after");
   });
 
+  it("a truncated selection counts its lines, not the note", () => {
+    const body = "\n## Active file: a\n\n## Active selection of the file:\nl1\nl2\n[Selection truncated to 40000 characters.]\n";
+    expect(foldIdeContext(block(body, "r"))!.chip.selectionLines).toBe(2);
+  });
+
   it("an empty request and an empty cursor still fold", () => {
     expect(foldIdeContext(block("\n## Active file: a\n", ""))!.request).toBe("");
   });

@@ -48,6 +48,8 @@ function countItems(section: string, noun: string): number {
   return count + omitted;
 }
 
+// The format has no escaping: selected text that itself contains a section heading can fool the
+// chip's counts. The request split is exact; only the chip's summary is a best reading.
 function parseChip(block: string): IdeContextChip {
   let rest = block;
   let diagnostics = 0;
@@ -70,7 +72,7 @@ function parseChip(block: string): IdeContextChip {
   let selectionLines = 0;
   const textAt = head.indexOf(SELECTION_TEXT);
   if (textAt >= 0) {
-    const body = head.slice(textAt + SELECTION_TEXT.length).replace(/\n\[Selection truncated to \d+ characters\.\]\n?$/, "").replace(/\n$/, "");
+    const body = head.slice(textAt + SELECTION_TEXT.length).replace(/\n\[Selection truncated to \d+ characters\.\]\n*$/, "").replace(/\n+$/, "");
     selectionLines = body === "" ? 0 : body.split("\n").length;
   }
   let selectionRanges = 0;
