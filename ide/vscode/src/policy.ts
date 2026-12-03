@@ -19,6 +19,8 @@ import {
   type PromptSource,
   type WorkspaceSandbox,
 } from "../../../desktop/shared/policy";
+// Plain Node, no Electron: the desktop app's own reading of the Ask folders, so both hosts tell an Ask thread the same way.
+import { folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
 
 export { POLICY, airgapThread, levelMatters, namedPrompt };
 
@@ -50,16 +52,27 @@ export function isRefusal(answer: unknown): answer is Refusal {
 
 /** What the host knows when one panel message is vetted; it resolves the air-gap level and the prompt first. */
 export interface EditorPromptsOptions {
-  /** The named prompt the message asks for (`namedPrompt`), composed beforehand by `ragon prompt show <name> --composed`. */
+  /** The prompt `promptToCompose` named for the message, composed beforehand by `ragon prompt show <name> --composed`. */
   prompt: { name: string; text: string } | null;
   /** Whether the level that judges the message is `on`; a host that could not tell passes true. */
   airgapped: boolean;
-  /** An existing Ask thread's folder, or null for any other thread: the editor resumes Ask threads in their folder and sandbox. */
-  scratchFolderOf(threadId: string): string | null;
-  /** Whether `cwd` is a folder a Work thread may work in; without it an Ask thread's fork stays in its folder. */
-  workFolder?(cwd: string): boolean;
+  /**
+   * The root of the Ask folders, `askRoot(<ragon's home>)` as the desktop app computes it. The
+   * extension's child shares that home with the app, so its thread list holds the app's Ask threads:
+   * they keep their folder and sandbox here too, told by their folder under this root.
+   */
+  askRoot: string;
   /** The user's workspace sandbox; without it no network and no extra roots. */
   workspaceSandbox?(threadId: string): WorkspaceSandbox;
+}
+
+/**
+ * The prompt a host composes before vetting `message` (`namedPrompt`), or null: none is named, or it
+ * is an Ask thread's, which the panel never starts (so no `ragon` runs for it).
+ */
+export function promptToCompose(message: unknown, policy: Policy = POLICY): string | null {
+  const name = namedPrompt(message, policy);
+  return name !== null && !policy.scratchPrompts.has(name) ? name : null;
 }
 
 /**
@@ -71,6 +84,7 @@ export class EditorPrompts implements PromptSource {
   constructor(private readonly options: EditorPromptsOptions) {}
 
   composed(name: string): string {
+    if (POLICY.scratchPrompts.has(name)) throw new Error(TEXT.noAskThreads);
     const prompt = this.options.prompt;
     if (prompt && prompt.name === name) return prompt.text;
     throw new Error(TEXT.noPrompt(name));
@@ -81,7 +95,7 @@ export class EditorPrompts implements PromptSource {
   }
 
   scratchFolderOf(threadId: string): string | null {
-    return this.options.scratchFolderOf(threadId);
+    return folderOf(this.options.askRoot, threadId);
   }
 
   airgappedOn(_threadId: string | null = null): boolean {
@@ -105,7 +119,7 @@ export class EditorPrompts implements PromptSource {
   }
 
   workFolder(cwd: string): boolean {
-    return this.options.workFolder?.(cwd) ?? false;
+    return isWorkFolder(this.options.askRoot, cwd);
   }
 
   workspaceSandbox(threadId: string): WorkspaceSandbox {
