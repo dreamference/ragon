@@ -1,5 +1,6 @@
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
+import { mockAudit, type AuditQuery } from "./pages/audit/auditSource";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
@@ -53,6 +54,8 @@ export interface AdminTransport {
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
   cancel(id: string): void;
+  /** Read-only catalogue calls (class 1, no step-up): `audit.search` and `audit.export` answer with audit lines. */
+  read(node: string, action: "audit.search" | "audit.export", args: Record<string, string>): Promise<unknown>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -118,6 +121,12 @@ export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport
       return { summary: en.page(en[node.state], node.name) };
     },
     jobs: node => jobs.filter(job => job.node === node),
+    async read(node, action, args) {
+      if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
+      const source = mockAudit();
+      if (action === "audit.export") return source.exportLines(args.from ?? "", args.to ?? "");
+      return source.search({ result: "any", ...args, from: args.from ?? "", to: args.to ?? "" } as AuditQuery);
+    },
     cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
   };
 }

@@ -15,7 +15,7 @@ export function AuditPage({ source, save, initial }: {
   async function search() { const r = await run.search(query); if (r.lines) setLines(r.lines); setNote(r.note); }
   async function exportPeriod() { setNote((await run.exportPeriod(query)).note); }
   return <section className="admin-audit">
-    <h1>{t.title}</h1>
+    <h2>{t.title}</h2>
     <form onSubmit={event => { event.preventDefault(); void search(); }}>
       <label>{t.who}<input value={query.who ?? ""} autoComplete="off" onChange={e => set({ who: e.target.value || undefined })} /></label>
       <label>{t.what}<input value={query.action ?? ""} autoComplete="off" onChange={e => set({ action: e.target.value || undefined })} /></label>

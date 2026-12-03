@@ -2,6 +2,8 @@ import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
+import { AuditPage } from "./pages/audit/AuditPage";
+import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -22,15 +24,18 @@ export function ModeSwitch({ view, admin, select, children }: {
   </nav>;
 }
 
-export function AdminPage({ area, node, session, transport, openJob }: {
+export function AdminPage({ area, node, session, transport, openJob, save = downloadFile }: {
   area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
+  save?(name: string, text: string): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
   return <><h1>{en.page(areas[area], node.name)}</h1>
     {area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
-    : node.state === "offline" ? <p>{en.away}</p> : actions.length ? actions.map(action =>
+    : node.state === "offline" ? <p>{en.away}</p>
+    : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
+    : actions.length ? actions.map(action =>
       <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;
 }

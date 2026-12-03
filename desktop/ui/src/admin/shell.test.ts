@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
+import { transportAudit } from "./pages/audit/auditTransport";
 import { canAdmin, mockPrimary, needsStepUp, type Session } from "./transport";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
@@ -31,7 +32,7 @@ describe("T15 shared renderer", () => {
           expect(html).toContain(action.label);
           expect(html).toContain("Show command");
         }
-        if (!entries.length && area !== "jobs") expect(html).toContain("This node offers no actions in this area.");
+        if (!entries.length && area !== "jobs" && area !== "audit") expect(html).toContain("This node offers no actions in this area.");
       }
     }
   });
@@ -105,5 +106,33 @@ describe("T15 shared renderer", () => {
     const props = { action: invite, node, accounts: true, confirm: noop, close: noop };
     expect(render(h(Confirmation, { ...props, inputs: { role: "user" } }))).not.toContain('type="password"');
     expect(render(h(Confirmation, { ...props, inputs: { role: "admin" } }))).toContain('type="password"');
+  });
+});
+
+describe("A21 audit area wiring", () => {
+  const transport = mockPrimary();
+  const node = transport.nodes[0];
+  it("puts the Audit page into the audit area only", () => {
+    const audit = render(h(AdminPage, { area: "audit", node, session: admin, transport, openJob: noop }));
+    expect(audit).toContain("<h1>Audit on Primary</h1>");
+    expect(audit).toContain("Export period");
+    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Export period");
+  });
+  it("sends audit.search and audit.export through the transport read call", async () => {
+    const calls: unknown[][] = [];
+    const spy = { ...transport, read: async (...args: Parameters<typeof transport.read>) => { calls.push(args); return transport.read(...args); } };
+    const source = transportAudit(spy, node.id);
+    const found = await source.search({ from: "2026-12-01", to: "2026-12-01", result: "ok", who: "sample-admin" });
+    expect(found.map(line => line.what)).toEqual(["server.stop"]);
+    expect(calls[0]).toEqual([node.id, "audit.search", { from: "2026-12-01", to: "2026-12-01", result: "ok", who: "sample-admin" }]);
+    expect(await source.exportLines("2026-12-01", "2026-12-02")).toHaveLength(4);
+    expect(calls[1]).toEqual([node.id, "audit.export", { from: "2026-12-01", to: "2026-12-02" }]);
+  });
+  it("rejects a malformed answer and strips extra fields", async () => {
+    const odd = (answer: unknown) => transportAudit({ ...transport, read: async () => answer }, node.id);
+    await expect(odd({}).search({ from: "2026-12-01", to: "2026-12-01", result: "any" })).rejects.toThrow();
+    await expect(odd([{ when: "x" }]).exportLines("2026-12-01", "2026-12-01")).rejects.toThrow();
+    const extra = { when: "w", who: "a", what: "b", node: "primary", result: "ok", via: "page", secret: "s" };
+    expect(await odd([extra]).exportLines("2026-12-01", "2026-12-01")).toEqual([{ when: "w", who: "a", what: "b", node: "primary", result: "ok", via: "page" }]);
   });
 });
