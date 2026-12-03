@@ -37,6 +37,7 @@ codex-login = { workspace = true }
 # The sign-in screen's key events (src/auth/screen.rs).
 crossterm = { workspace = true }
 ragon-airgapped = { path = "airgapped" }
+ragon-desk = { path = "desk" }
 # Host-side git with the program-running config keys turned off (src/*.rs that run git in a checkout).
 ragon-safegit = { path = "safegit" }
 # The loop guard's detector: three checks on streamed text (src/loop_guard.rs).

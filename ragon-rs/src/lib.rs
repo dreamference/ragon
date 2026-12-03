@@ -144,13 +144,13 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 /// answers at once instead of waiting for a model server that may not be running.
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
-    "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "monitor", "delegate", "threads",
+    "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "monitor", "delegate", "threads",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
-    "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "monitor", "delegate",
+    "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "monitor", "delegate",
     "uninstall", "doctor", "login", "logout", "sessions", "pair", "server",
 ];
 
@@ -532,6 +532,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             eprintln!("`ragon chat` is not available on Windows yet: it reaches the agent through `ragon web`.");
             std::process::exit(2);
         }
+    }
+    if let Some(index) = subcommand
+        && user_args[index] == "desk"
+    {
+        std::process::exit(ragon_desk::run(&user_args[index + 1..]));
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
@@ -1994,6 +1999,13 @@ mod tests {
     fn model_needed(args: &[&str]) -> bool {
         let args = strings(args);
         needs_model(&args, first_positional(&codex_like(), &args))
+    }
+
+    #[test]
+    fn desk_is_a_launcher_command_without_a_model() {
+        assert!(LAUNCHER_SUBCOMMANDS.contains(&"desk"));
+        assert_eq!(first(&["-c", "x=1", "desk", "unknown"]), Some(2));
+        assert!(!model_needed(&["desk", "unknown"]));
     }
 
     #[test]
