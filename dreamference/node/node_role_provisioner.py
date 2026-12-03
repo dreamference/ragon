@@ -21,7 +21,7 @@ import re
 import shlex
 import subprocess
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.node.fleet_model_plan import FleetModelPlan
@@ -49,6 +49,7 @@ DOCKER_SETTINGS: Final[dict[str, Any]] = {
 MODEL_CONTAINER_PREFIX: Final[str] = "dreamference-vllm-"
 
 SUDOERS_PATH: Final[str] = "/etc/sudoers.d/ragon-agents"
+DIRECTORY_KIND: Final[str] = "directory"  # `stat -c %F` for a real folder (a link says otherwise)
 NOPASSWD_ALL: Final[str] = r"^[^#]*NOPASSWD:[[:space:]]*ALL[[:space:]]*$"
 
 SSHD_DROPIN_PATH: Final[str] = "/etc/ssh/sshd_config.d/00-ragon-key-only.conf"
@@ -311,6 +312,11 @@ class NodeRoleProvisioner:
         """
         password = self.provisioner.passwords.get(session.host)
         wanted = HostRootHelper.render()
+        refused = self._untrusted_folder(session, HELPER_PATH, password)
+        if refused:
+            return self.provisioner._fail(
+                host, "root helper", f"folder not root's alone ({refused})", ""
+            )
         if self._kept(session, HELPER_PATH, wanted, 0o755, password):
             return True
         return self._change(
@@ -343,6 +349,11 @@ class NodeRoleProvisioner:
             wanted = self.render_sudoers(session.user)
         except ValueError as error:
             return self.provisioner._fail(host, "sudoers", str(error), "")
+        refused = self._untrusted_folder(session, SUDOERS_PATH, password)
+        if refused:
+            return self.provisioner._fail(
+                host, "sudoers", f"folder not root's alone ({refused})", ""
+            )
         if self._kept(session, SUDOERS_PATH, wanted, 0o440, password):
             return True
         return self._change(
@@ -632,6 +643,41 @@ class NodeRoleProvisioner:
             host, what + (f" ({answer.stdout.strip()})" if answer.stdout.strip() else "")
         )
         return True
+
+    @staticmethod
+    def _untrusted_folder(session: FleetSession, path: str, password: str | None) -> str | None:
+        """Walk the folders above `path` as A6's install does; name the first that is not root's.
+
+        A folder the node's user can write (or a link in its place) lets it swap the file
+        sudo runs, so the role run neither keeps nor writes a file below one. The rule is
+        `HostRootHelper.folder_refusal`; only the facts are read over ssh.
+
+        Args:
+            session: The open session.
+            path: The root file about to be kept or written.
+            password: [redacted] for `sudo -S`.
+
+        Returns:
+            str | None: "<folder>: <code>" for the first refused folder, else None.
+        """
+        top = PurePosixPath(HostRootHelper.trust_root)
+        folder = PurePosixPath(path).parent
+        while True:
+            found = session.sudo(f"stat -c '%F|%u|%a' -- {folder}", password)
+            try:
+                kind, uid, mode = found.stdout.strip().split("|")
+                reason = HostRootHelper.folder_refusal(
+                    kind == DIRECTORY_KIND, int(uid), int(mode, 8)
+                )
+            except ValueError:
+                reason = "folder_owner"
+            if found.returncode != 0:
+                reason = "folder_owner"
+            if reason:
+                return f"{folder}: {reason}"
+            if folder == top or folder.parent == folder:
+                return None
+            folder = folder.parent
 
     @staticmethod
     def _kept(

@@ -83,11 +83,15 @@ class RoleSession(FakeSession):
         if line.startswith("stat "):
             self.machine.commands.append(f"sudo {line}")
             path = line.split()[-1]
-            if path not in self.files:
-                return subprocess.CompletedProcess(line, 1, "", "")
             meta = self.machine.__dict__.get("meta", {}).get(path)
             mode = 0o440 if path == SUDOERS_PATH else 0o755
-            return subprocess.CompletedProcess(line, 0, meta or f"regular file|0|{mode:o}\n", "")
+            default = f"regular file|0|{mode:o}\n"
+            if path in (HELPER_DIR, SUDOERS_DIR, "/usr/local", "/etc", "/usr", "/"):
+                default = "directory|0|755\n"
+            found = path in self.files or default.startswith("directory")
+            return subprocess.CompletedProcess(
+                line, 0 if found else 1, (meta or default) if found else "", ""
+            )
         if line.startswith("cat "):
             self.machine.commands.append(f"sudo {line}")
             path = line.split()[1]
@@ -422,4 +426,42 @@ def test_a_safe_matching_helper_is_kept(role_fleet):
     machine = FakeSession.machines["new-node"] = StandIn()
     machine.files = {HELPER_PATH: HostRootHelper.render()}
     assert provision() == 0
+    assert not any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+HELPER_DIR = "/usr/local/sbin"
+SUDOERS_DIR = "/etc/sudoers.d"
+
+
+@pytest.mark.parametrize(
+    ("folder", "meta"),
+    [
+        (HELPER_DIR, "directory|1000|755\n"),
+        ("/usr/local", "directory|0|775\n"),
+        ("/usr", "symbolic link|0|777\n"),
+        ("/", "directory|0|757\n"),
+    ],
+    ids=["user-owned", "group-writable", "symlinked", "root-world-writable"],
+)
+def test_a_helper_below_an_untrusted_folder_is_neither_kept_nor_written(role_fleet, folder, meta):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: HostRootHelper.render()}
+    machine.meta = {folder: meta}
+    assert provision() != 0
+    assert not any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+def test_a_dropin_below_an_untrusted_folder_is_neither_kept_nor_written(role_fleet):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {SUDOERS_PATH: NodeRoleProvisioner.render_sudoers("user")}
+    machine.meta = {SUDOERS_DIR: "directory|0|777\n"}
+    assert provision() != 0
+    assert not any(SUDOERS_PATH in c and "base64 -d" in c for c in machine.commands)
+
+
+def test_trusted_folders_leave_the_helper_and_dropin_to_the_file_checks(role_fleet):
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: HostRootHelper.render()}
+    assert provision() == 0
+    assert any(f"stat -c '%F|%u|%a' -- {HELPER_DIR}" in c for c in machine.commands)
     assert not any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)

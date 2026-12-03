@@ -616,13 +616,33 @@ class HostRootHelper:
         top = Path(cls.trust_root).absolute()
         while True:
             info = folder.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != cls.root_uid:
-                raise HelperRefusedError("folder_owner", path=str(folder))
-            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-                raise HelperRefusedError("folder_writable", path=str(folder))
+            reason = cls.folder_refusal(stat.S_ISDIR(info.st_mode), info.st_uid, info.st_mode)
+            if reason:
+                raise HelperRefusedError(reason, path=str(folder))
             if folder == top or folder.parent == folder:
                 return
             folder = folder.parent
+
+    @classmethod
+    def folder_refusal(cls, is_directory: bool, uid: int, mode: int) -> str | None:
+        """Say why one folder on the way to the helper is not root's alone (None when it is).
+
+        The one rule behind `_trusted_directory`, also used by the role run, which reads the
+        same facts over ssh.
+
+        Args:
+            is_directory: True for a real folder (a link to one is not).
+            uid: Its owner.
+            mode: Its permission bits.
+
+        Returns:
+            str | None: The refusal code, or None when the folder is trusted.
+        """
+        if not is_directory or uid != cls.root_uid:
+            return "folder_owner"
+        if mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return "folder_writable"
+        return None
 
     @classmethod
     def _write(cls, path: str, text: str, mode: int, check: list[str]) -> None:
