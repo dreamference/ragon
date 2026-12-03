@@ -36,6 +36,7 @@ from typing import Any, Final, TypeVar
 
 from dreamference.node.join_transport import JoinTransport
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NODE_ID
 
 T = TypeVar("T")
 MAX_TTL_S: Final[int] = 3600
@@ -239,7 +240,11 @@ class JoinCode:
                 )
                 if same and entry.get("expires", 0) > current:
                     match = entry
-            if match is None or not box_node_id.strip() or not box_public_key.strip():
+            if (
+                match is None
+                or not NODE_ID.fullmatch(box_node_id.strip())
+                or not box_public_key.strip()
+            ):
                 data["failures"] += 1
                 if data["failures"] >= MAX_FAILURES:
                     data["codes"] = []
@@ -262,16 +267,26 @@ class JoinCode:
     def pairing_granted(
         cls, box_node_id: str, box_public_key: str, now: Callable[[], float] = time.time
     ) -> bool:
-        """Whether the primary holds an unexpired one-time pairing grant for this key."""
+        """Whether the primary held an unexpired pairing grant for this key; a match is consumed."""
         with cls._locked():
             data = cls._load()
             current = now()
-            return any(
-                p.get("node_id") == box_node_id
-                and hmac.compare_digest(str(p.get("public_key", "")), box_public_key)
-                and p.get("expires", 0) > current
-                for p in data["pairings"]
+            node_id, key = box_node_id.strip(), box_public_key.strip()
+            match = next(
+                (
+                    p
+                    for p in data["pairings"]
+                    if p.get("node_id") == node_id
+                    and hmac.compare_digest(str(p.get("public_key", "")), key)
+                    and p.get("expires", 0) > current
+                ),
+                None,
             )
+            if match is None:
+                return False
+            data["pairings"] = [p for p in data["pairings"] if p is not match]
+            cls._save(data)
+            return True
 
     @classmethod
     def join(
@@ -309,6 +324,7 @@ class JoinCode:
         if not redeemed:
             raise cls._error("redeem", TEXT["join.refused"])
         grant.update(redeemed)
+        cls._check_primary(grant, expected_node_id)  # before pair: nothing is authorized yet
         for step, key, action in steps:
             if progress:
                 progress(TEXT[key])
@@ -317,15 +333,20 @@ class JoinCode:
         return TEXT["join.done"].format(primary=grant.get("name") or grant.get("node_id", ""))
 
     @classmethod
-    def _pin(cls, transport: JoinTransport, grant: dict[str, Any], expected: str) -> bool:
+    def _check_primary(cls, grant: dict[str, Any], expected: str) -> str:
+        """The primary's node id from the grant, valid and equal to the QR's; else a failure."""
         node_id = str(grant.get("node_id") or "").strip()
-        if not node_id:
+        if not node_id or not NODE_ID.fullmatch(node_id):
             raise cls._error(
                 "primary", TEXT["join.failed_step"].format(step=TEXT["join.step.primary"])
             )
         if expected and node_id != expected:
             raise cls._error("primary", TEXT["join.wrong_primary"])
-        transport.set_primary(node_id)
+        return node_id
+
+    @classmethod
+    def _pin(cls, transport: JoinTransport, grant: dict[str, Any], expected: str) -> bool:
+        transport.set_primary(cls._check_primary(grant, expected))
         return True
 
     @staticmethod

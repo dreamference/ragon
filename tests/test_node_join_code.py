@@ -205,6 +205,7 @@ def test_grant_with_another_node_id_than_the_qr_is_refused() -> None:
         JoinCode.join(code, node, expected_node_id="n-1")
     assert raised.value.args[0] == "primary" and raised.value.args[1] == TEXT["join.wrong_primary"]
     assert not any(call.startswith("primary:") for call in node.calls)
+    assert not any(call.startswith("pair") for call in node.calls)  # r2 BLOCKING 1
     ok = JoinCode.mint()["code"]
     JoinCode.join(ok, FakeNode(), expected_node_id="n-1")
 
@@ -233,3 +234,24 @@ def test_failed_step_text_uses_the_label() -> None:
         JoinCode.join(code, FakeNode(fail="check"))
     assert "check" not in raised.value.args[1].lower().replace("checking", "")
     assert raised.value.args[1] == TEXT["join.failed_step"].format(step=TEXT["join.step.check"])
+
+
+def test_r2_blocking_1_a_malformed_or_missing_node_id_never_reaches_pair() -> None:
+    for bad in ("", "../x", "a b", "x" * 80):
+        code = JoinCode.mint()["code"]
+        node = FakeNode(node_id=bad)
+        with pytest.raises(ValueError) as raised:
+            JoinCode.join(code, node)
+        assert raised.value.args[0] == "primary"
+        assert not any(call.startswith("pair") for call in node.calls), bad
+
+
+def test_r2_blocking_1_redeem_refuses_a_malformed_box_node_id() -> None:
+    code = JoinCode.mint()["code"]
+    assert JoinCode.redeem(code, "../evil", KEY, PRIMARY) is None
+
+
+def test_r2_blocking_2_pairing_grant_is_consumed_on_first_match() -> None:
+    code = JoinCode.mint()["code"]
+    assert JoinCode.redeem(code, "box-9", KEY, PRIMARY) is not None
+    assert [JoinCode.pairing_granted("box-9", KEY) for _ in range(3)] == [True, False, False]
