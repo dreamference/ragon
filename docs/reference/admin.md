@@ -640,6 +640,11 @@ Write the unit and root script that give a further account its own Unix user, ho
 
 The audit lines from the journal.
 
+| Option | Description |
+|---|---|
+| `--admin` | The admin audit instead: every Admin mode action of this node. |
+| `--days` | With --admin: how many days back. |
+
 #### `ragon-admin node user usage`
 
 Requests and tokens per user per day and client kind.
