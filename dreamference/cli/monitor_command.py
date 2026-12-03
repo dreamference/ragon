@@ -24,6 +24,7 @@ FLEET_FILE: Final[str] = "fleet.toml"
 FLEET_LAST_GOOD: Final[str] = "fleet.last-good.toml"
 USAGE_EXIT: Final[int] = 2
 REFUSED_EXIT: Final[int] = 1
+MAX_FILE_BYTES: Final[int] = 1 << 20
 
 
 class MonitorCommand:
@@ -126,7 +127,17 @@ class MonitorCommand:
         from dreamference.node.node_pairing import NodePairing
 
         folder = NodePairing.nodes_dir()
-        return sorted(p.stem for p in folder.glob("*.json")) if folder.is_dir() else []
+        names: set[str] = set()
+        for record in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            names.add(record.stem)
+            try:
+                body = json.loads(record.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            names.update(
+                str(body[key]) for key in ("name", "node") if isinstance(body, dict) and key in body
+            )
+        return sorted(names)
 
     @classmethod
     def keep_last_good(cls, path: pathlib.Path, text: str) -> None:
@@ -166,10 +177,12 @@ class MonitorCommand:
         nodes = cls.names(args.nodes, cls.paired_nodes())
         clients = cls.names(args.clients, None)
         path = pathlib.Path(args.file) if args.file else cls.config_file(FLEET_FILE)
-        if not path.is_file():
+        if not path.exists():
             print(f"no {path.name}: the defaults are in force")
             return 0
         try:
+            if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+                raise OSError("not a plain file, or too large")
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             text = None
@@ -185,7 +198,10 @@ class MonitorCommand:
             if sub == SHOW:
                 kept = cls.config_file(FLEET_LAST_GOOD)
                 text = kept.read_text(encoding="utf-8") if kept.is_file() else ""
-                print(json.dumps(FleetConfig.check_text(text, nodes, clients)[0] or {}, indent=2))
+                shown = (
+                    FleetConfig.check_text(text, nodes, clients)[0] or FleetConfig.check_text("")[0]
+                )
+                print(json.dumps(shown, indent=2, sort_keys=True))
             return REFUSED_EXIT
         if not args.file:
             cls.keep_last_good(path, text or "")

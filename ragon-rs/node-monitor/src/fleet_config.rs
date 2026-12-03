@@ -446,6 +446,9 @@ fn required(checker: &mut Checker<'_>, s: &Section, m: &BTreeMap<&str, (&Value, 
     }
 }
 
+/// The additions file is a few lines; a bigger one, or one that is not a plain file, is refused.
+pub const MAX_FILE_BYTES: u64 = 1 << 20;
+
 /// Where the config in force came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -472,7 +475,12 @@ impl Loaded {
 /// Reads `path`. A good file is checked and copied to `last_good`; a bad one keeps the last good
 /// copy in force (or the defaults when there is none). A missing file is the defaults, no error.
 pub fn load(path: &Path, last_good: &Path, ctx: Context<'_>) -> Loaded {
-    let read = std::fs::read_to_string(path);
+    let read = match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() || m.len() > MAX_FILE_BYTES => {
+            Err(std::io::Error::other("not a plain file, or too large"))
+        }
+        _ => std::fs::read_to_string(path),
+    };
     if read.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Loaded { config: FleetConfig::default(), source: Source::Defaults, errors: vec![] };
     }

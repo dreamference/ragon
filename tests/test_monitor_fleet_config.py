@@ -131,3 +131,16 @@ def test_a_good_file_is_kept_as_the_last_good_copy(home, capsys):
     (home / "monitor/fleet.toml").write_text('[defaults]\ndaily_hour = "07:15"\n')
     assert _run("fleet", "check") == 0
     assert "07:15" in (home / "monitor/fleet.last-good.toml").read_text()
+
+
+@pytest.mark.parametrize(
+    "text, line",
+    [
+        ('[[mount]]\nnode = "node-a"\npath = "/a\x01b"\n', 3),
+        ('[[backup]]\nnode = "ghost"\npath = "rel"\n', 3),
+        ('[client."d\\qesk"]\nalways_on = true\n', 1),
+    ],
+)
+def test_review_cases_refuse_at_the_line_the_rust_reader_does(text, line):
+    parsed, errors = FleetConfig.check_text(text, NODES)
+    assert parsed is None and errors[0][0] == line, errors

@@ -20,7 +20,7 @@ TRUE: Final[str] = "true"
 EQUALS: Final[str] = "="
 SINGLE_BRACKET: Final[str] = "["
 SWITCH_KEY: Final[str] = "enabled"
-QUOTED: Final[str] = r'"((?:[^"\\]|\\.)*)"\s*'
+QUOTED: Final[str] = r'"((?:[^"\\]|\\[nt\\"])*)"\s*'
 BARE: Final[str] = r"([A-Za-z0-9_-]+)\s*"
 COMMENT: Final[re.Pattern[str]] = re.compile(r'^((?:[^"#]|"(?:[^"\\]|\\.)*")*)#.*$')
 HEADER: Final[re.Pattern[str]] = re.compile(r"(\[\[?)(.*?)(\]\]?)")
@@ -121,6 +121,21 @@ class FleetConfig:
         return isinstance(value, str) and not CONTROL.search(value) and STRING_CHECKS[kind](value)
 
     @classmethod
+    def decode(cls, body: str) -> str | None:
+        """Unescapes the inside of a double-quoted string.
+
+        Args:
+            body: The text between the quotes.
+
+        Returns:
+            str | None: The text, or None when it holds a raw control character.
+        """
+        try:
+            return str(tomllib.loads(f'v = "{body}"')["v"])
+        except tomllib.TOMLDecodeError:
+            return None
+
+    @classmethod
     def split_header(cls, text: str) -> list[str] | None:
         """Splits a header such as `component."node-b/power"` into its names.
 
@@ -136,7 +151,10 @@ class FleetConfig:
             match = re.match(QUOTED, rest) or re.match(BARE, rest)
             if match is None:
                 return None
-            names.append(match.group(1))
+            name = cls.decode(match.group(1)) if match.re.pattern == QUOTED else match.group(1)
+            if name is None:
+                return None
+            names.append(name)
             rest = rest[match.end() :]
             if not rest:
                 return names
@@ -187,8 +205,8 @@ class FleetConfig:
         if text in (TRUE, "false"):
             return text == TRUE
         if BASIC_STRING.fullmatch(text):
-            return tomllib.loads(f"v = {text}")["v"]
-        if re.fullmatch(r"[0-9]+", text):
+            return cls.decode(text[1:-1]) or text[1:-1]
+        if re.fullmatch(r"[0-9]{1,18}", text):
             return int(text)
         return None
 
@@ -315,6 +333,7 @@ class FleetConfig:
             return [(section["line"], problem)]
         path, line, entries = section["path"], section["line"], section["entries"]
         problems: list[Refusal] = []
+        good: dict[str, tuple[Any, int]] = {}
         problem = cls.references(path, nodes, clients)
         if problem:
             problems.append((line, problem))
@@ -324,8 +343,12 @@ class FleetConfig:
                 problems.append((number, f"unknown key `{key}`"))
             elif not cls.valid(kind, value):
                 problems.append((number, f"`{key}`: {FORMS[kind]}"))
-            elif key == NAME_KEY and nodes is not None and value not in nodes:
-                problems.append((number, f"`{value}` is not a paired node"))
+            else:
+                good[key] = (value, number)
+        if path[0] in ARRAYS and {NAME_KEY, "path"} <= good.keys():
+            node, number = good[NAME_KEY]
+            if nodes is not None and node not in nodes:
+                problems.append((number, f"`{node}` is not a paired node"))
         if path[0] in ARRAYS:
             problems.extend(
                 (line, f"missing key `{key}`") for key in ("node", "path") if key not in entries
