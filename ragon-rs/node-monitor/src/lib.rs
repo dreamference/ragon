@@ -3,6 +3,7 @@
 //! (O3), both on a clock the caller supplies. `status --json` is still one sample, no history;
 //! `metrics` keeps the 30-day numbers of Admin mode (row A7).
 
+pub mod alerts;
 pub mod disk;
 pub mod fleet_config;
 pub mod gate;

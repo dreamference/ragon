@@ -16,6 +16,7 @@
 //! The parts other rows own (the runner, step-up, admin API keys, the node list, the account
 //! directory) are traits in `seams.rs`, refused or "not available yet" until their rows land.
 
+pub mod alerts;
 mod arrival;
 mod audit;
 mod lock;
