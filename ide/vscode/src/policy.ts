@@ -68,11 +68,11 @@ export interface EditorPromptsOptions {
 
 /**
  * The prompt a host composes before vetting `message` (`namedPrompt`), or null: none is named, or it
- * is an Ask thread's, which the panel never starts (so no `ragon` runs for it).
+ * is an Ask thread's or a phone repository's, which the panel never starts (so no `ragon` runs for it).
  */
 export function promptToCompose(message: unknown, policy: Policy = POLICY): string | null {
   const name = namedPrompt(message, policy);
-  return name !== null && !policy.scratchPrompts.has(name) ? name : null;
+  return name !== null && !policy.scratchPrompts.has(name) && !policy.repoPrompts.has(name) ? name : null;
 }
 
 /**
