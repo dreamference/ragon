@@ -1,0 +1,171 @@
+"""Tests for the Admin mode fleet: tags and `fleet.run` (row A25), with a mocked transport."""
+
+from __future__ import annotations
+
+import contextlib
+import stat
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+import pytest
+
+from dreamference.admin.fleet import Fleet
+from dreamference.admin.fleet_busy_error import FleetBusyError
+
+NODES = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333",
+]
+LISTS = {"node.list": NODES}
+
+
+class FakeTransport:
+    """Mocked wire: per-node behaviour, a record of calls and of lock use."""
+
+    def __init__(self, behaviour: Mapping[str, Any] | None = None) -> None:
+        self.behaviour = dict(behaviour or {})
+        self.calls: list[tuple[str, str]] = []
+        self.locks: list[tuple[str, str, str]] = []
+        self.held: set[str] = set()
+
+    @contextlib.contextmanager
+    def lock(self, node: str, action: str) -> Iterator[None]:
+        if self.behaviour.get(node) == "busy":
+            raise FleetBusyError("another admin", "update.run", "10:00")
+        self.locks.append(("take", node, action))
+        self.held.add(node)
+        try:
+            yield
+        finally:
+            self.held.discard(node)
+            self.locks.append(("release", node, action))
+
+    def run(self, node: str, action: str, inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+        assert (node in self.held) == (action != "status")
+        self.calls.append((node, action))
+        what = self.behaviour.get(node, "ok")
+        if what == "raise":
+            raise ConnectionError("node unreachable")
+        if what == "fail":
+            return {"ok": False, "summary": "exit code 3"}
+        return {"ok": True, "summary": "fine"}
+
+
+def request(action: str = "night.resume", **extra: Any) -> dict[str, Any]:
+    return {"action": action, "inputs": {}, "nodes": list(NODES), **extra}
+
+
+def test_one_failing_node_does_not_hide_the_others() -> None:
+    transport = FakeTransport({NODES[0]: "raise", NODES[1]: "fail"})
+    result = Fleet.run(request(), transport, lists=LISTS)
+    assert [line["node"] for line in result["nodes"]] == NODES
+    assert [line["ok"] for line in result["nodes"]] == [False, False, True]
+    assert result["nodes"][1]["summary"] == "exit code 3"
+    assert result["nodes"][2]["summary"] == "fine"
+    assert not result["ok"]
+    assert result["summary"] == "1 of 3 nodes done, 2 failed."
+    assert [c[0] for c in transport.calls] == NODES
+
+
+def test_every_node_takes_its_own_lock_in_turn() -> None:
+    transport = FakeTransport()
+    result = Fleet.run(request(), transport, lists=LISTS)
+    assert result["ok"]
+    expected = []
+    for node in NODES:
+        expected += [("take", node, "night.resume"), ("release", node, "night.resume")]
+    assert transport.locks == expected
+
+
+def test_a_busy_node_is_a_line_with_the_holder_and_the_rest_run() -> None:
+    transport = FakeTransport({NODES[1]: "busy"})
+    result = Fleet.run(request(), transport, lists=LISTS)
+    busy = result["nodes"][1]
+    assert busy["busy"] and not busy["ok"]
+    assert "another admin is running update.run" in busy["summary"]
+    assert [line["ok"] for line in result["nodes"]] == [True, False, True]
+    assert (NODES[1], "night.resume") not in transport.calls
+
+
+def test_a_read_action_takes_no_lock() -> None:
+    transport = FakeTransport()
+    result = Fleet.run(request("status"), transport, lists=LISTS)
+    assert result["ok"] and transport.locks == []
+
+
+def test_the_run_takes_the_wrapped_actions_resolved_risk() -> None:
+    assert Fleet.resolved(request("status"))["risk"] == "read"
+    assert Fleet.resolved(request("night.resume"))["risk"] == "change"
+    assert Fleet.resolved(request("update.run"))["risk"] == "risky"
+
+
+def test_refusals_run_nothing() -> None:
+    transport = FakeTransport()
+    for bad in (
+        request("fleet.run", inputs={"action": "status", "inputs": {}}),  # not itself
+        request("backup.restore"),  # not marked for fleets
+        {"action": "status", "inputs": {}},  # no selection
+        {"action": "status", "inputs": {}, "nodes": NODES, "tag": "web"},  # both
+        request("night.pause", inputs={}),  # a missing input
+        request("status", inputs={"extra": 1}),  # an unknown input
+        {"action": "status", "inputs": {}, "tag": "nobody"},  # a tag nobody carries
+    ):
+        result = Fleet.run(bad, transport, lists=LISTS)
+        assert result["ok"] is False and result["nodes"] == []
+    assert transport.calls == []
+
+
+def test_a_tag_selects_its_nodes_sorted() -> None:
+    for node in (NODES[2], NODES[0]):
+        assert Fleet.tag_set(node, "edge")["ok"]
+    Fleet.tag_set(NODES[1], "core")
+    transport = FakeTransport()
+    result = Fleet.run({"action": "status", "inputs": {}, "tag": "edge"}, transport, lists=LISTS)
+    assert [line["node"] for line in result["nodes"]] == [NODES[0], NODES[2]]
+
+
+def test_duplicate_nodes_are_refused_by_the_catalogue() -> None:
+    transport = FakeTransport()
+    result = Fleet.run(request(nodes=[NODES[0], NODES[0]]), transport, lists=LISTS)
+    assert result["ok"] is False and transport.calls == []
+
+
+def test_tags_set_remove_and_persist_privately() -> None:
+    assert Fleet.tag_set(NODES[0], "web")["tags"] == ["web"]
+    assert Fleet.tag_set(NODES[0], "web")["tags"] == ["web"]
+    assert Fleet.tag_set(NODES[0], "alpha")["tags"] == ["alpha", "web"]
+    assert Fleet.tags() == {NODES[0]: ["alpha", "web"]}
+    assert stat.S_IMODE(Fleet.tags_path().stat().st_mode) == 0o600
+    assert Fleet.tag_remove(NODES[0], "web")["tags"] == ["alpha"]
+    assert Fleet.tag_remove(NODES[0], "web")["ok"] is False
+    Fleet.forget_node(NODES[0])
+    assert Fleet.tags() == {}
+
+
+def test_an_unknown_node_cannot_be_tagged() -> None:
+    assert Fleet.tag_set("44444444-4444-4444-8444-444444444444", "web", known=NODES)["ok"] is False
+    assert Fleet.tags() == {}
+
+
+def test_a_damaged_tags_file_reads_as_no_tags() -> None:
+    Fleet.tag_set(NODES[0], "web")
+    Fleet.tags_path().write_text("{not json")
+    assert Fleet.tags() == {}
+
+
+def test_the_job_function_reports_one_log_line_per_node() -> None:
+    lines: list[str] = []
+    stages: list[tuple[int | None, str]] = []
+    function = Fleet.job(FakeTransport({NODES[0]: "fail"}), LISTS)
+    result = function(request(), progress=lambda p, s: stages.append((p, s)), log=lines.append)
+    assert len(lines) == 3 and lines[0].startswith(f"{NODES[0]}: failed")
+    assert stages[0][0] == 0 and "1 of 3" in stages[0][1]
+    assert result["ok"] is False
+
+
+@pytest.mark.parametrize("name", ["fleet.run", "fleet.tag.set", "fleet.tag.remove"])
+def test_the_catalogue_knows_the_fleet_actions(name: str) -> None:
+    from dreamference.admin import catalogue
+
+    assert name in catalogue.load_catalogue()["actions"]
