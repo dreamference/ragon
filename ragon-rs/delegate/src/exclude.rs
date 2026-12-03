@@ -569,6 +569,8 @@ mod tests {
             ("dreamference/audit/egress_audit.py", "egress"),
             ("dreamference/audit/strace_parser.py", "egress"),
             ("desktop/electron/src/egress.ts", "egress"),
+            ("desktop/shared/policy.ts", "egress"),
+            ("ide/vscode/src/policy.ts", "egress"),
             ("ragon-rs/web/policy.json", "egress"),
             ("ragon-rs/src/audit.rs", "egress"),
             ("ragon-rs/release-signing.pub", "keys"),
