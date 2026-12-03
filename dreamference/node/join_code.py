@@ -8,24 +8,34 @@ the primary, syncs the model and checks the result. The code is a secret (it let
 - a code works once: redeeming deletes it before anything else happens, whatever follows;
 - a code expires (at most one hour);
 - a wrong code is refused, never says whether a code exists, and after `MAX_FAILURES` wrong tries
-  every open code is withdrawn (the new box mints again);
-- the comparison is constant time.
+  every open code is withdrawn (mint again on the primary);
+- the comparison is constant time;
+- load, change and save of the store run under one exclusive file lock, so a code is redeemed by
+  exactly one caller even across processes and threads; an unreadable or malformed store refuses;
+- a redeem names the new box's node id and public key; the primary records a one-time pairing
+  grant for that key only, and returns its own node id, name, public key and host key fingerprint,
+  which the new box checks against the id the QR carried.
 
 Everything the steps need from the world (the primary, the pairing, the settings, the model
 sync, the check) arrives through `Any`, so tests need no ssh, mDNS or network.
 """
 
+import fcntl
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import socket
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, TypeVar
 
 from dreamference.node.join_transport import JoinTransport
+from dreamference.node.node_identity import NodeIdentity
 
 T = TypeVar("T")
 MAX_TTL_S: Final[int] = 3600
@@ -36,6 +46,7 @@ GROUP_LEN: Final[int] = 4
 ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O/1/I/L
 PAYLOAD_PREFIX: Final[str] = "ragon-join:"
 SEPARATOR: Final[str] = "#"
+PAIRING_TTL_S: Final[int] = 600
 
 # User-facing text, one table (keys ready for the translation table).
 TEXT: Final[dict[str, str]] = {
@@ -48,6 +59,8 @@ TEXT: Final[dict[str, str]] = {
     "join.step.model": "Copying the model",
     "join.step.check": "Checking the node",
     "join.failed": "Joining stopped at: {step}. {detail}",
+    "join.failed_step": "Joining stopped at: {step}.",
+    "join.wrong_primary": "The primary is not the one the code came from. Nothing was set.",
     "join.done": "This node has joined {primary}.",
 }
 
@@ -62,25 +75,58 @@ class JoinCode:
         return base / "dreamference" / "join-codes.json"
 
     @classmethod
+    @contextmanager
+    def _locked(cls) -> Iterator[None]:
+        """Hold an exclusive lock on the store across load, change and save."""
+        path = cls.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    @classmethod
+    def _closed(cls) -> dict[str, Any]:
+        return {"failures": MAX_FAILURES, "codes": [], "pairings": []}
+
+    @classmethod
     def _load(cls) -> dict[str, Any]:
+        """Read the store; a missing file is empty, any other trouble refuses everything."""
         try:
             data = json.loads(cls.path().read_text())
+        except FileNotFoundError:
+            return {"failures": 0, "codes": [], "pairings": []}
         except (OSError, ValueError):
-            return {"failures": 0, "codes": []}
+            return cls._closed()
         if not isinstance(data, dict) or not isinstance(data.get("codes"), list):
-            return {"failures": 0, "codes": []}
-        data["failures"] = int(data.get("failures") or 0)
+            return cls._closed()
+        failures = data.get("failures", 0)
+        pairings = data.get("pairings", [])
+        if (
+            isinstance(failures, bool)
+            or not isinstance(failures, int)
+            or not isinstance(pairings, list)
+            or not all(isinstance(e, dict) for e in data["codes"] + pairings)
+        ):
+            return cls._closed()
+        data["failures"] = failures
+        data["pairings"] = pairings
         return data
 
     @classmethod
     def _save(cls, data: dict[str, Any]) -> None:
         path = cls.path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            handle.write(json.dumps(data))
-        staging.replace(path)
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data))
+            Path(name).replace(path)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
 
     @classmethod
     def _digest(cls, salt: str, code: str) -> str:
@@ -116,69 +162,133 @@ class JoinCode:
         raw = "".join(secrets.choice(ALPHABET) for _ in range(CODE_GROUPS * GROUP_LEN))
         salt = secrets.token_hex(8)
         current = now()
-        data = cls._load()
-        data["failures"] = 0
-        data["codes"] = [c for c in data["codes"] if c.get("expires", 0) > current]
-        data["codes"].append(
-            {
-                "salt": salt,
-                "hash": cls._digest(salt, raw),
-                "expires": current + ttl_s,
-                "model": model,
-            }
-        )
-        cls._save(data)
+        with cls._locked():
+            data = cls._load()
+            data["failures"] = 0
+            data["codes"] = [c for c in data["codes"] if c.get("expires", 0) > current]
+            data["pairings"] = [p for p in data["pairings"] if p.get("expires", 0) > current]
+            data["codes"].append(
+                {
+                    "salt": salt,
+                    "hash": cls._digest(salt, raw),
+                    "expires": current + ttl_s,
+                    "model": model,
+                }
+            )
+            cls._save(data)
         shown = "-".join(raw[i : i + GROUP_LEN] for i in range(0, len(raw), GROUP_LEN))
         return {"code": shown, "expires": current + ttl_s, "model": model}
 
     @classmethod
-    def payload(cls, code: str, address: str) -> str:
-        """The text a QR carries: the primary's address and the code."""
-        return f"{PAYLOAD_PREFIX}{address}{SEPARATOR}{code}"
+    def payload(cls, code: str, address: str, node_id: str = "") -> str:
+        """The text a QR carries: the primary's address, the code and the primary's node id."""
+        text = f"{PAYLOAD_PREFIX}{address}{SEPARATOR}{code}"
+        return f"{text}{SEPARATOR}{node_id}" if node_id else text
 
     @classmethod
-    def parse_payload(cls, text: str) -> tuple[str, str] | None:
-        """Split a scanned payload into (address, code), or None when it is not one."""
+    def parse_payload(cls, text: str) -> tuple[str, str, str] | None:
+        """Split a scanned payload into (address, code, node id or ""), or None."""
         if not text.startswith(PAYLOAD_PREFIX) or SEPARATOR not in text:
             return None
-        address, _, code = text[len(PAYLOAD_PREFIX) :].partition(SEPARATOR)
-        return (address, code) if address and code else None
+        address, _, rest = text[len(PAYLOAD_PREFIX) :].partition(SEPARATOR)
+        code, _, node_id = rest.partition(SEPARATOR)
+        return (address, code, node_id) if address and code else None
 
     @classmethod
-    def redeem(cls, code: str, now: Callable[[], float] = time.time) -> dict[str, Any] | None:
+    def primary_identity(cls) -> dict[str, Any]:
+        """The primary's own node id and name (the key and host key come from the pairing)."""
+        return {"node_id": NodeIdentity.ensure(), "name": socket.gethostname()}
+
+    @classmethod
+    def redeem(
+        cls,
+        code: str,
+        box_node_id: str,
+        box_public_key: str,
+        identity: dict[str, Any] | None = None,
+        now: Callable[[], float] = time.time,
+    ) -> dict[str, Any] | None:
         """Redeem a code on the primary: the grant on success, None on any refusal.
 
-        A matching, unexpired code is removed before this returns, so a second use fails. After
-        `MAX_FAILURES` wrong tries every open code is withdrawn. The refusal is the same for a
-        wrong, expired and used code.
+        Runs under the store lock, so exactly one caller gets a code. A matching, unexpired code
+        is removed before this returns, so a second use fails. The new box must name its node id
+        and public key; the primary records a one-time pairing grant for that key only
+        (`pairing_granted`). After `MAX_FAILURES` wrong tries every open code is withdrawn. The
+        refusal is the same for a wrong, expired and used code.
+
+        Args:
+            code: What was typed or scanned.
+            box_node_id: The new box's node id.
+            box_public_key: The new box's pairing public key.
+            identity: The primary's node id, name, public key and host key fingerprint; the
+                node id and name when None.
+            now: Clock, for tests.
+
+        Returns:
+            The grant: `model` plus the primary's `identity`; None when refused.
         """
-        data = cls._load()
-        current = now()
-        if data["failures"] >= MAX_FAILURES:
-            return None
-        match: dict[str, Any] | None = None
-        for entry in data["codes"]:
-            same = hmac.compare_digest(
-                entry.get("hash", ""), cls._digest(entry.get("salt", ""), code)
-            )
-            if same and entry.get("expires", 0) > current:
-                match = entry
-        if match is None:
-            data["failures"] += 1
+        with cls._locked():
+            data = cls._load()
+            current = now()
             if data["failures"] >= MAX_FAILURES:
-                data["codes"] = []
+                return None
+            match: dict[str, Any] | None = None
+            for entry in data["codes"]:
+                same = hmac.compare_digest(
+                    str(entry.get("hash", "")), cls._digest(str(entry.get("salt", "")), code)
+                )
+                if same and entry.get("expires", 0) > current:
+                    match = entry
+            if match is None or not box_node_id.strip() or not box_public_key.strip():
+                data["failures"] += 1
+                if data["failures"] >= MAX_FAILURES:
+                    data["codes"] = []
+                    data["pairings"] = []
+                cls._save(data)
+                return None
+            data["codes"] = [c for c in data["codes"] if c is not match]
+            data["failures"] = 0
+            data["pairings"].append(
+                {
+                    "node_id": box_node_id.strip(),
+                    "public_key": box_public_key.strip(),
+                    "expires": current + PAIRING_TTL_S,
+                }
+            )
             cls._save(data)
-            return None
-        data["codes"] = [c for c in data["codes"] if c is not match]
-        data["failures"] = 0
-        cls._save(data)
-        return {"model": match.get("model")}
+        return {**(identity or cls.primary_identity()), "model": match.get("model")}
+
+    @classmethod
+    def pairing_granted(
+        cls, box_node_id: str, box_public_key: str, now: Callable[[], float] = time.time
+    ) -> bool:
+        """Whether the primary holds an unexpired one-time pairing grant for this key."""
+        with cls._locked():
+            data = cls._load()
+            current = now()
+            return any(
+                p.get("node_id") == box_node_id
+                and hmac.compare_digest(str(p.get("public_key", "")), box_public_key)
+                and p.get("expires", 0) > current
+                for p in data["pairings"]
+            )
 
     @classmethod
     def join(
-        cls, code: str, transport: JoinTransport, progress: Callable[[str], None] | None = None
+        cls,
+        code: str,
+        transport: JoinTransport,
+        progress: Callable[[str], None] | None = None,
+        expected_node_id: str = "",
     ) -> str:
         """Run the join on the new box.
+
+        Args:
+            code: The typed or scanned code.
+            transport: The calls to the primary and this box.
+            progress: Called with each step's label.
+            expected_node_id: The primary's node id from the QR; a grant naming another id is
+                refused at the `primary` step.
 
         Returns:
             The user-facing success line.
@@ -189,7 +299,7 @@ class JoinCode:
         grant: dict[str, Any] = {}
         steps: tuple[tuple[str, str, Callable[[], bool]], ...] = (
             ("pair", "join.step.pair", lambda: transport.pair(grant)),
-            ("primary", "join.step.primary", lambda: cls._pin(transport, grant)),
+            ("primary", "join.step.primary", lambda: cls._pin(transport, grant, expected_node_id)),
             ("model", "join.step.model", lambda: transport.sync_model(grant.get("model"))),
             ("check", "join.step.check", transport.check),
         )
@@ -203,12 +313,19 @@ class JoinCode:
             if progress:
                 progress(TEXT[key])
             if not cls._attempt(step, action):
-                raise cls._error(step, TEXT["join.failed"].format(step=step, detail=""))
+                raise cls._error(step, TEXT["join.failed_step"].format(step=TEXT[key]))
         return TEXT["join.done"].format(primary=grant.get("name") or grant.get("node_id", ""))
 
     @classmethod
-    def _pin(cls, transport: JoinTransport, grant: dict[str, Any]) -> bool:
-        transport.set_primary(str(grant.get("node_id", "")))
+    def _pin(cls, transport: JoinTransport, grant: dict[str, Any], expected: str) -> bool:
+        node_id = str(grant.get("node_id") or "").strip()
+        if not node_id:
+            raise cls._error(
+                "primary", TEXT["join.failed_step"].format(step=TEXT["join.step.primary"])
+            )
+        if expected and node_id != expected:
+            raise cls._error("primary", TEXT["join.wrong_primary"])
+        transport.set_primary(node_id)
         return True
 
     @staticmethod
@@ -225,4 +342,6 @@ class JoinCode:
             raise
         except Exception as error:
             detail = type(error).__name__
-            raise cls._error(step, TEXT["join.failed"].format(step=step, detail=detail)) from error
+            raise cls._error(
+                step, TEXT["join.failed"].format(step=TEXT[f"join.step.{step}"], detail=detail)
+            ) from error
