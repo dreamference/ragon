@@ -326,3 +326,6 @@
 /tests/test_fleet_monitor_messages.py            @dreamference/nodes
 /dreamference/admin/fleet_file.py                 @dreamference/security @dreamference/web
 /tests/test_admin_fleet_file.py                   @dreamference/security @dreamference/web
+/release/                                       @dreamference/release
+/scripts/fit_table.py                           @dreamference/release
+/tests/test_fit_table.py                        @dreamference/release
