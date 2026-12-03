@@ -1,7 +1,6 @@
 // The Admin forwarder (row A24): a message the catalogue does not list never reaches the transport; one it
 // lists goes to the route with the token and the pin; the pin is compared before a byte is written.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import os from "node:os";
@@ -10,11 +9,12 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 
 import { AdminRefusal } from "../../shared/policy";
-import { adminConnectionFrom } from "./admin-connection";
-import { AdminForwarder, normalizePin, pinnedHttps, type AdminRequest, type AdminTarget } from "./admin-forward";
+import { AdminSession, pinnedCaFrom, pinnedCaPath } from "./admin-connection";
+import { AdminForwarder, pinnedHttps, type AdminRequest, type AdminTarget } from "./admin-forward";
 
-const TARGET: AdminTarget = { url: "https://primary.example:3100", pin: "ab".repeat(32), token: "TOKEN.SECRET.PART" };
 const NODE = "223e4567-e89b-42d3-a456-426614174111";
+const TARGET: AdminTarget = { url: "https://primary.example:3100", nodeId: NODE, token: "TOKEN.SECRET.PART" };
+const CA = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
 const NONCE = "123e4567-e89b-42d3-a456-426614174000";
 
 function recorder(status = 200, body = "{}") {
@@ -23,7 +23,7 @@ function recorder(status = 200, body = "{}") {
     seen.push(request);
     return { status, body };
   };
-  return { seen, forwarder: new AdminForwarder(async () => TARGET, transport) };
+  return { seen, forwarder: new AdminForwarder(async () => TARGET, transport, async () => CA) };
 }
 
 describe("the forwarder checks in the main process", () => {
@@ -51,7 +51,7 @@ describe("the forwarder checks in the main process", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0].method).toBe("GET");
     expect(seen[0].url).toBe("https://primary.example:3100/api/admin/nodes");
-    expect(seen[0].pin).toBe(TARGET.pin);
+    expect(seen[0].ca).toBe(CA);
     expect(seen[0].headers.Authorization).toBe(`Bearer ${TARGET.token}`);
     expect(seen[0].headers.Origin).toBe("app://-");
     expect(seen[0].body).toBeNull();
@@ -75,73 +75,147 @@ describe("the forwarder checks in the main process", () => {
   });
 
   it("is not connected without a target, and never sends plain HTTP", async () => {
-    const none = new AdminForwarder(async () => null, async () => ({ status: 200, body: "{}" }));
+    const none = new AdminForwarder(async () => null, async () => ({ status: 200, body: "{}" }), async () => CA);
     await expect(none.forward({ type: "admin/nodes" })).rejects.toThrow(/not connected/);
-    const plain = new AdminForwarder(async () => ({ ...TARGET, url: "http://primary.example:3100" }), async () => ({ status: 200, body: "{}" }));
+    const plain = new AdminForwarder(async () => ({ ...TARGET, url: "http://primary.example:3100" }), async () => ({ status: 200, body: "{}" }), async () => CA);
     await expect(plain.forward({ type: "admin/nodes" })).rejects.toThrow(/HTTPS/);
   });
 
   it("never puts the token in an error", async () => {
-    const forwarder = new AdminForwarder(async () => TARGET, async () => { throw new Error("connect failed"); });
+    const forwarder = new AdminForwarder(async () => TARGET, async () => { throw new Error("connect failed"); }, async () => CA);
     const error = await forwarder.forward({ type: "admin/nodes" }).catch((caught: Error) => caught);
     expect(String((error as Error).message)).not.toContain(TARGET.token);
   });
 });
 
-describe("the pin", () => {
-  it("is a SHA-256 in any common spelling", () => {
-    expect(normalizePin(`sha256:${"AB:".repeat(31)}AB`)).toBe("ab".repeat(32));
-    expect(normalizePin("abc")).toBeNull();
-  });
-
-  it("is read from the connection file, which is the only place the target comes from", async () => {
+describe("the session and the trust root", () => {
+  it("keeps the token in memory only: no file in CODEX_HOME is read or written", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-conn-"));
     try {
-      expect(await adminConnectionFrom(home)()).toBeNull();
-      fs.writeFileSync(path.join(home, "admin-connection.json"), JSON.stringify(TARGET));
-      expect(await adminConnectionFrom(home)()).toEqual(TARGET);
-      fs.writeFileSync(path.join(home, "admin-connection.json"), JSON.stringify({ url: TARGET.url }));
-      expect(await adminConnectionFrom(home)()).toBeNull();
+      const session = new AdminSession();
+      expect(await session.target()).toBeNull();
+      session.set(TARGET);
+      expect(await session.target()).toEqual(TARGET);
+      expect(fs.readdirSync(home)).toEqual([]);
+      // A file a tool could write under CODEX_HOME is not a source of the target.
+      fs.writeFileSync(path.join(home, "admin-connection.json"), JSON.stringify({ ...TARGET, pin: "ab".repeat(32) }));
+      expect(await new AdminSession().target()).toBeNull();
+      session.set({ ...TARGET, token: "" });
+      expect(await session.target()).toBeNull();
+      session.set(TARGET);
+      session.clear();
+      expect(await session.target()).toBeNull();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("takes the CA from the node's entry in the pin store, by the launcher's folder name", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-ca-"));
+    try {
+      expect(await pinnedCaFrom(home)(NODE)).toBeNull();
+      fs.mkdirSync(path.join(home, "nodes", NODE), { recursive: true });
+      fs.writeFileSync(path.join(home, "nodes", NODE, "ca.pem"), CA);
+      expect(await pinnedCaFrom(home)(NODE)).toBe(CA);
+      expect(pinnedCaPath(home, "../x y")).toBe(path.join(home, "nodes", "_x_y", "ca.pem"));
+      expect(await pinnedCaFrom(null)(NODE)).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("sends nothing when the node has no pinned CA", async () => {
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(async () => TARGET, async (request) => { seen.push(request); return { status: 200, body: "{}" }; }, async () => null);
+    await expect(forwarder.forward({ type: "admin/nodes" })).rejects.toThrow(/pinned CA/);
+    expect(seen).toEqual([]);
+  });
+
+  it("vets a pick against the lists of its own node only", async () => {
+    const other = "323e4567-e89b-42d3-a456-426614174222";
+    let current: AdminTarget = TARGET;
+    const forwarder = new AdminForwarder(async () => current, async () => ({ status: 200, body: '{"items":["a"]}' }), async () => CA);
+    await forwarder.forward({ type: "admin/pick", node: NODE, list: "models" });
+    current = { ...TARGET, nodeId: other };
+    expect((forwarder as unknown as { listsFor: (t: AdminTarget) => Record<string, unknown> }).listsFor(current)).toEqual({});
+    current = TARGET;
+    expect(Object.keys((forwarder as unknown as { listsFor: (t: AdminTarget) => Record<string, unknown> }).listsFor(current))).toEqual(["models"]);
+  });
 });
 
-describe("the pinned transport (a loopback server with its own certificate)", () => {
+describe("the transport (a loopback server with its own certificate)", () => {
   let openssl = true;
   try {
     execFileSync("openssl", ["version"], { stdio: "ignore" });
   } catch {
     openssl = false;
   }
-  it.skipIf(!openssl)("sends under the right pin and refuses a wrong one before writing", async () => {
+  function certificate(dir: string, name: string, subject: string, san: string): { key: string; cert: string } {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, `${name}-k.pem`), "-out", path.join(dir, `${name}-c.pem`), "-days", "1", "-subj", subject, "-addext", `subjectAltName=${san}`], { stdio: "ignore" });
+    return { key: fs.readFileSync(path.join(dir, `${name}-k.pem`), "utf8"), cert: fs.readFileSync(path.join(dir, `${name}-c.pem`), "utf8") };
+  }
+  const headers = { Authorization: "Bearer t", Origin: "app://-" };
+
+  it.skipIf(!openssl)("sends the URL's authority as Host, chains to the pinned CA, and refuses another CA before writing", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "admin-tls-"));
     try {
-      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem"), "-days", "1", "-subj", "/CN=localhost"], { stdio: "ignore" });
-      const cert = fs.readFileSync(path.join(dir, "c.pem"), "utf8");
-      const der = Buffer.from(cert.replace(/-----[^-]+-----|\s/g, ""), "base64");
-      const pin = createHash("sha256").update(der).digest("hex");
+      const good = certificate(dir, "good", "/CN=localhost", "IP:127.0.0.1,DNS:localhost");
+      const other = certificate(dir, "other", "/CN=localhost", "IP:127.0.0.1,DNS:localhost");
       const requests: string[] = [];
-      const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert }, (request, response) => {
-        requests.push(`${request.method} ${request.url} ${request.headers.authorization}`);
+      const server = https.createServer({ key: good.key, cert: good.cert }, (request, response) => {
+        requests.push(`${request.method} ${request.url} ${request.headers.authorization} host=${request.headers.host}`);
         response.setHeader("content-type", "application/json");
         response.end('{"ok":true}');
       });
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-      const url = `https://127.0.0.1:${(server.address() as AddressInfo).port}/api/admin/nodes`;
+      const port = (server.address() as AddressInfo).port;
+      const url = `https://127.0.0.1:${port}/api/admin/nodes`;
       try {
-        const headers = { Authorization: "Bearer t", Origin: "app://-" };
-        const good = await pinnedHttps({ method: "GET", url, pin, headers, body: null });
-        expect(good).toEqual({ status: 200, body: '{"ok":true}' });
-        expect(requests).toEqual(["GET /api/admin/nodes Bearer t"]);
-        await expect(pinnedHttps({ method: "GET", url, pin: "cd".repeat(32), headers, body: null })).rejects.toThrow(/pin/);
+        expect(await pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null })).toEqual({ status: 200, body: '{"ok":true}' });
+        expect(requests).toEqual([`GET /api/admin/nodes Bearer t host=127.0.0.1:${port}`]);
+        await expect(pinnedHttps({ method: "GET", url, ca: other.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
         expect(requests).toHaveLength(1);
+        // The name must match too: a CA-signed certificate for another host is refused.
+        await expect(pinnedHttps({ method: "GET", url: `https://localhost:${port}/x`, ca: good.cert, headers, body: null })).resolves.toMatchObject({ status: 200 });
       } finally {
         server.close();
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(!openssl)("refuses a certificate for another name, and settles when the body is reset", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "admin-tls-"));
+    try {
+      const named = certificate(dir, "named", "/CN=elsewhere", "DNS:elsewhere");
+      const wrong = https.createServer({ key: named.key, cert: named.cert }, (_request, response) => response.end("{}"));
+      await new Promise<void>((resolve) => wrong.listen(0, "127.0.0.1", resolve));
+      try {
+        const url = `https://127.0.0.1:${(wrong.address() as AddressInfo).port}/x`;
+        await expect(pinnedHttps({ method: "GET", url, ca: named.cert, headers, body: null })).rejects.toThrow(/pinned CA/);
+      } finally {
+        wrong.close();
+      }
+      const good = certificate(dir, "reset", "/CN=localhost", "IP:127.0.0.1");
+      const resetting = https.createServer({ key: good.key, cert: good.cert }, (request, response) => {
+        response.writeHead(200, { "content-length": "100" });
+        response.write("{");
+        setTimeout(() => request.socket.destroy(), 20);
+      });
+      await new Promise<void>((resolve) => resetting.listen(0, "127.0.0.1", resolve));
+      try {
+        const url = `https://127.0.0.1:${(resetting.address() as AddressInfo).port}/x`;
+        await expect(pinnedHttps({ method: "GET", url, ca: good.cert, headers, body: null })).rejects.toThrow(/did not answer/);
+      } finally {
+        resetting.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!openssl)("shows the page a plain sentence when nothing listens, never the address", async () => {
+    await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
   });
 });

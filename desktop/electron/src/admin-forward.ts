@@ -3,27 +3,27 @@
 // The page never opens a network connection: it sends `admin/*` messages through the one IPC channel,
 // the main process checks each against the catalogue in `ragon-rs/web/policy.json` (`adminActions`,
 // read through shared/policy.ts) and forwards it over HTTPS to the primary's `/api/admin/*` routes,
-// under the node's certificate pin and with the signed-in token (aud `ragon-web`). The token and the
+// under the node's pinned CA and with the signed-in token (aud `ragon-web`). The token and the
 // pin stay here: the page gets the status and the JSON answer, never either. Another hop checks again.
 
-import { createHash } from "node:crypto";
 import https from "node:https";
 import tls from "node:tls";
 
 import { AdminRefusal, vetAdminMessage } from "../../shared/policy";
 import { ADMIN_TEXT } from "./admin-text";
 
-/** Where the primary is and what to present to it. `pin` is the SHA-256 of its certificate (hex, `sha256:` and colons allowed). */
+/** Where the primary is and what to present to it: its node id names the pinned CA that its certificate must chain to. */
 export interface AdminTarget {
   url: string;
-  pin: string;
+  nodeId: string;
   token: string;
 }
 
 export interface AdminRequest {
   method: "GET" | "POST";
   url: string;
-  pin: string;
+  /** The pinned CA (PEM) of the primary node: the trust root of this one request. */
+  ca: string;
   headers: Record<string, string>;
   body: string | null;
 }
@@ -59,38 +59,46 @@ export const ADMIN_ORIGIN = "app://-";
 export const ADMIN_REPLY_MAX = 4 * 1024 * 1024;
 export const ADMIN_TIMEOUT_MS = 30_000;
 
-/** A pin as 64 lowercase hex digits, or null when it is not a SHA-256. */
-export function normalizePin(pin: string): string | null {
-  const hex = pin.trim().replace(/^sha256[:/]/i, "").replace(/:/g, "").toLowerCase();
-  return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
-}
-
-/** HTTPS to the primary under the pin: the certificate is compared before one byte of the request is written. */
+/** HTTPS to the primary: the certificate must chain to the pinned CA and carry the dialled name, checked before one byte is written. */
 export const pinnedHttps: AdminTransport = (request) =>
   new Promise((resolve, reject) => {
     const url = new URL(request.url);
-    const pin = normalizePin(request.pin);
     if (url.protocol !== "https:") return reject(new Error(ADMIN_TEXT["admin.plainHttp"]));
-    if (!pin) return reject(new Error(ADMIN_TEXT["admin.badPin"]));
+    if (!request.ca) return reject(new Error(ADMIN_TEXT["admin.badPin"]));
     const host = url.hostname.replace(/^\[|\]$/g, "");
-    const options: tls.ConnectionOptions = { host, port: Number(url.port || 443), rejectUnauthorized: false };
+    const options: tls.ConnectionOptions = { host, port: Number(url.port || 443), ca: [request.ca], rejectUnauthorized: true };
     if (!/^[0-9.]+$/.test(host) && !host.includes(":")) options.servername = host;
-    const socket = tls.connect(options);
-    const timer = setTimeout(() => socket.destroy(new Error(ADMIN_TEXT["admin.unreachable"])), ADMIN_TIMEOUT_MS);
-    socket.once("error", (error) => {
+    let settled = false;
+    const finish = (done: () => void): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      reject(error);
+      done();
+    };
+    const fail = (message: string): void => finish(() => reject(new Error(message)));
+    const socket = tls.connect(options);
+    const timer = setTimeout(() => {
+      fail(ADMIN_TEXT["admin.unreachable"]);
+      socket.destroy();
+    }, ADMIN_TIMEOUT_MS);
+    socket.once("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      fail(/CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|HOSTNAME/i.test(code) ? ADMIN_TEXT["admin.badPin"] : ADMIN_TEXT["admin.unreachable"]);
     });
     socket.once("secureConnect", () => {
-      const raw = socket.getPeerCertificate().raw;
-      const seen = raw ? createHash("sha256").update(raw).digest("hex") : "";
-      if (seen !== pin) {
+      if (!socket.authorized) {
         socket.destroy();
-        clearTimeout(timer);
-        return reject(new Error(ADMIN_TEXT["admin.badPin"]));
+        return fail(ADMIN_TEXT["admin.badPin"]);
       }
       const sent = https.request(
-        { method: request.method, host, path: `${url.pathname}${url.search}`, headers: request.headers, createConnection: () => socket },
+        {
+          method: request.method,
+          host,
+          path: `${url.pathname}${url.search}`,
+          // The Host header is the URL's authority (name and port), never the dialled address.
+          headers: { ...request.headers, Host: url.host },
+          createConnection: () => socket,
+        },
         (response) => {
           const parts: Buffer[] = [];
           let size = 0;
@@ -98,22 +106,19 @@ export const pinnedHttps: AdminTransport = (request) =>
             size += chunk.length;
             if (size > ADMIN_REPLY_MAX) {
               socket.destroy();
-              clearTimeout(timer);
-              reject(new Error(ADMIN_TEXT["admin.tooLarge"]));
+              fail(ADMIN_TEXT["admin.tooLarge"]);
               return;
             }
             parts.push(chunk);
           });
-          response.on("end", () => {
-            clearTimeout(timer);
-            resolve({ status: response.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8") });
-          });
+          response.on("end", () => finish(() => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8") })));
+          // A reset after the headers never ends the body: settle on every way it can stop.
+          response.on("aborted", () => fail(ADMIN_TEXT["admin.unreachable"]));
+          response.on("error", () => fail(ADMIN_TEXT["admin.unreachable"]));
+          response.on("close", () => fail(ADMIN_TEXT["admin.unreachable"]));
         },
       );
-      sent.once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
+      sent.once("error", () => fail(ADMIN_TEXT["admin.unreachable"]));
       sent.end(request.body ?? undefined);
     });
   });
@@ -122,18 +127,19 @@ type Lists = Record<string, readonly string[]>;
 
 export class AdminForwarder {
   /** The pick lists the primary last answered, by list id: a `pick:<list>` input is vetted against them. */
-  private lists: Lists = {};
+  private lists: Record<string, Lists> = {};
 
   constructor(
     private readonly target: () => Promise<AdminTarget | null>,
     private readonly transport: AdminTransport = pinnedHttps,
+    private readonly caOf: (nodeId: string) => Promise<string | null> = async () => null,
   ) {}
 
   /** Checks `message` against the catalogue, then forwards it. Refusals throw {@link AdminRefusal} before anything is sent. */
   async forward(message: unknown): Promise<AdminAnswer> {
     let vetted;
     try {
-      vetted = vetAdminMessage(message, this.lists);
+      vetted = vetAdminMessage(message, this.listsFor(await this.target()));
     } catch (error) {
       if (error instanceof AdminRefusal) throw new AdminRefusal(`${ADMIN_TEXT["admin.refused"]} (${error.message})`);
       throw error;
@@ -144,6 +150,8 @@ export class AdminForwarder {
     const target = await this.target();
     if (!target) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     if (!/^https:\/\//i.test(target.url)) throw new Error(ADMIN_TEXT["admin.plainHttp"]);
+    const ca = await this.caOf(target.nodeId);
+    if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
     const { type: _type, ...fields } = vetted;
     const base = new URL(target.url);
     base.pathname = `/api/admin/${route.path}`;
@@ -162,7 +170,7 @@ export class AdminForwarder {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = String(Buffer.byteLength(body));
     }
-    const reply = await this.transport({ method: route.method, url: base.toString(), pin: target.pin, headers, body });
+    const reply = await this.transport({ method: route.method, url: base.toString(), ca, headers, body });
     let parsed: unknown = null;
     if (reply.body.length > 0) {
       try {
@@ -171,12 +179,17 @@ export class AdminForwarder {
         throw new Error(ADMIN_TEXT["admin.notJson"]);
       }
     }
-    if (type === "admin/pick" && reply.status === 200) this.remember(String(fields.list), parsed);
+    if (type === "admin/pick" && reply.status === 200) this.remember(target.nodeId, String(fields.list), parsed);
     return { status: reply.status, body: parsed };
   }
 
-  private remember(list: string, answer: unknown): void {
+  /** The lists the primary of this node answered: another node's lists never vet this node's picks. */
+  private listsFor(target: AdminTarget | null): Lists {
+    return (target && this.lists[target.nodeId]) || {};
+  }
+
+  private remember(nodeId: string, list: string, answer: unknown): void {
     const items = Array.isArray(answer) ? answer : (answer as { items?: unknown; values?: unknown } | null)?.items ?? (answer as { values?: unknown } | null)?.values;
-    if (Array.isArray(items)) this.lists = { ...this.lists, [list]: items.map((item) => (typeof item === "string" ? item : String((item as { id?: unknown })?.id ?? ""))).filter(Boolean) };
+    if (Array.isArray(items)) this.lists = { ...this.lists, [nodeId]: { ...this.lists[nodeId], [list]: items.map((item) => (typeof item === "string" ? item : String((item as { id?: unknown })?.id ?? ""))).filter(Boolean) } };
   }
 }

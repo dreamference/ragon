@@ -1,11 +1,10 @@
 // Admin mode's desktop forwarder (ADMIN_UI row A24), the packaged main process against a stand-in primary:
 // an HTTPS server on loopback with its own certificate, standing in for the primary's `/api/admin/*`.
 // The page's message is checked in the main process: an unlisted type or action is refused and the primary
-// sees nothing; a listed one arrives over HTTPS under the pin with the token and the app origin; a wrong
-// pin sends nothing. Needs a display and the Vite build (`npm run package` first).
+// sees nothing; a listed one arrives over HTTPS under the pinned CA with the token and the app origin; a wrong
+// CA sends nothing. Needs a display and the Vite build (`npm run package` first).
 //   npm run e2e -- admin
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
@@ -28,24 +27,44 @@ interface Seen {
   url: string;
   authorization: string | undefined;
   origin: string | undefined;
+  host: string | undefined;
 }
 
 /** The stand-in primary: answers `/api/admin/nodes` and records every request. */
-async function primary(): Promise<{ url: string; pin: string; seen: Seen[]; close: () => void }> {
+/** A certificate that is not the stand-in's: the pin store holds another CA for the node. */
+const OTHER_CA = (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "admin-e2e-ca-"));
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem"), "-days", "1", "-subj", "/CN=other"], { stdio: "ignore" });
+  const pem = fs.readFileSync(path.join(dir, "c.pem"), "utf8");
+  fs.rmSync(dir, { recursive: true, force: true });
+  return pem;
+})();
+
+/** The launcher's pin store: `<CODEX_HOME>/nodes/<node id>/ca.pem`. */
+function pinNode(codexHome: string, pem: string): void {
+  fs.mkdirSync(path.join(codexHome, "nodes", NODE), { recursive: true });
+  fs.writeFileSync(path.join(codexHome, "nodes", NODE, "ca.pem"), pem);
+}
+
+/** The sign-in's stand-in: the session goes in through the app's environment, never through a file in CODEX_HOME. */
+function sessionEnv(url: string): Record<string, string> {
+  return { RAGON_ADMIN_E2E_SESSION: JSON.stringify({ url, nodeId: NODE, token: TOKEN }) };
+}
+
+async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; close: () => void }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "admin-e2e-tls-"));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem"), "-days", "1", "-subj", "/CN=localhost"], { stdio: "ignore" });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem"), "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], { stdio: "ignore" });
   const cert = fs.readFileSync(path.join(dir, "c.pem"), "utf8");
-  const pin = createHash("sha256").update(Buffer.from(cert.replace(/-----[^-]+-----|\s/g, ""), "base64")).digest("hex");
   const seen: Seen[] = [];
   const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert }, (request, response) => {
-    seen.push({ method: request.method ?? "", url: request.url ?? "", authorization: request.headers.authorization, origin: request.headers.origin });
+    seen.push({ method: request.method ?? "", url: request.url ?? "", authorization: request.headers.authorization, origin: request.headers.origin, host: request.headers.host });
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ nodes: [{ id: NODE, name: "primary", lock: null }] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     url: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    pin,
+    cert,
     seen,
     close: () => {
       server.close();
@@ -66,15 +85,16 @@ async function sendFromPage(page: import("@playwright/test").Page, message: unkn
   }, message);
 }
 
-test("Admin messages are checked in the main process and forwarded over HTTPS under the pin", async () => {
+test("Admin messages are checked in the main process and forwarded over HTTPS under the pinned CA", async () => {
   test.setTimeout(120_000);
   const stand = await primary();
   const session = await open({
     waitForThreads: false,
+    env: sessionEnv(stand.url),
     prepare: (home) => {
       const codexHome = path.join(home, ".ragon");
       fs.mkdirSync(codexHome, { recursive: true });
-      fs.writeFileSync(path.join(codexHome, "admin-connection.json"), JSON.stringify({ url: stand.url, pin: stand.pin, token: TOKEN }), { mode: 0o600 });
+      pinNode(codexHome, stand.cert);
     },
   });
   try {
@@ -90,7 +110,7 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
     const listed = (await sendFromPage(page, { type: "admin/nodes" })) as { ok: { status: number; body: { nodes: { id: string }[] } } };
     expect(listed.ok.status).toBe(200);
     expect(listed.ok.body.nodes[0].id).toBe(NODE);
-    expect(stand.seen).toEqual([{ method: "GET", url: "/api/admin/nodes", authorization: `Bearer ${TOKEN}`, origin: "app://-" }]);
+    expect(stand.seen).toEqual([{ method: "GET", url: "/api/admin/nodes", authorization: `Bearer ${TOKEN}`, origin: "app://-", host: new URL(stand.url).host }]);
 
     // The page never gets the token back.
     expect(JSON.stringify(listed)).not.toContain(TOKEN);
@@ -105,10 +125,11 @@ test("a certificate that is not the pinned one gets no request", async () => {
   const stand = await primary();
   const session = await open({
     waitForThreads: false,
+    env: sessionEnv(stand.url),
     prepare: (home) => {
       const codexHome = path.join(home, ".ragon");
       fs.mkdirSync(codexHome, { recursive: true });
-      fs.writeFileSync(path.join(codexHome, "admin-connection.json"), JSON.stringify({ url: stand.url, pin: "cd".repeat(32), token: TOKEN }), { mode: 0o600 });
+      pinNode(codexHome, OTHER_CA);
     },
   });
   try {
