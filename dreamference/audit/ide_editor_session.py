@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.strace_parser import StraceParser
+from dreamference.config.ports import DEFAULT_MODEL_PORT
 
 # The runner script, relative to the checkout (row I12 provides it). Its contract:
 #   - it is started as `node <script>`, under the audit's strace, with the environment below;
@@ -41,7 +42,8 @@ from dreamference.audit.strace_parser import StraceParser
 #     to IDE_ENV_RAGON;
 #   - it sends IDE_ENV_PROMPT from the panel, waits for the reply, closes the editor;
 #   - it writes IDE_ENV_RESULT as JSON: {"replied": bool, "extension_host_pid": int} (the
-#     extension host's `process.pid`; may be omitted, then the scope is found from the trace);
+#     extension host's `process.pid`; without it the scope cannot be shown and the run is
+#     unproven);
 #   - it exits 0 when it ran to the end. It downloads nothing while traced: the editor is
 #     already on disk.
 IDE_RUNNER: Final[str] = "ide/vscode/test/e2e/egress-run.mjs"
@@ -92,7 +94,10 @@ _TID: Final[str] = r"^(?:\[pid\s+(\d+)\]\s+|(\d+)\s+)"
 CREATION_START: Final[re.Pattern] = re.compile(_TID + r"(?:clone3?|v?fork)\((.*)$")
 CREATION_RESUMED: Final[re.Pattern] = re.compile(_TID + r"<\.\.\. (?:clone3?|v?fork) resumed>(.*)$")
 CREATED: Final[re.Pattern] = re.compile(r"\)\s*=\s*(\d+)\s*$")
-EXECVE_PATH: Final[re.Pattern] = re.compile(_TID + r'execve\("((?:[^"\\]|\\.)*)"')
+EXECVE_PATH: Final[re.Pattern] = re.compile(_TID + r'execve\("((?:[^"\\]|\\.)*)"(.*)$')
+EXECVE_RESUMED: Final[re.Pattern] = re.compile(_TID + r"<\.\.\. execve resumed>(.*)$")
+# An execve that succeeded: `= 0` at the end of its line.
+SUCCEEDED: Final[re.Pattern] = re.compile(r"=\s*0\s*$")
 ANY_TID: Final[re.Pattern] = re.compile(_TID)
 
 
@@ -106,8 +111,10 @@ class IdeEditorSession:
         Returns:
             str | None: Its path.
         """
-        from dreamference.runner.codex_branded_builder import REPO_ROOT
+        from dreamference.runner.codex_branded_builder import REPO_ROOT, CodexBrandedBuilder
 
+        if not CodexBrandedBuilder.has_source():
+            return None
         path = Path(REPO_ROOT, IDE_RUNNER)
         return str(path) if path.is_file() else None
 
@@ -168,28 +175,44 @@ class IdeEditorSession:
         return str(path)
 
     @classmethod
-    def node_destinations(cls, vllm_host: str) -> frozenset[str]:
-        """The node's gate as `addr:port` destinations, when it is off this machine.
-
-        Only the exact address and port of the configured model server are admitted, never a
-        port on any address. The name is resolved here, outside the trace; a lookup by the
-        traced processes is still a finding. On loopback the port allowlist covers it.
+    def gate(cls, vllm_host: str) -> tuple[str, int]:
+        """The configured model server's host and port.
 
         Args:
             vllm_host: The model server's base URL.
 
         Returns:
-            frozenset[str]: The destinations, empty when the node is this machine or its name
-            does not resolve.
+            tuple[str, int]: Host (empty when the URL names none) and port.
         """
         parsed = urlparse(vllm_host if URL_SCHEME_SEPARATOR in vllm_host else f"http://{vllm_host}")
-        if not parsed.hostname:
-            return frozenset()
         port = parsed.port or (
             HTTPS_DEFAULT_PORT if parsed.scheme == HTTPS_SCHEME else HTTP_DEFAULT_PORT
         )
+        return parsed.hostname or "", port
+
+    @classmethod
+    def node_destinations(cls, vllm_host: str) -> frozenset[str]:
+        """The node's gate as `addr:port` destinations, when it is off this machine.
+
+        Only the exact address of the configured model server, on the gate's port (§6: the
+        node's gate, `:8000`), is admitted; a model server configured on another port admits
+        nothing off this machine. The name is resolved here, outside the trace; a lookup by
+        the traced processes is still a finding, so a node named by a host name only passes
+        when the name resolves without DNS (an address, or `/etc/hosts`). On loopback the port
+        allowlist covers it.
+
+        Args:
+            vllm_host: The model server's base URL.
+
+        Returns:
+            frozenset[str]: The destinations, empty when the node is this machine, is not on
+            the gate's port, or its name does not resolve.
+        """
+        host, port = cls.gate(vllm_host)
+        if not host or port != DEFAULT_MODEL_PORT:
+            return frozenset()
         try:
-            infos = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except (OSError, UnicodeError):
             return frozenset()
         addresses = {str(info[4][0]) for info in infos}
@@ -200,17 +223,19 @@ class IdeEditorSession:
         )
 
     @classmethod
-    def creations(cls, text: str) -> dict[str, tuple[str, bool]]:
+    def creations(cls, text: str) -> tuple[dict[str, tuple[str, bool]], set[str]]:
         """Every thread or process creation in the trace.
 
         Args:
             text: The raw trace.
 
         Returns:
-            dict[str, tuple[str, bool]]: The new thread id to the creating thread's id and
-            whether it is a thread of the same process (`CLONE_THREAD`).
+            tuple[dict[str, tuple[str, bool]], set[str]]: The new thread id to the creating
+            thread's id and whether it is a thread of the same process (`CLONE_THREAD`); and
+            the ids created more than once (reused), whose lines cannot be placed.
         """
         created: dict[str, tuple[str, bool]] = {}
+        reused: set[str] = set()
         pending: dict[str, str] = {}
         for raw in text.splitlines():
             line = raw.strip()
@@ -229,12 +254,14 @@ class IdeEditorSession:
                     continue
             child = CREATED.search(call)
             if child and child.group(1) != IN_CHILD:
+                if child.group(1) in created:
+                    reused.add(child.group(1))
                 created[child.group(1)] = (tid, THREAD_FLAG in call)
-        return created
+        return created, reused
 
     @classmethod
     def ragon_threads(cls, text: str, ragon_bin: str) -> list[str]:
-        """The thread ids that executed `ragon`, in trace order.
+        """The thread ids that executed `ragon`, in trace order; a failed execve does not count.
 
         Args:
             text: The raw trace.
@@ -246,13 +273,24 @@ class IdeEditorSession:
         names = {ragon_bin, os.path.realpath(ragon_bin)}
         base = Path(ragon_bin).name
         found: list[str] = []
+        pending: dict[str, bool] = {}
         for raw in text.splitlines():
-            match = EXECVE_PATH.match(raw.strip())
-            if not match:
+            line = raw.strip()
+            resumed = EXECVE_RESUMED.match(line)
+            match = None if resumed else EXECVE_PATH.match(line)
+            if resumed:
+                tid = resumed.group(1) or resumed.group(2)
+                ragon, rest = pending.pop(tid, False), resumed.group(3)
+            elif match:
+                tid = match.group(1) or match.group(2)
+                ragon = match.group(3) in names or Path(match.group(3)).name == base
+                rest = match.group(4)
+                if rest.rstrip().endswith(UNFINISHED):
+                    pending[tid] = ragon
+                    continue
+            else:
                 continue
-            path = match.group(3)
-            tid = match.group(1) or match.group(2)
-            if (path in names or Path(path).name == base) and tid not in found:
+            if ragon and SUCCEEDED.search(rest) and tid not in found:
                 found.append(tid)
         return found
 
@@ -260,9 +298,10 @@ class IdeEditorSession:
     def extension_host(
         cls, created: dict[str, tuple[str, bool]], ragon_tids: list[str]
     ) -> str | None:
-        """The process that started the first `ragon`: the extension host, found from the trace.
+        """The process that started the first `ragon`, found from the trace.
 
-        Used only when the runner did not report the extension host's pid.
+        It is the extension host, or a process below it (a shell the extension went through);
+        the pid the runner reports must be it or above it.
 
         Args:
             created: `creations()` of the trace.
@@ -322,8 +361,7 @@ class IdeEditorSession:
         kept: list[str] = []
         rest: list[str] = []
         for raw in text.splitlines():
-            match = ANY_TID.match(raw.strip())
-            tid = (match.group(1) or match.group(2)) if match else None
+            tid = cls.thread_of(raw)
             (kept if tid is None or tid in inside else rest).append(raw)
         return "\n".join(kept) + "\n", "\n".join(rest) + "\n"
 
@@ -333,27 +371,37 @@ class IdeEditorSession:
     ) -> tuple[str, str, str | None]:
         """Keep the extension host and what it started; say why when the trace cannot show it.
 
-        The extension host is the process that started the first `ragon` (`extension_host()`).
-        A pid the runner reported may widen the scope to an ancestor of it, never narrow it:
-        a reported pid that is not that process or above it fails the run.
+        The scope is the extension host the runner reported and everything below it; it must
+        hold the process that started the first `ragon` (`extension_host()`). A thread the
+        trace cannot tie to its first process (its creation was lost or happened in another
+        pid namespace) is judged too: what cannot be placed is never left out.
 
         Args:
             text: The raw trace.
             ragon_bin: The `ragon` executable the extension was pointed at.
-            reported_host: The extension host's pid from the runner's result, if any.
+            reported_host: The extension host's pid from the runner's result.
 
         Returns:
             tuple[str, str, str | None]: The scoped trace, the trace outside the scope, and the
             reason the scope could not be found (None when it was).
         """
-        created = cls.creations(text)
+        created, reused = cls.creations(text)
         ragon_tids = cls.ragon_threads(text, ragon_bin)
-        if not ragon_tids:
-            return "", text, "the extension never started its `ragon` child"
         host = cls.extension_host(created, ragon_tids)
-        if host is None:
-            return "", text, "the trace does not show which process started `ragon`"
-        inside = cls.scope(reported_host or host, created)
+        reason = None
+        if not reported_host:
+            reason = (
+                "the runner did not report the extension host's pid, so the scope cannot be shown"
+            )
+        elif reused:
+            reason = f"thread id {min(reused)} was created twice in the trace, so the scope cannot be shown"
+        elif not ragon_tids:
+            reason = "the extension never started its `ragon` child"
+        elif host is None:
+            reason = "the trace does not show which process started `ragon`"
+        if reason:
+            return "", text, reason
+        inside = cls.scope(str(reported_host), created)
         if host not in inside:
             return (
                 "",
@@ -362,8 +410,63 @@ class IdeEditorSession:
                     f"the extension host the runner reported (pid {reported_host}) did not start `ragon`"
                 ),
             )
+        tids = [tid for tid in (cls.thread_of(line) for line in text.splitlines()) if tid]
+        placed = cls.scope(tids[0], created) if tids else set()
+        inside |= set(tids) - placed
         kept, rest = cls.split(text, inside)
         return kept, rest, None
+
+    @classmethod
+    def thread_of(cls, line: str) -> str | None:
+        """The thread id a trace line starts with.
+
+        Args:
+            line: One line of the trace.
+
+        Returns:
+            str | None: The id, or None when the line has none.
+        """
+        match = ANY_TID.match(line.strip())
+        return (match.group(1) or match.group(2)) if match else None
+
+    @classmethod
+    def reached_model(cls, trace: EgressTrace, vllm_host: str, node: frozenset[str]) -> bool:
+        """Whether the judged processes reached the model server: a run that did not shows nothing.
+
+        Args:
+            trace: The scoped trace.
+            vllm_host: The model server's base URL.
+            node: `node_destinations()`.
+
+        Returns:
+            bool: True when a destination in scope is the node's gate or the model server's
+            loopback port.
+        """
+        port = cls.gate(vllm_host)[1]
+        for target in trace.destinations:
+            address, _, target_port = target.rpartition(":")
+            if target in node or (
+                StraceParser.is_loopback(address.strip("[]")) and int(target_port) == port
+            ):
+                return True
+        return False
+
+    @classmethod
+    def annotate(cls, path: str, node: frozenset[str], outside: EgressTrace) -> None:
+        """Add the node's allowance and what stayed outside the scope to a written result.
+
+        Args:
+            path: The JSON result `write_result()` wrote.
+            node: `node_destinations()`.
+            outside: The parsed trace outside the scope.
+        """
+        result = json.loads(Path(path).read_text(encoding="utf-8"))
+        result["node_gate_destinations"] = sorted(node)
+        result["outside_scope"] = {
+            "destinations": outside.destinations,
+            "dns_names": outside.dns_names,
+        }
+        Path(path).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 
     @classmethod
     def wait(cls, process: subprocess.Popen) -> int | None:

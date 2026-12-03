@@ -1256,8 +1256,11 @@ class EgressAudit:
             scratch_home.mkdir(parents=True)
             env["HOME"] = str(scratch_home)
             trace_path = Path(work_dir, "trace.txt")
+            strace = cls.strace_command(str(trace_path), f"{TRACED_SYSCALLS},{CREATION_SYSCALLS}")
+            # Thread ids inside another pid namespace (a sandboxed helper) printed as strace's own.
+            strace.insert(1, "--pidns-translation")
             replied, reported = IdeEditorSession.run(
-                cls.strace_command(str(trace_path), f"{TRACED_SYSCALLS},{CREATION_SYSCALLS}"),
+                strace,
                 env,
                 work_dir,
                 repo,
@@ -1271,6 +1274,12 @@ class EgressAudit:
             verdict = cls.judge(trace, allowed, replied, remote_allowed=node)
             if unscoped:
                 verdict = EgressVerdict(TRACE_FAILED, [unscoped])
+            elif verdict.status == PASS and not IdeEditorSession.reached_model(
+                trace, vllm_host, node
+            ):
+                verdict = EgressVerdict(
+                    TRACE_FAILED, ["the extension's `ragon` never reached the model server"]
+                )
             for line in cls.render(trace, verdict, allowed, node):
                 _say(line)
             _say(f"{INFO}  {IdeEditorSession.outside_line(outside)}")
@@ -1281,10 +1290,11 @@ class EgressAudit:
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )
             if write_json:
-                _say(
-                    f"💡 Full result: "
-                    f"{cls.write_result(trace, verdict, allowed, cls.build_identity(str(ragon_bin)), IDE)}"
+                path = cls.write_result(
+                    trace, verdict, allowed, cls.build_identity(str(ragon_bin)), IDE
                 )
+                IdeEditorSession.annotate(path, node, outside)
+                _say(f"💡 Full result: {path}")
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
         return verdict.exit_code
