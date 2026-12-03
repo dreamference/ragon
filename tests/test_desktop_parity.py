@@ -271,7 +271,7 @@ IDE_CONTEXT_TEXT = (
 
 SCRIPTED_APP_SERVER = r"""
 import json, sys
-state = {"initialized": False}
+state = {}
 def say(frame):
     sys.stdout.write(json.dumps(frame) + "\n")
     sys.stdout.flush()
@@ -280,7 +280,6 @@ for line in sys.stdin:
     p = m.get("params") or {}
     method = m.get("method")
     if method == "initialized":
-        state["initialized"] = True
         continue
     if method != "initialize" and not state.get("seen"):
         say({"id": m["id"], "error": {"code": -32002, "message": "Not initialized"}})
@@ -312,15 +311,23 @@ for line in sys.stdin:
 """
 
 
-def _ide_client_startup(tmp_path):
-    """Run a Codex IDE client's start-up against the scripted app-server; return (frames sent, frames heard)."""
+def _ide_client_startup(tmp_path, command=None, with_turn=True):
+    """Run a Codex IDE client's start-up against an app-server child; return (frames sent, frames heard).
+
+    Args:
+        tmp_path: Working directory (and script folder) of the child.
+        command: The child's argv; the scripted app-server when None.
+        with_turn: Send the turn/start too (a real server needs a model for it).
+    """
     import subprocess
     import sys
 
-    script = tmp_path / "scripted_app_server.py"
-    script.write_text(SCRIPTED_APP_SERVER, encoding="utf-8")
+    if command is None:
+        script = tmp_path / "scripted_app_server.py"
+        script.write_text(SCRIPTED_APP_SERVER, encoding="utf-8")
+        command = [sys.executable, "-I", str(script)]
     child = subprocess.Popen(
-        [sys.executable, "-I", str(script)],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -358,18 +365,19 @@ def _ide_client_startup(tmp_path):
         call({"id": 2, "method": "account/read", "params": {"refreshToken": False}})
         started = call({"id": 3, "method": "thread/start", "params": {"cwd": str(tmp_path)}})
         thread = started["result"]["thread"]["id"]
-        call(
-            {
-                "id": 4,
-                "method": "turn/start",
-                "params": {
-                    "threadId": thread,
-                    "input": [{"type": "text", "text": IDE_CONTEXT_TEXT, "text_elements": []}],
-                },
-            }
-        )
-        while heard[-1].get("method") != "turn/completed":
-            heard.append(json.loads(child.stdout.readline()))
+        if with_turn:
+            call(
+                {
+                    "id": 4,
+                    "method": "turn/start",
+                    "params": {
+                        "threadId": thread,
+                        "input": [{"type": "text", "text": IDE_CONTEXT_TEXT, "text_elements": []}],
+                    },
+                }
+            )
+            while heard[-1].get("method") != "turn/completed":
+                heard.append(json.loads(child.stdout.readline()))
     finally:
         child.stdin.close()
         child.wait(timeout=10)
@@ -389,6 +397,31 @@ def test_a_codex_ide_clients_startup_is_one_ragon_accepts(tmp_path):
     echoed = next(f for f in heard if f.get("method") == "item/completed")["params"]["item"]
     assert echoed["content"][0]["text"].startswith("# Context from my IDE setup:")
     assert "\n## My request for Codex:\nexplain this function" in echoed["content"][0]["text"]
+
+
+def test_the_real_ragon_app_server_accepts_that_startup(tmp_path, monkeypatch):
+    # Opt-in (the tests never spawn the installed ragon): RAGON_T9_BINARY names a built ragon.
+    # initialize, account/read and thread/start only: turn/start needs a model server.
+    import os
+
+    binary = os.environ.get("RAGON_T9_BINARY")
+    if not binary or not Path(binary).is_file():
+        pytest.skip("RAGON_T9_BINARY does not name a built ragon")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    sent, heard = _ide_client_startup(
+        tmp_path,
+        command=[binary, "-c", "features.code_mode_host=true", "app-server"],
+        with_turn=False,
+    )
+    assert [f.get("method") for f in sent] == [
+        "initialize",
+        "initialized",
+        "account/read",
+        "thread/start",
+    ]
+    assert not [f for f in heard if "error" in f]
 
 
 def test_every_request_of_that_startup_passes_the_policy():
