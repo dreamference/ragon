@@ -78,11 +78,11 @@
       "week": "2026-W49",
       "from": "2026-11-30",
       "to": "2026-12-06",
-      "ragon_generated_tokens": 45248,
-      "other_generated_tokens": 99939,
-      "rbrb_share": 0.3117,
-      "ragon_tasks": {"attempted": 4, "landed": 3},
-      "commits": {"ragon": 3, "all": 3},
+      "ragon_generated_tokens": 530145,
+      "other_generated_tokens": 26700166,
+      "rbrb_share": 0.0195,
+      "ragon_tasks": {"attempted": 19, "landed": 11},
+      "commits": {"ragon": 30, "all": 559},
       "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
       "method_version": 0,
       "provisional": true,
@@ -113,12 +113,12 @@
     {
       "week": "2026-W49",
       "ragon_reverted": 0,
-      "ragon_commits": 3,
+      "ragon_commits": 30,
       "other_reverted": 0,
-      "other_commits": 0,
+      "other_commits": 529,
       "rework": null,
       "provisional": true,
-      "band": "undecided"
+      "band": "met"
     }
   ]
 }
