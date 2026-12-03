@@ -40,6 +40,25 @@ def sudo_in_container(argv: list[str], image: str) -> subprocess.CompletedProces
     return subprocess.CompletedProcess(argv, 0, "", "")
 
 
+NO_AGENT_SUBCOMMANDS = ("web", "doctor", "airgapped")
+
+
+def sudo_under_launcher(argv: list[str]) -> subprocess.CompletedProcess:
+    """What `sudo -n true` does from a tool of the process `argv` starts, mocked at the launcher.
+
+    The launcher sets the flag on itself before the runtime exists (patch 0014), so every tool it
+    starts is refused, unless the argv is not the launcher or names a subcommand that starts no agent
+    (the same rule as `no_new_privs::starts_agents`). Anything else is a wrapper this model cannot
+    credit: sudo then works.
+    """
+    if Path(argv[0]).name != "ragon":
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    subcommand = next((a for a in argv[1:] if not a.startswith("-")), None)
+    if subcommand in NO_AGENT_SUBCOMMANDS:
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    return subprocess.CompletedProcess(argv, 1, "", guard_module.REFUSAL)
+
+
 def test_the_docker_option_makes_a_mocked_sudo_fail():
     argv = ["docker", "run", "-d", *AgentPrivilegeGuard.docker_args(), "image", "sleep", "infinity"]
     result = sudo_in_container(argv, "image")
@@ -85,6 +104,9 @@ def test_night_shift_launch_starts_the_agent_directly(monkeypatch, tmp_path):
     assert argv[0] == "systemd-run" and "--scope" in argv
     assert argv[-3:] == ["ragon", "exec", "x"]
     assert "setpriv" not in argv
+    # Review round 2, finding 2: the mocked `sudo -n` on the real scope argv.
+    effective = argv[argv.index("ragon") :]
+    assert sudo_under_launcher(effective).returncode != 0
 
 
 def test_work_mode_launch_forwards_the_agent_as_the_executable(monkeypatch):
@@ -104,14 +126,22 @@ def test_work_mode_launch_forwards_the_agent_as_the_executable(monkeypatch):
     runner.config = types.SimpleNamespace(vllm_host="http://127.0.0.1:8000", ragon_gmail=False)
     assert runner.run_session(agent_args=["exec", "x"]) == 0
     assert seen[0][0] == "/opt/ragon"
+    # Review round 2, finding 2: the mocked `sudo -n` on the real Work-mode argv.
+    assert sudo_under_launcher(seen[0]).returncode != 0
+    assert sudo_under_launcher(["/opt/ragon", "web"]).returncode == 0  # negative control
 
 
 def test_the_launcher_sets_the_flag_before_anything_else_and_refuses_on_failure():
     """Every route (Python, Electron, `ragon web`, Night Shift) reaches `prepare_args` first."""
     source = (LAUNCHER / "lib.rs").read_text(encoding="utf-8")
+    flag = (LAUNCHER / "no_new_privs.rs").read_text(encoding="utf-8")
     body = source[source.index("pub async fn prepare_args") :]
     first = re.search(r"\{\n(?:\s*//[^\n]*\n)*\s*(\S[^\n]*)", body).group(1)
-    assert first == "no_new_privs::set().map_err(anyhow::Error::msg)?;"
-    flag = (LAUNCHER / "no_new_privs.rs").read_text(encoding="utf-8")
+    assert first == "if no_new_privs::starts_agents(&args) {"
+    # Review round 2, finding 1: the flag is set in main() before Codex builds its tokio runtime.
+    patch = (ROOT / "codex-patches" / "0014-ragon-home.patch").read_text(encoding="utf-8")
+    assert "ragon_launcher::no_new_privs::set_for_command_line(std::env::args_os())" in patch
+    assert patch.index("set_for_command_line") < patch.index("codex_build_info::initialize")
+    assert "fn a_child_spawned_from_a_runtime_worker_thread_has_the_flag" in flag
     assert "PR_SET_NO_NEW_PRIVS" in flag and "return Err" not in flag.split("pub fn set")[0]
     assert "if rc != 0" in flag

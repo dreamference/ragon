@@ -6912,3 +6912,35 @@ def test_swe_bench_instance_run_run_collects_the_patch_and_writes_state_and_a_pr
             "model_patch": patch,
         }
     ]
+
+
+def test_swe_bench_container_argv_makes_a_mocked_sudo_fail(bench):
+    """Review round 2, finding 2: the mocked `sudo -n` runs on SweBenchInstanceRun's own `docker run` argv."""
+    from tests.test_agent_no_new_privileges import sudo_in_container
+
+    run_name, instance = "np1", "acme__widget-1"
+    docker = bench["docker"]
+    store = SweBenchRunStore(run_name)
+    store.write_manifest(
+        {"name": run_name, "model_name_or_path": "model", "created": 0, "images": {}}
+    )
+    image = f"{REPOSITORY}:acme-widget-1"
+    run = SweBenchInstanceRun(
+        store,
+        row(instance),
+        image,
+        "model",
+        bench["settings"],
+        Path("/opt/runtime"),
+        "http://172.30.0.1:8000",
+        time.time() + 600,
+    )
+    run._start_container()
+    created = next(call for call in docker.calls if call[0] == "run")
+    result = sudo_in_container(["docker", *created], image)
+    assert result.returncode != 0 and "no new privileges" in result.stderr
+    # Negative control: the same argv without the option is not refused.
+    stripped = list(created)
+    at = stripped.index("--security-opt")
+    del stripped[at : at + 2]
+    assert sudo_in_container(["docker", *stripped], image).returncode == 0

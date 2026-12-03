@@ -23,6 +23,44 @@ pub fn set() -> Result<(), String> {
     Ok(())
 }
 
+/// Subcommands that start no agent, tool or sandbox process: `web` runs the Admin page's own
+/// `sudo -n` path (spec §6.2), the other two only read state.
+const NO_AGENT_SUBCOMMANDS: [&str; 3] = ["web", "doctor", "airgapped"];
+
+/// Tells whether this command line starts agents: every subcommand but those in [`NO_AGENT_SUBCOMMANDS`]
+/// (a prompt, a flag or no subcommand at all is the agent itself, so the answer fails closed).
+pub fn starts_agents<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let first = args
+        .into_iter()
+        .skip(1)
+        .find(|arg| !arg.as_ref().to_string_lossy().starts_with('-'));
+    match first {
+        Some(arg) => !NO_AGENT_SUBCOMMANDS.contains(&&*arg.as_ref().to_string_lossy()),
+        None => true,
+    }
+}
+
+/// Sets the flag for a command line that starts agents, and does nothing for one that does not.
+///
+/// Called from `main` before Codex builds its tokio runtime (patch 0014): the flag covers the calling
+/// thread and every thread and child it creates later, so the runtime's worker threads, which start
+/// the tools, inherit it only when this runs first.
+pub fn set_for_command_line<I, S>(args: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    if starts_agents(args) {
+        set()
+    } else {
+        Ok(())
+    }
+}
+
 /// Tells whether this process carries the flag (always true where the platform has none).
 pub fn is_set() -> bool {
     #[cfg(target_os = "linux")]
@@ -57,5 +95,65 @@ mod tests {
             });
         }
         assert!(command.status().expect("grep starts").success());
+    }
+
+    /// Review round 2, finding 1: the flag set before the runtime is built reaches a child spawned
+    /// from a runtime worker thread; set after the runtime exists, it does not.
+    #[cfg(target_os = "linux")]
+    fn flag_seen_by_child_of_worker(set_before_runtime: bool) -> bool {
+        // A fresh thread plays `main`: the flag is per thread, so the test process keeps its own.
+        std::thread::spawn(move || {
+            let build = || {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .build()
+                    .expect("runtime")
+            };
+            let runtime = if set_before_runtime {
+                set().expect("flag");
+                build()
+            } else {
+                let runtime = build();
+                set().expect("flag");
+                runtime
+            };
+            runtime.block_on(async {
+                tokio::spawn(async {
+                    std::process::Command::new("grep")
+                        .args(["-q", "^NoNewPrivs:[[:space:]]*1", "/proc/self/status"])
+                        .status()
+                        .expect("grep starts")
+                        .success()
+                })
+                .await
+                .expect("task")
+            })
+        })
+        .join()
+        .expect("thread")
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_child_spawned_from_a_runtime_worker_thread_has_the_flag() {
+        assert!(flag_seen_by_child_of_worker(true));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_flag_set_after_the_runtime_is_built_misses_its_workers() {
+        // Pins why `set` runs in `main` before the runtime: this is the defect of finding 1.
+        assert!(!flag_seen_by_child_of_worker(false));
+    }
+
+    #[test]
+    fn only_subcommands_that_start_agents_get_the_flag() {
+        assert!(starts_agents(["ragon"]));
+        assert!(starts_agents(["ragon", "exec", "x"]));
+        assert!(starts_agents(["ragon", "--model", "m", "app-server"]));
+        assert!(starts_agents(["ragon", "fix the bug"]));
+        assert!(!starts_agents(["ragon", "web"]));
+        assert!(!starts_agents(["ragon", "--quiet", "doctor"]));
+        assert!(!starts_agents(["ragon", "airgapped", "--json"]));
     }
 }
