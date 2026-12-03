@@ -100,6 +100,30 @@ def test_take_keeps_the_branch_and_drop_deletes_it_once(tmp_path):
         NightShiftAdmin.decide(night, "../one", "taken")
 
 
-def test_drop_never_passes_an_option_shaped_branch_to_git(tmp_path):
-    make_task(tmp_path, "x", status="done", branch="--force", repo=str(tmp_path))
+def test_drop_refuses_a_branch_that_is_not_a_night_branch_and_records_nothing(tmp_path):
+    for branch in ("--force", "main", "night/../main"):
+        make_task(tmp_path, "x", status="done", branch=branch, repo=str(tmp_path))
+        with pytest.raises(ValueError):
+            NightShiftAdmin.decide(tmp_path, "x", "dropped")
+        assert "decision" not in read(tmp_path, "x")
+
+
+def test_a_task_without_a_branch_can_be_dropped(tmp_path):
+    make_task(tmp_path, "x", status="no-change")
     assert NightShiftAdmin.decide(tmp_path, "x", "dropped")["branchDeleted"] is False
+
+
+def test_the_shown_order_is_the_run_order_across_two_repositories(tmp_path):
+    for task_id, repo in (("a", "r1"), ("b", "r1"), ("c", "r2"), ("d", "r2")):
+        make_task(tmp_path, task_id, repo=repo)
+    # Unranked: the run alternates between repositories, and the page says so.
+    expected = [
+        t["id"] for t in NightShiftRunner.round_robin(NightShiftRunner.pending_tasks(tmp_path))
+    ]
+    assert expected == ["a", "c", "b", "d"]
+    assert NightShiftAdmin.queue(tmp_path) == expected
+    # Ranked: the set order is the run order, whatever the repositories.
+    NightShiftAdmin.reorder(tmp_path, ["a", "b", "c", "d"])
+    run = [t["id"] for t in NightShiftRunner.round_robin(NightShiftRunner.pending_tasks(tmp_path))]
+    assert run == ["a", "b", "c", "d"]
+    assert NightShiftAdmin.queue(tmp_path) == run

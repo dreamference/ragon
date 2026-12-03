@@ -301,7 +301,11 @@ fn runnable(dir: &Path, repo: Option<&Path>) -> Vec<Value> {
         .filter(|task| ["on", "session", "remote"].iter().all(|key| !truthy(&task[*key])))
         .filter(|task| !dir.join("worktrees").join(night::text(task, "id")).exists())
         .collect();
-    tasks.sort_by_key(|task| night::text(task, "id"));
+    // A rank set on the Admin page puts a task ahead of the unranked ones (the Python runner's rule).
+    tasks.sort_by_key(|task| {
+        let rank = task["rank"].as_i64();
+        (rank.is_none(), rank.unwrap_or(0), night::text(task, "id"))
+    });
     tasks
 }
 

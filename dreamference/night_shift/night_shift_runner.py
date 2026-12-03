@@ -604,6 +604,9 @@ class NightShiftRunner:
         Returns:
             List[Dict[str, Any]]: The order to start them in.
         """
+        if any(isinstance(task.get("rank"), int) for task in tasks):
+            # An order set on the Admin page is the run order, across repositories too.
+            return list(tasks)
         by_repo: dict[str, list[dict[str, Any]]] = {}
         for task in tasks:
             by_repo.setdefault(task.get("repo", ""), []).append(task)

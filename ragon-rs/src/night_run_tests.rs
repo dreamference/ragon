@@ -236,3 +236,19 @@ fn durations_and_sizes_read_as_the_night_table_writes_them() {
     assert_eq!(bytes("8G"), Some(8 << 30));
     assert_eq!(bytes("512M"), Some(512 << 20));
 }
+
+#[test]
+fn runnable_puts_ranked_tasks_first_in_rank_order() {
+    let dir = scratch("rank");
+    let tasks = dir.join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap_or_default();
+    for (id, rank) in [("a", None), ("b", Some(1)), ("c", Some(0)), ("d", None)] {
+        let mut task = json!({"id": id, "status": "queued"});
+        if let Some(rank) = rank {
+            task["rank"] = json!(rank);
+        }
+        std::fs::write(tasks.join(format!("{id}.json")), task.to_string()).unwrap_or_default();
+    }
+    let ids: Vec<String> = runnable(&dir, None).iter().map(|task| night::text(task, "id")).collect();
+    assert_eq!(ids, ["c", "b", "a", "d"]);
+}

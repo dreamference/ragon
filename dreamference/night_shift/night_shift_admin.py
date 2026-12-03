@@ -16,6 +16,7 @@ from dreamference.night_shift.night_shift_queue import (
     RUNNABLE_STATUSES,
     NightShiftQueue,
 )
+from dreamference.night_shift.night_shift_runner import NightShiftRunner
 
 # A decision about a finished task's result.
 DROPPED: Final[str] = "dropped"
@@ -23,7 +24,7 @@ DECISIONS: Final[tuple] = ("taken", DROPPED)
 
 # Task ids are generated, never typed; a value outside this shape never names a file.
 TASK_ID: Final[re.Pattern] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
-BRANCH: Final[re.Pattern] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+BRANCH: Final[re.Pattern] = re.compile(r"^night/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(-a\d+)?$")
 REPORT: Final[re.Pattern] = re.compile(r"^\d{4}-\d{2}-\d{2}(-\d+)?\.md$")
 
 
@@ -44,7 +45,7 @@ class NightShiftAdmin:
 
     @classmethod
     def ordered(cls, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Keeps the runnable tasks and puts the ranked ones first, by rank, the rest by id.
+        """Returns the runnable tasks in the order a run starts them (`NightShiftRunner.round_robin`).
 
         Args:
             tasks: Task records, oldest first.
@@ -53,9 +54,10 @@ class NightShiftAdmin:
             list[dict[str, Any]]: The runnable tasks in run order.
         """
         waiting = [task for task in tasks if task.get("status") in RUNNABLE_STATUSES]
-        return sorted(
-            waiting, key=lambda task: (not isinstance(task.get("rank"), int), task.get("rank") or 0)
+        waiting.sort(
+            key=lambda task: (not isinstance(task.get("rank"), int), task.get("rank") or 0)
         )
+        return NightShiftRunner.round_robin(waiting)
 
     @classmethod
     def reorder(cls, night_dir: Path, task_ids: list[str]) -> list[str]:
@@ -155,15 +157,37 @@ class NightShiftAdmin:
 
     @classmethod
     def _delete_branch(cls, record: dict[str, Any]) -> bool:
-        """Deletes the task's branch in its repository, if it has one and the name is plain."""
+        """Deletes the task's `night/<id>` branch in its repository.
+
+        Returns:
+            bool: True if deleted, False if the task has no branch or it is already gone.
+
+        Raises:
+            ValueError: If the branch is not a Night Shift branch or git could not delete it, so
+                the drop is not recorded.
+        """
         branch, repo = record.get("branch"), record.get("repo")
-        if not branch or not repo or not BRANCH.match(branch):
+        if not branch:
             return False
-        done = subprocess.run(
-            ["git", "-C", str(repo), "branch", "-D", "--", branch],
+        if not repo or not BRANCH.match(branch):
+            raise ValueError("Only a Night Shift branch can be dropped.")
+        base = ["git", "-C", str(repo)]
+        known = subprocess.run(
+            [*base, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
             capture_output=True,
             text=True,
             timeout=60,
             check=False,
         )
-        return done.returncode == 0
+        if known.returncode != 0:
+            return False
+        done = subprocess.run(
+            [*base, "branch", "-D", "--", branch],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise ValueError("The branch could not be deleted.")
+        return True
