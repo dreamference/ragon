@@ -59,8 +59,11 @@ def execute(command: list[str], env: dict[str, str] | None = None) -> int:
 
 def python_cap(args: list[str]) -> tuple[int | None, list[str]]:
     """Read the launcher option or configured size and honor the Linux node default."""
-    node = (
-        sys.platform == "linux" and (Path.home() / ".config" / "dreamference" / "node-id").is_file()
+    homes = [Path.home()]
+    if ROOT.parent.name == ".ragon":
+        homes.append(ROOT.parent.parent)
+    node = sys.platform == "linux" and any(
+        (home / ".config" / "dreamference" / "node-id").is_file() for home in homes
     )
     if args and args[0].startswith("--memory-cap="):
         cap = size_bytes(args[0].partition("=")[2])
@@ -84,9 +87,40 @@ def _worker(*args: str) -> list[str]:
     return [str(PYTHON), "-I", "-S", "-B", str(Path(__file__).resolve()), *args]
 
 
+def _module_invocation(args: list[str]) -> tuple[str, list[str]] | None:
+    # Parse interpreter flags only, stopping at a command, script, stdin or module.
+    tokens = iter(args)
+    for token in tokens:
+        if token == "--check-hash-based-pycs":
+            next(tokens, None)
+            continue
+        if token.startswith("--check-hash-based-pycs="):
+            continue
+        if token == "-" or token.startswith("--") or not token.startswith("-"):
+            break
+        for offset, flag in enumerate(token[1:], 2):
+            attached = token[offset:]
+            if flag == "m":
+                return attached or next(tokens, ""), list(tokens)
+            if flag in "WX":
+                if not attached:
+                    next(tokens, None)
+                break
+            if flag not in "bBdEiIOPqRsSuvx":
+                return None
+    return None
+
+
 def launch_python(args: list[str]) -> int:
     """Start the desk interpreter with the configured memory budget."""
     cap, args = python_cap(args)
+    if invocation := _module_invocation(args):
+        module, module_args = invocation
+        if module in {"pip", "pip.__main__"}:
+            return install_check("pip", module_args)
+        if module.startswith(("pip.", "ensurepip.")) or module == "ensurepip":
+            print(REFUSAL, file=sys.stderr)
+            return 1
     env = os.environ.copy()
     if EXTRA.is_dir():
         env["PYTHONPATH"] = os.pathsep.join(

@@ -61,13 +61,14 @@ def _pdf_source(filename: str):
 
 def _dimensions(args, width: float, height: float) -> tuple[int, int]:
     if args.scale_to > 0:
-        factor = args.scale_to / max(width, height)
-        return max(1, round(width * factor)), max(1, round(height * factor))
+        if width >= height:
+            return args.scale_to, math.ceil(args.scale_to * height / width)
+        return math.ceil(args.scale_to * width / height), args.scale_to
     x, y = args.scale_to_x, args.scale_to_y
     if x > 0 or y > 0:
         return (
-            x if x > 0 else max(1, round(y * width / height)),
-            y if y > 0 else max(1, round(x * height / width)),
+            x if x > 0 else math.ceil(y * width / height),
+            y if y > 0 else math.ceil(x * height / width),
         )
     return math.ceil(width * args.r / 72), math.ceil(height * args.r / 72)
 
@@ -142,10 +143,13 @@ def _info(args, document) -> None:
     count = len(document)
     print(f"{'Pages:':16}{count}")
     if count:
-        with contextlib.closing(document[0]) as page:
-            width, height = page.get_size()
-            print(f"{'Page size:':16}{width:g} x {height:g} pts")
-            print(f"{'Page rot:':16}{page.get_rotation()}")
+        pages = _pages(args, count)
+        for index in pages if args.l is not None else pages[:1]:
+            label = f"Page {index + 1:4}" if args.l is not None else "Page"
+            with contextlib.closing(document[index]) as page:
+                width, height = page.get_size()
+                print(f"{label + ' size:':16}{width:g} x {height:g} pts")
+                print(f"{label + ' rot:':16}{page.get_rotation()}")
     if args.input != "-":
         print(f"{'File size:':16}{Path(args.input).stat().st_size} bytes")
     version = document.get_version()

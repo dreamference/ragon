@@ -57,13 +57,12 @@ def _distribution(site: Path, name: str, version: str) -> None:
 
 @pytest.fixture
 def desk(tmp_path) -> Desk:
-    root = tmp_path / "desk bundle"
+    home = tmp_path / "home with spaces"
+    root = home / ".ragon" / "desk"
     shutil.copytree(BIN, root / "bin", symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     (root / ".conversion.lock").touch()
     native = tmp_path / "host-bin"
     native.mkdir()
-    home = tmp_path / "home"
-    home.mkdir()
     site = root / "python" / "fake-site"
     _distribution(site, "Example_Package", "1.2")
     _distribution(root / "extra", "Extra_Package", "2.0")
@@ -91,6 +90,13 @@ def desk(tmp_path) -> Desk:
 if [ "$1" = -I ] && [ "$2" = -S ]; then
     shift 3
     exec {executable} -I -S -B -c {invocation} "$@"
+fi
+if [ "${{DESK_TEST_NO_RAW_PIP:-}}" = 1 ]; then
+    for argument do
+        case "$argument" in
+            pip|pip.*|*-*mpip*|ensurepip) exit 93 ;;
+        esac
+    done
 fi
 exec {executable} "$@"
 """,
@@ -270,6 +276,8 @@ def test_python_linux_node_default_cannot_be_raised(desk):
     marker.touch()
     assert int(desk.run("python3", "-c", MEMORY_PROBE).stdout) == 4 * 1024**3
     assert int(desk.run("python", "--memory-cap=5G", "-c", MEMORY_PROBE).stdout) == 4 * 1024**3
+    desk.env["HOME"] = str(desk.root.parent / "alternate-home")
+    assert int(desk.run("python3", "-c", MEMORY_PROBE).stdout) == 4 * 1024**3
 
 
 def test_soffice_missing_exit_and_message(desk):
@@ -393,6 +401,8 @@ def test_pdf_raster_formats_pages_cropbox_resolution_password_and_annotations(de
         (("-scale-to-x", "100", "-scale-to-y", "-1"), (100, 60)),
         (("-scale-to-x", "-1", "-scale-to-y", "60"), (100, 60)),
         (("-scale-to-x", "100", "-scale-to-y", "100"), (100, 100)),
+        (("-scale-to", "52"), (52, 32)),
+        (("-scale-to-x", "52", "-scale-to-y", "-1"), (52, 32)),
     ]:
         result = desk.run("pdftoppm", "-png", "-singlefile", *args, str(sample_pdf), str(prefix))
         assert result.returncode == 0, result.stderr
@@ -406,6 +416,10 @@ def test_pdf_info_and_text_layout_and_page_range(desk, sample_pdf):
     assert fields["Pages"].strip() == "2"
     assert fields["Title"].strip() == "Example report"
     assert {"File size", "Page size", "PDF version"} <= fields.keys()
+    selected = desk.run("pdfinfo", "-f", "2", "-l", "2", str(sample_pdf))
+    assert selected.returncode == 0, selected.stderr
+    assert b"Page    2 size:" in selected.stdout
+    assert b"Page    1 size:" not in selected.stdout
     result = desk.run("pdftotext", "-layout", "-f", "2", "-l", "2", str(sample_pdf), "-")
     assert result.returncode == 0, result.stderr
     assert b"Second desk page" in result.stdout
@@ -521,3 +535,33 @@ def test_pdf_fallback_defaults_to_inherited_media_box(desk, sample_pdf, command)
         )
         assert result.returncode == 0, result.stderr
         assert _image_info(prefix.with_suffix(".png"))[0] == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("python3", "-m", "pip"),
+        ("python", "-mpip"),
+        ("python3", "-IW", "ignore", "-Xdev", "-uBm", "pip"),
+        ("python", "--memory-cap", "512M", "--check-hash-based-pycs", "never", "-m", "pip"),
+        ("python", "-m", "pip.__main__"),
+    ],
+)
+def test_python_module_pip_uses_offline_metadata_check(desk, command):
+    desk.env["DESK_TEST_NO_RAW_PIP"] = "1"
+    result = desk.run(*command, "install", "example-package")
+    assert result.returncode == 0, result.stderr
+    assert b"Requirement already satisfied" in result.stdout
+    result = desk.run(*command, "install", "-i", "https://example.invalid", "example-package")
+    assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
+
+
+def test_python_installer_modules_are_refused_and_script_arguments_pass_through(desk):
+    desk.env["DESK_TEST_NO_RAW_PIP"] = "1"
+    result = desk.run("python3", "-m", "ensurepip")
+    assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
+    result = desk.run("python3", "-m", "pip", "--version")
+    assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
+    desk.env.pop("DESK_TEST_NO_RAW_PIP")
+    result = desk.run("python3", "-c", "import sys; print(sys.argv[1:])", "-m", "pip")
+    assert result.stdout == b"['-m', 'pip']\n"
