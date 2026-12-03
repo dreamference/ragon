@@ -1,0 +1,418 @@
+#!/bin/sh
+# Ragon fit check for macOS and Linux (specs/DREAMFERENCE_FIT_CARD.md, sections 3, 5.2, 6).
+#
+#   sh fit.sh            the answer in words
+#   sh fit.sh --json     the same facts as one JSON object (for scripts and the installer)
+#
+# Needs nothing installed (POSIX sh, awk, sed, grep, df) and makes no network request.
+# It never reads a host name, user name, serial number, network interface, MAC or IP address,
+# and prints no path or volume name. Every fact has one probe function; when RAGON_FIT_FIXTURES
+# names a directory the probe reads <dir>/<fact> there instead of the machine (the test seam).
+# An unknown fact never raises the tier.
+#
+# The release table sits between the two marker lines below, one record per line:
+# the line with "rules", the lines that start {"id" (families) and {"family" (rows).
+# In a "value"/"kind" cell the value comes first. The release job replaces the text between
+# the markers with release/fit-table.json in that layout.
+
+FIT_TABLE='
+# --- fit-table begin ---
+{"schema": 1, "release": "0.9.10",
+"rules": {"nominal_sizes_gb": [16, 24, 32, 36, 48, 64, 96, 128, 192, 256], "below_fraction": 0.85, "tiers": [{"min_gb": 128, "tier": "full"}, {"min_gb": 64, "tier": "entry"}, {"min_gb": 0, "tier": "client"}], "disk_needed_gb": 0},
+"families": [
+{"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
+{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M5"}, "engine": true, "min_os": "26.0"},
+{"id": "apple-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M2"}, "engine": false, "reason": "chip_generation"},
+{"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
+],
+"rows": [
+{"family": "nvidia-gb10", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 2190, "kind": "M"}, "conversations": {"value": 10, "kind": "M"}, "compare": {"date": "2026-11-30"}},
+{"family": "apple-m5", "memory_gb": 128, "os": "macos", "tier": "full", "read_tps": {"value": 934, "kind": "M"}, "write_tps": {"value": 80.6, "kind": "M"}, "first_token_2k_s": {"value": 2.42, "kind": "M"}, "conversations": {"value": 14, "kind": "E"}, "compare": {"date": "2026-11-30"}},
+{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11"}}
+]}
+# --- fit-table end ---
+'
+
+PROBE_SECONDS=5
+MIDDOT='·'
+
+# -- the one test seam and the portable timeout -------------------------------------------
+
+fixtures() { [ -n "${RAGON_FIT_FIXTURES:-}" ]; }
+
+fx() { # print the fixture of one fact, nothing when there is none
+    if [ -f "$RAGON_FIT_FIXTURES/$1" ]; then cat "$RAGON_FIT_FIXTURES/$1"; fi
+}
+
+fit_run() { # run an external command, give up after PROBE_SECONDS (macOS has no timeout)
+    "$@" 2>/dev/null &
+    run_pid=$!
+    (sleep "$PROBE_SECONDS"; kill "$run_pid") >/dev/null 2>&1 &
+    kill_pid=$!
+    wait "$run_pid" >/dev/null 2>&1
+    kill "$kill_pid" >/dev/null 2>&1
+    return 0
+}
+
+# -- one probe per fact -------------------------------------------------------------------
+
+probe_os() { # macos | linux | other
+    if fixtures; then raw=$(fx uname_s); else raw=$(fit_run uname -s); fi
+    case "$raw" in
+        Darwin*) echo macos ;;
+        Linux*)  echo linux ;;
+        *)       echo other ;;
+    esac
+}
+
+probe_os_version() { # "26.2" on macOS, "<name> <version>" on Linux
+    if [ "$OS" = macos ]; then
+        if fixtures; then fx sw_vers; else fit_run sw_vers -productVersion; fi | head -1
+    else
+        if fixtures; then rel=$(fx os_release); else rel=$(if [ -r /etc/os-release ]; then cat /etc/os-release; fi); fi
+        name=$(printf '%s\n' "$rel" | sed -n 's/^NAME="*\([^"]*\)"*$/\1/p' | head -1)
+        ver=$(printf '%s\n' "$rel" | sed -n 's/^VERSION_ID="*\([^"]*\)"*$/\1/p' | head -1)
+        echo "$name $ver" | sed 's/^ *//; s/ *$//'
+    fi
+}
+
+probe_cpu() { # the processor's brand string
+    if [ "$OS" = macos ]; then
+        if fixtures; then fx cpu_brand; else fit_run sysctl -n machdep.cpu.brand_string; fi | head -1
+    else
+        if fixtures; then info=$(fx cpuinfo); else info=$(if [ -r /proc/cpuinfo ]; then cat /proc/cpuinfo; fi); fi
+        cpu=$(printf '%s\n' "$info" | sed -n 's/^model name[ 	]*: *//p' | head -1)
+        if [ -z "$cpu" ]; then
+            if fixtures; then info=$(fx lscpu); else info=$(fit_run lscpu); fi
+            cpu=$(printf '%s\n' "$info" | sed -n 's/^Model name: *//p' | head -1)
+        fi
+        printf '%s\n' "$cpu"
+    fi
+}
+
+probe_gpu_name() { # Linux: nvidia-smi's name when present
+    if [ "$OS" != linux ]; then return 0; fi
+    if fixtures; then fx gpu_name; else
+        if command -v nvidia-smi >/dev/null 2>&1; then
+            fit_run nvidia-smi --query-gpu=name --format=csv,noheader
+        fi
+    fi | head -1
+}
+
+probe_pci() { # Linux: vendor:device of every PCI device, as in install.sh
+    if [ "$OS" != linux ]; then return 0; fi
+    if fixtures; then fx pci_devices; return 0; fi
+    for d in /sys/bus/pci/devices/*; do
+        if [ -r "$d/vendor" ] && [ -r "$d/device" ]; then
+            v=$(cat "$d/vendor"); i=$(cat "$d/device")
+            printf '%s:%s\n' "${v#0x}" "${i#0x}"
+        fi
+    done
+}
+
+probe_gpu_cores() { # macOS: gpu-core-count of the GPU accelerator class only
+    if [ "$OS" != macos ]; then return 0; fi
+    if fixtures; then fx ioreg_agx; else fit_run ioreg -rc AGXAccelerator; fi |
+        sed -n 's/.*"gpu-core-count" *= *\([0-9][0-9]*\).*/\1/p' | head -1
+}
+
+probe_memory_bytes() { # nominal memory as honestly as the platform allows (spec 3.3)
+    if [ "$OS" = macos ]; then
+        if fixtures; then fx memsize; else fit_run sysctl -n hw.memsize; fi | head -1
+    else
+        if fixtures; then info=$(fx meminfo); else info=$(if [ -r /proc/meminfo ]; then cat /proc/meminfo; fi); fi
+        kb=$(printf '%s\n' "$info" | sed -n 's/^MemTotal: *\([0-9][0-9]*\).*/\1/p' | head -1)
+        [ -n "$kb" ] || return 0
+        # amdgpu: the BIOS carve-out for the GPU is missing from MemTotal
+        if fixtures; then vram=$(fx vram); else
+            vram=0
+            for f in /sys/class/drm/card*/device/mem_info_vram_total; do
+                if [ -r "$f" ]; then vram=$((vram + $(cat "$f"))); fi
+            done
+        fi
+        awk -v kb="$kb" -v v="${vram:-0}" 'BEGIN { printf "%.0f\n", kb * 1024 + v }'
+    fi
+}
+
+probe_disk_free_gb() { # free space of the volume of the home folder, in whole GB
+    if fixtures; then out=$(fx df); else out=$(fit_run df -Pk "${HOME:-/}"); fi
+    printf '%s\n' "$out" | awk 'NR > 1 && NF >= 4 { v = $4 } END { if (v != "") printf "%d\n", v / 1048576 }'
+}
+
+# -- the table reader (no jq) ---------------------------------------------------------------
+
+table_text() {
+    if fixtures && [ -f "$RAGON_FIT_FIXTURES/fit-table.json" ]; then cat "$RAGON_FIT_FIXTURES/fit-table.json"
+    else printf '%s\n' "$FIT_TABLE"; fi
+}
+
+jstr() { # jstr KEY LINE: a string value
+    printf '%s\n' "$2" | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p' | head -1
+}
+jnum() { # jnum KEY LINE: a number value
+    printf '%s\n' "$2" | sed -n 's/.*"'"$1"'": *\([0-9][0-9.]*\).*/\1/p' | head -1
+}
+jbool() { # jbool KEY LINE: true or false
+    printf '%s\n' "$2" | sed -n 's/.*"'"$1"'": *\([tf][a-z]*\).*/\1/p' | head -1
+}
+jcell() { # jcell KEY LINE: "value kind" of a {"value": V, "kind": "K"} cell, empty when unknown
+    printf '%s\n' "$2" | sed -n 's/.*"'"$1"'": *{"value": *\([0-9][0-9.]*\), *"kind": *"\([A-Z]\)".*/\1 \2/p' | head -1
+}
+
+load_table() {
+    TABLE=$(table_text | grep -v '^#')
+    RULES=$(printf '%s\n' "$TABLE" | grep '"rules"' | head -1)
+    FAMILIES=$(printf '%s\n' "$TABLE" | grep '^{"id"')
+    ROWS=$(printf '%s\n' "$TABLE" | grep '^{"family"')
+    RELEASE=$(jstr release "$(printf '%s\n' "$TABLE" | head -3 | tr '\n' ' ')")
+    SIZES=$(printf '%s\n' "$RULES" | sed -n 's/.*"nominal_sizes_gb": *\[\([^]]*\)\].*/\1/p' | tr -d ',')
+    BELOW=$(jnum below_fraction "$RULES")
+    DISK_NEEDED=$(jnum disk_needed_gb "$RULES")
+    TIERS=$(printf '%s\n' "$RULES" | grep -o '"min_gb": *[0-9]*, *"tier": *"[a-z]*"' | sed 's/min_gb//; s/tier//; s/[^0-9a-z ]//g')
+    [ -n "$BELOW" ] || BELOW=0.85
+    [ -n "$DISK_NEEDED" ] || DISK_NEEDED=0
+}
+
+# -- the rule -----------------------------------------------------------------------------
+
+nominal_gb() { # bytes -> smallest nominal size that is at least the bytes; one step down under 85 %
+    [ -n "$1" ] || { echo 0; return; }
+    awk -v b="$1" -v sizes="$SIZES" -v f="$BELOW" 'BEGIN {
+        n = split(sizes, s, " "); g = b / 1073741824; prev = 0
+        for (i = 1; i <= n; i++) {
+            if (s[i] + 0 >= g) { if (g < f * s[i]) print prev; else print s[i]; exit }
+            prev = s[i]
+        }
+        print s[n]
+    }'
+}
+
+tier_for_gb() { # first tier whose min_gb the nominal size reaches
+    printf '%s\n' "$TIERS" | awk -v g="$1" '$1 + 0 <= g + 0 { print $2; exit }'
+}
+
+version_ge() { # version_ge A B: dotted version A is at least B
+    awk -v a="$1" -v b="$2" 'BEGIN {
+        split(a, x, "."); split(b, y, ".")
+        if (x[1] + 0 != y[1] + 0) exit !(x[1] + 0 > y[1] + 0)
+        exit !(x[2] + 0 >= y[2] + 0)
+    }'
+}
+
+family_of() { # first family whose match block fits this machine; sets FAM (a table line)
+    FAM=
+    old_ifs=$IFS
+    IFS='
+'
+    for line in $FAMILIES; do
+        IFS=$old_ifs
+        f_os=$(jstr os "$line")
+        if [ -n "$f_os" ] && [ "$f_os" != "$OS" ]; then continue; fi
+        f_pci=$(jstr gpu_pci "$line"); f_gpu=$(jstr gpu_name "$line")
+        if [ -n "$f_pci" ] || [ -n "$f_gpu" ]; then
+            hit=
+            if [ -n "$f_pci" ] && printf '%s\n' "$PCI" | grep -qi "^$f_pci\$"; then hit=1; fi
+            if [ -n "$f_gpu" ] && printf '%s\n' "$GPU_NAME" | grep -qi "$f_gpu"; then hit=1; fi
+            [ -n "$hit" ] || continue
+        fi
+        f_re=$(jstr cpu_brand_re "$line" | sed 's/\\\\/\\/g')
+        if [ -n "$f_re" ]; then
+            printf '%s\n' "$CPU" | grep -Eiq "$f_re" || continue
+        fi
+        FAM=$line
+        break
+    done
+    IFS=$old_ifs
+}
+
+find_row() { # the row for this family and nominal memory; sets ROW
+    ROW=
+    fam_id=$(jstr id "$FAM")
+    old_ifs=$IFS
+    IFS='
+'
+    for line in $ROWS; do
+        IFS=$old_ifs
+        [ "$(jstr family "$line")" = "$fam_id" ] || continue
+        [ "$(jnum memory_gb "$line")" = "$MEM_GB" ] || continue
+        r_os=$(jstr os "$line")
+        if [ -n "$r_os" ] && [ "$r_os" != "$OS" ]; then continue; fi
+        ROW=$line
+        break
+    done
+    IFS=$old_ifs
+}
+
+decide() { # sets TIER, REASON, and ROW
+    TIER=client; REASON=; ROW=
+    mem_tier=client
+    if [ "$MEM_GB" -gt 0 ]; then mem_tier=$(tier_for_gb "$MEM_GB"); fi
+    family_of
+    if [ -z "$FAM" ]; then
+        case "$CPU" in
+            Apple\ M*) REASON=fc.client_chip_generation ;;
+            *)         REASON=fc.client_chip ;;
+        esac
+        return 0
+    fi
+    if [ "$(jbool engine "$FAM")" != true ]; then
+        REASON=fc.client_chip
+        if [ "$(jstr reason "$FAM")" = chip_generation ]; then REASON=fc.client_chip_generation; fi
+        return 0
+    fi
+    min_os=$(jstr min_os "$FAM")
+    if [ -n "$min_os" ]; then
+        if [ -z "$OS_VER" ] || ! version_ge "$OS_VER" "$min_os"; then
+            REASON=fc.client_os
+            MIN_OS=$min_os
+            return 0
+        fi
+    fi
+    if [ "$mem_tier" = client ] || [ -z "$mem_tier" ]; then
+        REASON=fc.client_memory
+        # 48 GB is under study (FC1): a plainer sentence, still client only
+        if [ "$MEM_GB" = 48 ]; then REASON=fc.client_memory_48; fi
+        return 0
+    fi
+    TIER=$mem_tier
+    REASON=fc.$mem_tier
+    find_row
+}
+
+# -- output -------------------------------------------------------------------------------
+
+json_str() { printf '%s' "$1" | sed 's/[^A-Za-z0-9 ._+()-]//g'; }
+
+json_cell() { # "value kind" -> {"value": V, "kind": "K"} or null
+    if [ -z "$1" ]; then printf 'null'; return; fi
+    set -- $1
+    printf '{"value": %s, "kind": "%s"}' "$1" "$2"
+}
+
+print_json() {
+    printf '{"schema": 1, "release": "%s", "tier": "%s", "reason_key": "%s",\n' "$RELEASE" "$TIER" "$REASON"
+    printf ' "facts": {"os": "%s", "os_version": "%s", "chip": "%s", "gpu_cores": %s,\n' \
+        "$OS" "$(json_str "$OS_VER")" "$(json_str "$CHIP")" "${GPU_CORES:-null}"
+    printf '           "memory_gb": %s, "disk_free_gb": %s},\n' "$MEM_GB" "${DISK_FREE:-null}"
+    printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
+    printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
+    printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
+}
+
+kind_word() { case "$1" in M) echo measured ;; E) echo estimated ;; *) echo "not measured yet" ;; esac; }
+
+sentence() {
+    noun="This machine"; noun_l="this machine"
+    if [ "$OS" = macos ]; then noun="This Mac"; noun_l="this Mac"; fi
+    case "$REASON" in
+        fc.full)  echo "$noun runs Ragon as a full node." ;;
+        fc.entry) echo "$noun runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once." ;;
+        fc.client_memory) echo "$MEM_GB GB is not enough to hold the model with room to work; $noun_l can use Ragon as a client of a node." ;;
+        fc.client_memory_48) echo "48 GB is under study; today the model does not fit with room for a conversation. $noun can use Ragon as a client of a node." ;;
+        fc.client_os)
+            after="a node"
+            if [ -n "$MEM_TIER" ] && [ "$MEM_TIER" != client ]; then
+                if [ "$MEM_TIER" = full ]; then after="a full node"; else after="an entry node"; fi
+            fi
+            echo "The Mac engine needs macOS ${MIN_OS%%.*} or later; $noun_l has macOS $OS_VER. After an update it runs Ragon as $after." ;;
+        fc.client_chip_generation) echo "Ragon has not yet been checked on this chip generation ($CHIP); for now it can use Ragon as a client of a node." ;;
+        *) echo "Ragon's model server does not run on this chip yet; $noun_l can use Ragon as a client of a node." ;;
+    esac
+}
+
+fmt_int() { awk -v v="$1" 'BEGIN { s = sprintf("%d", v + 0.5); out = ""; while (length(s) > 3) { out = "," substr(s, length(s) - 2) out; s = substr(s, 1, length(s) - 3) } print s out }'; }
+
+print_text() {
+    printf 'Ragon fit check (release %s)\n' "$RELEASE"
+    line="  $CHIP"
+    if [ -n "$GPU_CORES" ]; then line="$line, $GPU_CORES-core GPU"; fi
+    line="$line $MIDDOT $MEM_GB GB"
+    if [ "$MEM_GB" = 0 ]; then line="  $CHIP $MIDDOT memory not read"; fi
+    if [ -n "$OS_VER" ]; then
+        if [ "$OS" = macos ]; then line="$line $MIDDOT macOS $OS_VER"; else line="$line $MIDDOT $OS_VER"; fi
+    fi
+    if [ -n "$DISK_FREE" ]; then line="$line $MIDDOT $DISK_FREE GB free"; fi
+    printf '%s\n\n' "$line"
+    case "$TIER" in
+        full)  printf '  Tier: full node\n' ;;
+        entry) printf '  Tier: entry node\n' ;;
+        *)     printf '  Tier: client only\n' ;;
+    esac
+    printf '  %s\n\n' "$(sentence)"
+    if [ "$TIER" != client ]; then
+        date=$(jstr date "$ROW")
+        if [ -n "$date" ]; then printf '  What to expect (measured on the same chip and memory, %s):\n' "$date"
+        else printf '  What to expect (measured on the same chip and memory):\n'; fi
+        if [ -n "$E_READ" ]; then
+            set -- $E_READ
+            secs=$(awk -v t="$1" 'BEGIN { printf "%d", 32000 / t + 0.5 }')
+            printf '    reading   about %s tokens/s   (a 32,000-token prompt in about %s s)   %s\n' "$(fmt_int "$1")" "$secs" "$(kind_word "$2")"
+        else printf '    reading   not measured yet\n'; fi
+        if [ -n "$E_WRITE" ]; then
+            set -- $E_WRITE
+            printf '    writing   about %s tokens/s   %s\n' "$(fmt_int "$1")" "$(kind_word "$2")"
+        else printf '    writing   not measured yet\n'; fi
+        if [ -n "$E_FIRST" ]; then
+            set -- $E_FIRST
+            printf '    first word after a short question: about %s s   %s\n' "$(awk -v v="$1" 'BEGIN { printf "%.1f", v }')" "$(kind_word "$2")"
+        else printf '    first word after a short question: not measured yet\n'; fi
+        if [ -n "$E_CONV" ]; then
+            set -- $E_CONV
+            printf '    conversations at once: about %s   %s\n' "$1" "$(kind_word "$2")"
+        else printf '    conversations at once: not measured yet\n'; fi
+        printf '\n'
+    fi
+    case "$NEXT_KEY" in
+        fc.next_node) printf '  Next: install the node with install.sh --role node (from the latest Ragon release).\n' ;;
+        *)            printf '  Next: install the client with install.sh, and use a node on your network.\n' ;;
+    esac
+    if [ "$DISK_SHORT" -gt 0 ]; then
+        printf '  Free about %s GB more disk space first: the model, the drafter and the engine need %s GB.\n' "$DISK_SHORT" "$DISK_NEEDED"
+    fi
+}
+
+# -- main ---------------------------------------------------------------------------------
+
+MODE=text
+case "${1:-}" in
+    "") ;;
+    --json) MODE=json ;;
+    -h|--help) echo "usage: sh fit.sh [--json]"; exit 0 ;;
+    *) echo "fit.sh: unknown argument (use --json or none)" >&2; exit 2 ;;
+esac
+
+OS=$(probe_os)
+OS_VER=$(probe_os_version)
+CPU=$(probe_cpu)
+GPU_NAME=$(probe_gpu_name)
+PCI=$(probe_pci)
+GPU_CORES=$(probe_gpu_cores)
+MEM_BYTES=$(probe_memory_bytes)
+DISK_FREE=$(probe_disk_free_gb)
+MIN_OS=
+load_table
+MEM_GB=$(nominal_gb "$MEM_BYTES")
+MEM_TIER=
+if [ "$MEM_GB" -gt 0 ]; then MEM_TIER=$(tier_for_gb "$MEM_GB"); fi
+decide
+
+CHIP=$CPU
+if [ -n "$FAM" ] && [ -n "$(jstr gpu_name "$FAM")" ]; then
+    CHIP=$GPU_NAME
+    if [ -z "$CHIP" ]; then CHIP=$(jstr gpu_name "$FAM"); fi
+fi
+if [ -z "$CHIP" ]; then CHIP="unknown chip"; fi
+
+E_READ=; E_WRITE=; E_FIRST=; E_CONV=
+if [ -n "$ROW" ]; then
+    E_READ=$(jcell read_tps "$ROW"); E_WRITE=$(jcell write_tps "$ROW")
+    E_FIRST=$(jcell first_token_2k_s "$ROW"); E_CONV=$(jcell conversations "$ROW")
+fi
+
+DISK_SHORT=0
+if [ -n "$DISK_FREE" ] && [ "$DISK_FREE" -lt "$DISK_NEEDED" ]; then DISK_SHORT=$((DISK_NEEDED - DISK_FREE)); fi
+if [ "$TIER" = client ]; then NEXT_KEY=fc.next_client; else NEXT_KEY=fc.next_node; fi
+if [ "$DISK_SHORT" -gt 0 ]; then NEXT_KEY=fc.next_free_disk; fi
+
+if [ "$MODE" = json ]; then print_json; else print_text; fi
+exit 0

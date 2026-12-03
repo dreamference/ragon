@@ -1,0 +1,4 @@
+NAME="Ubuntu"
+VERSION_ID="24.04"
+HOME_URL="https://zebra-host-77.example"
+PRETTY_NAME="Ubuntu on zebra-host-77"

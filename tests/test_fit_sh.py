@@ -1,0 +1,247 @@
+"""Tests for scripts/fit/fit.sh, the fit check for macOS and Linux.
+
+Every case runs on a fixture directory (RAGON_FIT_FIXTURES): the real machine is never read.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "fit" / "fit.sh"
+FIXTURES = ROOT / "tests" / "fixtures" / "fit"
+TABLE = FIXTURES / "fit-table.json"
+
+PLANTED = ["zebra-host-77", "mallory", "C02XQ9ZZ1234", "aa:bb:cc:dd:ee:ff", "10.77.88.99"]
+
+# case -> (tier, reason key, memory GB, expectation values or None, next key, disk short)
+CASES = {
+    "gb10-linux": (
+        "full",
+        "fc.full",
+        128,
+        {"read_tps": 2190, "write_tps": 67, "conversations": 10},
+        "fc.next_node",
+        0,
+    ),
+    "amd-gfx1151-linux-carveout": ("full", "fc.full", 128, {"read_tps": 335}, "fc.next_node", 0),
+    "m5max-128-macos26": (
+        "full",
+        "fc.full",
+        128,
+        {"read_tps": 934, "write_tps": 80.6, "first_token_2k_s": 2.42, "conversations": 14},
+        "fc.next_node",
+        0,
+    ),
+    "m5pro-64-macos26": (
+        "entry",
+        "fc.entry",
+        64,
+        {"read_tps": 434, "write_tps": 45.6, "conversations": 4},
+        "fc.next_node",
+        0,
+    ),
+    "m4pro-24-macos15": ("client", "fc.client_chip_generation", 24, None, "fc.next_client", 0),
+    "m2ultra-128-macos26": ("client", "fc.client_chip_generation", 128, None, "fc.next_client", 0),
+    "x86-linux-32": ("client", "fc.client_chip", 32, None, "fc.next_client", 0),
+    "mac-96gb": ("entry", "fc.entry", 96, {}, "fc.next_node", 0),
+    "disk-short": (
+        "full",
+        "fc.full",
+        128,
+        {"read_tps": 934, "write_tps": 80.6, "first_token_2k_s": 2.42, "conversations": 14},
+        "fc.next_free_disk",
+        150,
+    ),
+    "m5max-128-macos15": ("client", "fc.client_os", 128, None, "fc.next_client", 0),
+    "m5pro-48-macos26": ("client", "fc.client_memory_48", 48, None, "fc.next_client", 0),
+}
+
+SHELLS = [s for s in ("sh", "dash") if shutil.which(s)]
+KEYS = ("read_tps", "write_tps", "first_token_2k_s", "conversations")
+
+
+def _run(case: str, tmp_path: Path, *args: str, shell: str = "sh", prefix: tuple[str, ...] = ()):
+    work = tmp_path / case
+    shutil.copytree(FIXTURES / case, work)
+    shutil.copy(TABLE, work / "fit-table.json")
+    env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
+    return subprocess.run(
+        [*prefix, shell, str(SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_json_answer_per_case(case, shell, tmp_path):
+    tier, reason, memory, expect, next_key, short = CASES[case]
+    done = _run(case, tmp_path, "--json", shell=shell)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert got["schema"] == 1
+    assert got["tier"] == tier
+    assert got["reason_key"] == reason
+    assert got["facts"]["memory_gb"] == memory
+    assert got["next_key"] == next_key
+    assert got["disk_short_gb"] == short
+    assert got["facts"]["disk_free_gb"] == (
+        50 if case == "disk-short" else got["facts"]["disk_free_gb"]
+    )
+    for key in KEYS:
+        cell = got["expect"][key]
+        if expect is not None and key in expect:
+            assert cell["value"] == expect[key]
+            assert cell["kind"] in ("M", "E")
+        else:
+            assert cell is None
+    assert set(got["facts"]) == {
+        "os",
+        "os_version",
+        "chip",
+        "gpu_cores",
+        "memory_gb",
+        "disk_free_gb",
+    }
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_the_text_answer_names_the_tier(case, tmp_path):
+    tier = CASES[case][0]
+    done = _run(case, tmp_path)
+    assert done.returncode == 0, done.stderr
+    first, second = done.stdout.splitlines()[:2]
+    assert first == "Ragon fit check (release 0.0.0-fixture)"
+    assert " · " in second and f"{CASES[case][2]} GB" in second
+    words = {"full": "Tier: full node", "entry": "Tier: entry node", "client": "Tier: client only"}
+    assert words[tier] in done.stdout
+    assert ("What to expect" in done.stdout) == (tier != "client")
+
+
+def test_the_text_of_the_full_mac_is_the_spec_text(tmp_path):
+    out = _run("m5max-128-macos26", tmp_path).stdout
+    assert "  Apple M5 Max, 40-core GPU · 128 GB · macOS 26.2 · 412 GB free" in out
+    assert "This Mac runs Ragon as a full node." in out
+    assert "reading   about 934 tokens/s   (a 32,000-token prompt in about 34 s)   measured" in out
+    assert "writing   about 81 tokens/s   measured" in out
+    assert "first word after a short question: about 2.4 s   measured" in out
+    assert "conversations at once: about 14   estimated" in out
+    assert "(measured on the same chip and memory, 2026-11-30)" in out
+
+
+def test_unknown_expectations_are_said_not_filled_in(tmp_path):
+    out = _run("mac-96gb", tmp_path).stdout
+    assert out.count("not measured yet") == 4
+    assert "entry node" in out
+
+
+def test_a_short_disk_keeps_the_tier_and_says_how_much(tmp_path):
+    out = _run("disk-short", tmp_path).stdout
+    assert "Tier: full node" in out
+    assert "Free about 150 GB more disk space first" in out
+
+
+def test_client_sentences(tmp_path):
+    assert (
+        "macOS 26 or later; this Mac has macOS 15.4. After an update it runs Ragon as a full node."
+        in (_run("m5max-128-macos15", tmp_path).stdout)
+    )
+    assert "48 GB is under study" in _run("m5pro-48-macos26", tmp_path).stdout
+    assert (
+        "not yet been checked on this chip generation (Apple M4 Pro)"
+        in _run("m4pro-24-macos15", tmp_path).stdout
+    )
+    assert "does not run on this chip yet" in _run("x86-linux-32", tmp_path).stdout
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("args", [(), ("--json",)])
+def test_no_planted_identifier_reaches_the_output(case, args, tmp_path):
+    done = _run(case, tmp_path, *args)
+    for planted in PLANTED:
+        assert planted not in done.stdout, planted
+        assert planted not in done.stderr, planted
+    assert str(tmp_path) not in done.stdout + done.stderr
+    assert not re.search(r"/(home|Users)/", done.stdout + done.stderr)
+
+
+def test_the_fixtures_really_plant_the_identifiers():
+    for case in CASES:
+        text = "".join(p.read_text() for p in (FIXTURES / case).iterdir())
+        for planted in PLANTED:
+            assert planted in text, (case, planted)
+
+
+def test_an_unknown_fact_never_raises_the_tier(tmp_path):
+    work = tmp_path / "bare"
+    shutil.copytree(FIXTURES / "m5max-128-macos26", work)
+    (work / "memsize").unlink()
+    shutil.copy(TABLE, work / "fit-table.json")
+    env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
+    done = subprocess.run(
+        ["sh", str(SCRIPT), "--json"], capture_output=True, text=True, env=env, check=False
+    )
+    got = json.loads(done.stdout)
+    assert got["tier"] == "client"
+    assert got["facts"]["memory_gb"] == 0
+
+
+def test_an_unknown_argument_is_refused():
+    done = subprocess.run(
+        ["sh", str(SCRIPT), "--bogus"], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 2
+
+
+def test_the_script_has_no_network_command():
+    text = SCRIPT.read_text()
+    for word in ("curl", "wget", "/dev/tcp", "/dev/udp", "ssh ", "ping "):
+        assert word not in text, word
+    assert not re.search(r"(^|[\s;|&(])(nc|ncat|netcat|telnet|ftp)(\s|$)", text, re.M)
+
+
+def test_the_script_reads_no_identity_source():
+    text = SCRIPT.read_text()
+    for word in (
+        "hostname",
+        "whoami",
+        "system_profiler",
+        "ifconfig",
+        "ip addr",
+        "IOPlatformSerialNumber",
+        "id -un",
+    ):
+        assert word not in text, word
+
+
+def test_the_answer_comes_in_a_network_namespace_with_no_interface(tmp_path):
+    if not shutil.which("unshare"):
+        pytest.skip("unshare is not installed")
+    probe = subprocess.run(["unshare", "-rn", "true"], capture_output=True, check=False)
+    if probe.returncode != 0:
+        pytest.skip("unshare -rn is not allowed here (no user namespaces)")
+    done = _run("gb10-linux", tmp_path, "--json", prefix=("unshare", "-rn"))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["tier"] == "full"
+
+
+def test_the_table_reader_uses_the_embedded_table_without_fixtures_table(tmp_path):
+    work = tmp_path / "embedded"
+    shutil.copytree(FIXTURES / "m5max-128-macos26", work)
+    env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
+    done = subprocess.run(
+        ["sh", str(SCRIPT), "--json"], capture_output=True, text=True, env=env, check=False
+    )
+    got = json.loads(done.stdout)
+    assert got["tier"] == "full"
+    assert got["expect"]["read_tps"]["value"] == 934
