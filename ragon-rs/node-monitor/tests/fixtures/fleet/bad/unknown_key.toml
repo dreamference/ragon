@@ -1,0 +1,4 @@
+# expect: line 4
+[defaults]
+daily_hour = "08:00"
+colour = "red"

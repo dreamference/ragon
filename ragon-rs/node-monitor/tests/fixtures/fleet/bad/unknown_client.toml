@@ -1,0 +1,3 @@
+# expect: line 2
+[client.desk-9]
+always_on = true

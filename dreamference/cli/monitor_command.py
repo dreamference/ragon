@@ -1,12 +1,14 @@
 """`ragon-admin monitor status|history`: the node's health, from `ragon-node-monitor`."""
 
 import argparse
+import json
 import os
 import pathlib
 import subprocess
 import sys
 from typing import Final
 
+from dreamference.cli.fleet_config import FleetConfig
 from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
 MONITOR_COMMAND: Final[str] = "monitor"
@@ -15,6 +17,13 @@ STATUS: Final[str] = "status"
 HISTORY: Final[str] = "history"
 RUN_TIMEOUT_SECONDS: Final[int] = 60
 NOT_BUILT_EXIT: Final[int] = 1
+FLEET: Final[str] = "fleet"
+SHOW: Final[str] = "show"
+CHECK: Final[str] = "check"
+FLEET_FILE: Final[str] = "fleet.toml"
+FLEET_LAST_GOOD: Final[str] = "fleet.last-good.toml"
+USAGE_EXIT: Final[int] = 2
+REFUSED_EXIT: Final[int] = 1
 
 
 class MonitorCommand:
@@ -41,6 +50,14 @@ class MonitorCommand:
         history = commands.add_parser(HISTORY, help="Print the stored series for a window")
         history.add_argument("--window", default="1h", help="30m, 6h, 2d or seconds (default 1h)")
         history.add_argument("--item", default=None, help="Only this item")
+        fleet = commands.add_parser(FLEET, help="The fleet additions file (fleet.toml)")
+        fleet_commands = fleet.add_subparsers(dest="fleet_command")
+        show = fleet_commands.add_parser(SHOW, help="Show the additions in force")
+        check = fleet_commands.add_parser(CHECK, help="Check the file strictly")
+        for sub in (show, check):
+            sub.add_argument("--file", default=None, help="Use this file instead")
+            sub.add_argument("--nodes", default=None, help="Comma-separated paired node names")
+            sub.add_argument("--clients", default=None, help="Comma-separated client names")
         return parser
 
     @classmethod
@@ -64,6 +81,8 @@ class MonitorCommand:
             int: The exit code (the binary's own for `status`).
         """
         sub = getattr(args, "monitor_command", None)
+        if sub == FLEET:
+            return cls.fleet(args)
         if sub == HISTORY:
             extra = ["--window", args.window] + (["--item", args.item] if args.item else [])
             return cls.forward([HISTORY, *extra])
@@ -71,6 +90,86 @@ class MonitorCommand:
             print("usage: ragon-admin monitor status [--json] | history [--window W] [--item I]")
             return 2
         return cls.status(bool(args.json))
+
+    @classmethod
+    def config_file(cls, name: str) -> pathlib.Path:
+        """Returns a file of `~/.config/dreamference/monitor/`.
+
+        Args:
+            name: The file name.
+
+        Returns:
+            pathlib.Path: The path.
+        """
+        return pathlib.Path.home() / ".config" / "dreamference" / "monitor" / name
+
+    @classmethod
+    def names(cls, text: str | None, default: list[str] | None) -> list[str] | None:
+        """Reads a comma-separated names option.
+
+        Args:
+            text: The option, or None.
+            default: Used when the option is absent.
+
+        Returns:
+            list[str] | None: The names.
+        """
+        return [name for name in text.split(",") if name] if text is not None else default
+
+    @classmethod
+    def paired_nodes(cls) -> list[str]:
+        """Lists the paired nodes' ids from the pairing records.
+
+        Returns:
+            list[str]: Node ids (empty when none is paired).
+        """
+        from dreamference.node.node_pairing import NodePairing
+
+        folder = NodePairing.nodes_dir()
+        return sorted(p.stem for p in folder.glob("*.json")) if folder.is_dir() else []
+
+    @classmethod
+    def fleet(cls, args: argparse.Namespace) -> int:
+        """Runs `monitor fleet show|check`, behind the switch `[monitor.fleet] enabled`.
+
+        Args:
+            args: The parsed arguments.
+
+        Returns:
+            int: 0 when the file is good or absent, 1 when refused, 2 for usage or the switch off.
+        """
+        sub = getattr(args, "fleet_command", None)
+        if sub not in (SHOW, CHECK):
+            print("usage: ragon-admin monitor fleet show | check [--file F] [--nodes A,B]")
+            return USAGE_EXIT
+        config = pathlib.Path.home() / ".config" / "dreamference" / "config.toml"
+        if not (config.is_file() and FleetConfig.enabled(config.read_text(encoding="utf-8"))):
+            print(
+                "fleet monitoring is off: set `enabled = true` under [monitor.fleet] in config.toml"
+            )
+            return USAGE_EXIT
+        nodes = cls.names(args.nodes, cls.paired_nodes())
+        clients = cls.names(args.clients, None)
+        path = pathlib.Path(args.file) if args.file else cls.config_file(FLEET_FILE)
+        if not path.is_file():
+            print(f"no {path.name}: the defaults are in force")
+            return 0
+        parsed, errors = FleetConfig.check_text(path.read_text(encoding="utf-8"), nodes, clients)
+        if errors:
+            for line, message in errors:
+                print(f"❌ {path.name}:{line}: {message}", file=sys.stderr)
+            print("the last good copy stays in force", file=sys.stderr)
+            if sub == SHOW:
+                kept = cls.config_file(FLEET_LAST_GOOD)
+                text = kept.read_text(encoding="utf-8") if kept.is_file() else ""
+                print(json.dumps(FleetConfig.check_text(text, nodes, clients)[0] or {}, indent=2))
+            return REFUSED_EXIT
+        print(
+            json.dumps(parsed, indent=2, sort_keys=True)
+            if sub == SHOW
+            else f"✅ {path.name} is good"
+        )
+        return 0
 
     @classmethod
     def status(cls, as_json: bool) -> int:

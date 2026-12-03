@@ -3,6 +3,7 @@
 //! (O3), both on a clock the caller supplies. `status --json` is still one sample, no history.
 
 pub mod disk;
+pub mod fleet_config;
 pub mod gate;
 pub mod gpu;
 pub mod host;

@@ -1,0 +1,100 @@
+"""`ragon-admin monitor fleet show|check`: the additions file's refusals, on the fixtures the Rust reader shares."""
+
+import pathlib
+import re
+
+import pytest
+
+from dreamference.cli import monitor_command
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.cli.fleet_config import FleetConfig
+from dreamference.cli.monitor_command import MonitorCommand
+
+FIXTURES = pathlib.Path(__file__).parent.parent / "ragon-rs/node-monitor/tests/fixtures/fleet"
+NODES = ["node-a", "node-b", "node-c"]
+CLIENTS = ["desk-1"]
+
+
+def _files(kind):
+    return sorted((FIXTURES / kind).glob("*.toml"), key=lambda p: p.name)
+
+
+@pytest.mark.parametrize("path", _files("good"), ids=lambda p: p.name)
+def test_good_fixtures_pass(path):
+    parsed, errors = FleetConfig.check_text(path.read_text(), NODES, CLIENTS)
+    assert errors == [] and parsed is not None
+
+
+@pytest.mark.parametrize("path", _files("bad"), ids=lambda p: p.name)
+def test_bad_fixtures_are_refused_with_the_line(path):
+    text = path.read_text()
+    want = int(re.match(r"# expect: line (\d+)", text).group(1))
+    parsed, errors = FleetConfig.check_text(text, NODES, CLIENTS)
+    assert parsed is None and errors[0][0] == want, errors
+
+
+def test_full_file_reads_into_records():
+    parsed, _ = FleetConfig.check_text((FIXTURES / "good/full.toml").read_text(), NODES, CLIENTS)
+    assert parsed["backup"][0]["every"] == "1h" and parsed["mount"][0]["min_free"] == "50G"
+    assert parsed["component"]["node-b/power"]["class"] == "critical"
+
+
+def test_the_switch_is_off_unless_set():
+    assert not FleetConfig.enabled("")
+    assert not FleetConfig.enabled("[monitor.fleet]\nenabled = false\n")
+    assert not FleetConfig.enabled("[monitor.node]\nenabled = true\n")
+    assert FleetConfig.enabled("[monitor.fleet]\nenabled = true # on\n")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(MonitorCommand, "paired_nodes", classmethod(lambda cls: NODES))
+    folder = tmp_path / ".config/dreamference"
+    (folder / "monitor").mkdir(parents=True)
+    return folder
+
+
+def _run(*argv):
+    return MonitorCommand.run(
+        DreamferenceCLIController.build_parser().parse_args(["monitor", *argv])
+    )
+
+
+def test_off_by_default(home, capsys):
+    assert _run("fleet", "check") == 2
+    assert "off" in capsys.readouterr().out
+
+
+def test_check_names_the_line_and_keeps_the_last_good_copy(home, capsys):
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    target = home / "monitor/fleet.toml"
+    target.write_text('[defaults]\ndaily_hour = "09:30"\n')
+    good = home / "monitor/fleet.last-good.toml"
+    good.write_text(target.read_text())
+    assert _run("fleet", "check") == 0
+    target.write_text('[defaults]\ndaily_hour = "09:30"\ncolour = 1\n')
+    assert _run("fleet", "check") == 1
+    assert "fleet.toml:3:" in capsys.readouterr().err
+    assert _run("fleet", "show") == 1
+    assert "09:30" in capsys.readouterr().out
+
+
+def test_no_file_means_defaults(home, capsys):
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    assert _run("fleet", "show") == 0
+    assert "defaults" in capsys.readouterr().out
+
+
+def test_a_value_with_shell_characters_never_reaches_a_command(home, monkeypatch, capsys):
+    (home / "config.toml").write_text("[monitor.fleet]\nenabled = true\n")
+    (home / "monitor/fleet.toml").write_text((FIXTURES / "good/shell_chars.toml").read_text())
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a command was run")
+
+    for name in ("run", "Popen", "call", "check_output"):
+        monkeypatch.setattr(monitor_command.subprocess, name, forbidden)
+    monkeypatch.setattr(monitor_command.os, "system", forbidden)
+    assert _run("fleet", "show") == 0
+    assert "rm -rf" in capsys.readouterr().out

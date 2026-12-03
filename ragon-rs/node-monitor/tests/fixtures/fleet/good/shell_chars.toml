@@ -1,0 +1,5 @@
+# expect: ok
+[[mount]]
+node = "node-a"
+path = "/mnt/x; rm -rf $(id) `id` | cat"
+min_free = "1T"

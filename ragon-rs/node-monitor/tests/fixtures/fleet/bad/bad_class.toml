@@ -1,0 +1,3 @@
+# expect: line 3
+[component."node-b/power"]
+class = "fatal"

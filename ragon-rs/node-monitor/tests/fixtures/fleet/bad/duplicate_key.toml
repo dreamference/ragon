@@ -1,0 +1,4 @@
+# expect: line 4
+[defaults]
+daily_hour = "08:00"
+daily_hour = "09:00"

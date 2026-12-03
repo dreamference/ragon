@@ -1,0 +1,5 @@
+# expect: line 5
+[[mount]]
+node = "node-b"
+path = "/mnt/m"
+min_free = "50 GB"

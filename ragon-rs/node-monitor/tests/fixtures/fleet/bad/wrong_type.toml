@@ -1,0 +1,5 @@
+# expect: line 5
+[[backup]]
+node = "node-a"
+path = "/mnt/b"
+mount = "yes"

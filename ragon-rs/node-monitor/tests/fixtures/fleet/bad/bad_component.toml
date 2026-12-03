@@ -1,0 +1,3 @@
+# expect: line 2
+[component."power"]
+class = "critical"

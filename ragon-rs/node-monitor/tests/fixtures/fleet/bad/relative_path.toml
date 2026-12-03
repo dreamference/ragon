@@ -1,0 +1,4 @@
+# expect: line 4
+[[backup]]
+node = "node-a"
+path = "mnt/backup"

@@ -1,0 +1,4 @@
+# expect: line 4
+[node.node-c]
+may_be_off = true
+when = "x"

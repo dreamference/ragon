@@ -1,0 +1,26 @@
+# expect: ok
+[defaults]
+daily_hour = "08:00"
+quiet_hours = "23:00-07:00"
+
+[[backup]]                  # a backup the user runs with their own tool
+node = "node-a"
+path = "/mnt/backup/node-a" # absolute; must be a mount when mount = true
+mount = true
+every = "1h"
+
+[[mount]]
+node = "node-b"
+path = "/mnt/models"
+min_free = "50G"
+
+[node.node-c]
+may_be_off = true
+on_hours = "08:00-20:00"
+
+[client.desk-1]
+always_on = true
+window = "2h"
+
+[component."node-b/power"]
+class = "critical"

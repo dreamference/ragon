@@ -1,0 +1,3 @@
+# expect: line 2
+[[backup]]
+node = "node-a"

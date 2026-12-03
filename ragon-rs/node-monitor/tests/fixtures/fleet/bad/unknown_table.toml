@@ -1,0 +1,3 @@
+# expect: line 2
+[bogus]
+x = 1

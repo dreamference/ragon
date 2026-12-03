@@ -1,0 +1,4 @@
+# expect: line 4
+[[mount]]
+node = "node-a"
+path = "/mnt/a\nb"

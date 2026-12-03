@@ -1,0 +1,3 @@
+# expect: line 3
+[defaults]
+quiet_hours = "23:00"
