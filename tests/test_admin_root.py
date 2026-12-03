@@ -579,7 +579,7 @@ def test_power_passes_with_no_marker_and_refuses_a_marker_that_is_a_link(box):
     target = box.path("elsewhere")
     target.write_text("")
     folder = box.path("run/ragon-node-root")
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / "job").symlink_to(target)
     assert _power(box, "reboot", job="job-2").returncode == 1
     assert _power(box, "reboot", "--force", job="job-3").returncode == 0
@@ -589,3 +589,74 @@ def test_the_job_runner_writes_no_marker_the_helper_trusts(tmp_path):
     from dreamference.admin.jobs import AdminJobs
 
     assert not hasattr(AdminJobs, "mark_running")
+
+
+# --- the helper writes the marker itself, around every ticket verb (row A22-job-marker) --------
+
+
+def _watch_marker(box, verb_fake: str, *, fail=False):
+    """Make the fake `verb_fake` program copy the marker (as it is while the verb runs)."""
+    seen = box.path("seen")
+    marker = box.path("run/ragon-node-root/job")
+    tail = "exit 1" if fail else ""
+    box._fake(verb_fake, f"#!/bin/sh\ncat {marker} > {seen}\n{tail}\n")
+    return seen, marker
+
+
+def test_the_marker_is_written_by_the_helper_before_the_verb_and_removed_on_success(box):
+    seen, marker = _watch_marker(box, "apt-get")
+    assert not marker.exists()
+    assert box.verb("package", ["install", "socat"], job="job-9").returncode == 0
+    fields = seen.read_text().split()
+    assert fields[0] == "job-9" and fields[1].isdigit() and fields[2].isdigit()
+    assert not marker.exists()
+
+
+def test_the_marker_is_removed_when_the_verb_fails_or_the_ticket_is_refused_late(box):
+    seen, marker = _watch_marker(box, "apt-get", fail=True)
+    failed = box.verb("package", ["install", "socat"], job="job-8")
+    assert failed.returncode != 0 and seen.read_text().split()[0] == "job-8"
+    assert not marker.exists()
+    refused = box.verb("package", ["install", "openssh-server"], job="job-7")
+    assert refused.returncode == 1 and not marker.exists()
+
+
+def test_a_ticket_that_is_refused_early_writes_no_marker(box):
+    marker = box.path("run/ragon-node-root/job")
+    assert box.run("package", "install", "socat", stdin="junk").returncode == 1
+    assert not marker.exists()
+
+
+def test_a_marker_line_of_another_live_job_stays_when_this_one_ends(box):
+    _watch_marker(box, "apt-get")
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        start = Path(f"/proc/{other.pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+        marker = _job_marker(box, f"job-live {other.pid} {start}\n")
+        assert box.verb("package", ["install", "socat"], job="job-6").returncode == 0
+        assert marker.read_text() == f"job-live {other.pid} {start}\n"
+        assert _power(box, "reboot", job="job-5").returncode == 1
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_stale_marker_of_a_dead_process_is_ignored(box):
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    _job_marker(box, f"job-dead {gone.pid} 1\n")
+    assert _power(box, "reboot", job="job-4").returncode == 0
+    # a live pid with another start time (a reused pid) is stale too
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        _job_marker(box, f"job-reused {other.pid} 1\n")
+        assert _power(box, "reboot", job="job-3").returncode == 0
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_no_user_side_code_writes_the_marker():
+    import dreamference.admin.jobs as jobs
+
+    assert "ragon-node-root/job" not in Path(jobs.__file__).read_text()

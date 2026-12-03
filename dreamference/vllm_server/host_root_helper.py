@@ -184,10 +184,13 @@ die() {
 }
 
 work=
+marked=
 cleanup() {
+    unmark_job || true
     [ -z "$work" ] || rm -rf "$work"
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 # The ticket check of spec §6.2 rule 2. Standard input is the ticket body, its armoured SSH
 # signature and, for `overlay-client`, the CA after it. The signature is checked with
@@ -250,6 +253,7 @@ need_ticket() {
     echo "$job $exp" >> "$work/used"
     cat "$work/used" > @USED_IDS@
     exec 9>&-
+    mark_job
 }
 listed() {
     pinned_packages | grep -Fxq -- "$1"
@@ -262,14 +266,66 @@ service_user() {
     id "$user" > /dev/null
 }
 
-# The helper's own marker (root-owned, in a root-owned folder; the job unit's wrapper writes it,
-# one job id per line, around every admin job). `power` refuses while it names a job other than
-# the ticket's own, so the reboot job itself is not refused. A marker that is not a plain file
-# counts as a running job (the stricter reading); `--force` is the way past.
+# The helper's own marker (root-owned, in a root-owned folder): `mark_job` writes one line
+# "JOB PID START" (the job id, this process and its /proc start time) before a ticket verb runs,
+# and the exit trap takes the line out again on success, failure, an exception or a signal. Only
+# the helper writes it; no user-side code does. `power` refuses while it names a live job other
+# than the ticket's own, so the reboot job itself is not refused. A line whose process is gone
+# (a killed helper) is stale and ignored; a line nobody can parse, or a marker that is not a
+# plain file, counts as a running job (the stricter reading); `--force` is the way past.
+proc_start() {
+    sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f20
+}
+mark_job() {
+    [ ! -L @JOB_MARKER@ ] || return 0
+    install -d -m 0755 -o root -g root "$(dirname @JOB_MARKER@)"
+    mstart=$(proc_start $$)
+    exec 8>> @JOB_MARKER@.lock
+    flock 8
+    marked=$job
+    {
+        if [ -f @JOB_MARKER@ ] && [ ! -L @JOB_MARKER@ ]; then
+            head -c 4096 @JOB_MARKER@ | awk -v j="$job" 'NF && $1 != j'
+        fi
+        echo "$job $$ $mstart"
+    } > @JOB_MARKER@.new
+    chmod 0644 @JOB_MARKER@.new
+    mv -f @JOB_MARKER@.new @JOB_MARKER@
+    exec 8>&-
+}
+unmark_job() {
+    [ -n "$marked" ] || return 0
+    job_name=$marked
+    marked=
+    exec 8>> @JOB_MARKER@.lock
+    flock 8
+    if [ -f @JOB_MARKER@ ] && [ ! -L @JOB_MARKER@ ]; then
+        head -c 4096 @JOB_MARKER@ | awk -v j="$job_name" 'NF && $1 != j' > @JOB_MARKER@.new
+        if [ -s @JOB_MARKER@.new ]; then
+            chmod 0644 @JOB_MARKER@.new
+            mv -f @JOB_MARKER@.new @JOB_MARKER@
+        else
+            rm -f @JOB_MARKER@.new @JOB_MARKER@
+        fi
+    fi
+    exec 8>&-
+}
+marker_line_live() {
+    [ -n "$2" ] && [ -n "$3" ] || return 0
+    case "$2$3" in *[!0-9]*) return 0 ;; esac
+    [ "$(proc_start "$2")" = "$3" ]
+}
 other_job_running() {
     [ -e @JOB_MARKER@ ] || [ -L @JOB_MARKER@ ] || return 1
     [ -f @JOB_MARKER@ ] && [ ! -L @JOB_MARKER@ ] || return 0
-    head -c 4096 @JOB_MARKER@ | awk -v j="$job" 'NF && $1 != j { found = 1 } END { exit !found }'
+    head -c 4096 @JOB_MARKER@ > "$work/marker"
+    while read -r mjob mpid mstart _; do
+        [ -n "$mjob" ] && [ "$mjob" != "$job" ] || continue
+        if marker_line_live "$mjob" "$mpid" "$mstart"; then
+            return 0
+        fi
+    done < "$work/marker"
+    return 1
 }
 
 # Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of
