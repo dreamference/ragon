@@ -6,6 +6,7 @@
 // It opens no connection of its own: the page's CSP has no connect-src.
 (function () {
   "use strict";
+  // acquireVsCodeApi() may be called once per webview: this is the one call, and the page never needs the handle.
   var vscode = acquireVsCodeApi();
   var pending = new Map();
   var next = 1;
@@ -36,6 +37,6 @@
     if (!waiting) return;
     pending.delete(data.ragonReply);
     if (typeof data.error === "string") waiting.reject(new Error(data.error));
-    else waiting.resolve(data.result);
+    else waiting.resolve(data.result === undefined ? null : data.result);
   });
 })();
