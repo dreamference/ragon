@@ -1,0 +1,480 @@
+"""Exercise the desk commands in a temporary bundle with a fake host PATH."""
+
+import json
+import os
+import runpy
+import shlex
+import shutil
+import subprocess
+import sys
+import textwrap
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parents[1] / "ragon-rs" / "desk-env" / "bin"
+REFUSAL = (
+    "This package is not part of Ragon's desk tools. "
+    "Ask the user to run `ragon desk add <package>`."
+)
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="exercises the POSIX bundle entry points")
+
+
+@dataclass
+class Desk:
+    root: Path
+    native: Path
+    env: dict[str, str]
+
+    def run(self, *args: str, input_bytes: bytes | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [str(self.root / "bin" / args[0]), *args[1:]],
+            input=input_bytes,
+            capture_output=True,
+            env=self.env,
+            cwd=self.root.parent,
+            timeout=10,
+            check=False,
+        )
+
+    def host_tool(self, name: str, source: str) -> None:
+        _executable(self.native / name, f"#!{sys.executable}\n" + textwrap.dedent(source))
+
+
+def _executable(path: Path, contents: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _distribution(site: Path, name: str, version: str) -> None:
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
+
+
+@pytest.fixture
+def desk(tmp_path) -> Desk:
+    root = tmp_path / "desk bundle"
+    shutil.copytree(BIN, root / "bin", symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+    native = tmp_path / "host-bin"
+    native.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    site = root / "python" / "fake-site"
+    _distribution(site, "Example_Package", "1.2")
+    _distribution(root / "extra", "Extra_Package", "2.0")
+    dependency_paths = [
+        path for path in sys.path if path.endswith(("site-packages", "dist-packages"))
+    ]
+    # The fixture delegates execution to pytest's Python while substituting the bundle's metadata.
+    bootstrap = textwrap.dedent(f"""\
+        import runpy, sys, sysconfig
+        sys.argv = sys.argv[1:]
+        sysconfig.get_path = lambda *a, **k: {str(site)!r}
+        sys.path.extend({dependency_paths!r})
+        runpy.run_path(sys.argv[0], run_name="__main__")
+        """)
+    executable = shlex.quote(sys.executable)
+    invocation = shlex.quote(bootstrap)
+    _executable(
+        root / "python" / "bin" / "python3",
+        f"""#!/bin/sh
+if [ "$1" = -I ] && [ "$2" = -S ]; then
+    shift 3
+    exec {executable} -I -S -B -c {invocation} "$@"
+fi
+exec {executable} "$@"
+""",
+    )
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": os.pathsep.join(map(str, (root / "bin", native))),
+        "XDG_RUNTIME_DIR": str(tmp_path / "no-dbus"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    return Desk(root, native, env)
+
+
+@pytest.mark.parametrize("command", [("pip", "install"), ("uv", "pip", "install")])
+def test_satisfies_only_installed_requirements(desk, command):
+    result = desk.run(*command, "example.package>=1,<2", "extra_package==2.0")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.decode().splitlines() == [
+        "Requirement already satisfied: example.package (1.2)",
+        "Requirement already satisfied: extra_package (2.0)",
+    ]
+
+
+@pytest.mark.parametrize("command", [("pip", "install"), ("uv", "pip", "install")])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        (),
+        ("absent-package",),
+        ("example-package>=2",),
+        ("example-package===invalid",),
+        ("example-package", "not-installed"),
+        ("example-package", "--index-url", "https://example.invalid"),
+        ("--extra-index-url=https://example.invalid", "example-package"),
+        ("--target", ".", "example-package"),
+        ("--target=.", "example-package"),
+        ("--python", "python3", "example-package"),
+        ("--", "example-package"),
+        ("--no-index", "example-package"),
+        ("--upgrade", "example-package"),
+        ("-r", "requirements.txt"),
+        ("-c", "constraints.txt"),
+        ("-e", "."),
+        ("./example-package",),
+        ("/example-package",),
+        ("C:\\example-package",),
+        ("\\\\example.invalid\\share\\a.whl",),
+        ("file:///tmp/example-package.whl",),
+        ("example-package.whl",),
+        ("git+https://example.invalid/repo",),
+        ("example-package @ https://example.invalid",),
+        ("example-package[extra]",),
+        ("example-package;python_version>='3'",),
+        ("example-package\nother-package",),
+        ("$(touch executed)",),
+    ],
+)
+def test_installer_refuses_nonlocal_or_unsupported_requests(desk, command, arguments):
+    result = desk.run(*command, *arguments)
+    assert result.returncode == 1
+    assert result.stdout == b""
+    assert result.stderr.decode().strip() == REFUSAL
+    assert not (desk.root.parent / "executed").exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("pip",),
+        ("pip", "--version"),
+        ("pip", "list"),
+        ("uv", "pip"),
+        ("uv", "sync"),
+        ("uv", "install"),
+        ("uv", "pip", "uninstall", "example-package"),
+    ],
+)
+def test_installer_refuses_other_operations(desk, args):
+    result = desk.run(*args)
+    assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
+
+
+def test_installer_does_not_read_working_directory_user_site_or_pythonpath(desk):
+    outside = desk.root.parent
+    _distribution(outside, "Untrusted", "1")
+    (outside / "sitecustomize.py").write_text("raise RuntimeError('loaded work file')\n")
+    (outside / "packaging.py").write_text("raise RuntimeError('loaded work file')\n")
+    (outside / "arbitrary.pth").write_text("import sys; sys.exit(99)\n")
+    desk.env.update(
+        PYTHONPATH=str(outside),
+        PYTHONUSERBASE=str(outside),
+        PYTHONHOME=str(outside),
+        PIP_CONFIG_FILE=str(outside / "pip.conf"),
+        PIP_INDEX_URL="https://example.invalid",
+    )
+    assert desk.run("pip", "install", "example-package").returncode == 0
+    assert desk.run("uv", "pip", "install", "untrusted").stderr.decode().strip() == REFUSAL
+
+
+def test_node_pack_runs_node_and_bundled_npx_but_never_npm(desk):
+    node = desk.root / "node"
+    modules = node / "node_modules"
+    package = modules / "@example" / "tool"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@example/tool",
+                "version": "1.2.3",
+                "bin": {"tool": "program.js"},
+                "scripts": {"postinstall": "touch executed"},
+            }
+        )
+    )
+    script = package / "program.js"
+    script.touch()
+    _executable(
+        node / "bin" / "node",
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        "print(json.dumps([os.environ['NODE_PATH'], *sys.argv[1:]]))\n",
+    )
+    desk.env["NODE_PATH"] = str(desk.root.parent / "outside")
+    assert json.loads(desk.run("node", "script.js", "a b").stdout) == [
+        str(modules),
+        "script.js",
+        "a b",
+    ]
+    assert json.loads(desk.run("npx", "@example/tool", "argument").stdout) == [
+        str(modules),
+        str(script),
+        "argument",
+    ]
+    assert desk.run("npm", "install", "@example/tool@1.2.3").stdout == b"up to date\n"
+    for args in (
+        ("npm", "install", "@example/tool@2.0"),
+        ("npm", "install", "--prefix", ".", "@example/tool"),
+        ("npm", "install", "../outside"),
+        ("npm", "install", "https://example.invalid/anything"),
+        ("npm", "ci"),
+        ("npx", "--package", "@example/tool"),
+        ("npx", "missing"),
+    ):
+        result = desk.run(*args)
+        assert (result.returncode, result.stderr.decode().strip()) == (1, REFUSAL)
+    assert not (desk.root.parent / "executed").exists()
+
+
+def test_missing_node_pack_never_uses_host_node(desk):
+    desk.host_tool("node", "raise SystemExit(17)")
+    assert desk.run("node", "-v").returncode == 127
+    assert desk.run("npx", "missing").returncode == 127
+    assert desk.run("npm", "install", "missing").stderr.decode().strip() == REFUSAL
+
+
+MEMORY_PROBE = "import resource; print(resource.getrlimit(resource.RLIMIT_AS)[0])"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="asserts Linux process limits")
+def test_python_aliases_client_default_configured_and_invocation_caps(desk):
+    no_cap = desk.run("python", "-c", MEMORY_PROBE)
+    assert no_cap.returncode == 0, no_cap.stderr
+    (desk.root / "memory-cap").write_text("512MiB\n")
+    assert int(desk.run("python3", "-c", MEMORY_PROBE).stdout) == 512 * 1024**2
+    assert int(desk.run("python", "--memory-cap", "128M", "-c", MEMORY_PROBE).stdout) == (
+        128 * 1024**2
+    )
+    assert desk.run("python3", "--memory-cap=0", "-c", MEMORY_PROBE).returncode == 1
+    assert desk.run("python3", "--memory-cap", "-c", MEMORY_PROBE).returncode == 1
+    assert desk.run("python3", "-c", "raise SystemExit(37)").returncode == 37
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="asserts Linux node detection and limits")
+def test_python_linux_node_default_cannot_be_raised(desk):
+    marker = Path(desk.env["HOME"]) / ".config" / "dreamference" / "node-id"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    assert int(desk.run("python3", "-c", MEMORY_PROBE).stdout) == 4 * 1024**3
+    assert int(desk.run("python", "--memory-cap=5G", "-c", MEMORY_PROBE).stdout) == 4 * 1024**3
+
+
+def test_soffice_missing_exit_and_message(desk):
+    result = desk.run("soffice", "--version")
+    assert result.returncode == 127
+    assert result.stderr.decode().strip() == (
+        "LibreOffice is not installed. Ask the user to run `ragon desk setup --office`."
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="asserts Linux process limits")
+def test_soffice_uses_private_profile_and_forwards_status(desk):
+    desk.host_tool(
+        "soffice",
+        """\
+        import json, os, pathlib, resource, sys
+        path = pathlib.Path(os.environ["TMPDIR"])
+        assert (path / "profile" / "user" / "registrymodifications.xcu").is_file()
+        print(json.dumps([str(path), resource.getrlimit(resource.RLIMIT_AS)[0], *sys.argv[1:]]))
+        raise SystemExit(23)
+        """,
+    )
+    profiles = set()
+    for _ in range(2):
+        result = desk.run("soffice", "-env:UserInstallation=file:///outside", "--convert-to", "pdf")
+        assert result.returncode == 23, result.stderr
+        directory, cap, profile, *argv = json.loads(result.stdout)
+        assert profile == f"-env:UserInstallation={(Path(directory) / 'profile').as_uri()}"
+        assert argv == ["--headless", "--convert-to", "pdf"]
+        assert cap == 1024**3
+        assert not Path(directory).exists()
+        profiles.add(profile)
+    assert len(profiles) == 2
+
+
+@pytest.mark.parametrize("name", ["pdftoppm", "pdftocairo", "pdfinfo", "pdftotext"])
+def test_installed_poppler_wins_and_forwards_argv_and_status(desk, name):
+    desk.host_tool(name, "import json, sys\nprint(json.dumps(sys.argv[1:]))\nraise SystemExit(41)")
+    result = desk.run(name, "-flag", "file with spaces.pdf")
+    assert result.returncode == 41, result.stderr
+    assert json.loads(result.stdout) == ["-flag", "file with spaces.pdf"]
+
+
+def test_pdf_and_office_share_conversion_lock(desk):
+    fake = """\
+        from pathlib import Path
+        import time
+        lock_probe = Path("conversion-in-progress")
+        lock_probe.mkdir()
+        try:
+            time.sleep(0.15)
+        finally:
+            lock_probe.rmdir()
+        """
+    desk.host_tool("soffice", fake)
+    desk.host_tool("pdftoppm", fake)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(desk.run, ["soffice", "pdftoppm"]))
+    assert all(result.returncode == 0 for result in results), [res.stderr for res in results]
+    assert (desk.root / ".conversion.lock").is_file()
+
+
+@pytest.fixture
+def sample_pdf(desk):
+    pytest.importorskip("pypdfium2", reason="desk PDFium is absent from the test venv")
+    pytest.importorskip("pdfplumber", reason="desk pdfplumber is absent from the test venv")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas", reason="PDF fixture needs reportlab")
+    pdf = desk.root.parent / "two pages.pdf"
+    produced = canvas.Canvas(str(pdf), pagesize=(200, 120), cropBox=(20, 10, 180, 110))
+    produced.setTitle("Example report")
+    produced.drawString(40, 60, "First desk page")
+    produced.textAnnotation("Example annotation", Rect=(65, 20, 105, 50))
+    produced.showPage()
+    produced.drawString(40, 60, "Second desk page")
+    produced.save()
+    return pdf
+
+
+def _image_info(path):
+    image = pytest.importorskip("PIL.Image")
+    with image.open(path) as rendered:
+        return rendered.size, rendered.mode, rendered.format
+
+
+def test_pdf_raster_formats_pages_cropbox_resolution_password_and_annotations(desk, sample_pdf):
+    prefix = desk.root.parent / "page"
+    result = desk.run(
+        "pdftoppm",
+        "-r",
+        "72",
+        "-f",
+        "2",
+        "-l",
+        "2",
+        "-png",
+        "-cropbox",
+        str(sample_pdf),
+        str(prefix),
+    )
+    assert result.returncode == 0, result.stderr
+    assert _image_info(prefix.with_name("page-2.png")) == ((160, 100), "RGB", "PNG")
+    assert not prefix.with_name("page-1.png").exists()
+    for flag, extension in (("-jpeg", "jpg"), ("-tiff", "tif")):
+        result = desk.run(
+            "pdftocairo",
+            flag,
+            "-singlefile",
+            "-gray",
+            "-hide-annotations",
+            "-scale-to",
+            "60",
+            "-upw",
+            "",
+            str(sample_pdf),
+            str(prefix),
+        )
+        assert result.returncode == 0, result.stderr
+        assert _image_info(prefix.with_suffix(f".{extension}"))[:2] == ((60, 38), "L")
+    for args, expected in [
+        (("-scale-to-x", "100", "-scale-to-y", "-1"), (100, 60)),
+        (("-scale-to-x", "-1", "-scale-to-y", "60"), (100, 60)),
+        (("-scale-to-x", "100", "-scale-to-y", "100"), (100, 100)),
+    ]:
+        result = desk.run("pdftoppm", "-png", "-singlefile", *args, str(sample_pdf), str(prefix))
+        assert result.returncode == 0, result.stderr
+        assert _image_info(prefix.with_suffix(".png"))[0] == expected
+
+
+def test_pdf_info_and_text_layout_and_page_range(desk, sample_pdf):
+    result = desk.run("pdfinfo", "-upw", "", str(sample_pdf))
+    assert result.returncode == 0, result.stderr
+    fields = dict(line.split(":", 1) for line in result.stdout.decode().splitlines())
+    assert fields["Pages"].strip() == "2"
+    assert fields["Title"].strip() == "Example report"
+    assert {"File size", "Page size", "PDF version"} <= fields.keys()
+    result = desk.run("pdftotext", "-layout", "-f", "2", "-l", "2", str(sample_pdf), "-")
+    assert result.returncode == 0, result.stderr
+    assert b"Second desk page" in result.stdout
+    assert b"First desk page" not in result.stdout
+    assert result.stdout.endswith(b"\f")
+
+
+def test_pdf2image_calls_both_rasterizers_and_pdfinfo(desk, sample_pdf, monkeypatch):
+    pdf2image = pytest.importorskip("pdf2image", reason="pdf2image is absent from the test venv")
+    monkeypatch.setenv("PATH", desk.env["PATH"])
+    monkeypatch.setenv("XDG_RUNTIME_DIR", desk.env["XDG_RUNTIME_DIR"])
+    env_bin = str(desk.root / "bin")
+    for cairo in (False, True):
+        images = pdf2image.convert_from_path(
+            sample_pdf,
+            poppler_path=env_bin,
+            fmt="png",
+            dpi=72,
+            first_page=2,
+            last_page=2,
+            use_pdftocairo=cairo,
+        )
+        assert len(images) == 1
+        assert images[0].size == ((160, 100) if cairo else (200, 120))
+        images[0].close()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("--accept=socket,host=example.invalid,port=1234",),
+        ("--outdir", "https://example.invalid"),
+        ("https://example.invalid/document.docx",),
+        ("//example.invalid/share/document.docx",),
+        ("--convert-to",),
+    ],
+)
+def test_soffice_rejects_non_conversion_arguments(desk, arguments):
+    desk.host_tool("soffice", "raise SystemExit(29)")
+    result = desk.run("soffice", *arguments)
+    assert result.returncode == 1
+    assert b"LibreOffice" in result.stderr
+
+
+def test_pdf_fallback_uses_password_for_encrypted_pdf(desk, sample_pdf):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    pdfencrypt = pytest.importorskip("reportlab.lib.pdfencrypt")
+    output = sample_pdf.with_name("encrypted.pdf")
+    document = canvas.Canvas(
+        str(output), encrypt=pdfencrypt.StandardEncryption("test-password", strength=128)
+    )
+    document.drawString(40, 60, "Protected content")
+    document.save()
+    assert desk.run("pdfinfo", str(output)).returncode != 0
+    assert desk.run("pdftotext", str(output), "-").returncode != 0
+    assert b"Pages:" in desk.run("pdfinfo", "-upw", "test-password", str(output)).stdout
+    rendered = desk.run("pdftoppm", "-upw", "test-password", "-png", "-singlefile", str(output))
+    assert rendered.stdout.startswith(b"\x89PNG"), rendered.stderr
+    extracted = desk.run("pdftotext", "-upw", "test-password", str(output), "-")
+    assert b"Protected content" in extracted.stdout, extracted.stderr
+
+
+def test_pdf_fallback_protects_input_when_output_is_the_same_file(desk, sample_pdf):
+    original = sample_pdf.read_bytes()
+    alias = sample_pdf.with_suffix(".txt")
+    alias.hardlink_to(sample_pdf)
+    result = desk.run("pdftotext", str(sample_pdf), str(alias))
+    assert result.returncode == 1
+    assert b"same file" in result.stderr
+    assert sample_pdf.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="exercises POSIX conversion cancellation")
+def test_conversion_timeout_kills_worker_and_returns_124(desk, monkeypatch, capsys):
+    convert = runpy.run_path(str(BIN / "desk_limits.py"))["run_conversion"]
+    monkeypatch.setitem(convert.__globals__, "CONVERSION_SECONDS", 1)
+    command = [sys.executable, "-c", "import time; time.sleep(20)"]
+    assert convert(command, desk.env) == 124
+    assert "exceeded" in capsys.readouterr().err
