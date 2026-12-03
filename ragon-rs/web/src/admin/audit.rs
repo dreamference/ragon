@@ -1,0 +1,175 @@
+//! The admin audit, written from the routes (ADMIN_UI §10.4, RQ-14.1). One JSON line for every
+//! admin request, in the format `dreamference/audit/admin_audit.py` (`AdminAudit`) reads, to
+//! `~/.local/state/dreamference/admin-audit.jsonl`. The line never holds a password, a token, a key,
+//! a `once` value or a log line: every `secret` input is written as `<secret>`, and the inputs of
+//! a request that failed its checks are not written at all.
+
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::policy::AdminCatalogue;
+
+/// What every secret input is written as.
+pub const SECRET: &str = "<secret>";
+
+/// Where the audit lines go.
+pub trait AuditSink: Send + Sync {
+    /// Writes one line.
+    fn record(&self, line: &Value);
+}
+
+/// The audit file.
+pub struct AuditFile {
+    path: PathBuf,
+}
+
+impl AuditFile {
+    pub fn new(path: PathBuf) -> AuditFile {
+        AuditFile { path }
+    }
+
+    /// `~/.local/state/dreamference/admin-audit.jsonl`; None when there is no home.
+    pub fn default_path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+        Some(PathBuf::from(home).join(".local").join("state").join("dreamference").join("admin-audit.jsonl"))
+    }
+}
+
+#[cfg(unix)]
+fn append(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // As the Python writer does: lock the live inode, and open again when a rotation or a prune
+    // replaced the file while this writer waited.
+    loop {
+        let mut file = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path)?;
+        // SAFETY: flock on a descriptor this function owns.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        let live = std::fs::metadata(path).ok().map(|meta| meta.ino()) == file.metadata().ok().map(|meta| meta.ino());
+        if live {
+            return file.write_all(text.as_bytes());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn append(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::OpenOptions::new().append(true).create(true).open(path)?.write_all(text.as_bytes())
+}
+
+impl AuditSink for AuditFile {
+    fn record(&self, line: &Value) {
+        // A node whose audit file cannot be written still answers; the failure is not hidden.
+        if let Err(err) = append(&self.path, &format!("{line}\n")) {
+            eprintln!("ragon web: the admin audit line could not be written: {err}");
+        }
+    }
+}
+
+/// `secret` inputs written as `<secret>`; fields the action does not name are dropped. The
+/// action's inputs only: an action the catalogue does not name gets `{}`.
+pub fn redact(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Value {
+    let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) else {
+        return json!({});
+    };
+    let Some(given) = inputs.as_object() else { return json!({}) };
+    let mut out = Map::new();
+    for (name, kind) in spec {
+        let Some(value) = given.get(name) else { continue };
+        let kind = kind.as_str().map(|kind| kind.strip_suffix('?').unwrap_or(kind));
+        let shown = match kind {
+            Some("secret") => json!(SECRET),
+            Some("inputs") => {
+                let inner = given.get("action").and_then(Value::as_str).unwrap_or_default();
+                redact(catalogue, inner, value)
+            }
+            _ => value.clone(),
+        };
+        out.insert(name.clone(), shown);
+    }
+    Value::Object(out)
+}
+
+/// `2026-12-03T10:00:00Z` for seconds since the epoch.
+pub fn stamp(seconds: u64) -> String {
+    let days = (seconds / 86400) as i64;
+    let rest = seconds % 86400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = if month_part < 10 { month_part + 3 } else { month_part - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// One request's audit facts.
+pub struct Event<'a> {
+    pub time: u64,
+    pub user: &'a str,
+    pub user_id: &'a str,
+    pub client: &'a str,
+    pub from: &'a str,
+    pub via: &'a str,
+    pub key: Option<&'a str>,
+    pub node: &'a str,
+    pub action: &'a str,
+    pub inputs: Value,
+    pub risk: &'a str,
+    pub step_up: bool,
+    /// `ok`, `failed`, `cancelled` or `refused: <reason>`.
+    pub result: String,
+    pub job: Option<&'a str>,
+}
+
+impl Event<'_> {
+    /// The line as `AdminAudit.record` writes it.
+    pub fn line(&self) -> Value {
+        json!({
+            "time": stamp(self.time),
+            "user": self.user,
+            "userId": self.user_id,
+            "client": self.client,
+            "from": self.from,
+            "via": self.via,
+            "key": self.key,
+            "node": self.node,
+            "action": self.action,
+            "inputs": self.inputs,
+            "risk": self.risk,
+            "stepUp": self.step_up,
+            "result": self.result,
+            "job": self.job,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stamp_is_utc() {
+        assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(stamp(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(stamp(1_709_164_799), "2024-02-28T23:59:59Z");
+        assert_eq!(stamp(1_709_164_800), "2024-02-29T00:00:00Z");
+        assert_eq!(stamp(1_709_251_200), "2024-03-01T00:00:00Z");
+    }
+}

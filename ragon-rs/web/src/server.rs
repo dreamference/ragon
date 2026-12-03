@@ -124,6 +124,8 @@ pub struct Server {
     pub monitor: crate::monitor_status::Cache,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
     pub login: Arc<crate::web_login::Login>,
+    /// Admin mode's routes: the change lock, presence, nonces and the parts other rows fill in (admin/).
+    pub admin: crate::admin::Admin,
 }
 
 impl Config {
@@ -176,6 +178,7 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
+            admin: crate::admin::Admin::new(),
             config,
         }))
     }
@@ -220,6 +223,11 @@ impl Server {
 
     pub fn pairing_succeeded(&self) {
         self.pairing_failures.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether `token` is the owner token (the file a sandboxed command can read): no admin credential.
+    pub fn is_owner_token(&self, token: &str) -> bool {
+        same_owner_token(self, token)
     }
 
     pub fn new_tab_id(&self) -> u64 {
@@ -506,6 +514,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/devices/phone", post(devices_phone))
         .route("/devices/revoke", post(devices_revoke))
         .route("/devices/scope", post(devices_scope))
+        .merge(crate::admin::routes())
         .merge(crate::sync_hub::routes())
         .merge(crate::chat_repos::routes())
         .fallback(not_found)
@@ -536,7 +545,10 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         return secured(next.run(request).await);
     }
     let upgrade = header_str(headers, header::UPGRADE).is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
-    if (upgrade || changes) && !server.addresses.origin_ok(header_str(headers, header::ORIGIN)) {
+    // Admin mode's routes check the credential first and `Origin` after it, so a non-admin sees the
+    // 404 of any unknown path, and accept the desktop main process's `app://` (admin/mod.rs).
+    let admin_path = request.uri().path().starts_with("/api/admin/");
+    if (upgrade || changes) && !admin_path && !server.addresses.origin_ok(header_str(headers, header::ORIGIN)) {
         return secured(text(StatusCode::FORBIDDEN, "Requests from other sites are refused.\n"));
     }
     let path = request.uri().path();
@@ -553,6 +565,10 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         && let Some(identity) = server.verify_served(token).await
         && (!bridge_only_path(path) || identity.is_binding())
     {
+        return secured(next.run(request).await);
+    }
+    // Admin routes take a Bearer only, never a cookie: they judge the credential themselves.
+    if admin_path {
         return secured(next.run(request).await);
     }
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.

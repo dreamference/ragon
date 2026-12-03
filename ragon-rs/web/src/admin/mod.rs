@@ -1,0 +1,612 @@
+//! Admin mode's routes on the primary: `/api/admin/*` (ADMIN_UI §3, §4.1, §10; row A14).
+//!
+//! This is the auth boundary of Admin mode. Every request passes the same checks, in this order,
+//! and a request that fails the first group is answered exactly as a path that does not exist (a
+//! 404 with the text of every other unknown path), so the section stays hidden (§3.1):
+//!
+//! 1. the credential: only a signed-in user's Bearer token, checked with the accounts service on
+//!    every request (the role is read live, §3.2), or, with accounts off, the node's own session
+//!    at the node itself (§3.4). The device cookie, the owner token, an ordinary API key, a
+//!    service or `forwarder` account, the phone bridges and Ragon's own tools are refused (§3.3);
+//! 2. then `Origin` (§10.1), the JSON content type, the message against the catalogue
+//!    (`policy.json` `adminActions`), the nonce (§10.2), the resolved risk and step-up (§3.5), the
+//!    node's change lock (§5.2), and finally the runner.
+//!
+//! One audit line is written for every request of an identified caller, refusals included (§10.4).
+//! The parts other rows own (the runner, step-up, admin API keys, the node list, the account
+//! directory) are traits in `seams.rs`, refused or "not available yet" until their rows land.
+
+mod arrival;
+mod audit;
+mod lock;
+mod seams;
+mod text;
+
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::RwLock;
+
+use axum::Router;
+use axum::extract::ConnectInfo;
+use axum::extract::Request;
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::http::Method;
+use axum::http::StatusCode;
+use axum::http::header;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::routing::any;
+use serde_json::Value;
+use serde_json::json;
+
+pub use arrival::Interface;
+pub use arrival::Reach;
+pub use arrival::classify;
+pub use audit::AuditFile;
+pub use audit::AuditSink;
+pub use audit::SECRET;
+pub use lock::Clock;
+pub use seams::Boxed;
+pub use seams::Directory;
+pub use seams::Fleet;
+pub use seams::Keys;
+pub use seams::NodeInfo;
+pub use seams::RunAnswer;
+pub use seams::RunRequest;
+pub use seams::SoleNode;
+pub use seams::Runner;
+pub use seams::StepUp;
+pub use seams::StepUpFail;
+
+use crate::policy::AdminLists;
+use crate::server::Server;
+use crate::server::header_str;
+use crate::web_login;
+
+/// The largest body an admin request may carry (uploads of the catalogue's `upload:` kinds).
+const BODY_CAP: usize = 8 * 1024 * 1024;
+/// The risk classes, lowest first.
+const RISKS: [&str; 4] = ["read", "change", "risky", "danger"];
+/// Words in a User-Agent that name one of Ragon's own tools.
+const TOOL_AGENTS: [&str; 6] = ["ragon-search", "ragon-fetch", "ragon-code", "ragon-docs", "ragon-tool", "codex"];
+
+/// The parts of the routes that other rows fill in (see `seams.rs`).
+#[derive(Clone)]
+pub struct Parts {
+    pub runner: Arc<dyn Runner>,
+    pub step_up: Arc<dyn StepUp>,
+    pub fleet: Arc<dyn Fleet>,
+    pub keys: Arc<dyn Keys>,
+    pub directory: Arc<dyn Directory>,
+    pub audit: Arc<dyn AuditSink>,
+}
+
+/// The node list of a primary that knows only itself: its id from the node-id file, read at each
+/// request, and `primary` when there is none.
+struct LocalNode;
+
+impl Fleet for LocalNode {
+    fn nodes(&self) -> Vec<NodeInfo> {
+        let id = std::env::var_os("HOME")
+            .map(|home| Path::new(&home).join(".config").join("dreamference").join("node-id"))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|text| text.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| "primary".to_string());
+        vec![NodeInfo { name: id.clone(), id }]
+    }
+}
+
+/// The audit of a node with no home folder: nothing can be written, and that is said once per line.
+struct NoAudit;
+
+impl AuditSink for NoAudit {
+    fn record(&self, _line: &Value) {
+        eprintln!("ragon web: no home folder, so the admin audit line was not written");
+    }
+}
+
+/// Admin mode's state on the primary.
+pub struct Admin {
+    pub clock: Clock,
+    parts: RwLock<Parts>,
+    state: Mutex<lock::State>,
+}
+
+impl Admin {
+    /// The state of a new `ragon web`: the audit file under the user's state folder and no runner.
+    pub fn new() -> Admin {
+        let audit: Arc<dyn AuditSink> = match AuditFile::default_path() {
+            Some(path) => Arc::new(AuditFile::new(path)),
+            None => Arc::new(NoAudit),
+        };
+        Admin {
+            clock: Clock::default(),
+            parts: RwLock::new(Parts {
+                runner: Arc::new(seams::NoRunner),
+                step_up: Arc::new(seams::NoStepUp),
+                fleet: Arc::new(LocalNode),
+                keys: Arc::new(seams::NoKeys),
+                directory: Arc::new(seams::NoDirectory),
+                audit,
+            }),
+            state: Mutex::new(lock::State::default()),
+        }
+    }
+
+    /// The current parts.
+    pub fn parts(&self) -> Parts {
+        self.parts.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Replaces parts: the owning rows at start-up, and tests.
+    pub fn set_parts(&self, change: impl FnOnce(&mut Parts)) {
+        change(&mut self.parts.write().unwrap_or_else(std::sync::PoisonError::into_inner));
+    }
+
+    /// A job ended: its node's change lock is let go.
+    pub fn finished(&self, node: &str, job: &str) {
+        self.state().release(node, Some(job));
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, lock::State> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Default for Admin {
+    fn default() -> Admin {
+        Admin::new()
+    }
+}
+
+/// `/api/admin/*`, behind the server's `guard`, which leaves the credential and `Origin` to this module.
+pub fn routes() -> Router<Arc<Server>> {
+    Router::new().route("/api/admin/{*rest}", any(dispatch))
+}
+
+/// Who an admitted request is.
+struct Caller {
+    user_id: String,
+    username: String,
+    /// The API key's name when the credential is a key.
+    key: Option<String>,
+    client: &'static str,
+    reach: Reach,
+    /// Accounts are off: the node's own session, confirmed by the node's name.
+    owner: bool,
+}
+
+impl Caller {
+    fn via(&self) -> &'static str {
+        if self.key.is_some() { "apiKey" } else { "page" }
+    }
+}
+
+/// What a live `/users/me` says.
+struct Profile {
+    user_id: String,
+    username: String,
+    role: String,
+    key_name: Option<String>,
+    /// A service account (`ragon-node-*`), a `forwarder` or a disabled account.
+    unfit: bool,
+}
+
+fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found.\n").into_response()
+}
+
+fn answer(status: StatusCode, body: Value) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+}
+
+fn failure(status: StatusCode, key: &str, extra: Value) -> Response {
+    let mut body = json!({ "error": text::say(key, &[]) });
+    if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        body.extend(extra.clone());
+    }
+    answer(status, body)
+}
+
+fn risk_rank(risk: &str) -> usize {
+    RISKS.iter().position(|known| *known == risk).unwrap_or(0)
+}
+
+/// Whether `[accounts] enabled` is off in the user's configuration (accounts are on when it says nothing).
+fn accounts_enabled(server: &Server) -> bool {
+    let Some(text) = server.config.user_config.as_deref().and_then(|path| std::fs::read_to_string(path).ok()) else { return true };
+    toml::from_str::<toml::Table>(&text)
+        .ok()
+        .and_then(|table| table.get("accounts")?.get("enabled")?.as_bool())
+        .unwrap_or(true)
+}
+
+/// Asks the accounts service who the token is, now: no cache, so a demotion, a removal or a
+/// revoked token takes effect on the next request (§3.2).
+async fn live_profile(server: &Server, token: &str) -> Option<Profile> {
+    let (status, profile) = server.login.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
+    if status != 200 {
+        return None;
+    }
+    let username = profile.get("username")?.as_str()?.to_string();
+    let user_id = match profile.get("user_id").or_else(|| profile.get("id")) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => username.clone(),
+    };
+    let flag = |name: &str| profile.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let unfit = flag("forwarder")
+        || flag("service")
+        || flag("disabled")
+        || profile.get("kind").and_then(Value::as_str) == Some("service")
+        || username.starts_with("ragon-node-");
+    Some(Profile {
+        user_id,
+        username,
+        role: profile.get("role").and_then(Value::as_str).unwrap_or("user").to_string(),
+        key_name: profile.get("key_name").and_then(Value::as_str).map(str::to_string),
+        unfit,
+    })
+}
+
+/// A header a client of Ragon's own sets, or a User-Agent naming one of its tools: the calls of
+/// Ask and Work (RQ-43.3) and of the primary's forwarder.
+fn from_a_tool_or_forwarder(headers: &HeaderMap) -> bool {
+    if headers.contains_key("x-ragon-user") || headers.contains_key("x-ragon-tool") {
+        return true;
+    }
+    header_str(headers, header::USER_AGENT).is_some_and(|agent| {
+        let agent = agent.to_ascii_lowercase();
+        TOOL_AGENTS.iter().any(|tool| agent.contains(tool))
+    })
+}
+
+/// Whether `Origin` is the page's own: the same host as `Host` over http or https, or the desktop
+/// main process's `app://`. A missing one is refused.
+fn own_origin(server: &Server, headers: &HeaderMap) -> bool {
+    let Some(origin) = header_str(headers, header::ORIGIN).map(|origin| origin.trim().to_ascii_lowercase()) else { return false };
+    if origin == "app://" || origin.starts_with("app://") {
+        return true;
+    }
+    let host = header_str(headers, header::HOST).map(|host| host.trim().to_ascii_lowercase());
+    let named = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://"));
+    server.addresses.origin_ok(Some(&origin)) && named.is_some() && named == host.as_deref()
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    header_str(headers, header::CONTENT_TYPE)
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+}
+
+fn client_kind(headers: &HeaderMap, key: bool) -> &'static str {
+    if key {
+        return "api";
+    }
+    if header_str(headers, header::ORIGIN).is_some_and(|origin| origin.to_ascii_lowercase().starts_with("app://")) {
+        return "desktop";
+    }
+    if header_str(headers, header::USER_AGENT).is_some_and(|agent| agent.contains("Mobile")) { "phone" } else { "web" }
+}
+
+/// One audit line.
+struct Record<'a> {
+    node: &'a str,
+    action: &'a str,
+    inputs: Value,
+    risk: &'a str,
+    step_up: bool,
+    result: String,
+    job: Option<&'a str>,
+}
+
+impl Admin {
+    fn write(&self, caller: &Caller, record: Record<'_>) {
+        let event = audit::Event {
+            time: self.clock.now(),
+            user: &caller.username,
+            user_id: &caller.user_id,
+            client: caller.client,
+            from: caller.reach.as_str(),
+            via: caller.via(),
+            key: caller.key.as_deref(),
+            node: record.node,
+            action: record.action,
+            inputs: record.inputs,
+            risk: record.risk,
+            step_up: record.step_up,
+            result: record.result,
+            job: record.job,
+        };
+        self.parts().audit.record(&event.line());
+    }
+}
+
+/// Checks the credential and the role (the first group above). `Err` is the 404 to send.
+async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
+    let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
+        if let Some((user_id, username, key)) = caller {
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), client: client_kind(headers, key.is_some()), reach, owner: false };
+            server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
+        }
+        not_found()
+    };
+    if from_a_tool_or_forwarder(headers) {
+        return Err(refused(None, "tool"));
+    }
+    // The phone bridges pass only for the three calls of answer 55, which belong to row A37.
+    if server.is_bridge_caller(headers) {
+        return Err(refused(None, "bridge"));
+    }
+    let token = web_login::bearer(header_str(headers, header::AUTHORIZATION));
+    if !accounts_enabled(server) {
+        // No users and no roles: only someone at the node itself, with the node's own session.
+        // The owner token file is no credential: a sandboxed command can read it.
+        if reach == Reach::Node && server.owner_session(headers) {
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, client: client_kind(headers, false), reach, owner: true });
+        }
+        return Err(refused(None, "accounts off"));
+    }
+    // Cookies of every kind (the device's, the owner's) are not admin credentials with accounts on.
+    let Some(token) = token else { return Err(refused(None, "no token")) };
+    if server.is_owner_token(token) {
+        return Err(refused(None, "owner token"));
+    }
+    let Some(profile) = live_profile(server, token).await else { return Err(refused(None, "not signed in")) };
+    let who = Some((profile.user_id.as_str(), profile.username.as_str(), profile.key_name.as_deref()));
+    if profile.unfit {
+        return Err(refused(who, "service account"));
+    }
+    if profile.key_name.as_deref().is_some_and(|name| name.starts_with(web_login::BINDING_KEY_PREFIX)) {
+        return Err(refused(who, "bridge"));
+    }
+    if profile.role != "admin" {
+        return Err(refused(who, "not an admin"));
+    }
+    let key = profile.key_name.is_some();
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, client: client_kind(headers, key), reach, owner: false })
+}
+
+/// Every `/api/admin/*` request.
+async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Response {
+    let (head, body) = request.into_parts();
+    let path = head.uri.path().to_string();
+    let rest = path.strip_prefix("/api/admin/").unwrap_or_default().to_string();
+    let peer: Option<IpAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+    let interface = head.extensions.get::<Interface>().map(|interface| interface.0);
+    let reach = classify(peer, interface, server.through_proxy(&head.headers));
+    let caller = match admit(&server, &head.headers, reach, &path).await {
+        Ok(caller) => caller,
+        Err(hidden) => return hidden,
+    };
+    let (method, headers) = (head.method.clone(), head.headers.clone());
+    // The caller is an admin from here on: refusals say why, and are written to the audit.
+    let refuse = |status: StatusCode, key: &str, why: &str| {
+        server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
+        failure(status, key, json!({}))
+    };
+    if !own_origin(&server, &headers) {
+        return refuse(StatusCode::FORBIDDEN, text::WRONG_ORIGIN, "origin");
+    }
+    let now = server.admin.clock.now();
+    server.admin.state().touch(&caller.user_id, &caller.username, now);
+    // An admin API key reaches `run` and nothing else.
+    if caller.key.is_some() && !(method == Method::POST && rest == "run") {
+        return not_found();
+    }
+    match (&method, rest.as_str()) {
+        (&Method::GET, "catalogue") => answer(StatusCode::OK, json!({ "actions": server.policy.admin_actions.actions(), "messages": server.policy.admin_actions.messages() })),
+        (&Method::GET, "nodes") => nodes(&server),
+        (&Method::POST, "run") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            run(&server, &caller, &bytes).await
+        }
+        // Known to the catalogue, built by later rows: answered after every check above.
+        (&Method::POST, "stepUp" | "cancel" | "logTicket") | (&Method::GET, "jobs" | "job" | "audit" | "pick") => {
+            failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
+        }
+        _ => not_found(),
+    }
+}
+
+/// The nodes with the change lock and who is on the page (presence, RQ-24.1).
+fn nodes(server: &Server) -> Response {
+    let now = server.admin.clock.now();
+    let state = server.admin.state();
+    let list: Vec<Value> = server
+        .admin
+        .parts()
+        .fleet
+        .nodes()
+        .into_iter()
+        .map(|node| {
+            let lock = state.holder(&node.id).map(|held| json!({ "admin": held.username, "action": held.action, "since": audit::stamp(held.since) }));
+            json!({ "id": node.id, "name": node.name, "lock": lock })
+        })
+        .collect();
+    answer(StatusCode::OK, json!({ "nodes": list, "here": state.here(now) }))
+}
+
+/// The primary's own rules on top of the catalogue's `when` rules (§3.5): a pair code for an
+/// admin, or for a person the primary cannot name, is `danger`; demoting oneself cuts the connection.
+fn resolve(server: &Server, caller: &Caller, action: &str, inputs: &Value) -> crate::policy::AdminEffective {
+    let mut effective = server.policy.admin_actions.effective(action, inputs);
+    let named = |field: &str| inputs.get(field).and_then(Value::as_str).unwrap_or_default().to_string();
+    if matches!(action, "signal.pair-code" | "chat.pair-code") && server.admin.parts().directory.role_of(&named("user")).as_deref() != Some("user") && risk_rank(&effective.risk) < risk_rank("danger") {
+        effective.risk = "danger".to_string();
+    }
+    if action == "node.user.demote" && named("name") == caller.username {
+        effective.cuts = true;
+    }
+    effective
+}
+
+/// What a reset's answer may not carry: the link goes to the person's own chat only (T21).
+fn scrub(action: &str, result: &Value) -> Value {
+    if action != "node.user.reset" {
+        return result.clone();
+    }
+    fn clean(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(name, _)| {
+                        let name = name.to_ascii_lowercase();
+                        !["once", "link", "url", "token", "code", "secret"].iter().any(|word| name.contains(word))
+                    })
+                    .map(|(name, value)| (name.clone(), clean(value)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().filter(|item| !item.as_str().is_some_and(|line| line.contains("://") || line.contains("/invite") || line.contains("/reset"))).map(clean).collect()),
+            Value::String(line) if line.contains("://") || line.contains("/invite") || line.contains("/reset") => Value::Null,
+            other => other.clone(),
+        }
+    }
+    clean(result)
+}
+
+/// `admin/run`.
+async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
+    let admin = &server.admin;
+    let catalogue = &server.policy.admin_actions;
+    let parts = admin.parts();
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: bad request".to_string(), job: None });
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    // What the audit names of an unchecked request is cut short: a name the catalogue refuses may be anything.
+    let text_of = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or("-").chars().take(80).collect::<String>();
+    let (node, action) = (text_of("node"), text_of("action"));
+    let bad = |why: &str| {
+        admin.write(caller, Record { node: &node, action: &action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
+        failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "detail": why }))
+    };
+    let mut message = body.clone();
+    message.insert("type".to_string(), json!("admin/run"));
+    let lists = AdminLists::new();
+    if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
+        return bad(&why);
+    }
+    let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    if let Err(why) = catalogue.vet_inputs(&action, &inputs, &lists) {
+        return bad(&why);
+    }
+    let nonce = text_of("nonce");
+    let shown = audit::redact(catalogue, &action, &inputs);
+    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+        admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown node".to_string(), job: None });
+        return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+    }
+    let effective = resolve(server, caller, &action, &inputs);
+    let risk = effective.risk.clone();
+    let refuse = |status: StatusCode, key: &str, why: &str, extra: Value| {
+        admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
+        failure(status, key, extra)
+    };
+    let needs_step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
+    // An admin API key has no password to type again: it never runs what needs one, nor what grants access.
+    if let Some(key) = caller.key.as_deref() {
+        let no_key = catalogue.actions().get(&action).and_then(|entry| entry.get("noKey")).and_then(Value::as_bool).unwrap_or(false);
+        if no_key || needs_step_up || !parts.keys.allows(key, &caller.user_id, &action) {
+            return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
+        }
+    }
+    // A repeated nonce does not run the action again: it gets the first answer.
+    let now = admin.clock.now();
+    match admin.state().peek(&caller.user_id, &nonce, now) {
+        lock::Claim::Answered(first) => return answer(StatusCode::OK, first),
+        lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
+        lock::Claim::Fresh => {}
+    }
+    let mut stepped = false;
+    if needs_step_up {
+        let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
+        if caller.owner {
+            // Accounts off, at the node itself: the node's own name stands for the password.
+            let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
+            match given {
+                None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": risk, "confirm": "nodeName" })),
+                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({})),
+                Some(_) => {}
+            }
+        } else {
+            if !parts.step_up.has_password(&caller.user_id) {
+                return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true }));
+            }
+            let Some(token) = given else {
+                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": risk }));
+            };
+            let hash = crate::auth::sha256_hex(&inputs.to_string());
+            match parts.step_up.consume(&caller.user_id, &action, &hash, &node, token) {
+                Ok(()) => {}
+                Err(StepUpFail::Locked) => return refuse(StatusCode::TOO_MANY_REQUESTS, text::STEP_UP_LOCKED, "step-up locked", json!({})),
+                Err(StepUpFail::Invalid) => return refuse(StatusCode::FORBIDDEN, text::STEP_UP_REFUSED, "step-up", json!({})),
+            }
+        }
+        stepped = true;
+    }
+    if !matches!(admin.state().claim(&caller.user_id, &nonce, now), lock::Claim::Fresh) {
+        return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({}));
+    }
+    // One changing action per node at a time; reads never wait for it and never take it (RQ-24.1, RQ-24.2).
+    let changing = risk != "read";
+    if changing {
+        let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
+        let taken = admin.state().take(&node, holder);
+        if let Err(held) = taken {
+            admin.state().forget(&caller.user_id, &nonce);
+            let message = text::say(text::BUSY, &[("admin", &held.username), ("action", &held.action), ("node", &node), ("since", &audit::stamp(held.since))]);
+            admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: "refused: busy".to_string(), job: None });
+            return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
+        }
+    }
+    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    let outcome = parts.runner.run(request).await;
+    let write = |result: &str, job: Option<&str>| admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: result.to_string(), job });
+    let release = || {
+        if changing {
+            admin.state().release(&node, None);
+        }
+    };
+    match outcome {
+        RunAnswer::Started { job } => {
+            if changing {
+                admin.state().bind_job(&node, &job);
+            }
+            write("ok", Some(&job));
+            let first = json!({ "ok": true, "job": job, "risk": risk });
+            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            answer(StatusCode::ACCEPTED, first)
+        }
+        RunAnswer::Done { result } => {
+            release();
+            let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            write(if ok { "ok" } else { "failed" }, None);
+            let first = json!({ "ok": ok, "result": scrub(&action, &result), "risk": risk });
+            admin.state().answer(&caller.user_id, &nonce, first.clone());
+            answer(StatusCode::OK, first)
+        }
+        RunAnswer::Failed { reason } => {
+            release();
+            admin.state().forget(&caller.user_id, &nonce);
+            write("failed", None);
+            answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": reason }))
+        }
+        RunAnswer::Unavailable => {
+            release();
+            admin.state().forget(&caller.user_id, &nonce);
+            write("failed", None);
+            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+        }
+    }
+}

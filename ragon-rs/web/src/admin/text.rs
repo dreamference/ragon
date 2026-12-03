@@ -1,0 +1,43 @@
+//! Every sentence Admin mode's routes say to a person, in one place (English source only: the
+//! translation table of row A3 takes these keys over in one step).
+
+pub const BUSY: &str = "admin.busy";
+pub const NEEDS_PASSWORD: &str = "admin.needsPassword";
+pub const STEP_UP_REFUSED: &str = "admin.stepUpRefused";
+pub const STEP_UP_LOCKED: &str = "admin.stepUpLocked";
+pub const NODE_NAME_WRONG: &str = "admin.nodeNameWrong";
+pub const KEY_REFUSED: &str = "admin.keyRefused";
+pub const NOT_READY: &str = "admin.notReady";
+pub const BAD_REQUEST: &str = "admin.badRequest";
+pub const UNKNOWN_NODE: &str = "admin.unknownNode";
+pub const SAME_NONCE_RUNNING: &str = "admin.sameNonceRunning";
+pub const WRONG_TYPE: &str = "admin.wrongContentType";
+pub const WRONG_ORIGIN: &str = "admin.wrongOrigin";
+
+/// The English text of a key.
+pub fn english(key: &str) -> &'static str {
+    match key {
+        BUSY => "{admin} is running {action} on {node} since {since}.",
+        NEEDS_PASSWORD => "Set a password for your account first.",
+        STEP_UP_REFUSED => "The password was not accepted.",
+        STEP_UP_LOCKED => "Too many wrong passwords: try again in ten minutes.",
+        NODE_NAME_WRONG => "Type the node's name to confirm.",
+        KEY_REFUSED => "This key may not run that action here.",
+        NOT_READY => "This part of Admin mode is not available yet.",
+        BAD_REQUEST => "The request is not one Admin mode accepts.",
+        UNKNOWN_NODE => "No such node.",
+        SAME_NONCE_RUNNING => "That request is still running.",
+        WRONG_TYPE => "Admin requests are JSON.",
+        WRONG_ORIGIN => "Requests from other sites are refused.",
+        _ => "",
+    }
+}
+
+/// The text of `key` with `{name}` placeholders filled from `values`.
+pub fn say(key: &str, values: &[(&str, &str)]) -> String {
+    let mut text = english(key).to_string();
+    for (name, value) in values {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}

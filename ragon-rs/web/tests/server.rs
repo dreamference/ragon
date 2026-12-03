@@ -1018,6 +1018,7 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("ANY", "/oauth/token", "/oauth/token"),
     ("ANY", "/oauth/revoke", "/oauth/revoke"),
     ("ANY", "/ragon/v1/{*path}", "/ragon/v1/users/me/keys"),
+    ("ANY", "/api/admin/{*rest}", "/api/admin/run"),
     ("POST", "/pair", "/pair"),
     ("POST", "/devices/pair", "/devices/pair"),
     ("POST", "/devices/phone", "/devices/phone"),
@@ -1048,13 +1049,13 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
 fn routes_that_change_in_the_source() -> std::collections::BTreeSet<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = std::collections::BTreeSet::new();
-    for (file, table) in [("server.rs", "pub fn router("), ("sync_hub.rs", "pub fn routes("), ("chat_repos.rs", "pub fn routes(")] {
+    for (file, table) in [("server.rs", "pub fn router("), ("admin/mod.rs", "pub fn routes("), ("sync_hub.rs", "pub fn routes("), ("chat_repos.rs", "pub fn routes(")] {
         let source = std::fs::read_to_string(src.join(file)).unwrap();
         let start = source.find(table).unwrap_or_else(|| panic!("{file}: no {table}"));
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         if file == "server.rs" {
             let merged: Vec<&str> = body.match_indices(".merge(").map(|(at, _)| &body[at..at + body[at..].find('\n').unwrap()]).collect();
-            assert_eq!(merged, [".merge(crate::sync_hub::routes())", ".merge(crate::chat_repos::routes())"], "a new table must be read here too");
+            assert_eq!(merged, [".merge(crate::admin::routes())", ".merge(crate::sync_hub::routes())", ".merge(crate::chat_repos::routes())"], "a new table must be read here too");
             assert!(!body.contains(".nest("), "a nested router must be read here too");
         }
         let mut rest = body;

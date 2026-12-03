@@ -1,0 +1,130 @@
+//! The parts of an admin request that other rows own, as traits with the strictest default, so
+//! this row's routes refuse or say "not available yet" until the owning row plugs its part in:
+//! the runner and the member hop (A18, A20), step-up (A15), admin API keys (A17), the node list
+//! (A4) and the account directory (A16).
+
+use std::future::Future;
+use std::pin::Pin;
+
+use serde_json::Value;
+
+pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// One action to run, after every check of the primary.
+#[derive(Clone, Debug)]
+pub struct RunRequest {
+    pub node: String,
+    pub action: String,
+    pub inputs: Value,
+    /// The resolved risk.
+    pub risk: String,
+    /// Runs as a job in its own unit (a long action, or one that cuts the admin's connection).
+    pub job: bool,
+    pub admin_id: String,
+    pub admin_name: String,
+}
+
+/// What the runner did.
+#[derive(Clone, Debug)]
+pub enum RunAnswer {
+    /// A job started: its id. The node's change lock stays until [`super::Admin::finished`].
+    Started { job: String },
+    /// The action ran: its result envelope (ADMIN_UI §4.3).
+    Done { result: Value },
+    /// The action failed: a line for people, with no input values.
+    Failed { reason: String },
+    /// Nothing is connected to run actions yet.
+    Unavailable,
+}
+
+/// Carries an action to its node and runs it (the primary's runner and the member hop).
+pub trait Runner: Send + Sync {
+    fn run(&self, request: RunRequest) -> Boxed<RunAnswer>;
+}
+
+/// The runner of a primary that has none connected.
+pub struct NoRunner;
+
+impl Runner for NoRunner {
+    fn run(&self, _request: RunRequest) -> Boxed<RunAnswer> {
+        Box::pin(async { RunAnswer::Unavailable })
+    }
+}
+
+/// Why a step-up was not accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepUpFail {
+    Invalid,
+    Locked,
+}
+
+/// Step-up tokens (row A15): single use, two minutes, bound to the user, the action, the hash of
+/// the inputs and the node.
+pub trait StepUp: Send + Sync {
+    /// Whether the account has a password a step-up can check (an empty one proves nothing).
+    fn has_password(&self, user_id: &str) -> bool;
+    /// Uses a token for exactly this request.
+    fn consume(&self, user_id: &str, action: &str, inputs_hash: &str, node: &str, token: &str) -> Result<(), StepUpFail>;
+}
+
+/// No step-up service yet: no token is accepted.
+pub struct NoStepUp;
+
+impl StepUp for NoStepUp {
+    fn has_password(&self, _user_id: &str) -> bool {
+        true
+    }
+    fn consume(&self, _user_id: &str, _action: &str, _inputs_hash: &str, _node: &str, _token: &str) -> Result<(), StepUpFail> {
+        Err(StepUpFail::Invalid)
+    }
+}
+
+/// One node of the group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// The nodes the primary may carry an action to.
+pub trait Fleet: Send + Sync {
+    fn nodes(&self) -> Vec<NodeInfo>;
+}
+
+/// A primary that knows only itself.
+pub struct SoleNode(pub NodeInfo);
+
+impl Fleet for SoleNode {
+    fn nodes(&self) -> Vec<NodeInfo> {
+        vec![self.0.clone()]
+    }
+}
+
+/// Admin API keys (row A17): which actions a key was minted for.
+pub trait Keys: Send + Sync {
+    fn allows(&self, key_name: &str, user_id: &str, action: &str) -> bool;
+}
+
+/// No key may run anything yet.
+pub struct NoKeys;
+
+impl Keys for NoKeys {
+    fn allows(&self, _key_name: &str, _user_id: &str, _action: &str) -> bool {
+        false
+    }
+}
+
+/// What only the primary knows about the people an action names (ADMIN_UI §3.5).
+pub trait Directory: Send + Sync {
+    /// The role of a user, None when the primary cannot say.
+    fn role_of(&self, username: &str) -> Option<String>;
+}
+
+/// A primary that cannot say: every role is unknown.
+pub struct NoDirectory;
+
+impl Directory for NoDirectory {
+    fn role_of(&self, _username: &str) -> Option<String> {
+        None
+    }
+}
