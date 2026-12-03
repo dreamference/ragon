@@ -1929,3 +1929,92 @@ def test_audit_egress_ide_without_its_runner_or_a_display_fails_as_unproven(monk
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
     assert "the editor needs a display" in capsys.readouterr().out
+
+
+def _ide_stand_in(tmp_path, monkeypatch, result: str, code: int = 0):
+    # A stand-in `node` that records what the runner script would be given and writes its result.
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (tmp_path / "result.txt").write_text(result)
+    node = bin_dir / "node"
+    node.write_text(
+        "#!/bin/sh\n"
+        f"for name in RAGON_IDE_AUDIT_RAGON RAGON_IDE_AUDIT_WORKSPACE RAGON_IDE_AUDIT_USER_DATA_DIR "
+        f'RAGON_IDE_AUDIT_EXTENSIONS_DIR RAGON_IDE_AUDIT_PROMPT; do eval "echo $name=\\$$name"; done '
+        f'> "{tmp_path / "seen.txt"}"\n'
+        f'cp "{tmp_path / "result.txt"}" "$RAGON_IDE_AUDIT_RESULT"\n'
+        f"exit {code}\n"
+    )
+    node.chmod(0o755)
+    (tmp_path / "egress-run.mjs").write_text("")
+    monkeypatch.setattr(
+        IdeEditorSession, "runner", classmethod(lambda cls: str(tmp_path / "egress-run.mjs"))
+    )
+    for name in ("work", "repo"):
+        (tmp_path / name).mkdir(exist_ok=True)
+    return IdeEditorSession.run(
+        [],
+        {"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        str(tmp_path / "work"),
+        str(tmp_path / "repo"),
+        "/opt/ragon",
+        "hi",
+    )
+
+
+def test_the_ide_runner_gets_its_settings_and_environment_and_its_result_is_read(
+    tmp_path, monkeypatch
+):
+    from dreamference.audit.ide_editor_session import EDITOR_SETTINGS
+
+    result = _ide_stand_in(tmp_path, monkeypatch, '{"replied": true, "extension_host_pid": 300}')
+    assert result == (True, "300")
+    seen = dict(line.split("=", 1) for line in (tmp_path / "seen.txt").read_text().splitlines())
+    assert seen["RAGON_IDE_AUDIT_RAGON"] == "/opt/ragon"
+    assert seen["RAGON_IDE_AUDIT_WORKSPACE"] == str(tmp_path / "repo")
+    assert seen["RAGON_IDE_AUDIT_PROMPT"] == "hi"
+    assert seen["RAGON_IDE_AUDIT_EXTENSIONS_DIR"].startswith(str(tmp_path / "work"))
+    settings = json.loads(
+        Path(seen["RAGON_IDE_AUDIT_USER_DATA_DIR"], "User", "settings.json").read_text()
+    )
+    assert settings == EDITOR_SETTINGS
+    assert settings["telemetry.telemetryLevel"] == "off"
+    assert settings["update.mode"] == "none"
+    assert settings["extensions.autoCheckUpdates"] is False
+
+
+@pytest.mark.parametrize(
+    ("result", "code", "expected"),
+    [
+        ('{"replied": "yes", "extension_host_pid": 300}', 0, (False, "300")),
+        ('{"replied": true, "extension_host_pid": true}', 0, (True, None)),
+        ('{"replied": true, "extension_host_pid": -4}', 0, (True, None)),
+        ("not json", 0, (False, None)),
+        ("[true]", 0, (False, None)),
+        ('{"replied": true}', 1, (False, None)),
+    ],
+)
+def test_an_ide_runner_result_that_is_not_plainly_a_reply_is_no_reply(
+    tmp_path, monkeypatch, result, code, expected
+):
+    assert _ide_stand_in(tmp_path, monkeypatch, result, code) == expected
+
+
+def test_ragon_admin_audit_egress_ide_runs_the_editor_session():
+    from unittest.mock import patch
+
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with (
+        patch.object(EgressAudit, "run_ide", return_value=0) as run_ide,
+        patch.object(EgressAudit, "run", side_effect=AssertionError("not the session audit")),
+    ):
+        with pytest.raises(SystemExit) as exit_info:
+            DreamferenceCLIController.run_cli(["audit", "egress", "--ide", "--json"])
+        assert exit_info.value.code == 0
+        run_ide.assert_called_once_with(prompt=None, write_json=True)
+        with pytest.raises(SystemExit) as exit_info:
+            DreamferenceCLIController.run_cli(["audit", "egress", "--ide", "--app"])
+        assert exit_info.value.code == 2
