@@ -23,6 +23,8 @@ import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
 import { webUrl } from "./links";
+import { adminConnectionFrom } from "./admin-connection";
+import { AdminForwarder } from "./admin-forward";
 import { codexHome, findRagon } from "./bridge";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
@@ -583,7 +585,10 @@ export async function main(options: MainOptions): Promise<void> {
   /** MCP bundles picked and shown, not installed yet (DESKTOP §16 B45): the token the page holds, to the file and the name it was shown. */
   const pickedBundles = new Map<string, { file: string; name: string }>();
 
+  const adminForwarder = new AdminForwarder(async () => adminConnectionFrom(codexHome())());
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
+    // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
+    if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
     // The account messages carry a password: the shared policy names their every field (desktopAccount).
     if (POLICY.desktopAccount.has(message.type)) vetDesktopAccount(message);
     switch (message.type) {
