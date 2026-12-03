@@ -3033,7 +3033,11 @@ def test_ask_in_the_app_reaches_no_server_and_reads_no_password():
         "node_locator.ts",
     ):
         assert not (ELECTRON_SRC / retired).exists(), retired
-    for source in ELECTRON_SRC.glob("*.ts"):
+    # desktop/shared holds the modules the editor extension's host loads too (the policy filter).
+    for source in [
+        *ELECTRON_SRC.glob("*.ts"),
+        *(ELECTRON_SRC.parent.parent / "shared").glob("*.ts"),
+    ]:
         if source.name == "credentials.test.ts":  # the test that names what must be absent
             continue
         text = source.read_text()

@@ -46,7 +46,8 @@ def test_ask_is_a_view_of_the_app_windows_not_a_window_on_ragon_web():
     assert "chat" not in config and config["work"]["title"] == "Ragon"
     for retired in ("chat.ts", "web.ts", "sign-in.ts", "forwarder.ts", "discover.ts"):
         assert not (SRC / retired).exists(), retired
-    for source in SRC.glob("*.ts"):
+    # desktop/shared holds the modules the editor extension's host loads too (the policy filter).
+    for source in [*SRC.glob("*.ts"), *(Path(ELECTRON_DIR).parent / "shared").glob("*.ts")]:
         if source.name == "credentials.test.ts":  # names what must be absent from the bundles
             continue
         text = source.read_text(encoding="utf-8")
