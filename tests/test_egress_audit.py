@@ -2377,8 +2377,10 @@ def test_the_model_witness_ends_when_the_ragon_process_executes_another_image(mo
         (
             "400 clone3({flags=CLONE_VM|CLONE_SIGHAND|CLONE_THREAD, exit_signal=0} => "
             "{parent_tid=[401]}, 88) = 401\n"
-            '401 execve("/usr/bin/curl", ["curl", "http://127.0.0.1:8000"], 0x1 /* 9 vars */) = 0\n'
-            + ragon_gate.replace("400 connect", "401 connect")
+            '401 execve("/usr/bin/curl", ["curl", "http://127.0.0.1:8000"], [/* 9 vars */] '
+            "<pid changed to 400 ...>\n"
+            "400 +++ superseded by execve in pid 401 +++\n"
+            "400 <... execve resumed>) = 0\n" + ragon_gate
         ),
     ):
         replaced = IDE_TRACE.replace(ragon_gate, replacement)
@@ -2400,3 +2402,17 @@ def test_the_model_witness_ends_when_the_ragon_process_executes_another_image(mo
     )
     reason, witness = _ide_witness(failed_exec)
     assert reason is None and witness.destinations == {"127.0.0.1:8000": 1}
+
+
+def test_a_worker_thread_exec_in_the_real_strace_format_is_parsed():
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    # strace prints a non-leader thread's exec as three lines; the old parser dropped all three.
+    trace = (
+        '401 execve("/usr/bin/python3", ["python3"], [/* 9 vars */] <pid changed to 400 ...>\n'
+        "400 +++ superseded by execve in pid 401 +++\n"
+        "400 <... execve resumed>) = 0\n"
+    )
+    records = IdeEditorSession.exec_records(trace)
+    assert [(r[2], r[3]) for r in records] == [("400", "/usr/bin/python3")]
+    assert records[0][0] == 0 and records[0][1] == 2
