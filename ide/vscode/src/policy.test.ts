@@ -177,6 +177,11 @@ describe("the extension's policy", () => {
       expect(new PolicyFilter().fromPanel(start, editor(false, { name, text: "T" })), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
       expect(new PolicyFilter().fromPanel(start, editor(false)), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
     }
+    for (const name of POLICY.repoPrompts) {
+      const start = { id: 1, method: "thread/start", params: { prompt: name, cwd: "/work/repo" } };
+      expect(promptToCompose(start), name).toBeNull();
+      expect(new PolicyFilter().fromPanel(start, editor(false)), name).toHaveProperty("refuse");
+    }
     const swe = { id: 1, method: "thread/start", params: { prompt: "high-swe" } };
     expect(promptToCompose(swe)).toBe("high-swe");
     expect(new PolicyFilter().fromPanel(swe, editor(false))).toEqual({ refuse: { [FAILED]: TEXT.noPrompt("high-swe") } });
