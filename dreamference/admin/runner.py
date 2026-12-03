@@ -16,13 +16,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
-import io
 import json
+import os
 import re
 import shlex
 import shutil
 import sys
-from collections.abc import Callable, Mapping
+import tempfile
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
@@ -39,6 +40,11 @@ TEXT: Final[dict[str, str]] = {
     "failed": "The action failed.",
     "exited": "The action ended with exit code {code}.",
     "done": "Done.",
+    "secret_output": "This action prints a secret; it comes with the one-time result work.",
+    "argv_secret": "`{field}` would reach the engine's argument list; it comes with a safer hand-over.",
+    "no_list": "`{field}` has no list this node can check it against yet.",
+    "not_choice": "`{field}` is not one of the choices.",
+    "unplaceable": "`{field}` cannot be placed on this command.",
     "unknown_action": "This node does not know that action. Update it to use this page.",
 }
 
@@ -49,6 +55,8 @@ NO_ROOT: Final[str] = "none"
 OP_SHOW: Final[str] = "show"
 PLANNED: Final[str] = "planned"
 AIRGAP_OFF: Final[str] = "off"
+ON: Final[str] = "on"
+OFF: Final[str] = "off"
 LOW_DISK_SHARE: Final[float] = 0.1
 MAX_REQUEST_BYTES: Final[int] = 1_048_576
 MAX_LOG_LINES: Final[int] = 2000
@@ -79,6 +87,35 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
     "signal.",
     "diffusion-model.",
 )
+# Actions whose output is a secret shown once: greyed until a result function of their own hands
+# the secret over through `emit_once` (a printed line would reach `log` and `summary`).
+SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
+    {
+        "node.join-code",
+        "node.user.invite",
+        "node.user.key",
+        "node.user.reset",
+        "node.service-key.rotate",
+        "remote.code",
+        "chat.telegram.pair",
+        "signal.pair-code",
+        "chat.pair-code",
+        "forge.password",
+        "admin.key.mint",
+    }
+)
+# `noKey` actions whose output holds no secret.
+NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
+    {
+        "host.root-helper.install",
+        "host.root-helper.remove",
+        "admin.key.list",
+        "admin.key.revoke",
+        "backup.destination",
+    }
+)
+# Secret inputs the command would put into an argument list that is recorded (docker, ps).
+ARGV_SECRETS: Final[frozenset[tuple[str, str]]] = frozenset({("server.start", "apiKey")})
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -208,12 +245,45 @@ class AdminRunner:
         for parser, taken in chain:
             cls._defaults(namespace, parser, taken)
         last = chain[-1][0]
+        cls._place(namespace, last, action, inputs)
+        cls._fill_lists(namespace, chain)
+        return namespace
+
+    @classmethod
+    def _place(
+        cls,
+        namespace: argparse.Namespace,
+        parser: argparse.ArgumentParser,
+        action: str,
+        inputs: Mapping[str, Any],
+    ) -> None:
+        """Lays the inputs over the defaults and refuses a command's missing required argument."""
+        given = set()
         for field, value in inputs.items():
-            option = cls._option(last, cls._dest(action, field))
+            option = cls._option(parser, cls._dest(action, field))
             if option is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{field}`)")
-            setattr(namespace, option.dest, cls._coerce(option, value))
-        return namespace
+            if value is False and option.nargs != 0 and OFF not in (option.choices or ()):
+                continue  # an unset switch on an option that takes a value keeps its default
+            setattr(namespace, option.dest, cls._coerce(option, value, action, field))
+            given.add(option.dest)
+        for item in parser._actions:
+            needed = item.required if item.option_strings else item.nargs in (None, "+")
+            if needed and item.dest not in given and not isinstance(item, argparse._HelpAction):
+                raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{item.dest}`)")
+
+    @classmethod
+    def _fill_lists(
+        cls,
+        namespace: argparse.Namespace,
+        chain: list[tuple[argparse.ArgumentParser, str | None]],
+    ) -> None:
+        """Positional `*` and `+` arguments that were not given read `[]`, as the parser has it."""
+        for item in (item for parser, _taken in chain for item in parser._actions):
+            if item.option_strings or item.nargs not in ("*", "+") or item.default is not None:
+                continue
+            if getattr(namespace, item.dest, None) is None:
+                setattr(namespace, item.dest, [])
 
     @classmethod
     def _defaults(
@@ -230,8 +300,39 @@ class AdminRunner:
             setattr(namespace, key, value)
 
     @classmethod
-    def _coerce(cls, option: argparse.Action, value: object) -> object:
-        """Applies the parser's own `type` to a value the way argparse would to its text."""
+    def _coerce(
+        cls, option: argparse.Action, value: object, action: str = "", field: str = ""
+    ) -> object:
+        """Places a value the way argparse would have parsed its text.
+
+        Applies `type`, wraps a scalar for `nargs` of `+`, `*` or a count, maps a bool onto an
+        on/off choice, and enforces `choices`.
+
+        Raises:
+            AdminRefusalError: The value is outside the choices or cannot sit on this option.
+        """
+        takes_value = option.nargs != 0 and not isinstance(
+            option, (argparse._StoreTrueAction, argparse._StoreFalseAction)
+        )
+        many = takes_value and (option.nargs in ("+", "*") or isinstance(option.nargs, int))
+        if isinstance(value, bool) and takes_value:
+            on_off = ON if value else OFF
+            if on_off not in (option.choices or ()):
+                raise AdminRefusalError(f"`{action}`: {cls._text('unplaceable', field=field)}")
+            value = on_off
+        text_option = takes_value and not many and not isinstance(option, argparse._AppendAction)
+        if isinstance(value, list) and text_option:
+            value = ",".join(str(item) for item in value)  # a comma-separated text option
+        if many and not isinstance(value, list):
+            value = [value]
+        value = cls._typed(option, value)
+        for item in value if isinstance(value, list) else [value]:
+            if option.choices is not None and item not in option.choices:
+                raise AdminRefusalError(f"`{action}`: {cls._text('not_choice', field=field)}")
+        return value
+
+    @classmethod
+    def _typed(cls, option: argparse.Action, value: object) -> object:
         convert = option.type
         if not callable(convert):
             return value
@@ -279,6 +380,14 @@ class AdminRunner:
     def _tokens(cls, option: argparse.Action, value: object) -> list[str]:
         if option.nargs == 0:
             return [option.option_strings[0]] if value else []
+        if isinstance(value, bool) and option.choices and (ON in option.choices):
+            value = ON if value else OFF
+        if (
+            isinstance(value, list)
+            and option.nargs is None
+            and not isinstance(option, argparse._AppendAction)
+        ):
+            value = ",".join(str(item) for item in value)
         values = [str(item) for item in value] if isinstance(value, list) else [str(value)]
         if not option.option_strings:
             return values
@@ -356,9 +465,35 @@ class AdminRunner:
         if request.get("op") == OP_SHOW:
             return cls._show(action, inputs)
         blocked = cls._blocked(action, inputs, section, platform, airgapped)
+        blocked = blocked or cls._unsafe_inputs(action, inputs, dict(lists or {}), section)
         if blocked is not None:
             return blocked
         return cls._execute(action, inputs, section["actions"][action]["inputs"])
+
+    @classmethod
+    def _unsafe_inputs(
+        cls,
+        action: str,
+        inputs: Mapping[str, Any],
+        lists: Mapping[str, Any],
+        section: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        """Refuses what the runner cannot run safely: argv secrets and unchecked picks."""
+        for field, value in inputs.items():
+            if (action, field) in ARGV_SECRETS and value:
+                return cls._refused(cls._text("argv_secret", field=field), refused="inputs")
+        spec = section["actions"][action]["inputs"]
+        for field, value in inputs.items():
+            kind = str(spec.get(field, ""))
+            if not kind.startswith("pick:") or value in (None, "", []):
+                continue
+            if kind.removeprefix("pick:").rstrip("?") in lists:
+                continue
+            chain = cls._route(action)
+            option = cls._option(chain[-1][0], cls._dest(action, field)) if chain else None
+            if option is None or option.choices is None:
+                return cls._refused(cls._text("no_list", field=field), refused="inputs")
+        return None
 
     @classmethod
     def _blocked(
@@ -377,6 +512,8 @@ class AdminRunner:
         grey = cls.platform_answer(action, platform)
         if reason is None and grey is not None:
             return grey
+        if reason is None and action in SECRET_OUTPUT and cls.handler(action) is None:
+            reason = cls._text("secret_output")
         if reason is None:
             down = cls.airgap_level() != AIRGAP_OFF if airgapped is None else airgapped
             if catalogue.effective(action, inputs, section)["network"] and down:
@@ -411,35 +548,73 @@ class AdminRunner:
             for field, value in inputs.items()
             if spec.get(field) in ("secret", "secret?") and value
         ]
+        namespace: argparse.Namespace | None = None
+        if cls.handler(action) is None:
+            try:
+                namespace = cls.build_namespace(action, inputs)
+            except AdminRefusalError as error:
+                return cls._refused(str(error), refused="inputs")
         bag: dict[str, Any] = {}
         token = cls._once.set(bag)
-        captured = io.StringIO()
         result: dict[str, Any] = {"fields": {}}
         ok, summary = True, ""
-        try:
-            with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
-                handler = cls.handler(action)
-                if handler is not None:
-                    result = handler(inputs)
-                    summary = str(result.get("summary", ""))
-                else:
-                    cls._call_command(cls.build_namespace(action, inputs))
-        except SystemExit as stop:
-            if stop.code not in (0, None):
-                ok, summary = False, cls._text("exited", code=str(stop.code))
-        except Exception:  # noqa: BLE001 - a failure is an answer, and names no message
-            ok, summary = False, cls._text("failed")
-        finally:
-            cls._once.reset(token)
-        log = cls._clean(captured.getvalue(), [*secrets, *[str(v) for v in bag.values()]])
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as sink:
+            try:
+                with cls._captured(sink):
+                    result, summary = cls._invoke(action, inputs, namespace)
+            except SystemExit as stop:
+                if stop.code not in (0, None):
+                    ok, summary = False, cls._text("exited", code=str(stop.code))
+            except Exception:  # noqa: BLE001 - a failure is an answer, and names no message
+                ok, summary = False, cls._text("failed")
+            finally:
+                cls._once.reset(token)
+            sink.flush()
+            sink.seek(0)
+            text = sink.read()
+        hidden = [*secrets, *[str(v) for v in bag.values()]]
+        log = cls._clean(text, hidden)
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
         return {
             "ok": ok,
-            "summary": cls._scrub(summary, [*secrets, *[str(v) for v in bag.values()]]),
+            "summary": cls._scrub(summary, hidden),
             "fields": result.get("fields", {}) if ok else {},
             "log": log,
             "once": bag if ok else {},
         }
+
+    @classmethod
+    def _invoke(
+        cls, action: str, inputs: Mapping[str, Any], namespace: argparse.Namespace | None
+    ) -> tuple[dict[str, Any], str]:
+        handler = cls.handler(action)
+        if handler is not None:
+            result = handler(inputs)
+            return result, str(result.get("summary", ""))
+        assert namespace is not None
+        cls._call_command(namespace)
+        return {"fields": {}}, ""
+
+    @classmethod
+    @contextlib.contextmanager
+    def _captured(cls, sink: TextIO) -> Iterator[None]:
+        """Sends Python's stdout and stderr and file descriptors 1 and 2 (children) into `sink`."""
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        saved = [os.dup(1), os.dup(2)]
+        try:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
+            with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                yield
+        finally:
+            with contextlib.suppress(Exception):
+                sink.flush()
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            for fd in saved:
+                os.close(fd)
 
     @classmethod
     def _call_command(cls, namespace: argparse.Namespace) -> None:
@@ -455,8 +630,8 @@ class AdminRunner:
 
     @classmethod
     def _clean(cls, text: str, secrets: list[str]) -> list[str]:
-        lines = [_ANSI.sub("", line).rstrip() for line in text.splitlines()]
-        lines = [cls._scrub(line, secrets)[:MAX_LOG_LINE] for line in lines if line.strip()]
+        text = cls._scrub(_ANSI.sub("", text), secrets)
+        lines = [line.rstrip()[:MAX_LOG_LINE] for line in text.splitlines() if line.strip()]
         return lines[-MAX_LOG_LINES:]
 
     # ---- results that read this node ------------------------------------------------------

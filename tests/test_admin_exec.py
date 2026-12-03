@@ -234,3 +234,146 @@ def test_the_hidden_command_dispatches_to_the_runner(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         DreamferenceCLIController.run_cli(["admin-exec"])
     assert stop.value.code == 0
+
+
+def _t4_sample(kind):
+    kind = str(kind).rstrip("?")
+    if kind == "secret":
+        return "<secret>"
+    if kind.startswith("one:"):
+        return kind.removeprefix("one:").split("|")[0]
+    if kind.startswith("list:"):
+        return [_t4_sample(kind.removeprefix("list:"))]
+    if kind == "bool":
+        return True
+    if kind == "port" or kind.startswith("int"):
+        return _sample(kind)
+    return "x"
+
+
+def _sample_inputs(entry):
+    return {f: _t4_sample(k) for f, k in entry["inputs"].items()}
+
+
+def test_every_wired_action_builds_what_the_shown_command_parses():
+    """T4 over the whole catalogue, not seven examples."""
+    from dreamference.admin.catalogue import AdminRefusalError
+
+    checked, refused, mismatched = 0, [], []
+    for action, entry in catalogue.load_catalogue()["actions"].items():
+        inputs = _sample_inputs(entry)
+        if not AdminRunner.wired(action, inputs):
+            continue
+        try:
+            built = vars(AdminRunner.build_namespace(action, inputs))
+        except AdminRefusalError:
+            refused.append(action)
+            continue
+        try:
+            text = AdminRunner.show_command(action, inputs)
+            expected = vars(
+                DreamferenceCLIController.build_parser().parse_args(shlex.split(text)[1:])
+            )
+        except SystemExit:
+            mismatched.append(action + " (parser refuses the shown text)")
+            continue
+        if built != expected:
+            mismatched.append(action)
+        checked += 1
+    assert mismatched == []
+    # Refused on purpose: the catalogue lacks a required input (node.add `name`, forge.password
+    # `show`), the parser takes a text where the catalogue has a bool (night.every.add `test`,
+    # swe-bench.run `compat`), or the sample is no choice of the parser's own list.
+    assert set(refused) <= {
+        "node.add",
+        "forge.password",
+        "night.every.add",
+        "swe-bench.run",
+        "server.start",
+        "matrix.start",
+        "node.provision",
+        "swe-bench.pin-images",
+        "adapter.train",
+    }, refused
+    assert checked > 60, (checked, refused)
+
+
+def test_matrix_push_on_is_a_state_and_night_every_task_is_a_list():
+    on = AdminRunner.build_namespace("matrix.push", {"on": True})
+    off = AdminRunner.build_namespace("matrix.push", {"on": False})
+    assert (on.state, off.state) == ("on", "off")
+    task = AdminRunner.build_namespace(
+        "night.every.add", {"task": "fix the bug", "daily": True, "test": False}
+    )
+    assert " ".join(task.task) == "fix the bug"
+
+
+def test_a_pick_without_a_list_is_refused_and_choices_are_enforced(monkeypatch):
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: pytest.fail("ran"))
+    out = AdminRunner.run(
+        {"action": "server.start", "inputs": {"dockerImage": "--privileged"}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert out["ok"] is False and out["refused"] == "inputs"
+    out = AdminRunner.run(
+        {"action": "server.start", "inputs": {"engine": "zzz"}}, platform="linux", airgapped=False
+    )
+    assert out["ok"] is False and out["refused"] == "inputs"
+
+
+def test_a_child_process_writing_to_fd_1_is_captured_and_scrubbed(monkeypatch, capfd):
+    import subprocess
+
+    def command(namespace):
+        subprocess.run(["echo", "token hf_CHILDSECRET_1"], check=False)
+
+    monkeypatch.setattr(AdminRunner, "_call_command", command)
+    out = AdminRunner.run(
+        {"action": "server.start", "inputs": {"hfToken": "hf_CHILDSECRET_1"}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert "hf_CHILDSECRET_1" not in json.dumps(out)
+    assert "<secret>" in " ".join(out["log"])
+    assert "hf_CHILDSECRET_1" not in capfd.readouterr().out
+
+
+def test_a_multi_line_secret_is_scrubbed_whole(monkeypatch):
+    pem = "-----BEGIN\nABCDEFSECRETLINE\n-----END"
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: print(pem))
+    monkeypatch.setattr(AdminRunner, "handler", classmethod(lambda cls, a: None))
+    monkeypatch.setattr(AdminRunner, "build_namespace", classmethod(lambda cls, a, i: None))
+    text = AdminRunner._clean(pem + "\nafter", [pem])
+    assert "ABCDEFSECRETLINE" not in json.dumps(text)
+
+
+def test_an_action_that_prints_a_secret_is_greyed_until_it_has_a_result_function(monkeypatch):
+    from dreamference.admin.runner import NO_SECRET_OUTPUT, SECRET_OUTPUT
+
+    actions = catalogue.load_catalogue()["actions"]
+    no_key = {a for a, e in actions.items() if e.get("noKey")}
+    assert no_key <= SECRET_OUTPUT | NO_SECRET_OUTPUT
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: pytest.fail("ran"))
+    for action in SECRET_OUTPUT:
+        if "planned" in actions[action]:
+            continue
+        inputs = {
+            f: _sample(k) for f, k in actions[action]["inputs"].items() if not str(k).endswith("?")
+        }
+        out = AdminRunner.run(
+            {"action": action, "inputs": inputs}, platform="linux", airgapped=False
+        )
+        assert out["ok"] is False and out["once"] == {}, action
+        assert out.get("greyed") or out.get("refused"), action
+
+
+def test_the_api_key_input_never_reaches_the_command(monkeypatch):
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: pytest.fail("ran"))
+    out = AdminRunner.run(
+        {"action": "server.start", "inputs": {"apiKey": "sk_APIKEYVALUE"}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert out["ok"] is False and out["refused"] == "inputs"
+    assert "sk_APIKEYVALUE" not in json.dumps(out)
