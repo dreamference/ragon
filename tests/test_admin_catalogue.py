@@ -49,6 +49,27 @@ AREA_ACTIONS = (
     "diag.bundle",
     "fleet.export",
     "fleet.import",
+    "backup.destination",
+    "backup.destinations",
+    "node.user.channels",
+)
+
+# Actions that grant access or let a box or device in: never in an admin API key's set.
+NO_KEY = (
+    "fleet.run",
+    "node.user.invite",
+    "node.user.key",
+    "node.join-code",
+    "remote.code",
+    "signal.pair-code",
+    "chat.pair-code",
+    "chat.telegram.pair",
+    "admin.key.mint",
+    "admin.key.list",
+    "admin.key.revoke",
+    "backup.destination",
+    "host.root-helper.install",
+    "host.root-helper.remove",
 )
 
 
@@ -98,7 +119,7 @@ def test_every_admin_vector_holds_and_no_refusal_repeats_a_value(case):
     assert case["accept"], "accepted"
     if message["type"] == "admin/run":
         got = catalogue.effective(message["action"], message["inputs"], SECTION)
-        for key in ("risk", "long", "network", "cuts"):
+        for key in ("risk", "root", "long", "network", "cuts"):
             if key in case:
                 assert got[key] == case[key], key
 
@@ -148,3 +169,104 @@ def test_a_malformed_catalogue_is_refused_at_load(breakage):
 
 def test_no_page_rows_are_not_actions():
     assert not set(SECTION["noPage"]) & set(SECTION["actions"])
+
+
+def test_action_safe_offers_no_action_that_grants_access_or_can_reach_danger():
+    actions = SECTION["actions"]
+    for name in NO_KEY:
+        assert name == "fleet.run" or actions[name].get("noKey") is True, name
+        with pytest.raises(catalogue.AdminRefusalError):
+            catalogue.vet_action_inputs(
+                "admin.key.mint",
+                {"name": "monitor", "actions": [name], "expires": "1d"},
+                None,
+                SECTION,
+            )
+    for name, action in actions.items():
+        refused = action["risk"] == "danger" or action.get("noKey") or action.get("when")
+        refused = refused or action.get("inherit")
+        inputs = {"name": "monitor", "actions": [name], "expires": "1d"}
+        if refused:
+            with pytest.raises(catalogue.AdminRefusalError):
+                catalogue.vet_action_inputs("admin.key.mint", inputs, None, SECTION)
+        else:
+            catalogue.vet_action_inputs("admin.key.mint", inputs, None, SECTION)
+
+
+@pytest.mark.parametrize("name", ["node.join-code", "remote.code"])
+def test_the_codes_that_let_a_device_in_are_danger_and_never_in_a_key(name):
+    assert SECTION["actions"][name]["risk"] == "danger"
+    assert SECTION["actions"][name]["noKey"] is True
+
+
+def test_text_refuses_a_leading_dash_and_text_n_still_works():
+    refuse = pytest.raises(catalogue.AdminRefusalError)
+    with refuse:
+        catalogue.vet_action_inputs("gmail.search", {"query": "--help"}, None, SECTION)
+    with refuse:
+        catalogue.vet_action_inputs("night.every.add", {"daily": True, "task": "-x"}, None, SECTION)
+    catalogue.vet_action_inputs("gmail.search", {"query": "a-b"}, None, SECTION)
+    catalogue.vet_action_inputs(
+        "night.every.add", {"daily": True, "task": "x" * 4000}, None, SECTION
+    )
+
+
+def test_inherit_carries_risk_and_root_of_the_wrapped_action():
+    section = copy.deepcopy(SECTION)
+    section["actions"]["host.setup"]["risk"] = "danger"
+    inputs = {"action": "host.setup", "inputs": {}, "tag": "lab"}
+    got = catalogue.effective("fleet.run", inputs, section)
+    assert (got["risk"], got["root"]) == ("danger", "helper")
+    section["actions"]["host.setup"]["root"] = "manual"
+    assert catalogue.effective("fleet.run", inputs, section)["root"] == "manual"
+    assert catalogue.effective("fleet.run", inputs, SECTION)["risk"] == "risky"
+
+
+def test_the_backup_destination_is_its_own_danger_action():
+    actions = SECTION["actions"]
+    assert actions["backup.destination"]["risk"] == "danger"
+    assert set(actions["backup.destination"]["inputs"]) == {"destination", "passphrase"}
+    assert set(actions["backup.set"]["inputs"]) == {"every", "at"}
+    assert actions["backup.restore"]["inputs"]["passphrase"] == "secret?"
+    assert actions["backup.destinations"]["risk"] == "read"
+
+
+def test_a_reset_names_a_chat_or_a_hand_over_and_never_neither():
+    inputs = {"name": "user-one"}
+    refuse = pytest.raises(catalogue.AdminRefusalError)
+    with refuse:
+        catalogue.vet_action_inputs("node.user.reset", inputs, None, SECTION)
+    with refuse:
+        catalogue.vet_action_inputs(
+            "node.user.reset", {**inputs, "channel": "x", "handOver": True}, None, SECTION
+        )
+    catalogue.vet_action_inputs("node.user.reset", {**inputs, "channel": "x"}, None, SECTION)
+    catalogue.vet_action_inputs("node.user.reset", {**inputs, "handOver": True}, None, SECTION)
+    assert SECTION["actions"]["node.user.channels"]["risk"] == "read"
+    assert "node.user.channels" in SECTION["pickLists"]
+
+
+def test_the_settings_writer_is_planned_until_its_fields_are_listed():
+    assert SECTION["actions"]["settings.set"]["planned"] == "ADMIN_UI"
+    refuse = pytest.raises(catalogue.AdminRefusalError)
+    with refuse:
+        catalogue.vet_action_inputs(
+            "settings.set", {"section": "server", "values": {"maxSessions": 8}}, None, SECTION
+        )
+    listed = {**SECTION, "settingsFields": {"server": {"maxSessions": "int:1..64", "gate": "bool"}}}
+    catalogue.vet_action_inputs(
+        "settings.set",
+        {"section": "server", "values": {"maxSessions": 8, "gate": True}},
+        None,
+        listed,
+    )
+    for values in ({"maxSessions": 65}, {"gate": 1}, {"other": True}):
+        with refuse:
+            catalogue.vet_action_inputs(
+                "settings.set", {"section": "server", "values": values}, None, listed
+            )
+    with refuse:
+        catalogue.vet_action_inputs(
+            "settings.set", {"section": "web", "values": {"gate": True}}, None, listed
+        )
+    assert SECTION["actions"]["cert.revoke"]["cuts"] is True

@@ -1,5 +1,5 @@
 {
-  "comment": "Admin mode vectors (spec T3): policy.rs, policy.ts and dreamference/admin/catalogue.py must give each case the same answer. `lists` are the picker lists the checkers know; a pick: value whose list is absent is checked for form only. For an accepted admin/run case, `risk`, `long`, `network` and `cuts`, when present, are the action's effective values for its inputs. A refusal must not repeat any string of eight or more characters the message carried, apart from action names.",
+  "comment": "Admin mode vectors (spec T3): policy.rs, policy.ts and dreamference/admin/catalogue.py must give each case the same answer. `lists` are the picker lists the checkers know; a pick: value whose list is absent is checked for form only. For an accepted admin/run case, `risk`, `root`, `long`, `network` and `cuts`, when present, are the action's effective values for its inputs. A refusal must not repeat any string of eight or more characters the message carried, apart from action names.",
   "lists": {
     "node.list": [
       "alpha",
@@ -672,7 +672,7 @@
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
       "accept": true,
-      "risk": "risky"
+      "risk": "danger"
     },
     {
       "name": "join code for two hours",
@@ -1753,31 +1753,16 @@
         "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
         "action": "backup.set",
         "inputs": {
-          "destination": "backup-share",
           "every": "week",
           "at": "03:30"
         },
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
-      "accept": true
+      "accept": true,
+      "risk": "change"
     },
     {
-      "name": "backup to a typed folder",
-      "message": {
-        "type": "admin/run",
-        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
-        "action": "backup.set",
-        "inputs": {
-          "destination": "/mnt/share",
-          "every": "week",
-          "at": "03:30"
-        },
-        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
-      },
-      "accept": false
-    },
-    {
-      "name": "settings",
+      "name": "settings key the section does not list",
       "message": {
         "type": "admin/run",
         "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
@@ -1792,7 +1777,7 @@
         },
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
-      "accept": true
+      "accept": false
     },
     {
       "name": "settings with a nested value",
@@ -1848,6 +1833,759 @@
       "accept": true,
       "risk": "danger",
       "long": true
+    },
+    {
+      "name": "a text that starts with a dash",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "gmail.search",
+        "inputs": {
+          "query": "--help"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a text that starts with a single dash",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "maintenance.on",
+        "inputs": {
+          "message": "-x"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a filter that starts with an option",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "codex.test",
+        "inputs": {
+          "filter": "--exec=run"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a text of a bounded length that starts with a dash",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.every.add",
+        "inputs": {
+          "daily": true,
+          "task": "-rf the cache"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a text with a dash inside",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "gmail.search",
+        "inputs": {
+          "query": "from:me newer-than:2d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read"
+    },
+    {
+      "name": "a text of a bounded length",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "night.every.add",
+        "inputs": {
+          "daily": true,
+          "task": "tidy the logs - then rest"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true
+    },
+    {
+      "name": "fleet run of a root action carries its root and class",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "host.setup",
+          "inputs": {},
+          "tag": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "root": "helper",
+      "long": true
+    },
+    {
+      "name": "fleet run of an action that cuts carries its cuts",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "update.restart",
+          "inputs": {
+            "which": "web"
+          },
+          "tag": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "cuts": true
+    },
+    {
+      "name": "fleet run of a rule raised action carries the rule",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "adapter.install",
+          "inputs": {
+            "repo": "owner/adapter",
+            "thirdParty": true
+          },
+          "nodes": [
+            "alpha"
+          ]
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "fleet run of a read action stays read",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "fleet.run",
+        "inputs": {
+          "action": "host.check",
+          "inputs": {},
+          "tag": "lab"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read",
+      "root": "none"
+    },
+    {
+      "name": "a root helper action",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "host.setup",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "root": "helper"
+    },
+    {
+      "name": "mint a key for fleet run",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "fleet.run"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for an invite",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "node.user.invite"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a user key",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "node.user.key"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a join code",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "node.join-code"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a remote code",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "remote.code"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a signal pair code",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "signal.pair-code"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a chat pair code",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "chat.pair-code"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a telegram pair",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "chat.telegram.pair"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for the backup destination",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "backup.destination"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for an admin key action",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "admin.key.list"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for the root helper install",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "host.root-helper.install"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for plain read actions",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "host.check",
+            "node.list"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "a join code is danger",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.join-code",
+        "inputs": {
+          "ttl": "30m"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "a remote code is danger",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.code",
+        "inputs": {
+          "ttl": "10m",
+          "join": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "a signal pair code is risky",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "signal.pair-code",
+        "inputs": {
+          "user": "user-one",
+          "ttl": "10m"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "a chat pair code is risky",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "chat.pair-code",
+        "inputs": {
+          "user": "user-one",
+          "ttl": "10m"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky"
+    },
+    {
+      "name": "a backup destination",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.destination",
+        "inputs": {
+          "destination": "backup-share",
+          "passphrase": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "a backup destination with no passphrase",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.destination",
+        "inputs": {
+          "destination": "backup-share"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a backup destination not in its list",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.destination",
+        "inputs": {
+          "destination": "other-share",
+          "passphrase": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a backup destination typed as a folder",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.destination",
+        "inputs": {
+          "destination": "/mnt/share",
+          "passphrase": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "the backup destinations",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.destinations",
+        "inputs": {
+          "node": "alpha"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read"
+    },
+    {
+      "name": "a backup schedule with a destination",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.set",
+        "inputs": {
+          "destination": "backup-share",
+          "every": "week",
+          "at": "03:30"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a backup schedule with a time out of form",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.set",
+        "inputs": {
+          "every": "day",
+          "at": "25:00"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a backup restore with its passphrase",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.restore",
+        "inputs": {
+          "backup": "2026-11-01",
+          "passphrase": "Quiet-Secret-Value-1234"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger",
+      "long": true
+    },
+    {
+      "name": "a backup restore without a passphrase",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "backup.restore",
+        "inputs": {
+          "backup": "2026-11-01"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger",
+      "long": true
+    },
+    {
+      "name": "a reset to the person's own chat",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one",
+          "channel": "signal"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "a reset handed over",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one",
+          "handOver": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "a reset with neither channel nor hand over",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a reset with a false hand over and no channel",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one",
+          "handOver": false
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a reset with both channel and hand over",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one",
+          "channel": "signal",
+          "handOver": true
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a reset to a typed address",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one",
+          "channel": "a/b"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a reset with the hand over as text",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.reset",
+        "inputs": {
+          "name": "user-one",
+          "handOver": "yes"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "the bound chats of a person",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.channels",
+        "inputs": {
+          "name": "user-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read"
+    },
+    {
+      "name": "the bound chats of an unknown person",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.channels",
+        "inputs": {
+          "name": "nobody"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "a certificate revoke cuts",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "cert.revoke",
+        "inputs": {
+          "cert": "cert-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "cuts": true
+    },
+    {
+      "name": "the certificate off cuts",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "remote.certificate.off",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "cuts": true,
+      "long": false
+    },
+    {
+      "name": "mint a key for an action with a when rule",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "update.restart"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a power cycle",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "node.power-cycle"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
     }
   ]
 }

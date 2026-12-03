@@ -325,6 +325,8 @@ def _secret_why(kind: str, value: str, context: Context) -> str | None:
 
 def _text_why(kind: str, value: str, context: Context) -> str | None:
     longest = int(kind.removeprefix("text:")) if kind.startswith("text:") else TEXT_MAX
+    if value.startswith("-"):
+        return "text that starts with -"
     return None if _is_text(value, longest) else f"not text of 1 to {longest} characters"
 
 
@@ -350,14 +352,24 @@ def _pick_why(kind: str, value: str, context: Context) -> str | None:
     return "not in its list" if known is not None and value not in known else None
 
 
+def _key_may_hold(action: Mapping[str, Any]) -> bool:
+    """Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit`.
+
+    A `when` rule or `inherit` can raise the class to danger, which a key never holds.
+    """
+    if action["risk"] == _DANGER or action.get("noKey"):
+        return False
+    return not action.get("when") and action.get("inherit") is None
+
+
 def _action_why(kind: str, value: str, context: Context) -> str | None:
     action = context[0]["actions"].get(value)
     if action is None:
         return "not an action of the catalogue"
     if kind == _FLEET_KIND and not action.get("fleet"):
         return "not an action that runs on a fleet"
-    if kind == _SAFE_KIND and action["risk"] == _DANGER:
-        return "a danger action"
+    if kind == _SAFE_KIND and not _key_may_hold(action):
+        return "an action no admin API key may hold"
     return None
 
 
@@ -435,11 +447,15 @@ def _settings_why(
 ) -> str | None:
     if not isinstance(value, dict) or len(value) > SETTINGS_MAX:
         return f"not an object of at most {SETTINGS_MAX} settings"
+    fields = context[0].get("settingsFields", {}).get(siblings.get("section"), {})
     for key, item in value.items():
         if not _FIELD_NAME.fullmatch(key):
             return "a setting with a name out of form"
-        if not (isinstance(item, (bool, int)) or _is_text(item, TEXT_MAX, 0)):
-            return "a setting that is not true, false, a whole number or short text"
+        if key not in fields:
+            return "a setting the section does not list"
+        why = _why(fields[key], item, siblings, context)
+        if why:
+            return f"a setting that is {why}"
     return None
 
 
@@ -582,6 +598,11 @@ def _raise_to(result: dict[str, Any], risk: str, flags: Mapping[str, Any]) -> No
         result[flag] = result[flag] or bool(flags.get(flag))
 
 
+def _raise_root(result: dict[str, Any], root: str) -> None:
+    """Raises `result`'s root to `root` (none, helper, manual); nothing is ever lowered."""
+    result["root"] = max(result["root"], root, key=ROOTS.index)
+
+
 def _same(left: object, right: object) -> bool:
     """JSON equality that keeps true apart from 1."""
     return type(left) is type(right) and left == right
@@ -590,7 +611,7 @@ def _same(left: object, right: object) -> bool:
 def effective(
     action: str, inputs: Mapping[str, Any], section: Section | None = None
 ) -> dict[str, Any]:
-    """The risk, long, network and cuts of an action for these inputs, after its `when` rules.
+    """The risk, root, long, network and cuts of an action for these inputs, after its `when` rules.
 
     `fleet.run` takes the highest of its own and of the action it runs. The inputs are assumed
     checked.
@@ -601,15 +622,20 @@ def effective(
         section: The catalogue; the wheel's copy when absent.
 
     Returns:
-        `{"risk", "long", "network", "cuts"}`.
+        `{"risk", "root", "long", "network", "cuts"}`.
     """
     section = section or load_catalogue()
     entry = section["actions"][action]
-    result = {"risk": entry["risk"], **{flag: bool(entry.get(flag)) for flag in _FLAGS}}
+    result = {
+        "risk": entry["risk"],
+        "root": entry["root"],
+        **{flag: bool(entry.get(flag)) for flag in _FLAGS},
+    }
     inherit = entry.get("inherit")
     if inherit is not None:
         inner = effective(inputs[inherit], inputs.get("inputs", {}), section)
         _raise_to(result, inner["risk"], inner)
+        _raise_root(result, inner["root"])
     for rule in entry.get("when", []):
         field = rule["field"]
         if rule.get("present"):

@@ -230,7 +230,7 @@
     }
   },
   "adminActions": {
-    "comment": "Admin mode: every action the page may ask for, with its inputs. Checked by policy.rs, policy.ts and the runner (dreamference/admin/catalogue.py); the wheel carries a byte copy in dreamference/admin/admin_actions.json. A field is a kind string, a trailing ? making it optional (absent, never null), or an array of allowed values (required). A bool field may be absent and then means false. Unknown fields are refused, and a refusal names the action and the field, never the value. Kinds: int:A..B a whole number in the range; bool; port 1024..65535; duration a number and s, m, h or d, at most 30 d, duration:<max> a lower cap or 90d; name ^[a-z0-9][a-z0-9-]{0,62}$; username ^[A-Za-z0-9._-]{1,32}$; nodeId, uuid and jobId a lower-case UUID; hash 64 lower-case hex digits; model owner/name or a local name of [A-Za-z0-9._-], at most 200; text 1..256 characters without control characters, text:N up to N; secret 1..1024 characters, never logged; pick:<list> one value from a picker list or a read action, 1..256 characters, no / or \\, not . or .., no control characters, and in the list when the list is known; upload:<type>:<bytes> an object {name, type, size, data} with data in base64 and size at most <bytes>; one:a|b|c one of the values; list:<kind> a JSON array of 1..64 distinct values of the kind; time HH:MM; timeRange HH:MM-HH:MM; date YYYY-MM-DD; hostname a DNS host name; hostPort a host name with an optional :port; phone + and 6..15 digits; repo owner/name; memory a whole number and G; shard I/K with 1 <= I <= K <= 64; sweInstance owner__repo-number; id [A-Za-z0-9._-]{1,128}; action an action name of this catalogue, action:fleet one marked fleet, action:safe one whose risk is not danger; inputs an object checked against the action named by the sibling field action; settings an object of at most 64 keys of [A-Za-z][A-Za-z0-9]{0,63} with bool, whole number or text:256 values (ranges per section come with the settings page). An action has risk (read, change, risky, danger; danger needs step-up), long (a job), root (none, helper, manual), network (refused on an air-gapped node), cuts, wave, and optionally fleet (may run through fleet.run), planned (the spec that adds its command), oneOf (exactly one group present; a bool counts only when true), atMostOne, inherit (fleet.run takes the risk of the action it runs) and when (a field equal to a value, or present, raises risk, long, network or cuts).",
+    "comment": "Admin mode: every action the page may ask for, with its inputs. Checked by policy.rs, policy.ts and the runner (dreamference/admin/catalogue.py); the wheel carries a byte copy in dreamference/admin/admin_actions.json. A field is a kind string, a trailing ? making it optional (absent, never null), or an array of allowed values (required). A bool field may be absent and then means false. Unknown fields are refused, and a refusal names the action and the field, never the value. Kinds: int:A..B a whole number in the range; bool; port 1024..65535; duration a number and s, m, h or d, at most 30 d, duration:<max> a lower cap or 90d; name ^[a-z0-9][a-z0-9-]{0,62}$; username ^[A-Za-z0-9._-]{1,32}$; nodeId, uuid and jobId a lower-case UUID; hash 64 lower-case hex digits; model owner/name or a local name of [A-Za-z0-9._-], at most 200; text 1..256 characters without control characters and not starting with -, text:N up to N; secret 1..1024 characters, never logged; pick:<list> one value from a picker list or a read action, 1..256 characters, no / or \\, not . or .., no control characters, and in the list when the list is known; upload:<type>:<bytes> an object {name, type, size, data} with data in base64 and size at most <bytes>; one:a|b|c one of the values; list:<kind> a JSON array of 1..64 distinct values of the kind; time HH:MM; timeRange HH:MM-HH:MM; date YYYY-MM-DD; hostname a DNS host name; hostPort a host name with an optional :port; phone + and 6..15 digits; repo owner/name; memory a whole number and G; shard I/K with 1 <= I <= K <= 64; sweInstance owner__repo-number; id [A-Za-z0-9._-]{1,128}; action an action name of this catalogue, action:fleet one marked fleet, action:safe one with no noKey, no when rule and no inherit (the actions an admin API key may hold); inputs an object checked against the action named by the sibling field action; settings an object of at most 64 keys of [A-Za-z][A-Za-z0-9]{0,63} with bool, whole number or text:256 values (ranges per section come with the settings page). An action has risk (read, change, risky, danger; danger needs step-up), long (a job), root (none, helper, manual), network (refused on an air-gapped node), cuts, wave, and optionally fleet (may run through fleet.run), planned (the spec that adds its command), oneOf (exactly one group present; a bool counts only when true), atMostOne, inherit (fleet.run takes the risk, long, root, network and cuts of the action it runs), noKey (never in an admin API key's set) and when (a field equal to a value, or present, raises risk, long, network or cuts). `settingsFields` lists, per section of `settings.set`, each setting and its kind; a setting not listed is refused, and A42 fills the lists in.",
     "messages": {
       "admin/catalogue": {},
       "admin/nodes": {},
@@ -305,7 +305,8 @@
       "backup.list": "the backups the node can restore",
       "backup.destinations": "the folders and mounted shares offered as backup destinations",
       "cert.list": "the certificates of the fleet",
-      "node.services": "the services of the node that may be restarted"
+      "node.services": "the services of the node that may be restarted",
+      "node.user.channels": "the bound chats of one account, by kind and name, never an address"
     },
     "noPage": {
       "run": "a prompt is not an admin action; Ask and Work mode are the place",
@@ -588,12 +589,13 @@
           "ttl": "duration:1h",
           "model": "pick:model.list?"
         },
-        "risk": "risky",
+        "risk": "danger",
         "long": false,
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "node.add": {
         "inputs": {},
@@ -983,7 +985,8 @@
             "equals": "admin",
             "risk": "danger"
           }
-        ]
+        ],
+        "noKey": true
       },
       "node.user.invites": {
         "inputs": {},
@@ -1007,9 +1010,30 @@
       },
       "node.user.reset": {
         "inputs": {
-          "name": "pick:node.user.list"
+          "name": "pick:node.user.list",
+          "channel": "pick:node.user.channels?",
+          "handOver": "bool?"
         },
         "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 1,
+        "oneOf": [
+          [
+            "channel"
+          ],
+          [
+            "handOver"
+          ]
+        ]
+      },
+      "node.user.channels": {
+        "inputs": {
+          "name": "pick:node.user.list"
+        },
+        "risk": "read",
         "long": false,
         "root": "none",
         "network": false,
@@ -1169,7 +1193,8 @@
             "present": true,
             "risk": "danger"
           }
-        ]
+        ],
+        "noKey": true
       },
       "node.user.log": {
         "inputs": {
@@ -1258,12 +1283,13 @@
           "name": "name?",
           "sshUser": "username?"
         },
-        "risk": "risky",
+        "risk": "danger",
         "long": false,
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "remote.revoke": {
         "inputs": {
@@ -1484,7 +1510,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "signal.pair-code": {
         "inputs": {
@@ -1496,7 +1523,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "chat.pair-code": {
         "inputs": {
@@ -1508,7 +1536,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "chat.telegram.remove": {
         "inputs": {
@@ -1736,7 +1765,8 @@
         "root": "manual",
         "network": false,
         "cuts": false,
-        "wave": 2
+        "wave": 2,
+        "noKey": true
       },
       "host.root-helper.remove": {
         "inputs": {},
@@ -1745,7 +1775,8 @@
         "root": "manual",
         "network": false,
         "cuts": false,
-        "wave": 2
+        "wave": 2,
+        "noKey": true
       },
       "night.status": {
         "inputs": {},
@@ -2787,7 +2818,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "admin.key.list": {
         "inputs": {},
@@ -2796,7 +2828,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "admin.key.revoke": {
         "inputs": {
@@ -2807,7 +2840,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 1
+        "wave": 1,
+        "noKey": true
       },
       "backup.status": {
         "inputs": {},
@@ -2818,9 +2852,32 @@
         "cuts": false,
         "wave": 2
       },
-      "backup.set": {
+      "backup.destinations": {
+        "inputs": {
+          "node": "pick:node.list"
+        },
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "backup.destination": {
         "inputs": {
           "destination": "pick:backup.destinations",
+          "passphrase": "secret"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "noKey": true
+      },
+      "backup.set": {
+        "inputs": {
           "every": [
             "day",
             "week"
@@ -2847,7 +2904,8 @@
       },
       "backup.restore": {
         "inputs": {
-          "backup": "pick:backup.list"
+          "backup": "pick:backup.list",
+          "passphrase": "secret?"
         },
         "risk": "danger",
         "long": true,
@@ -2916,7 +2974,8 @@
         "root": "none",
         "network": false,
         "cuts": false,
-        "wave": 2
+        "wave": 2,
+        "planned": "ADMIN_UI"
       },
       "cert.list": {
         "inputs": {},
@@ -2946,7 +3005,7 @@
         "long": false,
         "root": "none",
         "network": false,
-        "cuts": false,
+        "cuts": true,
         "wave": 2
       },
       "labs.list": {
@@ -3042,6 +3101,13 @@
         "cuts": false,
         "wave": 2
       }
+    },
+    "settingsFields": {
+      "server": {},
+      "web": {},
+      "nightShift": {},
+      "indexes": {},
+      "sidecars": {}
     }
   }
 }

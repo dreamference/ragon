@@ -803,6 +803,7 @@ const ADMIN_PLAIN_KINDS: [&str; 18] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdminEffective {
     pub risk: String,
+    pub root: String,
     pub long: bool,
     pub network: bool,
     pub cuts: bool,
@@ -842,6 +843,17 @@ fn duration_seconds(value: &str) -> Option<u64> {
 
 fn risk_rank(risk: &str) -> usize {
     ADMIN_RISKS.iter().position(|known| *known == risk).unwrap_or(0)
+}
+
+fn root_rank(root: &str) -> usize {
+    ADMIN_ROOTS.iter().position(|known| *known == root).unwrap_or(0)
+}
+
+/// Whether an admin API key may carry the action: no `noKey`, no `when` rule, no `inherit` (a rule
+/// or `inherit` can raise the class to danger, which a key never holds).
+fn key_may_hold(action: &Value) -> bool {
+    let rules = action.get("when").and_then(Value::as_array).is_some_and(|rules| !rules.is_empty());
+    action["risk"] != "danger" && action.get("noKey") != Some(&Value::Bool(true)) && !rules && action.get("inherit").is_none()
 }
 
 fn char_count(value: &str) -> usize {
@@ -892,21 +904,6 @@ fn is_shard(value: &str) -> bool {
 /// A field counts as given when present, and a bool only when true.
 fn admin_present(inputs: &Map<String, Value>, field: &str) -> bool {
     inputs.get(field).is_some_and(|value| *value != Value::Bool(false))
-}
-
-fn settings_value(value: &Value) -> Option<String> {
-    let Some(object) = value.as_object().filter(|object| object.len() <= ADMIN_SETTINGS_MAX) else {
-        return Some(format!("not an object of at most {ADMIN_SETTINGS_MAX} settings"));
-    };
-    for (key, item) in object {
-        if !FIELD_NAME.is_match(key) {
-            return Some("a setting with a name out of form".to_string());
-        }
-        if !(item.is_boolean() || item.is_i64() || item.is_u64() || is_admin_text(item, ADMIN_TEXT_MAX, 0)) {
-            return Some("a setting that is not true, false, a whole number or short text".to_string());
-        }
-    }
-    None
 }
 
 fn upload_value(kind: &str, value: &Value) -> Option<String> {
@@ -1066,6 +1063,7 @@ impl AdminCatalogue {
         let flag = |value: &Value, key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
         let mut result = AdminEffective {
             risk: entry["risk"].as_str().unwrap_or("read").to_string(),
+            root: entry["root"].as_str().unwrap_or("none").to_string(),
             long: flag(entry, "long"),
             network: flag(entry, "network"),
             cuts: flag(entry, "cuts"),
@@ -1085,6 +1083,9 @@ impl AdminCatalogue {
             if self.actions().contains_key(inner_name) {
                 let inner = self.effective(inner_name, given.get("inputs").unwrap_or(&Value::Object(Map::new())));
                 raise(&mut result, &inner.risk, inner.long, inner.network, inner.cuts);
+                if root_rank(&inner.root) > root_rank(&result.root) {
+                    result.root = inner.root;
+                }
             }
         }
         for rule in entry.get("when").and_then(Value::as_array).into_iter().flatten() {
@@ -1126,7 +1127,7 @@ impl AdminVetter<'_> {
             return self.inputs_value(value, siblings);
         }
         if kind == "settings" {
-            return settings_value(value);
+            return self.settings_value(value, siblings);
         }
         if kind.starts_with("upload:") {
             return upload_value(kind, value);
@@ -1157,6 +1158,9 @@ impl AdminVetter<'_> {
         }
         if kind == "text" || kind.starts_with("text:") {
             let longest = kind.strip_prefix("text:").and_then(|longest| longest.parse().ok()).unwrap_or(ADMIN_TEXT_MAX);
+            if value.starts_with('-') {
+                return Some("text that starts with -".to_string());
+            }
             return refuse(is_admin_str(value, longest, 1), format!("not text of 1 to {longest} characters"));
         }
         if kind == "duration" || kind.starts_with("duration:") {
@@ -1200,6 +1204,26 @@ impl AdminVetter<'_> {
         }
     }
 
+    /// The settings of a section: each key listed in `settingsFields`, each of its listed kind.
+    fn settings_value(&self, value: &Value, siblings: &Map<String, Value>) -> Option<String> {
+        let Some(object) = value.as_object().filter(|object| object.len() <= ADMIN_SETTINGS_MAX) else {
+            return Some(format!("not an object of at most {ADMIN_SETTINGS_MAX} settings"));
+        };
+        let fields = siblings.get("section").and_then(Value::as_str).and_then(|section| self.catalogue.section["settingsFields"].get(section));
+        for (key, item) in object {
+            if !FIELD_NAME.is_match(key) {
+                return Some("a setting with a name out of form".to_string());
+            }
+            let Some(kind) = fields.and_then(|fields| fields.get(key)).and_then(Value::as_str) else {
+                return Some("a setting the section does not list".to_string());
+            };
+            if let Some(why) = self.value(Ok(kind), item, siblings) {
+                return Some(format!("a setting that is {why}"));
+            }
+        }
+        None
+    }
+
     fn action_value(&self, kind: &str, value: &str) -> Option<String> {
         let Some(action) = self.catalogue.actions().get(value) else {
             return Some("not an action of the catalogue".to_string());
@@ -1207,8 +1231,8 @@ impl AdminVetter<'_> {
         if kind == "action:fleet" && action.get("fleet") != Some(&Value::Bool(true)) {
             return Some("not an action that runs on a fleet".to_string());
         }
-        if kind == "action:safe" && action["risk"] == "danger" {
-            return Some("a danger action".to_string());
+        if kind == "action:safe" && !key_may_hold(action) {
+            return Some("an action no admin API key may hold".to_string());
         }
         None
     }
@@ -1708,6 +1732,9 @@ mod tests {
                 if let Some(risk) = case.get("risk") {
                     assert_eq!(got.risk, risk.as_str().unwrap(), "{name}: risk");
                 }
+                if let Some(root) = case.get("root") {
+                    assert_eq!(got.root, root.as_str().unwrap(), "{name}: root");
+                }
                 for (key, flag) in [("long", got.long), ("network", got.network), ("cuts", got.cuts)] {
                     if let Some(wanted) = case.get(key) {
                         assert_eq!(flag, wanted.as_bool().unwrap(), "{name}: {key}");
@@ -1715,6 +1742,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_admin_key_is_offered_no_action_a_rule_inherit_or_nokey_touches() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let lists = AdminLists::new();
+        let mint = |name: &str| catalogue.vet_inputs("admin.key.mint", &serde_json::json!({"name": "monitor", "actions": [name], "expires": "1d"}), &lists);
+        for name in [
+            "fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code",
+            "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle",
+        ] {
+            assert!(mint(name).is_err(), "{name}");
+        }
+        assert!(mint("node.list").is_ok());
+    }
+
+    #[test]
+    fn fleet_run_carries_the_danger_and_the_root_of_the_action_it_wraps() {
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        file["adminActions"]["actions"]["host.setup"]["risk"] = Value::from("danger");
+        file["adminActions"]["actions"]["host.setup"]["root"] = Value::from("manual");
+        let patched = Policy::parse(&file.to_string()).unwrap();
+        let inputs = serde_json::json!({"action": "host.setup", "inputs": {}, "tag": "lab"});
+        let got = patched.admin_actions.effective("fleet.run", &inputs);
+        assert_eq!((got.risk.as_str(), got.root.as_str()), ("danger", "manual"));
+        assert_eq!(Policy::embedded().admin_actions.effective("fleet.run", &inputs).root, "helper");
+    }
+
+    #[test]
+    fn admin_text_refuses_a_leading_dash_and_text_n_still_works() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let lists = AdminLists::new();
+        assert!(catalogue.vet_inputs("gmail.search", &serde_json::json!({"query": "--help"}), &lists).is_err());
+        assert!(catalogue.vet_inputs("night.every.add", &serde_json::json!({"daily": true, "task": "-x"}), &lists).is_err());
+        assert!(catalogue.vet_inputs("gmail.search", &serde_json::json!({"query": "a-b"}), &lists).is_ok());
+        assert!(catalogue.vet_inputs("night.every.add", &serde_json::json!({"daily": true, "task": "x".repeat(4000)}), &lists).is_ok());
     }
 
     #[test]
