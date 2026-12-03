@@ -1,10 +1,11 @@
 // The host inventory (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.3, §8.3) must name every host
 // message type in bridge.ts and every place that tests the host, so a new one is a decision, not a surprise.
-import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import inventory from "./host-inventory.json";
 
-const bridge = readFileSync(new URL("./bridge.ts", import.meta.url), "utf8");
+// Every source file of the page, as text (Vite resolves the glob; the tests themselves are left out).
+const sources = import.meta.glob(["./*.ts", "./*.tsx", "!./*.test.ts", "!./*.test.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const bridge = sources["./bridge.ts"];
 
 describe("host inventory", () => {
   it("names every message type bridge.ts sends", () => {
@@ -16,19 +17,18 @@ describe("host inventory", () => {
     expect(answered.length).toBeLessThanOrEqual(25);
   });
   it("lists every host test, each with a decision", () => {
-    const re = /(bridge\.host\(\)|\bhost\(\)|page\.host|window\.ragonWindowType|activeHost|\bhost) [!=]== "(electron|web)"/;
+    const re = /(bridge\.host\(\)|\bhost\(\)|page\.host|window\.ragonWindowType|activeHost|\bhost) [!=]== "(electron|web|ide)"/;
     const actual: string[] = [];
-    for (const file of readdirSync(new URL("./", import.meta.url)).sort()) {
-      if (!/\.tsx?$/.test(file) || file.includes(".test.")) continue;
-      for (const line of readFileSync(new URL(`./${file}`, import.meta.url), "utf8").split("\n")) {
-        if (re.test(line)) actual.push(`${file}: ${line.trim().slice(0, 100)}`);
+    for (const path of Object.keys(sources).sort()) {
+      for (const line of sources[path].split("\n")) {
+        if (re.test(line)) actual.push(`${path.slice(2)}: ${line.trim().slice(0, 100)}`);
       }
     }
     expect(inventory.sites.map((s) => `${s.file}: ${s.text}`)).toEqual(actual);
     for (const site of inventory.sites) {
       expect(["keep", "ide"], site.text).toContain(site.decision);
       expect(site.note.length, site.text).toBeGreaterThan(10);
-      if (site.decision === "ide") expect(site.text, "an ide site must not be an Electron-only test").toMatch(/!== "(web|electron)"/);
+      if (site.decision === "ide") expect(site.text, "an ide site must not be an Electron-only test").toMatch(/!== "(web|electron)"|=== "ide"/);
     }
   });
   it("gives every message a known ide answer", () => {

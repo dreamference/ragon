@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  alwaysOnTop, applyOpenTarget, base64, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
+  account, alwaysOnTop, applyOpenTarget, base64, canRecord, consumeOpenTarget, docs, fileSize, forgeAvailable, git, host,
   incognito, knowledge, listenBridge, mcpBundles, memoryFiles, night, nodes, openDocument, openTarget, openWebLink,
   parseOpenTarget, pathForFile, popOut, preview, prs, quitApp, readBoards, recall, relaunchApp, telegram, terminals,
   toggleFullScreen, transcribe, upload, windowControl, windows, workAttach, worktrees,
@@ -72,6 +72,9 @@ describe("the app's host", () => {
     expect(await forgeAvailable()).toBe(false);
     await expect(upload("thread-1", new Blob([new Uint8Array([1])]), "file", "a.txt")).rejects.toThrow(/editor/);
     await expect(transcribe(new Blob([new Uint8Array([1])]))).rejects.toThrow(/editor/);
+    await expect(openDocument("documents/42", null)).rejects.toThrow(/editor/);
+    await expect(popOut("t1")).resolves.toBeUndefined();
+    expect(account.available()).toBe(true);
   });
 
   it("opens a link through the host message in ide, never window.open", async () => {

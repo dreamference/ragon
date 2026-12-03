@@ -383,6 +383,7 @@ export const openFolder = (dir: string) => send<null>({ type: "open/folder", dir
 export function openDocument(doc: string, page: number | null): Promise<null> {
   if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}\/\d{1,18}$/.test(doc)) return Promise.reject(new Error("not a document"));
   if (host() === "electron") return send<null>({ type: "docs/open", doc });
+  if (host() === "ide") return Promise.reject(new Error("The local file index is not in the editor."));
   window.open(`/docs/${doc}${page === null ? "" : `#page=${page}`}`, "_blank", "noopener");
   return Promise.resolve(null);
 }
@@ -457,6 +458,7 @@ export const relaunchApp = () => send<void>({ type: "app/relaunch" });
 /** A thread in a window of its own (the app only); a browser opens the thread in a new tab. */
 export async function popOut(thread: string): Promise<void> {
   if (host() === "electron") return send<void>({ type: "window/popout", thread });
+  if (host() === "ide") return;
   window.open(`${location.pathname}#work`, "_blank");
 }
 /** Keeps this window above the others; resolves with whether it now is. */
@@ -667,7 +669,7 @@ export interface Uploaded {
  * `$CODEX_HOME/attachments/` and answers its path; `ragon web` has no such route, so in a browser it fails.
  */
 export async function workAttach(file: Blob & { name?: string }, kind: "image" | "file", name: string): Promise<string> {
-  if (host() !== "electron") throw new Error("Pasted images reach Work in the desktop app; in a browser, drop the image's file or ask in Ask.");
+  if (host() === "web") throw new Error("Pasted images reach Work in the desktop app; in a browser, drop the image's file or ask in Ask.");
   return (await send<{ path: string }>({ type: "work/attach", name, kind, data: await base64(file) })).path;
 }
 
@@ -709,7 +711,7 @@ export interface MemoryFile {
  * policy names (ragon-rs/web/policy.json `desktopAccount`) and nowhere else.
  */
 export const account = {
-  available: () => host() === "electron",
+  available: () => host() !== "web",
   state: () => send<AccountState>({ type: "account/state" }),
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
