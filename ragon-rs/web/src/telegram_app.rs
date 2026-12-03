@@ -210,7 +210,7 @@ pub fn home_account(codex_home: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let (mut bits, mut have) = (0u32, 0u32);
     for byte in text.trim_end_matches('=').bytes() {

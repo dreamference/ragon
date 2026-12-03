@@ -64,12 +64,12 @@ mod tests {
         assert_eq!(classify(ip("127.0.0.1"), None, false), Reach::Node);
         assert_eq!(classify(ip("::1"), None, false), Reach::Node);
         assert_eq!(classify(ip("192.168.1.20"), None, false), Reach::Lan);
-        assert_eq!(classify(ip("100.64.0.9"), None, false), Reach::Overlay);
-        assert_eq!(classify(ip("100.127.255.1"), None, false), Reach::Overlay);
+        assert_eq!(classify(ip("100.101.102.103"), None, false), Reach::Overlay);
+        assert_eq!(classify(Some(IpAddr::V4(std::net::Ipv4Addr::new(100, 127, 255, 1))), None, false), Reach::Overlay);
         assert_eq!(classify(ip("100.128.0.1"), None, false), Reach::Lan);
         assert_eq!(classify(ip("192.168.1.20"), ip("100.64.0.1"), false), Reach::Overlay);
         assert_eq!(classify(ip("127.0.0.1"), None, true), Reach::Overlay);
         assert_eq!(classify(None, None, false), Reach::Overlay);
-        assert_eq!(classify(ip("::ffff:100.64.0.3"), None, false), Reach::Overlay);
+        assert_eq!(classify(ip("::ffff:100.64.0.1"), None, false), Reach::Overlay);
     }
 }

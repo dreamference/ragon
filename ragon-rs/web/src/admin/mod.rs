@@ -368,8 +368,28 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     if profile.role != "admin" {
         return Err(refused(who, "not an admin"));
     }
+    // A session token is an admin credential only when the page's own client signed it in: the
+    // launcher's `ragon` and `ragon-cli` tokens and a Forgejo grant sit where a sandboxed command can
+    // read them. An API key keeps its own path (the `Keys` seam decides which actions it reaches).
+    if profile.key_name.is_none() && !is_web_audience(token) {
+        return Err(refused(who, "token audience"));
+    }
     let key = profile.key_name.is_some();
     Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, client: client_kind(headers, key), reach, owner: false })
+}
+
+/// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
+/// string, or an array holding only that). Anything that is not a readable JWT, or names another
+/// audience, is no.
+fn is_web_audience(token: &str) -> bool {
+    let Some(payload) = token.split('.').nth(1) else { return false };
+    let Some(bytes) = crate::telegram_app::base64url_decode(payload) else { return false };
+    let Ok(claims) = serde_json::from_slice::<Value>(&bytes) else { return false };
+    match claims.get("aud") {
+        Some(Value::String(aud)) => aud == web_login::CLIENT_ID,
+        Some(Value::Array(list)) => !list.is_empty() && list.iter().all(|aud| aud.as_str() == Some(web_login::CLIENT_ID)),
+        _ => false,
+    }
 }
 
 /// Every `/api/admin/*` request.

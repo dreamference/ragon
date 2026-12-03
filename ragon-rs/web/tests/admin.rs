@@ -163,6 +163,11 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
     addr
 }
 
+/// Session tokens as the page signs them in: JWT-shaped, `aud` = `ragon-web`.
+const ANA: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana";
+const BO: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.bo";
+const CY: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.cy";
+
 fn profile(id: &str, name: &str, role: &str) -> Value {
     json!({ "user_id": id, "username": name, "role": role })
 }
@@ -172,9 +177,9 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
     let users: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
     {
         let mut table = users.lock().unwrap();
-        table.insert("tok-ana-admin".into(), profile("u1", "ana", "admin"));
-        table.insert("tok-bo-admin".into(), profile("u2", "bo", "admin"));
-        table.insert("tok-cy-user".into(), profile("u3", "cy", "user"));
+        table.insert(ANA.into(), profile("u1", "ana", "admin"));
+        table.insert(BO.into(), profile("u2", "bo", "admin"));
+        table.insert(CY.into(), profile("u3", "cy", "user"));
     }
     let user_config = (!accounts_on).then(|| {
         let path = dir.0.join("user.toml");
@@ -225,7 +230,7 @@ impl Spec {
         Spec {
             method: "GET",
             path: format!("/api/admin/{path}"),
-            token: Some("tok-ana-admin"),
+            token: Some(ANA),
             peer: "127.0.0.1",
             interface: None,
             host: HOST,
@@ -308,9 +313,9 @@ async fn an_admin_reads_the_catalogue_and_a_user_gets_the_404_of_any_unknown_pat
     let (status, body) = send(&env, &Spec::get("catalogue")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(json_of(&body)["actions"]["server.start"].is_object());
-    let (status, body) = send(&env, &Spec::get("catalogue").as_token("tok-cy-user")).await;
+    let (status, body) = send(&env, &Spec::get("catalogue").as_token(CY)).await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
-    let (status, unknown) = send(&env, &Spec::get("no-such-thing").as_token("tok-cy-user")).await;
+    let (status, unknown) = send(&env, &Spec::get("no-such-thing").as_token(CY)).await;
     assert_eq!((status, unknown.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
     // The user's refusal is audited, with the user named.
     let line = last_audit(&env);
@@ -322,12 +327,12 @@ async fn an_admin_reads_the_catalogue_and_a_user_gets_the_404_of_any_unknown_pat
 async fn a_demotion_takes_effect_on_the_next_request() {
     let env = env("t5-demote", true, &[]).await;
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::OK);
-    env.users.lock().unwrap().insert("tok-ana-admin".into(), profile("u1", "ana", "user"));
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "ana", "user"));
     let (status, body) = send(&env, &Spec::get("nodes")).await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
     // A removed or revoked token is the same: the service no longer knows it.
-    env.users.lock().unwrap().remove("tok-bo-admin");
-    assert_eq!(send(&env, &Spec::get("nodes").as_token("tok-bo-admin")).await.0, StatusCode::NOT_FOUND);
+    env.users.lock().unwrap().remove(BO);
+    assert_eq!(send(&env, &Spec::get("nodes").as_token(BO)).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -378,6 +383,37 @@ async fn ragons_own_tools_are_refused_with_a_valid_admin_token() {
 }
 
 #[tokio::test]
+async fn a_token_for_another_audience_is_refused_even_from_a_plain_client() {
+    // T39: the launcher's own sign-in tokens (aud `ragon`, `ragon-cli`) and a Forgejo grant are real
+    // admin sessions to the accounts service; with curl's User-Agent they still get the 404.
+    let env = env("t39-aud", true, &[]).await;
+    let tokens = [
+        ("ragon", "e30.eyJhdWQiOiJyYWdvbiJ9.x"),
+        ("ragon-cli", "e30.eyJhdWQiOiJyYWdvbi1jbGkifQ.x"),
+        ("forgejo", "e30.eyJhdWQiOiJmb3JnZWpvLWFiMTIifQ.x"),
+        ("mixed", "e30.eyJhdWQiOlsicmFnb24iLCJyYWdvbi13ZWIiXX0.x"),
+        ("opaque", "not-a-jwt"),
+    ];
+    {
+        let mut table = env.users.lock().unwrap();
+        for (_, token) in tokens {
+            table.insert(token.into(), profile("u1", "ana", "admin"));
+        }
+    }
+    for (name, token) in tokens {
+        let mut run = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)).as_token(token);
+        run.headers.push(("user-agent", "curl/8.5.0"));
+        assert_eq!(send(&env, &run).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "{name}");
+        assert_eq!(send(&env, &Spec::get("catalogue").as_token(token)).await.1, NOT_FOUND, "{name}");
+    }
+    assert_eq!(runs(&env), 0);
+    // The page's own audience, as a string or a one-element array, still passes.
+    env.users.lock().unwrap().insert("e30.eyJhdWQiOlsicmFnb24td2ViIl19.x".into(), profile("u1", "ana", "admin"));
+    let ok = Spec::get("catalogue").as_token("e30.eyJhdWQiOlsicmFnb24td2ViIl19.x");
+    assert_eq!(send(&env, &ok).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn an_admin_key_passes_only_for_its_actions() {
     let env = env("t5-key", true, &[]).await;
     env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
@@ -398,7 +434,7 @@ async fn an_admin_key_passes_only_for_its_actions() {
     assert_eq!(send(&env, &danger).await.0, StatusCode::FORBIDDEN);
     let access = Spec::post("run", run_body(N1, "node.user.invite", json!({ "role": "user", "expires": "1d" }), 4)).as_token("tok-key");
     assert_eq!(send(&env, &access).await.0, StatusCode::FORBIDDEN);
-    let risky_overlay = Spec::post("run", run_body(N1, "chat.stop", json!({}), 5)).as_token("tok-key").from("100.64.0.9");
+    let risky_overlay = Spec::post("run", run_body(N1, "chat.stop", json!({}), 5)).as_token("tok-key").from("100.101.102.103");
     assert_eq!(send(&env, &risky_overlay).await.0, StatusCode::FORBIDDEN);
     let risky_lan = Spec::post("run", run_body(N1, "chat.stop", json!({}), 6)).as_token("tok-key").from("192.168.1.9");
     assert_eq!(send(&env, &risky_lan).await.0, StatusCode::OK);
@@ -423,7 +459,7 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
         spec
     };
     assert_eq!(send(&env, &own(Spec::get("nodes"))).await.0, StatusCode::OK);
-    for peer in ["192.168.1.9", "100.64.0.9"] {
+    for peer in ["192.168.1.9", "100.101.102.103"] {
         assert_eq!(send(&env, &own(Spec::get("nodes")).from(peer)).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()), "{peer}");
     }
     // A signed-in admin's token means nothing with no accounts.
@@ -458,15 +494,15 @@ fn pair(nonce: u32) -> Spec {
 
 #[tokio::test]
 async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
-    let env = env("t7-overlay", true, &["100.64.0.2", "192.168.1.2"]).await;
+    let env = env("t7-overlay", true, &["100.64.0.1", "192.168.1.2"]).await;
     // At the node and on the LAN: the dialog alone, so it runs.
     assert_eq!(send(&env, &pair(1)).await.0, StatusCode::OK);
     assert_eq!(send(&env, &pair(2).from("192.168.1.9")).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 2);
     // From a LAN peer whose Host and Origin name the overlay address: still the LAN.
     let mut spoof = pair(3).from("192.168.1.9");
-    spoof.host = "100.64.0.2:3100";
-    spoof.origin = Some("http://100.64.0.2:3100");
+    spoof.host = "100.64.0.1:3100";
+    spoof.origin = Some("http://100.64.0.1:3100");
     assert_eq!(send(&env, &spoof).await.0, StatusCode::OK);
     // Arriving on the overlay interface, with a LAN Origin and Host: the overlay.
     let mut arriving = pair(4).from("192.168.1.9");
@@ -477,13 +513,13 @@ async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
     assert_eq!((json_of(&body)["stepUp"].as_str(), json_of(&body)["risk"].as_str()), (Some("required"), Some("risky")));
     // A peer in the overlay's range, or a proxy in front, the same.
-    assert_eq!(send(&env, &pair(5).from("100.64.0.7")).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(send(&env, &pair(5).from("100.100.100.100")).await.0, StatusCode::PRECONDITION_REQUIRED);
     let mut proxied = pair(6);
-    proxied.headers.push(("x-forwarded-for", "100.64.0.7"));
+    proxied.headers.push(("x-forwarded-for", "100.100.100.100"));
     assert_eq!(send(&env, &proxied).await.0, StatusCode::PRECONDITION_REQUIRED);
     assert_eq!(runs(&env), 3, "nothing ran on a step-up required answer");
     // With the step-up token it runs, and the token was asked for exactly this request.
-    let mut with = pair(7).from("100.64.0.7");
+    let mut with = pair(7).from("100.100.100.100");
     with.body.as_mut().unwrap()["stepUp"] = json!("good");
     assert_eq!(send(&env, &with).await.0, StatusCode::OK);
     let asked = env.tokens.asked.lock().unwrap().clone();
@@ -493,7 +529,7 @@ async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
     assert_eq!(last_audit(&env)["stepUp"], true);
     assert_eq!(last_audit(&env)["from"], "overlay");
     // A wrong token is refused and runs nothing.
-    let mut wrong = pair(8).from("100.64.0.7");
+    let mut wrong = pair(8).from("100.100.100.100");
     wrong.body.as_mut().unwrap()["stepUp"] = json!("bad");
     assert_eq!(send(&env, &wrong).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 4);
@@ -502,7 +538,7 @@ async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
 #[tokio::test]
 async fn danger_asks_for_step_up_everywhere_and_the_primary_resolves_the_risk() {
     let env = env("t7-danger", true, &[]).await;
-    for peer in ["127.0.0.1", "192.168.1.9", "100.64.0.7"] {
+    for peer in ["127.0.0.1", "192.168.1.9", "100.100.100.100"] {
         let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 1)).from(peer)).await;
         assert_eq!((status, json_of(&body)["risk"].as_str().unwrap_or("")), (StatusCode::PRECONDITION_REQUIRED, "danger"), "{peer}");
     }
@@ -546,7 +582,7 @@ async fn a_repeated_nonce_returns_the_first_job() {
     assert_eq!(runs(&env), 1);
     // The nonce belongs to the user: another admin's identical nonce is a new request.
     env.server.admin.finished(N1, "0123456789abcdef");
-    let other = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 9)).as_token("tok-bo-admin")).await;
+    let other = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 9)).as_token(BO)).await;
     assert_eq!(other.0, StatusCode::ACCEPTED);
     assert_eq!(runs(&env), 2);
     // After ten minutes it is forgotten.
@@ -584,7 +620,7 @@ async fn a_wrong_origin_or_a_form_body_is_refused() {
     assert_eq!(send(&env, &desktop).await.0, StatusCode::OK);
     assert_eq!(last_audit(&env)["client"], "desktop");
     // A non-admin is told nothing about Origin: the 404 comes first.
-    let mut cross = Spec::post("run", body).as_token("tok-cy-user");
+    let mut cross = Spec::post("run", body).as_token(CY);
     cross.origin = Some("http://evil.example");
     assert_eq!(send(&env, &cross).await.1, NOT_FOUND);
 }
@@ -619,7 +655,7 @@ async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     let ana = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1))).await;
     assert_eq!(ana.0, StatusCode::ACCEPTED);
     // The same node, another admin: refused, naming the holder and the action.
-    let bo = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token("tok-bo-admin")).await;
+    let bo = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await;
     assert_eq!(bo.0, StatusCode::CONFLICT);
     let held = json_of(&bo.1);
     assert_eq!(held["holder"]["admin"], "ana");
@@ -628,13 +664,13 @@ async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     assert_eq!(last_audit(&env)["result"], "refused: busy");
     // Reads always answer, during a change too, and never take the lock.
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 3)).as_token("tok-bo-admin")).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 3)).as_token(BO)).await.0, StatusCode::OK);
     *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into() };
     // Another node has its own lock.
-    assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), 4)).as_token("tok-bo-admin")).await.0, StatusCode::ACCEPTED);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), 4)).as_token(BO)).await.0, StatusCode::ACCEPTED);
     // The refused request's nonce is free again: when the job ends, the same request runs.
     env.server.admin.finished(N1, "aaaaaaaaaaaaaaaa");
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token("tok-bo-admin")).await.0, StatusCode::ACCEPTED);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await.0, StatusCode::ACCEPTED);
     // Presence and the lock are on the nodes answer.
     let (status, body) = send(&env, &Spec::get("nodes")).await;
     assert_eq!(status, StatusCode::OK);
@@ -654,7 +690,7 @@ async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
 async fn an_action_that_ran_to_the_end_lets_the_lock_go() {
     let env = env("t22-done", true, &[]).await;
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1))).await.0, StatusCode::OK);
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token("tok-bo-admin")).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await.0, StatusCode::OK);
     // A failed action and one the runner cannot take let it go too.
     *env.answer.lock().unwrap() = RunAnswer::Failed { reason: "the node refused".into() };
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 3))).await.0, StatusCode::BAD_GATEWAY);
@@ -686,7 +722,7 @@ async fn every_request_writes_one_audit_line_with_no_secret_in_it() {
     assert_eq!(line["stepUp"], false);
     assert!(line["time"].as_str().unwrap().ends_with('Z'));
     let text = line.to_string();
-    for planted in ["hf_planted_secret", "planted-once", "planted-log", "tok-ana-admin"] {
+    for planted in ["hf_planted_secret", "planted-once", "planted-log", ANA] {
         assert!(!text.contains(planted), "{planted}");
     }
     // A refusal is a line too.
