@@ -694,3 +694,17 @@ jobs:
           name: desktop-windows-${{ matrix.arch }}
           path: dist-desktop/Ragon-Setup-*.exe
           if-no-files-found: error
+
+  # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
+  # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own
+  # hardware. GitHub's runner always: the check needs no build and no administrator.
+  fit-check:
+    name: Fit check (fit.ps1, PowerShell 5.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: fit.ps1 against the fixtures
+        shell: powershell
+        run: |
+          $PSVersionTable.PSVersion
+          .\scripts\fit\check_fixtures.ps1
