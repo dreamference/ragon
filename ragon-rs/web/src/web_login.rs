@@ -87,6 +87,12 @@ pub struct Login {
     sent: Mutex<std::collections::HashSet<i64>>,
 }
 
+/// The body the invite page posts to the service: the one-time secret (link token or short code)
+/// and the name and password the person chose. The admin's side never builds this.
+pub fn invite_redeem_body(secret: &str, username: &str, password: &str) -> Value {
+    json!({"secret": secret.trim(), "username": username.trim(), "password": password})
+}
+
 /// The `Authorization: Bearer` value of a request, when it has one.
 pub fn bearer(header: Option<&str>) -> Option<&str> {
     let token = header?.strip_prefix("Bearer ")?.trim();
@@ -274,6 +280,12 @@ mod tests {
         assert_eq!(bearer(Some("Bearer ")), None);
         assert_eq!(bearer(Some("Basic abc")), None);
         assert_eq!(bearer(None), None);
+    }
+
+    #[test]
+    fn an_invite_redeem_body_trims_the_secret_and_name_but_not_the_password() {
+        let body = invite_redeem_body(" ABCD-2345 ", " ann ", " pw ");
+        assert_eq!(body, json!({"secret": "ABCD-2345", "username": "ann", "password": " pw "}));
     }
 
     #[test]

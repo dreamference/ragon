@@ -20,6 +20,13 @@ pub fn pairing_link(name: &str, port: u16, code: &str) -> String {
     format!("http://{host}:{port}/pair?code={code}")
 }
 
+/// The link an invite or a reset carries for a server on `name:port`: the one-time token only, no
+/// account, role or password. The QR code and the page's link both show this text.
+pub fn invite_link(name: &str, port: u16, token: &str) -> String {
+    let host = if name.contains(':') && !name.starts_with('[') { format!("[{name}]") } else { name.to_string() };
+    format!("http://{host}:{port}/invite?token={token}")
+}
+
 /// How likely another device reaches this machine by `name`, lower first: a home or office LAN
 /// address, then a Tailscale address (100.64.0.0/10), then 172.16.0.0/12 (where container bridges
 /// such as Docker's usually are), then other addresses, then names (`.local` needs mDNS on the
@@ -118,6 +125,13 @@ mod tests {
             ["spark.local", "172.17.0.1", "100.101.102.103", "192.168.50.105", "spark"].iter().map(|n| n.to_string()).collect();
         assert_eq!(ordered(&names), ["192.168.50.105", "100.101.102.103", "172.17.0.1", "spark.local", "spark"]);
         assert!(is_tailscale("100.101.102.103") && !is_tailscale("100.1.2.3"));
+    }
+
+    #[test]
+    fn an_invite_link_carries_the_token_and_nothing_else() {
+        assert_eq!(invite_link("node.local", 3100, "abc_-9"), "http://node.local:3100/invite?token=abc_-9");
+        assert_eq!(invite_link("fd00::1", 3100, "t"), "http://[fd00::1]:3100/invite?token=t");
+        assert!(svg(&invite_link("node.local", 3100, "abc")).is_some());
     }
 
     #[test]
