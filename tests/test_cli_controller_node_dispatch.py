@@ -72,6 +72,9 @@ def node(monkeypatch):
     made.update(_patch(monkeypatch, "dreamference.node.node_adapter_sync", "NodeAdapterSync"))
     made.update(_patch(monkeypatch, "dreamference.forge.forge_service", "ForgeService"))
     made.update(_patch(monkeypatch, "dreamference.node.node_monitor_service", "NodeMonitorService"))
+    made.update(_patch(monkeypatch, "dreamference.node.node_remove", "NodeRemove"))
+    made.update(_patch(monkeypatch, "dreamference.accounts.accounts_store", "AccountsStore"))
+    made["NodeRemove"].remove.return_value = {"removed": True, "message": "ok"}
     return made
 
 
@@ -117,7 +120,7 @@ def test_node_enable_and_disable_failures_exit_one(node, tmp_path):
     node["NodeAdvertiser"].enable.return_value = False
     node["NodeAdvertiser"].disable.return_value = False
     node["NodePairing"].add.return_value = False
-    node["NodePairing"].remove.return_value = False
+    node["NodeRemove"].remove.return_value = {"removed": False, "message": "no"}
     assert _go(tmp_path, "node", "enable") == 1
     assert _go(tmp_path, "node", "disable") == 1
     assert _go(tmp_path, "node", "add", "n") == 1

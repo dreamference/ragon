@@ -55,6 +55,9 @@ PERMISSION_DENIED: Final[str] = "permission denied"
 ADDRESS_KEY: Final = "address"
 
 
+WIPE_TOKEN_PREFIX: Final[str] = "wipe-token "  # `node authorize` prints it once (node_serve)
+
+
 class NodePairing:
     """Creates the key, installs it on a node, and builds the SSH commands that use it."""
 
@@ -604,6 +607,7 @@ class NodePairing:
         if not cls.pin_host_keys(record["node"], session.host_key_lines()):
             return None
         authorized = session.run(f"{REMOTE_ADMIN} node authorize", input_text=public_key + "\n")
+        authorized.stdout = cls.keep_wipe_token(record, authorized.stdout or "")
         if authorized.returncode != 0:
             print(
                 f"❌ {record['name']} did not authorise the key: {authorized.stderr.strip()[-200:]}"
@@ -694,12 +698,36 @@ class NodePairing:
         # the terminal, and never passes through here.
         try:
             result = subprocess.run(
-                command, input=public_key + "\n", stderr=subprocess.PIPE, text=True, check=False
+                command,
+                input=public_key + "\n",
+                capture_output=True,
+                text=True,
+                check=False,
             )
         except OSError:
             return False
         sys.stderr.write(result.stderr + cls.permission_hint(result.stderr, record["user"]))
+        sys.stdout.write(cls.keep_wipe_token(record, result.stdout or ""))
         return result.returncode == 0
+
+    @classmethod
+    def keep_wipe_token(cls, record: dict[str, Any], output: str) -> str:
+        """Takes the one-time wipe token out of `node authorize`'s output into the record.
+
+        Args:
+            record: The node's record; gets `wipe_token`.
+            output: What `node authorize` printed.
+
+        Returns:
+            str: The output without the token line.
+        """
+        shown = []
+        for line in output.splitlines(keepends=True):
+            if line.startswith(WIPE_TOKEN_PREFIX):
+                record["wipe_token"] = line[len(WIPE_TOKEN_PREFIX) :].strip()
+            else:
+                shown.append(line)
+        return "".join(shown)
 
     @classmethod
     def remove(cls, name: str) -> bool:
@@ -715,9 +743,26 @@ class NodePairing:
         if record is None:
             print(f"❌ No paired node named {name}.")
             return False
-        answer = cls.run(record, "unpair")
-        if answer.returncode != 0:
-            print(
+        message = cls.forget(record)
+        if message:
+            print(message)
+        print(f"✅ {record['name']} is no longer paired.")
+        return True
+
+    @classmethod
+    def forget(cls, record: dict[str, Any], ask_node: bool = True) -> str:
+        """Drops a pairing: asks the node to drop the key's line, then forgets the node here.
+
+        Args:
+            record: The node's record (resolved once by the caller).
+            ask_node: Send `unpair` first (False after a wipe: the key is gone there).
+
+        Returns:
+            str: A warning when the node did not confirm, else an empty string.
+        """
+        warning = ""
+        if ask_node and cls.run(record, "unpair").returncode != 0:
+            warning = (
                 f"⚠️  {record['name']} did not confirm; its authorized_keys may still hold the key "
                 f"(remove the line ending in `{KEY_COMMENT}` there)."
             )
@@ -735,8 +780,7 @@ class NodePairing:
             text=True,
             check=False,
         )
-        print(f"✅ {record['name']} is no longer paired.")
-        return True
+        return warning
 
     @classmethod
     def run(
@@ -816,4 +860,5 @@ class NodePairing:
         path.parent.mkdir(parents=True, exist_ok=True)
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(record, indent=2) + "\n")
+        Path(staging).chmod(0o600)  # the record may hold the node's wipe token
         Path(staging).replace(path)

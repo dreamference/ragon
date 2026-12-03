@@ -2518,6 +2518,9 @@ class DreamferenceCLIController:
             "remove", help="Unpair a node: remove the key on both sides"
         )
         node_remove_parser.add_argument("name", help="The paired node")
+        node_remove_parser.add_argument(
+            "--wipe", action="store_true", help="Also delete the node's Ragon data"
+        )
         node_set_parser = node_subparsers.add_parser(
             "set", help="Assign a model to a paired node and start it there"
         )
@@ -5017,7 +5020,12 @@ class DreamferenceCLIController:
                     0 if NodePairing.add(args.name, user=args.user, ssh_port=args.ssh_port) else 1
                 )
             if args.node_command == _ARG_REMOVE:
-                sys.exit(0 if NodePairing.remove(args.name) else 1)
+                from dreamference.accounts.accounts_store import AccountsStore
+                from dreamference.node.node_remove import NodeRemove
+
+                outcome = NodeRemove.remove(args.name, AccountsStore(), wipe=args.wipe)
+                print(outcome["message"])
+                sys.exit(0 if outcome["removed"] else 1)
             if args.node_command == _ARG_SET:
                 sys.exit(NodeRemote.set_model(args.name, args.model))
             if args.node_command == _ARG_START:

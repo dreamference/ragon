@@ -1,40 +1,63 @@
 """`node remove`: detach and detach-and-wipe both revoke keys and certificates (RQ-44.1, RQ-44.2)."""
 
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
+from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node import node_pairing
 from dreamference.node.node_pairing import NodePairing
-from dreamference.node.node_remove import DATA_FOLDERS, NodeRemove
+from dreamference.node.node_remove import NodeRemove
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.service_key import KEY_NAME
 
 NODE_ID = "0a1b2c3d-0000-4000-8000-00000000abcd"
+TAG = "0123456789abcdef"
+# Listed here, not taken from the code under test: what a wipe must leave nothing of.
+RAGON_PATHS = (
+    ".config/dreamference",
+    ".local/share/dreamference",
+    ".local/state/dreamference",
+    ".cache/dreamference",
+    ".ragon",
+    ".ssh/ragon-node_ed25519",
+    ".ssh/ragon-node_ed25519.pub",
+)
 
 
-class FakeStore:
-    """An account store that records the keys revoked."""
+@pytest.fixture
+def store(tmp_path):
+    """A real account store with the node's service account and live key."""
+    accounts = AccountsStore(tmp_path / "a.db", primary_name="box", audit_sink=lambda _l: None)
+    name = accounts.ensure_service_account(NODE_ID)["username"]
+    accounts.mint_key(name, KEY_NAME)
+    accounts.put_forgejo_client(
+        NODE_ID, AccountsForgejoClient("ragon-forgejo-" + NODE_ID, "h", ("http://x/cb",))
+    )
+    return accounts
 
-    def __init__(self, live: bool = True) -> None:
-        self.live = live
-        self.revoked: list[tuple[str, str]] = []
 
-    def service_name(self, node_id: str) -> str:
-        return "ragon-node-" + node_id[:8]
-
-    def revoke_key(self, name: str, key_name: str) -> None:
-        if not self.live:
-            raise AccountsError("no such key")
-        self.revoked.append((name, key_name))
+def _key_live(accounts: AccountsStore) -> bool:
+    row = accounts.db.execute(
+        "SELECT count(*) AS n FROM keys WHERE revoked IS NULL AND key_name = ?", (KEY_NAME,)
+    ).fetchone()
+    return bool(row["n"])
 
 
 @pytest.fixture
 def paired(monkeypatch):
-    """A paired node in the test's home, the transport mocked; returns the requests sent."""
-    record = {"node": NODE_ID, "name": "spark-2", "user": "u", "address": "10.0.0.2"}
+    """A paired node (with a wipe token) in the test's home, the transport mocked; returns the requests."""
+    record = {
+        "node": NODE_ID,
+        "name": "spark-2",
+        "user": "u",
+        "address": "10.0.0.2",
+        "wipe_token": "tok",
+    }
     path = NodePairing.record_path(NODE_ID)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record))
@@ -47,9 +70,7 @@ def paired(monkeypatch):
 
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
     monkeypatch.setattr(
-        node_pairing.subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess([], 0, "", ""),
+        node_pairing.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, "", "")
     )
     return requests
 
@@ -65,74 +86,133 @@ def _issue_certificate(node_id: str) -> list[Path]:
     return files
 
 
-def test_detach_revokes_keys_and_certificates_and_keeps_data(paired):
-    store = FakeStore()
+def test_detach_revokes_keys_and_certificates_and_keeps_data(paired, store, capsys):
     certificates = _issue_certificate(NODE_ID)
     kept = Path("~/.ragon").expanduser()
     kept.mkdir()
-    result = NodeRemove.remove("spark-2", wipe=False, store=store)
-    assert result["removed"] and not result["wiped"]
-    assert result["revoked"] == ["pairing", "host-key", "service-key", "certificates"]
-    assert store.revoked == [("ragon-node-0a1b2c3d", KEY_NAME)]
+    result = NodeRemove.remove("spark-2", store, wipe=False)
+    assert result["removed"] and not result["wiped"] and result["failed"] == []
+    assert result["revoked"] == [
+        "pairing",
+        "host-key",
+        "service-key",
+        "forgejo-client",
+        "certificates",
+    ]
+    assert not _key_live(store)
+    assert store.forgejo_client("ragon-forgejo-" + NODE_ID) is None
     assert paired == ["unpair"]
     assert NodePairing.paired() == []
     assert not any(file.exists() for file in certificates)
     assert kept.exists()
+    assert capsys.readouterr().out == ""  # the answer is data for the web layer, not printed
 
 
-def test_wipe_revokes_too_and_asks_the_node_to_wipe(paired):
-    store = FakeStore()
+def test_wipe_revokes_too_and_sends_the_token_and_skips_unpair(paired, store):
     certificates = _issue_certificate(NODE_ID)
-    result = NodeRemove.remove("spark-2", wipe=True, store=store)
+    result = NodeRemove.remove("spark-2", store, wipe=True)
     assert result["removed"] and result["wiped"]
-    assert {"pairing", "host-key", "service-key", "certificates"} <= set(result["revoked"])
-    assert paired[0] == "wipe"
-    assert store.revoked and NodePairing.paired() == []
+    assert {"pairing", "host-key", "service-key", "forgejo-client", "certificates"} <= set(
+        result["revoked"]
+    )
+    assert paired == ["wipe tok"]
+    assert not _key_live(store) and NodePairing.paired() == []
     assert not any(file.exists() for file in certificates)
 
 
-def test_a_wipe_the_node_does_not_confirm_is_reported(paired, monkeypatch):
+def test_a_wipe_the_node_does_not_confirm_keeps_the_record_to_retry(paired, store, monkeypatch):
     monkeypatch.setattr(
         NodePairing,
         "run",
         classmethod(lambda cls, rec, request, **kw: subprocess.CompletedProcess([], 1, "", "")),
     )
-    result = NodeRemove.remove("spark-2", wipe=True)
-    assert result["removed"] and not result["wiped"]
-    assert "may remain" in result["message"]
-    assert NodePairing.paired() == []
+    result = NodeRemove.remove("spark-2", store, wipe=True)
+    assert not result["removed"] and not result["wiped"]
+    assert len(NodePairing.paired()) == 1
+    assert _key_live(store)
 
 
-def test_an_unknown_node_removes_nothing(paired):
-    result = NodeRemove.remove("nope", wipe=True, store=FakeStore())
+def test_a_wipe_without_a_token_asks_nothing_of_the_node(paired, store):
+    record = NodePairing.find("spark-2", browse=False)
+    record.pop("wipe_token")
+    NodePairing._save(record)
+    result = NodeRemove.remove("spark-2", store, wipe=True)
+    assert not result["removed"] and "pair it again" in result["message"]
+    assert paired == [] and _key_live(store)
+
+
+def test_an_unknown_node_removes_nothing(paired, store):
+    result = NodeRemove.remove("nope", store, wipe=True)
     assert not result["removed"] and result["revoked"] == []
     assert paired == []
 
 
-def test_a_key_already_revoked_is_not_listed(paired):
-    result = NodeRemove.remove("spark-2", store=FakeStore(live=False))
-    assert "service-key" not in result["revoked"]
+def test_a_key_already_revoked_is_not_listed(paired, store):
+    name = store.service_name(NODE_ID)
+    store.revoke_key(name, KEY_NAME)
+    result = NodeRemove.remove("spark-2", store)
+    assert result["removed"] and "service-key" not in result["revoked"]
+
+
+def test_a_store_failure_keeps_the_record_and_is_reported(paired, store, monkeypatch):
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(store, "revoke_key", broken)
+    result = NodeRemove.remove("spark-2", store)
+    assert not result["removed"] and result["failed"] == ["service-key"]
+    assert len(NodePairing.paired()) == 1
 
 
 def test_wipe_here_leaves_no_ragon_data_in_the_mocked_home(tmp_path):
-    for folder in DATA_FOLDERS:
-        target = tmp_path / folder.removeprefix("~/")
-        (target / "sub").mkdir(parents=True)
-        (target / "sub" / "f").write_text("x")
+    for folder in RAGON_PATHS:
+        target = tmp_path / folder
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if folder.endswith(("ed25519", ".pub")):
+            target.write_text("k")
+        else:
+            (target / "sub").mkdir(parents=True)
+            (target / "sub" / "f").write_text("x")
     other = tmp_path / "Documents"
     other.mkdir()
     assert NodeRemove.wipe_here(tmp_path) is True
-    for folder in DATA_FOLDERS:
-        assert not (tmp_path / folder.removeprefix("~/")).exists()
+    for folder in RAGON_PATHS:
+        assert not (tmp_path / folder).exists()
     assert other.exists()
 
 
-def test_the_node_routes_the_wipe_operation(tmp_path, monkeypatch):
-    from dreamference.node.node_serve import NodeServe
+def test_the_wipe_verb_needs_the_token_issued_to_that_key(monkeypatch):
+    wiped = []
+    monkeypatch.setattr(
+        NodeRemove, "wipe_here", classmethod(lambda cls, home=None: wiped.append(1) or True)
+    )
+    token = NodeServe.issue_wipe_token(TAG)
+    assert NodeServe.node_operation("wipe", ["wrong"], TAG) == 1
+    assert NodeServe.node_operation("wipe", [token], "f" * 16) == 1  # another key
+    assert NodeServe.node_operation("wipe", [], TAG) is None
+    assert wiped == []
+    assert NodeServe.node_operation("wipe", [token], TAG) == 0
+    assert wiped == [1]
+    assert NodeServe.node_operation("wipe", [token], TAG) == 1  # spent
 
-    calls = []
-    monkeypatch.setattr(NodeServe, "unauthorize", classmethod(lambda cls, tag: calls.append(tag)))
-    monkeypatch.setattr(NodeRemove, "wipe_here", classmethod(lambda cls, home=None: True))
-    assert NodeServe.node_operation("wipe", [], "tag1") == 0
-    assert calls == ["tag1"]
-    assert NodeServe.node_operation("wipe", ["x"], "tag1") is None
+
+def test_a_failed_wipe_keeps_the_key_and_the_token_for_a_retry(monkeypatch):
+    unpaired = []
+    monkeypatch.setattr(
+        NodeServe, "unauthorize", classmethod(lambda cls, tag: unpaired.append(tag))
+    )
+    monkeypatch.setattr(NodeRemove, "wipe_here", classmethod(lambda cls, home=None: False))
+    token = NodeServe.issue_wipe_token(TAG)
+    assert NodeServe.node_operation("wipe", [token], TAG) == 1
+    assert unpaired == []
+    assert NodeServe.consume_wipe_token(TAG, token, spend=False)
+
+
+def test_authorize_prints_a_token_the_pairing_keeps(capsys):
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA test"
+    assert NodeServe.authorize(key)
+    out = capsys.readouterr().out
+    record: dict = {}
+    shown = NodePairing.keep_wipe_token(record, out)
+    assert len(record["wipe_token"]) == 48 and "wipe-token" not in shown
+    assert NodeServe.consume_wipe_token(NodeServe.key_tag(key), record["wipe_token"], spend=False)

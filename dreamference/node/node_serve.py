@@ -9,9 +9,11 @@ Nothing sent from outside can skip them.
 
 import getpass
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shlex
 import socket
 import subprocess
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
+from dreamference.node.node_pairing import KEY_COMMENT, WIPE_TOKEN_PREFIX, NodePairing
 
 # A paired sender's copy of one signed adapter (RAGON_ADAPTERS §6.4), after the model.
 RECEIVE_OPERATION: Final[str] = "adapter-receive"
@@ -35,7 +37,7 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
     "(info, status, start, stop, set-model <key>, model-receive <key>, adapter-receive, "
-    "unpair, jobs, night tasks and the forge's)."
+    "unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
@@ -150,6 +152,86 @@ class NodeServe:
         Path(staging).chmod(0o600)
         Path(staging).replace(path)
         _say(f"✅ Authorised for Ragon node operations only ({path}).")
+        _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
+        return True
+
+    @classmethod
+    def wipe_tokens(cls) -> Path:
+        """Locates the file of wipe-token digests, one `<key tag> <sha256>` line per paired key."""
+        return Path("~/.config/dreamference/wipe-tokens").expanduser()
+
+    @classmethod
+    def wipe(cls, token: str, key_tag: str) -> int:
+        """Deletes this node's Ragon data for the key that holds the wipe token.
+
+        The key line and the token go only after the wipe succeeded, so a failed one can be retried.
+
+        Args:
+            token: What the caller sent.
+            key_tag: The connecting key's tag.
+
+        Returns:
+            int: 0 once wiped, else 1.
+        """
+        from dreamference.node.node_remove import NodeRemove
+
+        if not cls.consume_wipe_token(key_tag, token, spend=False):
+            _say("not wiped: this key holds no valid wipe token")
+            return 1
+        wiped = NodeRemove.wipe_here()
+        if wiped:
+            cls.consume_wipe_token(key_tag, token)
+            cls.unauthorize(key_tag)
+        _say("wiped" if wiped else "not wiped")
+        return 0 if wiped else 1
+
+    @classmethod
+    def issue_wipe_token(cls, tag: str) -> str:
+        """Makes the one-time token that lets the pairing's owner wipe this node.
+
+        The token is shown once, to the machine that paired, and only its digest stays here: a
+        key that was paired by another machine, or stolen, does not know it.
+
+        Args:
+            tag: The paired key's tag.
+
+        Returns:
+            str: The token.
+        """
+        token = secrets.token_hex(24)
+        path = cls.wipe_tokens()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        existing = path.read_text().splitlines() if path.is_file() else []
+        kept = [entry for entry in existing if not entry.startswith(f"{tag} ")]
+        kept.append(f"{tag} {hashlib.sha256(token.encode()).hexdigest()}")
+        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        staging.write_text("\n".join(kept) + "\n")
+        Path(staging).chmod(0o600)
+        Path(staging).replace(path)
+        return token
+
+    @classmethod
+    def consume_wipe_token(cls, tag: str, token: str, spend: bool = True) -> bool:
+        """Checks a wipe token and, by default, spends it.
+
+        Args:
+            tag: The connecting key's tag.
+            token: What the caller sent.
+            spend: Drop the token's line (False checks only).
+
+        Returns:
+            bool: True if the token is the one issued for that key (it is then spent).
+        """
+        path = cls.wipe_tokens()
+        if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
+            return False
+        wanted = hashlib.sha256(token.encode()).hexdigest()
+        lines = path.read_text().splitlines()
+        match = [entry for entry in lines if entry.startswith(f"{tag} ")]
+        if not match or not hmac.compare_digest(match[0].split(" ", 1)[1], wanted):
+            return False
+        if spend:
+            path.write_text("\n".join(e for e in lines if e not in match) + "\n")
         return True
 
     @classmethod
@@ -225,13 +307,8 @@ class NodeServe:
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
             return cls.set_model(arguments[0])
-        if operation == WIPE_OPERATION and not arguments:
-            from dreamference.node.node_remove import NodeRemove
-
-            cls.unauthorize(key_tag or "")
-            wiped = NodeRemove.wipe_here()
-            _say("wiped" if wiped else "not wiped")
-            return 0 if wiped else 1
+        if operation == WIPE_OPERATION and len(arguments) == 1:
+            return cls.wipe(arguments[0], key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
             removed = cls.unauthorize(key_tag or "")
             _say("unpaired" if removed else "no such key")

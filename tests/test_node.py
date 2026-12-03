@@ -3117,7 +3117,19 @@ def test_every_node_command_reaches_its_handler(monkeypatch, capsys):
     monkeypatch.setattr(NodeRemote, "start", classmethod(note("start")))
     monkeypatch.setattr(NodeRemote, "stop", classmethod(note("stop")))
     monkeypatch.setattr(NodePairing, "add", classmethod(note("add", True)))
-    monkeypatch.setattr(NodePairing, "remove", classmethod(note("remove", True)))
+    from dreamference.accounts.accounts_store import AccountsStore
+    from dreamference.node.node_remove import NodeRemove
+
+    monkeypatch.setattr(AccountsStore, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(
+        NodeRemove,
+        "remove",
+        classmethod(
+            lambda cls, name, store, wipe=False: (
+                reached.append("remove") or {"removed": True, "message": "x"}
+            )
+        ),
+    )
     monkeypatch.setattr(
         NodeJobSender,
         "run",
