@@ -6,11 +6,12 @@
 // reach the filter the way the child sends them, as server requests on its stdout.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { FAILED as DESKTOP_FAILED } from "../../../desktop/electron/src/api";
 import type { PromptSource, WorkspaceSandbox } from "../../../desktop/shared/policy";
-import { EditorPrompts, FAILED, POLICY, PolicyFilter, TEXT, isRefusal, type FromPanel } from "./policy";
+import { EditorPrompts, FAILED, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 const NO_EXTRAS: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
@@ -32,9 +33,16 @@ interface Case {
 
 const readJson = (...parts: string[]): unknown => JSON.parse(fs.readFileSync(path.join(WEB, ...parts), "utf8"));
 
-/** The editor's source as a host builds it, with no Ask thread known and the level given. */
-const editor = (airgapped: boolean, prompt: { name: string; text: string } | null = null) =>
-  new EditorPrompts({ prompt, airgapped, scratchFolderOf: () => null });
+/** A home of the test's own with one Ask thread, "ask-1", in its folder under the Ask root, and one project folder. */
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-policy-"));
+const ASK_ROOT = path.join(HOME, "ask");
+fs.mkdirSync(path.join(ASK_ROOT, "ask-1"), { recursive: true });
+fs.mkdirSync(path.join(HOME, "project"));
+const ASK_FOLDER = fs.realpathSync(path.join(ASK_ROOT, "ask-1"));
+afterAll(() => fs.rmSync(HOME, { recursive: true, force: true }));
+
+/** The editor's source as a host builds it, over the test's Ask root, with the level given. */
+const editor = (airgapped: boolean, prompt: { name: string; text: string } | null = null) => new EditorPrompts({ prompt, airgapped, askRoot: ASK_ROOT });
 
 /** A filter whose child has asked for an answer to each of `ids` (JSON ids). */
 function waitingOn(ids: string[]): PolicyFilter {
@@ -163,18 +171,40 @@ describe("the extension's policy", () => {
   });
 
   it("starts no Ask thread from the editor and uses only a prompt composed beforehand", () => {
-    const ask = new PolicyFilter().fromPanel({ id: 1, method: "thread/start", params: { prompt: "ask" } }, editor(false, { name: "ask", text: "T" }));
-    expect(ask).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
+    for (const name of POLICY.scratchPrompts) {
+      const start = { id: 1, method: "thread/start", params: { prompt: name } };
+      expect(promptToCompose(start), name).toBeNull();
+      expect(new PolicyFilter().fromPanel(start, editor(false, { name, text: "T" })), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
+      expect(new PolicyFilter().fromPanel(start, editor(false)), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
+    }
+    const swe = { id: 1, method: "thread/start", params: { prompt: "high-swe" } };
+    expect(promptToCompose(swe)).toBe("high-swe");
+    expect(new PolicyFilter().fromPanel(swe, editor(false))).toEqual({ refuse: { [FAILED]: TEXT.noPrompt("high-swe") } });
+    expect((sent(new PolicyFilter().fromPanel(swe, editor(false, { name: "high-swe", text: "SWE" }))).params as Record<string, unknown>).baseInstructions).toBe("SWE");
     const prompts = editor(false);
-    expect(() => prompts.composed("ask")).toThrow(TEXT.noPrompt("ask"));
     expect(prompts.isBridge()).toBe(false);
     expect(prompts.repoCheckout("/work/repo")).toBeNull();
-    expect(prompts.workFolder("/work/repo")).toBe(false);
     expect(prompts.workspaceSandbox("t1")).toEqual(NO_EXTRAS);
-    // An existing Ask thread resumes in its folder, as in the desktop app.
-    const resumed = new EditorPrompts({ prompt: null, airgapped: false, scratchFolderOf: (thread) => (thread === "ask-1" ? "ASK/ask-1" : null) });
-    const out = sent(new PolicyFilter().fromPanel({ id: 1, method: "thread/resume", params: { threadId: "ask-1", cwd: "/" } }, resumed)).params as Record<string, unknown>;
-    expect(out.cwd).toBe("ASK/ask-1");
+  });
+
+  it("keeps the app's Ask threads in their folder and sandbox, told by the Ask root", () => {
+    const prompts = editor(false);
+    expect(prompts.scratchFolderOf("ask-1")).toBe(ASK_FOLDER);
+    expect(prompts.scratchFolderOf("w1")).toBeNull();
+    expect(prompts.scratchFolderOf("../project")).toBeNull();
+    expect(prompts.workFolder(path.join(HOME, "project"))).toBe(true);
+    expect(prompts.workFolder(ASK_FOLDER)).toBe(false);
+    expect(prompts.workFolder("project")).toBe(false);
+    const resume = { id: 1, method: "thread/resume", params: { threadId: "ask-1", cwd: "/", sandbox: "danger-full-access" } };
+    const resumed = sent(new PolicyFilter().fromPanel(resume, prompts)).params as Record<string, unknown>;
+    expect(resumed.cwd).toBe(ASK_FOLDER);
+    expect(resumed.sandbox).not.toBe("danger-full-access");
+    const turn = { id: 2, method: "turn/start", params: { threadId: "ask-1", input: [], cwd: "/", sandboxPolicy: { type: "dangerFullAccess" } } };
+    const params = sent(new PolicyFilter().fromPanel(turn, prompts)).params as Record<string, unknown>;
+    for (const field of POLICY.pinnedTurnFields) expect(params[field], field).toBeUndefined();
+    // A Work thread's turn is not the policy's to place: as asked.
+    const work = sent(new PolicyFilter().fromPanel({ ...turn, params: { ...turn.params, threadId: "w1" } }, prompts)).params as Record<string, unknown>;
+    expect(work.sandboxPolicy).toEqual({ type: "dangerFullAccess" });
   });
 
   it("passes the server's frames on, remembers thread folders, and holds back a line that is not the protocol", () => {
