@@ -58,6 +58,9 @@ fn in_child(name: &str, tag: &str) -> Option<PathBuf> {
         .args(["--exact", &format!("signin_area_tests::{name}"), "--nocapture", "--test-threads=1"])
         .env("RAGON_SIGNIN_AREA_CHILD", "1")
         .env("HOME", &home)
+        // Windows reads the home from USERPROFILE and keeps the node marker under ProgramData.
+        .env("USERPROFILE", &home)
+        .env("ProgramData", home.join("ProgramData"))
         .env("SSL_CERT_FILE", store.join("none.pem"))
         .env("SSL_CERT_DIR", &store)
         .env_remove("CODEX_CA_CERTIFICATE")
