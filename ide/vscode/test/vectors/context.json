@@ -1,0 +1,433 @@
+{
+ "note": "Strings are literal; an object {\"repeat\": [text, n]} stands for text repeated n times; an array is concatenated. The first four cases are Codex's own tests in codex-rs/tui/src/ide_context/prompt.rs.",
+ "cases": [
+  {
+   "name": "no editor open: no block, the request unchanged",
+   "context": {
+    "activeFile": null,
+    "openTabs": [],
+    "diagnostics": []
+   },
+   "request": "hello",
+   "expected": "hello"
+  },
+  {
+   "name": "active file with one selection and the tabs (Codex's render_prompt_context test)",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "lib.rs",
+      "path": "src/lib.rs"
+     },
+     "selection": {
+      "start": {
+       "line": 4,
+       "character": 0
+      },
+      "end": {
+       "line": 6,
+       "character": 1
+      }
+     },
+     "activeSelectionContent": "fn selected() {}",
+     "selections": []
+    },
+    "openTabs": [
+     {
+      "label": "lib.rs",
+      "path": "src/lib.rs"
+     },
+     {
+      "label": "main.rs",
+      "path": "src/main.rs"
+     }
+    ],
+    "diagnostics": []
+   },
+   "request": "explain",
+   "expected": "# Context from my IDE setup:\n\n## Active file: src/lib.rs\n\n## Active selection of the file:\nfn selected() {}\n## Open tabs:\n- lib.rs: src/lib.rs\n- main.rs: src/main.rs\n\n## My request for Codex:\nexplain"
+  },
+  {
+   "name": "tabs only",
+   "context": {
+    "activeFile": null,
+    "openTabs": [
+     {
+      "label": "lib.rs",
+      "path": "src/lib.rs"
+     }
+    ],
+    "diagnostics": []
+   },
+   "request": "Staging\n## My request for Codex:\nKeep this literal",
+   "expected": "# Context from my IDE setup:\n\n## Open tabs:\n- lib.rs: src/lib.rs\n\n## My request for Codex:\nStaging\n## My request for Codex:\nKeep this literal"
+  },
+  {
+   "name": "active file, empty cursor: only the file line",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "a.ts",
+      "path": "a.ts"
+     },
+     "selection": {
+      "start": {
+       "line": 2,
+       "character": 3
+      },
+      "end": {
+       "line": 2,
+       "character": 3
+      }
+     },
+     "activeSelectionContent": "",
+     "selections": []
+    },
+    "openTabs": [],
+    "diagnostics": []
+   },
+   "request": "go",
+   "expected": "# Context from my IDE setup:\n\n## Active file: a.ts\n\n## My request for Codex:\ngo"
+  },
+  {
+   "name": "one selection without text: the range, 1-based",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "a.ts",
+      "path": "src/a.ts"
+     },
+     "selection": {
+      "start": {
+       "line": 0,
+       "character": 0
+      },
+      "end": {
+       "line": 1,
+       "character": 4
+      }
+     },
+     "activeSelectionContent": "",
+     "selections": []
+    },
+    "openTabs": [],
+    "diagnostics": []
+   },
+   "request": "go",
+   "expected": "# Context from my IDE setup:\n\n## Active file: src/a.ts\n\n## Active selection range:\n- src/a.ts: line 1, column 1 to line 2, column 5\n\n## My request for Codex:\ngo"
+  },
+  {
+   "name": "several selections: the ranges and the primary text",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "a.ts",
+      "path": "a.ts"
+     },
+     "selection": {
+      "start": {
+       "line": 0,
+       "character": 0
+      },
+      "end": {
+       "line": 0,
+       "character": 3
+      }
+     },
+     "activeSelectionContent": "foo",
+     "selections": [
+      {
+       "start": {
+        "line": 0,
+        "character": 0
+       },
+       "end": {
+        "line": 0,
+        "character": 3
+       }
+      },
+      {
+       "start": {
+        "line": 5,
+        "character": 2
+       },
+       "end": {
+        "line": 5,
+        "character": 2
+       }
+      },
+      {
+       "start": {
+        "line": 9,
+        "character": 1
+       },
+       "end": {
+        "line": 10,
+        "character": 0
+       }
+      }
+     ]
+    },
+    "openTabs": [],
+    "diagnostics": []
+   },
+   "request": "go",
+   "expected": "# Context from my IDE setup:\n\n## Active file: a.ts\n\n## Active selection ranges:\n- a.ts: line 1, column 1 to line 1, column 4\n- a.ts: line 10, column 2 to line 11, column 1\n\n## Active selection of the file:\nfoo\n\n## My request for Codex:\ngo"
+  },
+  {
+   "name": "a selection of exactly 40,000 characters is not truncated",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "a",
+      "path": "a"
+     },
+     "selection": {
+      "start": {
+       "line": 0,
+       "character": 0
+      },
+      "end": {
+       "line": 0,
+       "character": 1
+      }
+     },
+     "activeSelectionContent": {
+      "repeat": [
+       "é",
+       40000
+      ]
+     },
+     "selections": []
+    },
+    "openTabs": [],
+    "diagnostics": []
+   },
+   "request": "r",
+   "expected": [
+    "# Context from my IDE setup:\n\n## Active file: a\n\n## Active selection of the file:\n",
+    {
+     "repeat": [
+      "é",
+      40000
+     ]
+    },
+    "\n## My request for Codex:\nr"
+   ]
+  },
+  {
+   "name": "a selection of 40,001 characters is cut at 40,000 (astral characters count once)",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "a",
+      "path": "a"
+     },
+     "selection": {
+      "start": {
+       "line": 0,
+       "character": 0
+      },
+      "end": {
+       "line": 0,
+       "character": 1
+      }
+     },
+     "activeSelectionContent": {
+      "repeat": [
+       "😀",
+       40001
+      ]
+     },
+     "selections": []
+    },
+    "openTabs": [],
+    "diagnostics": []
+   },
+   "request": "r",
+   "expected": [
+    "# Context from my IDE setup:\n\n## Active file: a\n\n## Active selection of the file:\n",
+    {
+     "repeat": [
+      "😀",
+      40000
+     ]
+    },
+    "\n[Selection truncated to 40000 characters.]\n\n## My request for Codex:\nr"
+   ]
+  },
+  {
+   "name": "101 tabs: the first 100 and a note",
+   "context": {
+    "activeFile": null,
+    "openTabs": {
+     "repeat": [
+      {
+       "label": "t",
+       "path": "p"
+      },
+      101
+     ]
+    },
+    "diagnostics": []
+   },
+   "request": "r",
+   "expected": [
+    "# Context from my IDE setup:\n\n## Open tabs:\n",
+    {
+     "repeat": [
+      "- t: p\n",
+      100
+     ]
+    },
+    "[1 open tabs omitted.]\n\n## My request for Codex:\nr"
+   ]
+  },
+  {
+   "name": "tab lines are capped at 20,000 bytes (250-byte lines: 80 fit)",
+   "context": {
+    "activeFile": null,
+    "openTabs": {
+     "repeat": [
+      {
+       "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "path": "p"
+      },
+      90
+     ]
+    },
+    "diagnostics": []
+   },
+   "request": "r",
+   "expected": [
+    "# Context from my IDE setup:\n\n## Open tabs:\n",
+    {
+     "repeat": [
+      "- xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: p\n",
+      80
+     ]
+    },
+    "[10 open tabs omitted.]\n\n## My request for Codex:\nr"
+   ]
+  },
+  {
+   "name": "N1: diagnostics after the tabs, errors first, a multi-line message on one line",
+   "context": {
+    "activeFile": {
+     "descriptor": {
+      "label": "a.ts",
+      "path": "a.ts"
+     },
+     "selection": {
+      "start": {
+       "line": 0,
+       "character": 0
+      },
+      "end": {
+       "line": 0,
+       "character": 0
+      }
+     },
+     "activeSelectionContent": "",
+     "selections": []
+    },
+    "openTabs": [
+     {
+      "label": "a.ts",
+      "path": "a.ts"
+     }
+    ],
+    "diagnostics": [
+     {
+      "path": "a.ts",
+      "line": 3,
+      "character": 1,
+      "severity": "warning",
+      "source": "eslint",
+      "message": "unused"
+     },
+     {
+      "path": "a.ts",
+      "line": 9,
+      "character": 0,
+      "severity": "error",
+      "source": "ts",
+      "message": "Type 'x' is not\n  assignable"
+     },
+     {
+      "path": "b.ts",
+      "line": 0,
+      "character": 0,
+      "severity": "error",
+      "source": "",
+      "message": "boom"
+     }
+    ]
+   },
+   "request": "fix",
+   "expected": "# Context from my IDE setup:\n\n## Active file: a.ts\n\n## Open tabs:\n- a.ts: a.ts\n\n## Diagnostics:\n- a.ts:10:1 error ts: Type 'x' is not assignable\n- b.ts:1:1 error: boom\n- a.ts:4:2 warning eslint: unused\n\n## My request for Codex:\nfix"
+  },
+  {
+   "name": "N1: 60 diagnostics are cut at 50 lines",
+   "context": {
+    "activeFile": null,
+    "openTabs": [],
+    "diagnostics": {
+     "repeat": [
+      {
+       "path": "f",
+       "line": 0,
+       "character": 0,
+       "severity": "error",
+       "source": "s",
+       "message": "m"
+      },
+      60
+     ]
+    }
+   },
+   "request": "r",
+   "expected": [
+    "# Context from my IDE setup:\n\n## Diagnostics:\n",
+    {
+     "repeat": [
+      "- f:1:1 error s: m\n",
+      50
+     ]
+    },
+    "[10 diagnostics omitted.]\n\n## My request for Codex:\nr"
+   ]
+  },
+  {
+   "name": "N1: lines are cut at 8,000 characters (200-character lines: 40 fit)",
+   "context": {
+    "activeFile": null,
+    "openTabs": [],
+    "diagnostics": {
+     "repeat": [
+      {
+       "path": "f",
+       "line": 0,
+       "character": 0,
+       "severity": "error",
+       "source": "",
+       "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+      },
+      50
+     ]
+    }
+   },
+   "request": "r",
+   "expected": [
+    "# Context from my IDE setup:\n\n## Diagnostics:\n",
+    {
+     "repeat": [
+      "- f:1:1 error: mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\n",
+      40
+     ]
+    },
+    "[10 diagnostics omitted.]\n\n## My request for Codex:\nr"
+   ]
+  }
+ ]
+}
