@@ -18,6 +18,7 @@ from typing import Final
 
 from dreamference.config import DreamferenceConfig
 from dreamference.node.service_key import ServiceKey
+from dreamference.runner.agent_privilege_guard import AgentPrivilegeGuard
 from dreamference.runner.codex_installer import CodexInstaller
 
 # The variable the launcher reads for the compatibility mode (ragon-rs/src/compat.rs).
@@ -93,7 +94,7 @@ class CodexRunner:
             _say("   Read MCP lifecycle with: ragon-admin logs mcp")
 
         try:
-            return subprocess.call(cmd, env=env)
+            return subprocess.call(AgentPrivilegeGuard.wrap(cmd), env=env)
         except OSError as error:
             _say(f"❌ Failed to run ragon: {error}")
             return 1

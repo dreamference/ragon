@@ -1323,6 +1323,7 @@ def test_swe_bench_instance_run_start_container_keeps_only_the_tail_of_dockers_s
     assert store.log_path(instance).parent.is_dir()
     # The agent's container was requested with the usual caps before the start failed.
     created = next(call for call in docker.calls if call[0] == "run")
+    assert created[created.index("--security-opt") + 1] == "no-new-privileges"
     assert created[created.index("--memory") + 1] == "8G"
     assert created[created.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     env = dict(a.split("=", 1) for i, a in enumerate(created) if created[i - 1] == "-e")

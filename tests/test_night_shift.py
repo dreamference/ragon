@@ -34,6 +34,7 @@ from dreamference.night_shift import (
 )
 from dreamference.night_shift.night_shift_task_run import NUDGE
 from dreamference.night_shift.refine_prompt import FIX_RULES_V2, STUDY_SECTIONS_V2, RefinePrompt
+from dreamference.runner import AgentPrivilegeGuard
 
 FAKE_RAGON = textwrap.dedent("""\
     #!{python}
@@ -347,6 +348,7 @@ def test_a_task_runs_in_a_scope_with_a_hard_memory_cap_and_no_swap(setup, monkey
         "-n",
         "500",
         "--",
+        *AgentPrivilegeGuard.process_prefix(),
     ]
 
 

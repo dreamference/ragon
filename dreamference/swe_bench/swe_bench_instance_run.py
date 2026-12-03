@@ -38,6 +38,7 @@ from dreamference.night_shift.refine_prompt import (
 )
 from dreamference.night_shift.strategy_hints import StrategyHints
 from dreamference.node.service_key import ServiceKey
+from dreamference.runner.agent_privilege_guard import AgentPrivilegeGuard
 from dreamference.runner.codex_installer import ADAPTER_ENV
 from dreamference.swe_bench import swe_bench_settings
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
@@ -1422,6 +1423,7 @@ class SweBenchInstanceRun:
             "-d",
             *ContainerLogOptions.args("swe-bench"),
             "--init",
+            *AgentPrivilegeGuard.docker_args(),
             "--name",
             self.container,
             "--label",
