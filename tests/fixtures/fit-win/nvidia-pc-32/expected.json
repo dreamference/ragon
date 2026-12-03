@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "release": "0.9.11",
+  "tier": "client",
+  "reason_key": "fc.reason.client_chip",
+  "facts": {
+    "os": "windows",
+    "os_version": "10.0.22631",
+    "chip": "13th Gen Intel Core i9-13900K",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "memory_gb": 32,
+    "disk_free_gb": 900
+  },
+  "expect": {},
+  "next_key": "fc.next.install_client",
+  "disk_short_gb": 0
+}

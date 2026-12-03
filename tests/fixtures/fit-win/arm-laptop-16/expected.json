@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "release": "0.9.11",
+  "tier": "client",
+  "reason_key": "fc.reason.client_chip",
+  "facts": {
+    "os": "windows",
+    "os_version": "10.0.26100",
+    "chip": "Snapdragon X Elite - X1E80100 - Qualcomm Oryon CPU",
+    "gpu": "Qualcomm(R) Adreno(TM) X1-85 GPU",
+    "memory_gb": 16,
+    "disk_free_gb": 300
+  },
+  "expect": {},
+  "next_key": "fc.next.install_client",
+  "disk_short_gb": 0
+}

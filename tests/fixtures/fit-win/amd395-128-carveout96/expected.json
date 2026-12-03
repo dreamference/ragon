@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "release": "0.9.11",
+  "tier": "full",
+  "reason_key": "fc.reason.full",
+  "facts": {
+    "os": "windows",
+    "os_version": "10.0.26100",
+    "chip": "AMD RYZEN AI MAX+ 395",
+    "gpu": "AMD Radeon(TM) 8060S Graphics",
+    "memory_gb": 128,
+    "disk_free_gb": 412
+  },
+  "expect": {
+    "read_tps": {
+      "value": 508,
+      "kind": "M"
+    },
+    "write_tps": {
+      "value": 38,
+      "kind": "M"
+    },
+    "first_token_2k_s": {
+      "value": 3.8,
+      "kind": "M"
+    }
+  },
+  "next_key": "fc.next.install_node",
+  "disk_short_gb": 0
+}
