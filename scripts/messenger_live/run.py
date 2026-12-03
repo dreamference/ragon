@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mlive import (
     bridge,
     gate,
+    pairing,
     paths,
     release,
     report,
@@ -219,6 +220,40 @@ def link_signal(qr: Path, minutes: float) -> int:
     return 0
 
 
+def pair_sender(
+    scratch: bridge.ScratchBridge, suite: telegram_suite.TelegramSuite, user_id: int
+) -> None:
+    """Pairs the test account to a node user when the bridge holds no binding for it.
+
+    Raises:
+        telegram_account.NeedsOwner: A prerequisite of the pairing is missing; the message is the
+            owner's one step, and the run reports Telegram as blocked, not as a bridge failure.
+    """
+    if pairing.is_bound(scratch.codex_home, "telegram", user_id):
+        return
+    started = time.monotonic()
+
+    def confirmed(seconds: float) -> bool:
+        return pairing.wait_for(
+            lambda: any(
+                pairing.CONFIRMATION in m.text for m in suite.tracker.bot_messages(None, started)
+            ),
+            seconds,
+            suite.tracker.pump,
+        )
+
+    try:
+        pairing.pair(
+            bridge.RAGON,
+            scratch.env,
+            "telegram",
+            lambda code: suite.driver.send_text(code),
+            confirmed,
+        )
+    except pairing.Unpairable as err:
+        raise telegram_account.NeedsOwner(str(err)) from err
+
+
 def run_telegram(
     run: report.Run, cache: Path, take_over: bool, log: Path, debug: Path | None
 ) -> None:
@@ -242,10 +277,13 @@ def run_telegram(
             client, chat.chat_id, chat.bot_user_id, scratch.sessions(), cache, run
         )
         try:
+            pair_sender(scratch, suite, int(me["id"]))
             suite.run_all()
         finally:
             if debug is not None:
                 suite.dump(debug)
+    except telegram_account.NeedsOwner as err:
+        run.blocked["telegram"] = str(err)
     except Exception as err:  # noqa: BLE001 (reported as the run's failure)
         run.add(
             report.Result(

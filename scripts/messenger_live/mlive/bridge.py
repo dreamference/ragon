@@ -22,6 +22,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Final
 
+from . import pairing
 from .paths import cache_dir, config_dir, private_dir
 
 WEB_PORT: Final = 3102
@@ -123,6 +124,8 @@ class ScratchBridge:
         self.home = private_dir(cache_dir() / "home")
         self.codex_home = self.home / ".ragon"
         self.env = scratch_env(self.home)
+        if key := pairing.service_key():
+            self.env["RAGON_API_KEY"] = key  # the bridge redeems pairing codes with it
         self.log = log
         self.token = (config_dir() / "telegram-test-bot-token").read_text().strip()
         self.processes: list[subprocess.Popen[bytes]] = []

@@ -20,6 +20,7 @@ sys.path.insert(0, str(SUITE))
 from mlive import (  # noqa: E402
     bridge,
     checks,
+    pairing,
     report,
     sessions,
     signal_device,
@@ -774,3 +775,69 @@ def test_a_given_build_is_tested_and_leaves_the_release_marker_alone(tmp_path, m
     assert live_run.run_suite("telegram", False, False, False, False, given) != 0
     assert given.resolve() == bridge.RAGON
     assert not gate.marker_path().exists()
+
+
+def fake_ragon(tmp_path, body):
+    script = tmp_path / "ragon"
+    script.write_text("#!/bin/sh\n" + body)
+    script.chmod(0o755)
+    return script
+
+
+def test_a_bound_identity_is_found_in_bindings_json(tmp_path):
+    (tmp_path / "chat").mkdir()
+    assert not pairing.is_bound(tmp_path, "telegram", 7)
+    (tmp_path / "chat" / "bindings.json").write_text(
+        json.dumps({"bindings": {"telegram:7": {"username": "u", "key": "k", "chat": 1}}})
+    )
+    assert pairing.is_bound(tmp_path, "telegram", 7)
+    assert not pairing.is_bound(tmp_path, "telegram", 8)
+
+
+def test_the_login_file_must_be_private_and_hold_two_lines(tmp_path):
+    path = tmp_path / "login"
+    path.write_text("user\npass\n")
+    path.chmod(0o644)
+    assert pairing.credentials(path) is None
+    path.chmod(0o600)
+    assert pairing.credentials(path) == ("user", "pass")
+    path.write_text("user\n")
+    assert pairing.credentials(path) is None
+
+
+def test_an_unpaired_sender_signs_in_asks_for_a_code_sends_it_and_waits(tmp_path, monkeypatch):
+    ragon = fake_ragon(
+        tmp_path,
+        'case "$1" in login) [ "$2" = status ] && { echo "Not signed in"; exit 1; }; cat >/dev/null;'
+        ' exit 0;; pair) echo "Pairing code for $2: AB12CD"; exit 0;; esac\n',
+    )
+    login = tmp_path / "login"
+    login.write_text("tester\nsecret\n")
+    login.chmod(0o600)
+    sent: list[str] = []
+    monkeypatch.setattr(pairing, "login_file", lambda: login)
+    pairing.pair(
+        ragon, {"RAGON_API_KEY": "sk-ragon-x"}, "telegram", sent.append, lambda seconds: bool(sent)
+    )
+    assert sent == ["AB12CD"]
+
+
+def test_pairing_without_a_service_key_or_a_login_names_the_owner_step(tmp_path, monkeypatch):
+    ragon = fake_ragon(tmp_path, 'echo "Not signed in"; exit 1\n')
+    with pytest.raises(pairing.Unpairable, match="service key"):
+        pairing.pair(ragon, {}, "telegram", lambda code: None, lambda seconds: True)
+    monkeypatch.setattr(pairing, "login_file", lambda: tmp_path / "missing")
+    with pytest.raises(pairing.Unpairable, match="messenger-live-login"):
+        pairing.pair(
+            ragon, {"RAGON_API_KEY": "sk-ragon-x"}, "telegram", lambda code: None, lambda s: True
+        )
+
+
+def test_a_bot_that_never_confirms_is_an_unpairable_sender(tmp_path):
+    ragon = fake_ragon(
+        tmp_path, 'case "$1" in login) exit 0;; pair) echo "Pairing code for $2: ZZ99ZZ";; esac\n'
+    )
+    with pytest.raises(pairing.Unpairable, match="did not answer"):
+        pairing.pair(
+            ragon, {"RAGON_API_KEY": "sk-ragon-x"}, "telegram", lambda code: None, lambda s: False
+        )
