@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { night as en } from "./english";
-import { move, WINDOW, type NightApi, type NightStatus } from "./api";
+import { WINDOW, type NightApi, type NightStatus } from "./api";
+import { NightController } from "./controller";
 
 export interface NightHandlers {
   moveTask(index: number, by: -1 | 1): void;
@@ -47,38 +48,25 @@ export function NightView({ status, order, node, message, report, confirm, handl
         <button onClick={() => handlers.decide(task.id, "taken")}>{en.take}</button>
         <button onClick={() => handlers.decide(task.id, "dropped")}>{en.drop}</button></>}
     </li>)}</ul>}
-    {confirm && <p role="alertdialog">{confirm.decision === "taken" ? en.takeEffect(confirm.id) : en.dropEffect(confirm.id)}</p>}
+    {confirm && <p role="alertdialog">{confirm.decision === "taken" ? en.takeEffect(confirm.id, node) : en.dropEffect(confirm.id, node)}</p>}
   </section>;
 }
 
-/** The stateful page: loads the status, keeps the draft order, asks before a drop. */
-export function NightPage({ api, node }: { api: NightApi; node: string }) {
-  const [status, setStatus] = useState<NightStatus>();
-  const [order, setOrder] = useState<string[]>([]);
-  const [message, setMessage] = useState<string>();
-  const [report, setReport] = useState<string>();
-  const [pending, setPending] = useState<{ id: string; decision: "taken" | "dropped" }>();
-  const load = async () => {
-    const next = await api.status();
-    setStatus(next); setOrder(next.queue.map(task => task.id));
-  };
-  const run = async (work: () => Promise<void>, ok: string) => {
-    try { await work(); setMessage(ok); await load(); } catch { setMessage(en.failed); }
-  };
-  useEffect(() => { void load().catch(() => setMessage(en.failed)); }, [api]);
-  if (!status) return <p>{message ?? "…"}</p>;
+/** The stateful page; its state is a `NightController` bound to the target node. */
+export function NightPage({ api, node, nodeId }: { api: NightApi; node: string; nodeId: string }) {
+  const [controller] = useState(() => new NightController(api, nodeId));
+  controller.target(nodeId, api);
+  const state = useSyncExternalStore(controller.subscribe, controller.snapshot);
+  useEffect(() => { void controller.load(); }, [controller, api, nodeId]);
+  if (!state.status) return <p>{state.message ?? "…"}</p>;
   const handlers: NightHandlers = {
-    moveTask: (index, by) => setOrder(move(order, index, by)),
-    saveOrder: () => void run(() => api.reorder(order), en.saved),
-    setWindow: window => WINDOW.test(window) ? void run(() => api.setWindow(window), en.saved) : setMessage(en.windowBad),
-    togglePause: () => void run(() => status.pausedUntil ? api.resume() : api.pause("8h"), en.saved),
-    readReport: name => void api.report(name).then(setReport, () => setMessage(en.failed)),
-    // Dropping deletes a branch: the first press shows the effect, the second one confirms.
-    decide: (id, decision) => {
-      if (decision === "dropped" && !(pending?.id === id && pending.decision === decision)) { setPending({ id, decision }); return; }
-      setPending(undefined);
-      void run(() => api.decide(id, decision), en.decided(id, en[decision]));
-    },
+    moveTask: (index, by) => controller.moveTask(index, by),
+    saveOrder: () => void controller.saveOrder(),
+    setWindow: window => void controller.setWindow(window),
+    togglePause: () => void controller.togglePause(),
+    readReport: name => void controller.readReport(name),
+    decide: (id, decision) => void controller.decide(id, decision),
   };
-  return <NightView {...{ status, order, node, message, report, handlers }} confirm={pending} />;
+  return <NightView {...{ node, handlers }} status={state.status} order={state.order} message={state.message}
+    report={state.report} confirm={state.confirm} />;
 }
