@@ -1,0 +1,74 @@
+import { useEffect, useState } from "react";
+import { Confirmation, submit } from "../../ActionForm";
+import type { AdminTransport, NodeInfo, Session } from "../../transport";
+import { storageText as text } from "./english";
+import { cleanKinds, cleanRequest, formatBytes, readUsage, usageKinds, warningFor, type CleanKind, type Usage } from "./usage";
+
+/** Presentation only: the same markup the page shows once the answer is in. */
+export function StorageView({ usage, node, cleaning, clean }: {
+  usage: Usage; node: string; cleaning?: boolean; clean?(kind: CleanKind): void;
+}) {
+  const warning = warningFor(usage);
+  const used = usageKinds.reduce((sum, kind) => sum + usage.kinds[kind], 0);
+  const free = formatBytes(usage.freeBytes);
+  return <section className="admin-storage">
+    <h2>{text.usageTitle}</h2>
+    {warning !== "none" && <p role="alert" data-level={warning}>
+      {warning === "low" ? text.warnLow(free, node) : text.warnNear(free, node)}</p>}
+    <p>{text.of(free, formatBytes(usage.totalBytes))}</p>
+    <table><tbody>
+      {usageKinds.map(kind => <tr key={kind}><th scope="row">{text.kinds[kind]}</th>
+        <td>{formatBytes(usage.kinds[kind])}</td></tr>)}
+      <tr><th scope="row">{text.total}</th><td>{formatBytes(used)}</td></tr>
+    </tbody></table>
+    <p>{text.kept}</p>
+    <h2>{text.cleanTitle}</h2>
+    {cleanKinds.map(kind => <button key={kind} disabled={cleaning || !clean} onClick={() => clean?.(kind)}>
+      {text.cleanLabels[kind]}</button>)}
+  </section>;
+}
+
+export function StoragePage({ node, session, transport }: {
+  node: NodeInfo; session: Session; transport: AdminTransport;
+}) {
+  const [usage, setUsage] = useState<Usage | undefined | null>(null);
+  const [pending, setPending] = useState<CleanKind>();
+  const [summary, setSummary] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [required, setRequired] = useState(false);
+  const action = transport.catalogue(node.id).find(entry => entry.id === "storage.clean");
+  useEffect(() => {
+    let live = true;
+    setUsage(null);
+    readUsage(transport, node.id).then(value => { if (live) setUsage(value); }, () => { if (live) setUsage(undefined); });
+    return () => { live = false; };
+  }, [transport, node.id]);
+  async function run(kind: CleanKind, proof?: string) {
+    setPending(undefined);
+    setRequired(false);
+    setBusy(true);
+    try {
+      const answer = await submit(transport, cleanRequest(node.id, kind), proof);
+      if ("stepUp" in answer) {
+        // Nothing ran: ask for the password in the same dialog; a refusal after a proof is a failure.
+        if (proof !== undefined) throw new Error(text.cleanFailed);
+        setRequired(true);
+        setPending(kind);
+        return;
+      }
+      setSummary(answer.summary);
+      setUsage(await readUsage(transport, node.id));
+    } catch { setSummary(text.cleanFailed); }
+    finally { setBusy(false); }
+  }
+  if (usage === null) return <p>{text.loading}</p>;
+  if (!usage) return <p>{text.unreadable}</p>;
+  return <>
+    <StorageView usage={usage} node={node.name} cleaning={busy} clean={action ? setPending : undefined} />
+    {!action && <p>{text.unavailable}</p>}
+    {summary && <p role="status">{summary}</p>}
+    {action && pending && <Confirmation action={action} node={node} accounts={session.accounts} stepUp={required}
+      inputs={{ node: node.id, kind: pending }} close={() => { setPending(undefined); setRequired(false); }}
+      confirm={proof => void run(pending, proof === "" ? undefined : proof)} />}
+  </>;
+}
