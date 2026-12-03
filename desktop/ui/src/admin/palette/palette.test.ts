@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import stylesCss from "../../styles.css?raw";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -83,7 +83,7 @@ describe("T28 labels", () => {
   it("gives every control of the shell a name", () => {
     const html = render(h(AdminLayout, { session: admin, transport, phone: false, modes: h(ModeSwitch, { view: "admin", admin: true, select: noop }) }));
     for (const button of html.matchAll(/<button\b[^>]*>(.*?)<\/button>/g)) expect(button[0].replace(/<[^>]*>/g, "") + (button[0].match(/aria-label="[^"]+"/)?.[0] ?? "")).not.toBe("");
-    for (const control of html.matchAll(/<(input|select)\b[^>]*>/g)) expect(html).toMatch(/<label\b/);
+    if (/<(input|select)\b/.test(html)) expect(html).toMatch(/<label\b/);
     expect(html).not.toContain('tabindex="-1"');
     expect(html).toContain("<main");
     expect(html.match(/<nav\b[^>]*aria-label="[^"]+"/g)!.length).toBeGreaterThanOrEqual(2);
@@ -91,7 +91,7 @@ describe("T28 labels", () => {
 });
 
 describe("T28 contrast in both themes", () => {
-  const css = readFileSync(new URL("../../styles.css", import.meta.url), "utf8");
+  const css = stylesCss;
   for (const theme of ["light", "dark"] as const) {
     it(`${theme}: text reaches ${minimum}:1 on its surface`, () => {
       const found = tokens(css, theme);
