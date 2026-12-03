@@ -1768,6 +1768,7 @@ IDE_TRACE = """\
 400 vfork() = 500
 500 execve("/usr/bin/git", ["git", "status"], 0x1 /* 9 vars */) = 0
 """
+EDITOR = "/opt/editor/code"
 # A name asked by the extension host's worker thread, the way Node resolves.
 IDE_WORKER_LOOKUP = (
     '301 sendto(15, "\\333X\\1 \\0\\1\\0\\0\\0\\0\\0\\1\\7example\\3com\\0\\0\\1\\0\\1", 29, '
@@ -1784,7 +1785,7 @@ def _ide_scoped(
 ) -> tuple[EgressTrace, EgressTrace, str | None]:
     from dreamference.audit.ide_editor_session import IdeEditorSession
 
-    kept, rest, _, reason = IdeEditorSession.scoped(text, "/opt/ragon", reported)
+    kept, rest, _, reason = IdeEditorSession.scoped(text, "/opt/ragon", reported, EDITOR)
     return StraceParser.parse(kept), StraceParser.parse(rest), reason
 
 
@@ -1882,6 +1883,7 @@ def _fake_ide_run(text: str, replied: bool = True, reported: str | None = "300")
         assert env["DREAMFERENCE_VLLM_HOST"] == "http://localhost:8000"
         assert env["HOME"].endswith("home-dir") and env["CODEX_HOME"] != env["HOME"]
         Path(strace[strace.index("-o") + 1]).write_text(text)
+        Path(rest[0], "ide-result.json").write_text(json.dumps({"editor_executable": EDITOR}))
         return replied, reported
 
     return classmethod(run)
@@ -2171,3 +2173,101 @@ def test_only_the_ragon_the_extension_was_pointed_at_counts_and_must_reach_the_m
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
     assert "never reached the model server" in capsys.readouterr().out
+
+
+def _ide_witness(text: str, reported: str | None = "300") -> tuple[str | None, EgressTrace]:
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    _, _, ragon_part, reason = IdeEditorSession.scoped(text, "/opt/ragon", reported, EDITOR)
+    return reason, StraceParser.parse(ragon_part)
+
+
+def test_a_nested_wrapper_of_an_ordinary_program_is_never_the_extension_host():
+    # The extension host (300) starts a shell (350), which starts a second shell (360), which
+    # starts `ragon` (400): the inner shell runs the same path as its parent, but not the editor.
+    nested = IDE_TRACE.replace(
+        "300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 400",
+        "300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 350\n"
+        '350 execve("/bin/sh", ["sh"], 0x1 /* 9 vars */) = 0\n'
+        "350 vfork() = 360\n"
+        '360 execve("/bin/sh", ["sh"], 0x1 /* 9 vars */) = 0\n'
+        "360 vfork() = 400",
+    )
+    trace, outside, reason = _ide_scoped(nested + IDE_WORKER_LOOKUP, reported="360")
+    assert reason is not None and "(pid 300) or above it" in reason
+    assert trace.dns_names == {} and outside.dns_names == {"example.com": 1}
+    trace, _, reason = _ide_scoped(nested + IDE_WORKER_LOOKUP, reported="300")
+    assert reason is None and trace.dns_names == {"example.com": 1}
+
+
+def test_an_ide_scope_needs_the_editor_executable_the_runner_reported():
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+
+    _, _, _, reason = IdeEditorSession.scoped(IDE_TRACE, "/opt/ragon", "300", None)
+    assert reason is not None and "editor's executable" in reason
+    # Another binary than the one the runner launched is not the editor.
+    _, _, _, reason = IdeEditorSession.scoped(IDE_TRACE, "/opt/ragon", "300", "/opt/other/code")
+    assert reason == "the trace does not show the editor process that started `ragon`"
+
+
+def test_two_editor_processes_that_could_have_started_ragon_are_refused():
+    # The extension host (300) starts a second editor process (310) from the same binary, which
+    # starts `ragon`: both qualify, so the host cannot be told.
+    two = IDE_TRACE.replace(
+        "300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 400",
+        "300 <... clone3 resumed> => {parent_tid=[0]}, 88) = 310\n"
+        '310 execve("/opt/editor/code", ["code", "--type=utility"], 0x1 /* 9 vars */) = 0\n'
+        "310 vfork() = 400",
+    )
+    _, _, reason = _ide_scoped(two)
+    assert reason == "the trace shows more than one editor process that could have started `ragon`"
+
+
+def test_only_ragon_itself_proves_the_model_connection_not_what_it_started():
+    # Only the git helper (500) reaches the gate; ragon itself stays silent.
+    gate = (
+        '500 connect(5, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, '
+        "16) = 0\n"
+    )
+    silent = IDE_TRACE.replace(
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n',
+        "",
+    )
+    reason, witness = _ide_witness(silent + gate)
+    assert reason is None and witness.destinations == {}
+    # A connection made before the process became `ragon` is no proof either.
+    before = IDE_TRACE.replace(
+        '400 execve("/opt/ragon"',
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n'
+        '400 execve("/opt/ragon"',
+    ).replace(
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n400 vfork',
+        "400 vfork",
+    )
+    reason, witness = _ide_witness(before)
+    assert reason is None and witness.destinations == {}
+    reason, witness = _ide_witness(IDE_TRACE)
+    assert witness.destinations == {"127.0.0.1:8000": 1}
+
+
+def test_a_ragon_another_editor_utility_started_does_not_supply_the_model_evidence():
+    # A second utility (600) of the same editor starts its own `ragon` (700), which reaches the
+    # model server; the reported extension host's `ragon` (400) stays silent.
+    other = (
+        "200 clone(child_stack=NULL, flags=SIGCHLD) = 600\n"
+        '600 execve("/opt/editor/code", ["code", "--type=utility"], 0x1 /* 9 vars */) = 0\n'
+        "600 vfork() = 700\n"
+        '700 execve("/opt/ragon", ["/opt/ragon", "app-server"], 0x1 /* 9 vars */) = 0\n'
+        '700 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n'
+    )
+    silent = IDE_TRACE.replace(
+        '400 connect(9, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n',
+        "",
+    )
+    # The other utility's `ragon` comes first in the trace, so it used to be the one chosen.
+    first = other + silent
+    reason, witness = _ide_witness(first)
+    assert reason is None and witness.destinations == {}
+    # Its connections are listed outside the scope, not judged.
+    _, outside, _ = _ide_scoped(first)
+    assert outside.destinations.get("127.0.0.1:8000") == 1
