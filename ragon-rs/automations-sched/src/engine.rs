@@ -106,10 +106,14 @@ pub struct Control {
 
 impl Control {
     /// Asks for a run of the automation outside its schedule, under the run id the caller names.
-    pub fn request_run(&self, automation_id: &str, run_id: &str) {
-        if let Ok(mut manual) = self.manual.lock() {
-            manual.push(ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() });
+    /// Returns `false` when a run of this automation is already waiting to be taken up.
+    pub fn request_run(&self, automation_id: &str, run_id: &str) -> bool {
+        let Ok(mut manual) = self.manual.lock() else { return false };
+        if manual.iter().any(|queued| queued.automation_id == automation_id) {
+            return false;
         }
+        manual.push(ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() });
+        true
     }
 
     fn drain(&self) -> Vec<ManualRun> {
@@ -231,6 +235,9 @@ impl Scheduler {
         if let Ok(text) = std::fs::read_to_string(self.queue_path())
             && let Ok(queue) = serde_json::from_str::<Vec<Pending>>(&text)
         {
+            for pending in queue.iter().filter(|pending| !pending.manual) {
+                self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
+            }
             self.queue = queue;
         }
         Ok(())
@@ -253,6 +260,9 @@ impl Scheduler {
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 
         for manual in control.drain() {
+            if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
+                continue;
+            }
             self.queue.push(Pending {
                 automation_id: manual.automation_id,
                 scheduled_ms: now_ms,
@@ -267,26 +277,32 @@ impl Scheduler {
         let mut next_due: BTreeMap<String, Option<i64>> = BTreeMap::new();
         let mut fresh: Vec<Pending> = Vec::new();
         for automation in &loaded {
-            let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else { continue };
+            // A file that parses but fails validation still has times: its runs are skipped with the reason.
+            let Some(file) = automation.file.as_ref() else { continue };
             let foreign = automation.sidecar.node.as_deref().is_some_and(|node| node != self.settings.machine);
             if foreign {
                 self.armed.remove(&automation.id);
+                self.deferred.remove(&automation.id);
                 continue;
             }
             if file.status != AutomationStatus::Active {
                 // Nothing is scheduled while paused, and resuming does not catch up.
                 self.armed.remove(&automation.id);
+                self.deferred.remove(&automation.id);
                 next_due.insert(automation.id.clone(), None);
                 continue;
             }
-            let mut after = self.armed.get(&automation.id).copied().unwrap_or_else(|| prev_tick.max(file.created_at));
-            if file.updated_at > after && file.updated_at <= now_ms {
-                after = file.updated_at;
-            }
+            let after = self.armed.get(&automation.id).copied().unwrap_or_else(|| prev_tick.max(file.created_at));
             let floor = (file.kind == AutomationKind::Heartbeat).then_some(self.settings.heartbeat_floor_minutes);
             match due_between(&file.rrule, &self.settings.timezone, file.created_at, after, now_ms, floor) {
                 Ok(due) => {
                     self.armed.insert(automation.id.clone(), after.max(now_ms));
+                    if let Some(problem) = automation.validation_error.as_deref().filter(|_| !automation.is_valid()) {
+                        if let Some(latest) = due.iter().copied().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).max() {
+                            self.record_skip(automation, latest, now_ms, &format!("invalid file: {problem}"), None, &mut report)?;
+                        }
+                        continue;
+                    }
                     self.plan(automation, file, due, now_ms, &mut fresh, &mut report)?;
                 }
                 Err(err) => report.errors.push(format!("{}: {err}", automation.id)),
@@ -337,7 +353,7 @@ impl Scheduler {
             // A heartbeat is never caught up: a late one is recorded and the next fires normally.
             if late {
                 let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", due.len());
-                self.record_skip(automation, latest, now_ms, &reason, report)?;
+                self.record_skip(automation, latest, now_ms, &reason, None, report)?;
             } else {
                 self.seen.insert((automation.id.clone(), latest));
                 fresh.push(new_pending(&automation.id, latest, now_ms));
@@ -349,7 +365,7 @@ impl Scheduler {
             self.record_missed(&automation.id, *time, now_ms, report)?;
         }
         let window_ms = self.catch_up_window_ms(automation, file, latest);
-        let catch_up_wanted = automation.sidecar.effective_catch_up() == ragon_automations::CatchUpPolicy::Once;
+        let catch_up_wanted = Self::catch_up_wanted(automation);
         if late && (!catch_up_wanted || now_ms - latest > window_ms) {
             self.record_missed(&automation.id, latest, now_ms, report)?;
             return Ok(());
@@ -357,6 +373,12 @@ impl Scheduler {
         self.seen.insert((automation.id.clone(), latest));
         fresh.push(new_pending(&automation.id, latest, now_ms));
         Ok(())
+    }
+
+    /// Q4: once, unless the automation says never. The `night` kind follows Night Shift's rule (§4.8):
+    /// a window missed while the machine was off is not run late.
+    fn catch_up_wanted(automation: &LoadedAutomation) -> bool {
+        !automation.sidecar.is_night() && automation.sidecar.effective_catch_up() == ragon_automations::CatchUpPolicy::Once
     }
 
     /// Less than `catch_up_hours` late, or one period if that is shorter (§4.5).
@@ -384,7 +406,7 @@ impl Scheduler {
         }
         let Some(&latest) = times.iter().next_back() else { return Ok(()) };
         let window = self.catch_up_window_ms(automation, file, latest);
-        let wanted = automation.sidecar.effective_catch_up() == ragon_automations::CatchUpPolicy::Once;
+        let wanted = Self::catch_up_wanted(automation);
         for time in &times {
             if *time != latest {
                 self.record_missed(&automation.id, *time, now_ms, report)?;
@@ -411,9 +433,9 @@ impl Scheduler {
     }
 
     /// Writes a skipped record (archived) and, on the third skip in a row, raises one inbox item.
-    fn record_skip(&mut self, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, report: &mut TickReport) -> Result<()> {
+    fn record_skip(&mut self, automation: &LoadedAutomation, scheduled_ms: i64, now_ms: i64, reason: &str, run_id: Option<String>, report: &mut TickReport) -> Result<()> {
         let id = automation.id.as_str();
-        let mut record = RunRecord::skipped(make_run_id(now_ms), id, scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
+        let mut record = RunRecord::skipped(run_id.unwrap_or_else(|| make_run_id(now_ms)), id, scheduled_ms, now_ms, Some(self.settings.machine.clone()), reason);
         let deferred = reason == REASON_BENCHMARK && automation.file.as_ref().is_some_and(|file| file.kind == AutomationKind::Cron);
         if self.skip_streak(id, &record) == SKIP_STREAK - 1 {
             record.archived = false;
@@ -477,6 +499,9 @@ impl Scheduler {
         let mut keep: Vec<Pending> = Vec::new();
         for mut pending in queue {
             let Some(automation) = by_id.get(pending.automation_id.as_str()).copied() else { continue };
+            if automation.sidecar.node.as_deref().is_some_and(|node| node != self.settings.machine) {
+                continue;
+            }
             let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else { continue };
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
@@ -492,7 +517,7 @@ impl Scheduler {
                 }
                 Decision::Skip(reason) => {
                     self.seen.remove(&(pending.automation_id.clone(), pending.scheduled_ms));
-                    self.record_skip(automation, pending.scheduled_ms, now_ms, &reason, report)?;
+                    self.record_skip(automation, pending.scheduled_ms, now_ms, &reason, pending.run_id.clone(), report)?;
                 }
             }
         }

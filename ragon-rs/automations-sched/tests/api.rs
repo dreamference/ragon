@@ -74,6 +74,7 @@ fn create_list_patch_delete_round_trip() {
     assert_eq!(patched.body["automation"]["file"]["status"], "PAUSED");
     assert_eq!(patched.body["automation"]["sidecar"]["notify"], "always");
     assert_eq!(patched.body["automation"]["sidecar"]["node"], "box-a", "a patch of one key keeps the rest");
+    assert_eq!(call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"max_minutes": 500}})).status, 400, "a limit of the sidecar holds on a patch too");
 
     let deleted = call(&rig, "DELETE", "/api/automations/daily-check", &[], Value::Null);
     assert_eq!(deleted.status, 200);
@@ -134,6 +135,7 @@ fn run_now_queues_a_manual_run_and_wakes_the_loop() {
     assert_eq!(accepted.status, 202);
     assert!(accepted.body["run_id"].as_str().unwrap().starts_with("run-"));
     assert_eq!(rig.woken.load(Ordering::SeqCst), 2);
+    assert_eq!(call(&rig, "POST", "/api/automations/daily-check/run", &[], Value::Null).status, 409, "one waiting run at a time");
     assert_eq!(call(&rig, "POST", "/api/automations/nope/run", &[], Value::Null).status, 404);
     drop(rig.control);
 }

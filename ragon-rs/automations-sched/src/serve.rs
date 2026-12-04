@@ -39,14 +39,29 @@ impl Handle {
 /// Starts the loop on the current tokio runtime.
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
     let handle = Handle { control: Arc::new(Control::default()), wake: Arc::new(Notify::new()), stop: Arc::new(Notify::new()) };
-    let inner = Arc::new(Mutex::new((Scheduler::new(AutomationStore::new(codex_home), settings), machine)));
+    let store = AutomationStore::new(codex_home);
+    let lock_path = store.lock_path();
+    let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
     let task = handle.clone();
     tokio::spawn(async move {
+        // Held for the life of the loop; a second loop on the same store waits for it.
+        let mut instance_lock: Option<std::fs::File> = None;
         loop {
+            if instance_lock.is_none() {
+                instance_lock = crate::host::acquire_instance_lock(&lock_path);
+                if instance_lock.is_none() {
+                    tokio::select! {
+                        () = tokio::time::sleep(std::time::Duration::from_millis(MAX_SLEEP_MS.unsigned_abs())) => {}
+                        () = task.stop.notified() => break,
+                    }
+                    continue;
+                }
+            }
             let now = now_ms();
             let (state, control) = (inner.clone(), task.control.clone());
             let wake_at = tokio::task::spawn_blocking(move || {
-                let Ok(mut guard) = state.lock() else { return now + MAX_SLEEP_MS };
+                // A panic in an earlier tick poisons the lock; the loop goes on with what it holds.
+                let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (scheduler, machine) = &mut *guard;
                 match scheduler.tick(machine, &control, now) {
                     Ok(report) => report.next_wake_ms,

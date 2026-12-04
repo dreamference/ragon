@@ -31,23 +31,25 @@ pub fn local_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
-/// Whether `path` is flock-held by another process; `None` when it cannot be told.
-#[cfg(unix)]
-fn lock_held(path: &Path) -> Option<bool> {
-    use std::os::unix::io::AsRawFd;
-    let file = std::fs::File::open(path).ok()?;
-    // SAFETY: `flock` on a descriptor this function owns; released by closing it.
-    let got = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if got == 0 {
-        // SAFETY: the same descriptor, unlocking what was just taken.
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-        return Some(false);
-    }
-    (std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock).then_some(true)
+/// Whether another process holds a lock on `path`, read from `/proc/locks` so that probing never
+/// takes the lock (a probe that did would make a real holder's `flock -n` fail for that instant).
+/// `None` when it cannot be told (not Linux, no such file).
+#[cfg(target_os = "linux")]
+pub fn lock_held(path: &Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    let (dev, inode) = (meta.dev(), meta.ino());
+    let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
+    let locks = std::fs::read_to_string("/proc/locks").ok()?;
+    Some(locks.lines().any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
+        fields.iter().any(|field| field.eq_ignore_ascii_case(&key))
+    }))
 }
 
-#[cfg(not(unix))]
-fn lock_held(_path: &Path) -> Option<bool> {
+#[cfg(not(target_os = "linux"))]
+pub fn lock_held(_path: &Path) -> Option<bool> {
     None
 }
 
@@ -101,6 +103,8 @@ pub struct HostMachine {
     home: PathBuf,
     night_dir: PathBuf,
     model_host: String,
+    /// `DREAMFERENCE_VLLM_HOST` when the environment names one (a client's unit does).
+    model_host_env: Option<String>,
     model_port: u16,
     /// The runner: `argv` before the run id, `ragon automations run-one` by default.
     run_one: Vec<String>,
@@ -110,12 +114,14 @@ pub struct HostMachine {
 
 impl HostMachine {
     pub fn new(home: &Path, codex_home: &Path) -> Self {
-        let model_host = std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty()).unwrap_or_else(|| "127.0.0.1".to_string());
+        let model_host_env = std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty());
+        let model_host = model_host_env.clone().unwrap_or_else(|| "127.0.0.1".to_string());
         let model_port = std::env::var("DREAMFERENCE_VLLM_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8000);
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),
             model_host,
+            model_host_env,
             model_port,
             run_one: ["ragon", "automations", "run-one"].iter().map(|part| (*part).to_string()).collect(),
             codex_home: codex_home.to_path_buf(),
@@ -166,12 +172,14 @@ impl Machine for HostMachine {
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         self.reap();
         let (program, args) = self.run_one.split_first().ok_or_else(|| "no runner is configured".to_string())?;
-        let child = Command::new(program)
-            .args(args)
-            .arg(&record.run_id)
-            .env("CODEX_HOME", &self.codex_home)
-            .env("DREAMFERENCE_VLLM_HOST", &self.model_host)
-            .env("RAGON_AUTOMATION_ID", &file.id)
+        let mut command = Command::new(program);
+        command.args(args).arg(&record.run_id).env("CODEX_HOME", &self.codex_home).env("RAGON_AUTOMATION_ID", &file.id);
+        // A model server named in the environment is passed on; otherwise the runner resolves the
+        // node itself, as every `ragon` does (AGENTS.md: unattended callers name it).
+        if let Some(host) = &self.model_host_env {
+            command.env("DREAMFERENCE_VLLM_HOST", host);
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -180,4 +188,23 @@ impl Machine for HostMachine {
         self.children.push(Child_ { run_id: record.run_id.clone(), automation_id: file.id.clone(), night: sidecar.is_night(), child });
         Ok(())
     }
+}
+
+/// Takes the scheduler's single-instance lock (`scheduler` store's `.lock`): only one loop fires the
+/// automations of a store, so a `ragon-automations-serve` beside `ragon web` waits as a standby.
+/// The lock is held as long as the returned file lives. `None` when another process holds it.
+#[cfg(unix)]
+pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    // SAFETY: `flock` on a descriptor this function owns; the lock is released when it is closed.
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+}
+
+#[cfg(not(unix))]
+pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
 }

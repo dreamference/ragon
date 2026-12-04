@@ -237,7 +237,12 @@ impl Api {
         }
         let merged = match sidecar {
             Some(value) => match merged_sidecar(&current.sidecar, &value) {
-                Ok(merged) => Some(merged),
+                Ok(merged) => {
+                    if let Err(err) = merged.validate() {
+                        return from_store(&err);
+                    }
+                    Some(merged)
+                }
                 Err(refused) => return refused,
             },
             None => None,
@@ -286,7 +291,9 @@ impl Api {
             return error(409, "the automation file is invalid; fix the file first");
         }
         let run_id = make_run_id(now_ms);
-        self.control.request_run(id, &run_id);
+        if !self.control.request_run(id, &run_id) {
+            return error(409, "a run of this automation is already waiting to start");
+        }
         (self.wake)();
         reply(202, json!({ "accepted": true, "run_id": run_id }))
     }

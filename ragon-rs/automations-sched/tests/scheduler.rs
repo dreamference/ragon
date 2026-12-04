@@ -416,3 +416,96 @@ fn the_state_file_records_the_tick_and_the_next_due_time() {
     assert_eq!(state.last_tick_ms, Some(T0 + 10 * MIN));
     assert_eq!(state.next_due_ms.get("watch").copied().flatten(), Some(T0 + HOUR));
 }
+
+#[test]
+fn the_night_kind_is_not_run_late() {
+    // §4.8: a window missed while the machine was off is not run late.
+    let sidecar = Sidecar { kind: Some(ragon_automations::SidecarKind::Night), role: Some(ragon_automations::NightRole::Template), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + 80 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Missed), 1);
+}
+
+#[test]
+fn a_benchmark_skip_is_not_caught_up_after_a_pause_and_resume() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.tick(T0 + HOUR + 10_000);
+    let pause = AutomationPatch { status: Some(AutomationStatus::Paused), ..AutomationPatch::default() };
+    rig.store.update("watch", &pause, None, T0 + HOUR + MIN).unwrap();
+    rig.tick(T0 + HOUR + 2 * MIN);
+    let resume = AutomationPatch { status: Some(AutomationStatus::Active), ..AutomationPatch::default() };
+    rig.store.update("watch", &resume, None, T0 + HOUR + 3 * MIN).unwrap();
+    rig.machine.benchmark = None;
+    rig.tick(T0 + HOUR + 4 * MIN);
+    assert!(rig.machine.started.is_empty(), "resuming does not catch up");
+}
+
+#[test]
+fn a_queued_run_of_an_automation_that_moved_to_another_machine_does_not_start() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 10_000);
+    let moved = Sidecar { node: Some("box-b".to_string()), ..Sidecar::default() };
+    rig.store.save_sidecar("watch", &moved).unwrap();
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 2 * MIN);
+    assert!(rig.machine.started.is_empty());
+}
+
+#[test]
+fn a_queued_run_survives_a_restart_without_a_second_copy() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 10_000);
+    // Crash after the queue was saved and before scheduler.json was: the old tick time is back.
+    let mut state = rig.store.load_scheduler_state().unwrap();
+    state.last_tick_ms = Some(T0 + 10 * MIN);
+    rig.store.save_scheduler_state(&state).unwrap();
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    machine.alive = true;
+    machine.running = 1;
+    again.tick(&mut machine, &rig.control, T0 + HOUR + 20_000).unwrap();
+    machine.running = 0;
+    again.tick(&mut machine, &rig.control, T0 + HOUR + 30_000).unwrap();
+    assert_eq!(machine.started.len(), 1, "one run for one time");
+}
+
+#[test]
+fn a_skipped_manual_run_keeps_the_run_id_the_caller_was_given() {
+    let mut rig = rig(HOURLY);
+    rig.machine.project_missing = true;
+    rig.control.request_run("watch", "run-manual-9");
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.store.find_run("run-manual-9").is_ok());
+}
+
+#[test]
+fn one_manual_run_waits_at_a_time() {
+    let control = Control::default();
+    assert!(control.request_run("watch", "run-a"));
+    assert!(!control.request_run("watch", "run-b"));
+}
+
+#[test]
+fn an_invalid_file_is_skipped_with_its_reason() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, "RRULE:FREQ=MINUTELY;INTERVAL=10", "UTC", None);
+    rig.tick(T0 + MIN);
+    let path = rig.store.automation_toml_path("watch");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let broken: String = text.lines().filter(|line| !line.starts_with("target_thread_id")).collect::<Vec<_>>().join("\n");
+    std::fs::write(&path, broken).unwrap();
+    let loaded = rig.store.load("watch").unwrap();
+    assert!(loaded.file.is_some() && !loaded.is_valid(), "{loaded:?}");
+    rig.tick(T0 + 10 * MIN + 10_000);
+    let skipped: Vec<_> = rig.records().into_iter().filter(|record| record.state == RunState::Skipped).collect();
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].skip_reason.as_deref().unwrap().starts_with("invalid file:"), "{skipped:?}");
+    assert!(rig.machine.started.is_empty());
+}
