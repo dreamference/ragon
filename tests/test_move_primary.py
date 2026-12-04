@@ -85,6 +85,8 @@ class FakeGroup:
         monkeypatch.setattr(
             MovePrimary, "helper_installed", staticmethod(lambda: (Path.home() / "helper").exists())
         )
+        # The bridges and the relay run elsewhere; here the fake below carries them.
+        monkeypatch.setattr(MovePrimary, "WIRED", dict.fromkeys(mp.NOT_HERE, lambda _inputs: {}))
         for node, home in self.homes.items():
             home.mkdir(parents=True)
             with at(home):
@@ -166,7 +168,10 @@ class FakeGroup:
     def execute(self, signer: str, node: str, action: str, inputs: dict) -> dict:
         """The node's side: the signature first, then the step."""
         if signer != node and not self.accepts(signer, node):
-            return {"ok": False, "summary": "bad_signature"}
+            with at(self.homes[node]):
+                pinned = NodeAdminHop.primary_key_path().exists()
+            refused = "bad_signature" if pinned else "no_primary_key"
+            return {"ok": False, "refused": refused, "summary": refused}
         if action == mp.RELAY:
             return self.deliver(node, inputs["node"], inputs["action"], inputs["inputs"])
         if action == mp.TICKET:
@@ -430,3 +435,178 @@ def test_node_steps_refuse_what_they_do_not_take(tmp_path, monkeypatch):
     for step in mp.NOT_HERE:
         assert not MovePrimary.node_step(step, {})["ok"]
     assert not (tmp_path / ".config/dreamference/primary-jwt.pub.pem").exists()
+
+
+def users_in(path: Path) -> list[str]:
+    """The user names of an accounts database, read through a new connection."""
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        return [row[0] for row in db.execute("select username from users order by username")]
+
+
+def test_the_old_primarys_open_accounts_store_keeps_its_writes_through_a_roll_back(group):
+    """Review adm-A30 finding 1: a roll back never puts a copy over the live accounts database.
+
+    The old primary's accounts service holds one connection open on the file for the whole move.
+    A user written during the move survives the roll back, and the same connection still writes
+    after it (a renamed-over file would leave it read-only and lose the write).
+    """
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    path = group.homes[OLD] / ".local/share/dreamference/accounts/accounts.db"
+    path.unlink()
+    store = AccountsStore(path, primary_name="old", audit_sink=lambda _line: None)
+    store.create_user("admin", "")
+    real = group.execute
+
+    def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action == mp.FOLLOW and node == OLD and inputs.get("primaryId") == NEW:
+            store.create_user("during", "")
+        if action == mp.SEAL:
+            raise ConnectionError(node)
+        return real(signer, node, action, inputs)
+
+    group.execute = failing
+    answer = group.move()
+
+    assert not answer["ok"], answer
+    assert answer["primary"] == OLD
+    assert "rolled back" in answer["summary"], answer["summary"]
+    assert answer["manual"] == []
+    store.create_user("after", "")
+    assert users_in(path) == ["admin", "after", "during"]
+    assert all("accounts" not in p.name for p in group.homes[OLD].joinpath(mp.STATE_DIR).rglob("*"))
+
+
+def test_the_target_takes_and_gives_back_the_accounts_through_sqlite(group):
+    """The new primary's accounts move in and back through SQLite's backup, not a rename.
+
+    A connection open on the target's own (stale) database sees the old primary's users once the
+    accounts are taken, and its own users again after the roll back.
+    """
+    path = group.homes[NEW] / ".local/share/dreamference/accounts/accounts.db"
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute("create table users (name text, role text)")
+        db.execute("insert into users values ('stale', 'user')")
+        db.commit()
+    mode = path.stat().st_mode & 0o777
+    reader = sqlite3.connect(path)
+    seen: list[list[str]] = []
+    real = group.execute
+
+    def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action == mp.TAKE:
+            seen.append([row[0] for row in reader.execute("select name from users")])
+        if action == mp.SEAL:
+            raise ConnectionError(node)
+        return real(signer, node, action, inputs)
+
+    group.execute = failing
+    try:
+        answer = group.move()
+        assert not answer["ok"], answer
+        assert seen == [["admin"]]
+        assert [row[0] for row in reader.execute("select name from users")] == ["stale"]
+        reader.execute("insert into users values ('later', 'user')")
+        reader.commit()
+    finally:
+        reader.close()
+    assert read_users(group.homes[NEW]) == [("stale", "user"), ("later", "user")]
+    assert path.stat().st_mode & 0o777 == mode
+
+
+def test_only_the_hops_no_primary_key_refusal_counts_as_a_seal(group):
+    """Review finding 2: another refusal of the probe after a failed seal leaves the seal unknown."""
+    real = group.execute
+
+    def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action == mp.SEAL:
+            raise ConnectionError(node)
+        if node == NEW and action == mp.CHECK and inputs == {}:
+            return {"ok": False, "refused": "expired", "summary": "expired"}
+        return real(signer, node, action, inputs)
+
+    group.execute = failing
+    answer = group.move()
+    assert not answer["ok"], answer
+    assert answer["primary"] == NEW
+    assert "Nothing was rolled back" in answer["summary"]
+    assert answer["manual"] == [f"On {NEW}: rm ~/.config/dreamference/primary-jwt.pub.pem"]
+
+
+def test_a_node_that_cannot_run_a_step_stops_the_move_before_any_change(group, monkeypatch):
+    """Review finding 3: `check` refuses a node that lacks a step it would get (the bridges)."""
+    monkeypatch.setattr(MovePrimary, "WIRED", {mp.RELAY: lambda _inputs: {}})
+    before = group.state()
+    answer = group.move()
+    assert not answer["ok"]
+    assert mp.BRIDGES_STOP in answer["summary"]
+    assert answer["manual"] == []
+    assert {call[2] for call in group.calls} == {mp.CHECK}
+    assert group.state() == before
+
+
+def test_a_refused_bridges_stop_leaves_nothing_to_start_again(group):
+    """Review finding 3: the undo of a stop is recorded only once the stop may have run."""
+    real = group.execute
+
+    def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action in (mp.BRIDGES_STOP, mp.BRIDGES_START):
+            return {"ok": False, "summary": "not wired"}
+        return real(signer, node, action, inputs)
+
+    before = group.state()
+    group.execute = failing
+    answer = group.move()
+    assert not answer["ok"]
+    assert answer["manual"] == [], answer
+    assert "rolled back" in answer["summary"] and "Not rolled back" not in answer["summary"]
+    assert group.state() == before
+
+
+def test_an_old_primary_without_a_ticket_key_is_refused_at_check(group):
+    """Review finding 4: helpers but no `admin-ticket` key on the old primary: refused at check."""
+    keys = group.homes[OLD] / ".local/share/dreamference/accounts"
+    (keys / "admin-ticket").unlink()
+    (keys / "admin-ticket.pub").unlink()
+    before = group.state()
+    answer = group.move()
+    assert not answer["ok"]
+    assert answer["steps"][-1]["step"] == "check"
+    assert {call[2] for call in group.calls} == {mp.CHECK}
+    assert group.state() == before
+
+
+def test_a_node_left_un_rolled_back_keeps_its_copies(group):
+    """Review finding 10: no forget on a node the roll back could not restore."""
+    real = group.execute
+    lost = []
+
+    def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if action == mp.RESTORE and node == MEMBER:
+            return {"ok": False, "summary": "disk full"}
+        answer = real(signer, node, action, inputs)
+        if action == mp.FOLLOW and node == MEMBER and not lost:
+            lost.append(node)
+            raise ConnectionError(node)
+        return answer
+
+    group.execute = failing
+    answer = group.move()
+    assert not answer["ok"]
+    assert f"Not rolled back on {MEMBER}" in answer["summary"], answer["summary"]
+    assert answer["manual"] == [f"On {MEMBER}: ragon-admin node primary {OLD}"]
+    copies = list(group.homes[MEMBER].joinpath(mp.STATE_DIR).glob("*/primaryKey"))
+    assert len(copies) == 1
+    assert copies[0].read_text() == group.public(OLD)
+    assert (NEW, MEMBER, mp.FORGET) not in group.calls
+
+
+def test_snapshot_copies_only_the_named_files(tmp_path, monkeypatch):
+    """Review finding 1: a node keeps (and so puts back) only the files the move changes there."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    move = {"move": "ab" * 8}
+    assert not MovePrimary.node_step(mp.SNAPSHOT, move)["ok"]
+    assert not MovePrimary.node_step(mp.SNAPSHOT, {**move, "files": ["passwd"]})["ok"]
+    assert MovePrimary.node_step(mp.SNAPSHOT, {**move, "files": list(mp.FOLLOWER_FILES)})["ok"]
+    names = {p.name for p in (tmp_path / mp.STATE_DIR / move["move"]).iterdir()}
+    assert names == {"advertise.absent", "primaryKey.absent"}

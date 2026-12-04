@@ -20,9 +20,13 @@ Who may still command a node decides the order and the roll back:
   undo it, and ask it to relay, up to the end.
 
 Nothing is deleted on the old primary while the move lasts: every node keeps a private copy of
-each file the move touches (`snapshot`), `restore` puts the copy back byte for byte (a file that
-did not exist is removed), and `forget` deletes the copies once the move ended either way. No key
-leaves the node it was made on; only the accounts cross, once, from the old primary to the new.
+each file the move changes there (`snapshot`: the advertisement and the pinned key on a node that
+follows, every file on the new primary), `restore` puts only those back (a file that did not
+exist is removed; the accounts database through SQLite's backup, never by a rename), and
+`forget` deletes the copies once the move ended either way, except on a node the roll back could
+not restore. The old primary's accounts database, which its accounts service holds open, is
+only read. No key leaves the node it was made on; only the accounts cross, once, from the old
+primary to the new.
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ import sqlite3
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.admin.fleet_transport import FleetTransport
@@ -107,6 +111,42 @@ FILES: Final[tuple[str, ...]] = (
     "ticketKey",
     "ticketPublic",
 )
+# What the move changes on a node that only follows (a member, the old primary): its advertisement
+# and the pinned key. The old primary's accounts database, held open by its accounts service, is
+# never copied, written or put back.
+FOLLOWER_FILES: Final[tuple[str, ...]] = ("advertise", "primaryKey")
+SQLITE_SIDECARS: Final[tuple[str, ...]] = ("-journal", "-wal", "-shm")
+ACCOUNTS: Final[str] = "accounts"
+# The node steps each part of the move needs; a node with a root helper also needs TICKET_KEY.
+NEEDS: Final[dict[str, tuple[str, ...]]] = {
+    "own": (
+        CHECK,
+        SNAPSHOT,
+        RESTORE,
+        FORGET,
+        ACCOUNTS_EXPORT,
+        BRIDGES_STOP,
+        BRIDGES_START,
+        FOLLOW,
+        TICKET,
+    ),
+    "target": (
+        CHECK,
+        SNAPSHOT,
+        RESTORE,
+        FORGET,
+        ACCOUNTS_TAKE,
+        BRIDGES_STOP,
+        BRIDGES_START,
+        TAKE,
+        SEAL,
+        RELAY,
+        TICKET,
+    ),
+    "member": (CHECK, SNAPSHOT, RESTORE, FORGET, FOLLOW),
+}
+# The hop's refusal that proves a seal took: the node holds no primary key any more.
+SEALED_REFUSAL: Final[str] = "no_primary_key"
 
 TEXT: Final[dict[str, str]] = {
     "no_target": "Choose the node that becomes the primary.",
@@ -116,6 +156,7 @@ TEXT: Final[dict[str, str]] = {
     "unreachable": "{node} does not answer; every node must answer before the move.",
     "not_secondary": "{node} is not a secondary of this primary.",
     "update": "{node} runs an older version; update it before the move.",
+    "cannot": "{node} cannot run {steps} yet; nothing was changed.",
     "busy": "{node} is busy: {holder} runs {running} since {since}.",
     "step_failed": "The move stopped at {step} on {node}: {reason}",
     "rolled_back": "Every change was rolled back; {old} is still the primary.",
@@ -148,11 +189,23 @@ class MovePrimary:
     class StepError(Exception):
         """A step of the move that a node refused or did not answer."""
 
-        def __init__(self, node: str, reason: str) -> None:
-            """Keeps the node and the reason for the job's line."""
+        def __init__(self, node: str, reason: str, answered: bool = False) -> None:
+            """Keeps the node, the reason and whether the node answered (a refusal) or not."""
             super().__init__(f"{node}: {reason}")
             self.node = node
             self.reason = reason
+            self.answered = answered
+
+    # Node steps of NOT_HERE that another module runs, registered there with `wire`; `check`
+    # reports them, so the move refuses before its first change on a node that lacks one.
+    WIRED: ClassVar[dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]]] = {}
+
+    @classmethod
+    def wire(cls, step: str, handler: Callable[[Mapping[str, Any]], dict[str, Any]]) -> None:
+        """Registers the module that runs a NOT_HERE step (the bridges, the relay) on this node."""
+        if step not in NOT_HERE:
+            raise ValueError(step)
+        cls.WIRED[step] = handler
 
     # ----- the primary's side [key]
 
@@ -278,7 +331,7 @@ class MovePrimary:
                 if move.get("unknown"):
                     return cls.unknown(move, summary)
                 left = cls.roll_back(move)
-                cls.forget(move)
+                cls.forget(move, keep=left)
                 tail = (
                     TEXT["not_rolled_back"].format(nodes=", ".join(left))
                     if left
@@ -365,7 +418,31 @@ class MovePrimary:
         except Exception as error:
             raise cls.StepError(node, type(error).__name__) from error
         if not answer.get("ok"):
-            raise cls.StepError(node, str(answer.get("summary") or TEXT["unknown"]))
+            reason = str(answer.get("summary") or TEXT["unknown"])
+            raise cls.StepError(node, reason, answered=True)
+        return answer
+
+    @classmethod
+    def changing(
+        cls,
+        move: dict[str, Any],
+        node: str,
+        step: str,
+        inputs: Mapping[str, Any],
+        back: Callable[[], object],
+    ) -> Answer:
+        """Runs a step whose undo is `back`, recorded once the step may have changed the node.
+
+        A step the node refused (it answered) changed nothing, so nothing is recorded and the roll
+        back asks nothing of it; a done step, or one whose answer was lost, records `back`.
+        """
+        try:
+            answer = cls.ask(move, node, step, inputs)
+        except MovePrimary.StepError as failure:
+            if not failure.answered:
+                cls.undo(move, step, node, back)
+            raise
+        cls.undo(move, step, node, back)
         return answer
 
     @classmethod
@@ -429,9 +506,14 @@ class MovePrimary:
         return left
 
     @classmethod
-    def forget(cls, move: dict[str, Any]) -> None:
-        """Deletes every node's copies once the move ended; best effort, a copy left is private."""
+    def forget(cls, move: dict[str, Any], keep: Sequence[str] = ()) -> None:
+        """Deletes every node's copies once the move ended; best effort, a copy left is private.
+
+        A node in `keep` was not rolled back: its copies are what the manual repair works from.
+        """
         for node in move.get("snapped", []):
+            if node in keep:
+                continue
             if move.get("sealed") and (node == move["target"] or node in move["forgotten"]):
                 continue  # deleted before the seal, or by the new primary as it sealed
             with contextlib.suppress(MovePrimary.StepError):
@@ -441,18 +523,43 @@ class MovePrimary:
 
     @classmethod
     def step_check(cls, move: dict[str, Any]) -> None:
-        """Changes nothing: every node answers, and each secondary follows this primary."""
+        """Changes nothing: every node answers, can run each step it will get, and follows us.
+
+        The old primary needs its `admin-ticket` key when any node has a root helper: without it
+        no helper can be moved, so the move is refused here rather than after every change.
+        """
         for node in [move["own"], move["target"], *move["members"]]:
             answer = cls.ask(move, node, CHECK, {"primaryId": move["own"]})
             if node == move["own"] and not answer.get("primary"):
                 raise cls.StepError(node, TEXT["not_primary"])
             if node != move["own"] and answer.get("follows") != move["own"]:
                 raise cls.StepError(node, TEXT["not_secondary"].format(node=node))
+            cls.check_steps(move, node, answer)
             if node == move["own"]:
                 move["helper_key"] = answer.get("ticketKey") or ""
                 move["own_key"] = answer.get("jwtKey") or ""
             if answer.get("helper"):
                 move.setdefault("helpers", []).append(node)
+        helpers = move.get("helpers", [])
+        if helpers and not move.get("helper_key"):
+            raise cls.StepError(move["own"], TEXT["no_ticket_key"].format(node=helpers[0]))
+
+    @classmethod
+    def check_steps(cls, move: dict[str, Any], node: str, answer: Mapping[str, Any]) -> None:
+        """Refuses a node that cannot run a step the move will send it."""
+        can = answer.get("steps")
+        if not isinstance(can, list):
+            raise cls.StepError(node, TEXT["update"].format(node=node))
+        part = "own" if node == move["own"] else "target" if node == move["target"] else "member"
+        needed = [*NEEDS[part], *([TICKET_KEY] if answer.get("helper") else [])]
+        missing = [step for step in needed if step not in can]
+        if missing:
+            raise cls.StepError(node, TEXT["cannot"].format(node=node, steps=", ".join(missing)))
+
+    @classmethod
+    def snapshot_files(cls, move: dict[str, Any], node: str) -> tuple[str, ...]:
+        """The files the move may change on `node`: all of them on the target, else two."""
+        return FILES if node == move["target"] else FOLLOWER_FILES
 
     @classmethod
     def step_snapshot(cls, move: dict[str, Any]) -> None:
@@ -460,7 +567,8 @@ class MovePrimary:
         move["snapped"] = []
         for node in [move["own"], move["target"], *move["members"]]:
             move["snapped"].append(node)  # a lost answer may still have left copies
-            cls.ask(move, node, SNAPSHOT, {"move": move["id"]})
+            files = list(cls.snapshot_files(move, node))
+            cls.ask(move, node, SNAPSHOT, {"move": move["id"], "files": files})
 
     @classmethod
     def step_accounts(cls, move: dict[str, Any]) -> None:
@@ -471,23 +579,28 @@ class MovePrimary:
 
     @classmethod
     def step_bridges(cls, move: dict[str, Any]) -> None:
-        """The old primary stops its bridges; the new one starts the same ones."""
-        cls.undo(
+        """The old primary stops its bridges; the new one starts the same ones.
+
+        Each undo is recorded once its step may have run: a refused stop leaves nothing to start.
+        """
+        own, target = move["own"], move["target"]
+        stopped = cls.changing(
             move,
-            "bridges",
-            move["own"],
-            lambda: cls.ask(move, move["own"], BRIDGES_START, {"move": move["id"]}),
+            own,
+            BRIDGES_STOP,
+            {"move": move["id"]},
+            lambda: cls.ask(move, own, BRIDGES_START, {"move": move["id"]}),
         )
-        running = cls.ask(move, move["own"], BRIDGES_STOP, {"move": move["id"]}).get("bridges", [])
+        running = stopped.get("bridges", [])
         if not running:
             return
-        cls.undo(
+        cls.changing(
             move,
-            "bridges",
-            move["target"],
-            lambda: cls.ask(move, move["target"], BRIDGES_STOP, {"bridges": running}),
+            target,
+            BRIDGES_START,
+            {"bridges": running},
+            lambda: cls.ask(move, target, BRIDGES_STOP, {"bridges": running}),
         )
-        cls.ask(move, move["target"], BRIDGES_START, {"bridges": running})
 
     @classmethod
     def step_role(cls, move: dict[str, Any]) -> None:
@@ -585,13 +698,19 @@ class MovePrimary:
 
     @classmethod
     def sealed(cls, move: dict[str, Any]) -> bool | None:
-        """Whether the new primary refuses the old primary now; None when it does not answer."""
+        """Whether the new primary refuses the old primary now; None when that is not known.
+
+        Only the hop's own refusal for a node with no primary key proves the seal took; any
+        other refusal (a clock skew, a step not wired yet) or no answer leaves it unknown.
+        """
         transport: FleetTransport = move["transport"]
         try:
             answer = dict(transport.run(move["target"], CHECK, {}))
         except Exception:  # noqa: BLE001 - an unreachable node is the third answer
             return None
-        return not answer.get("ok")
+        if answer.get("ok"):
+            return False
+        return True if answer.get("refused") == SEALED_REFUSAL else None
 
     # ----- each node's side [key]
 
@@ -620,13 +739,16 @@ class MovePrimary:
             TICKET_KEY: cls.node_ticket_key,
         }
         if action in NOT_HERE:
-            return {"ok": False, "summary": TEXT["not_wired"].format(step=action)}
+            wired = cls.WIRED.get(action)
+            if wired is None:
+                return {"ok": False, "summary": TEXT["not_wired"].format(step=action)}
+            return dict(wired(inputs))
         handler = handlers.get(action)
         if handler is None:
             return {"ok": False, "summary": TEXT["unknown"]}
         try:
             return handler(inputs)
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
             return {"ok": False, "summary": TEXT["bad_input"]}
 
     @classmethod
@@ -657,32 +779,79 @@ class MovePrimary:
 
     @classmethod
     def node_snapshot(cls, inputs: Mapping[str, Any]) -> Answer:
-        """Copies every file the move touches into a private folder; a missing one is noted."""
+        """Copies the named files into a private folder; a missing one is noted.
+
+        `inputs["files"]` names the files the move may change here (of FILES); no other file is
+        copied, so none other is ever put back. The accounts database is copied with SQLite's
+        backup, a consistent copy even while a connection writes it.
+        """
         folder = cls.copy_dir(inputs)
+        names = [str(name) for name in inputs["files"]]
+        if not names or any(name not in FILES for name in names):
+            raise ValueError("files")
         folder.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
         folder.chmod(PRIVATE_DIR_MODE)
-        for name, path in cls.paths().items():
-            copy = folder / name
-            if path.exists():
-                cls.write(copy, path.read_bytes(), PRIVATE_MODE)
-                (folder / f"{name}.mode").write_text(f"{path.stat().st_mode & 0o777:o}")
-            else:
+        paths = cls.paths()
+        for name in names:
+            path, copy = paths[name], folder / name
+            if not path.exists():
                 (folder / f"{name}.absent").write_text("")
+            elif name == ACCOUNTS:
+                cls.sqlite_copy(path, copy, PRIVATE_MODE)
+            else:
+                cls.write(copy, path.read_bytes(), PRIVATE_MODE)
+            if path.exists():
+                (folder / f"{name}.mode").write_text(f"{path.stat().st_mode & 0o777:o}")
         return {"ok": True}
 
     @classmethod
     def node_restore(cls, inputs: Mapping[str, Any]) -> Answer:
-        """Puts every copied file back byte for byte and mode for mode; removes one that was absent."""
+        """Puts back each file the snapshot copied, mode for mode; removes one that was absent.
+
+        Only the snapshot's files are touched, and a file that still equals its copy is left as
+        it is. The accounts database goes back through SQLite's backup into the live file, so a
+        connection that holds it open keeps reading and writing the restored database.
+        """
         folder = cls.copy_dir(inputs)
         if not folder.is_dir():
             return {"ok": False, "summary": TEXT["missing"]}
         for name, path in cls.paths().items():
             if (folder / f"{name}.absent").exists():
-                path.unlink(missing_ok=True)
+                sidecars = SQLITE_SIDECARS if name == ACCOUNTS else ()
+                for suffix in ("", *sidecars):
+                    path.with_name(path.name + suffix).unlink(missing_ok=True)
             elif (folder / name).exists():
-                mode = int((folder / f"{name}.mode").read_text() or "600", 8)
-                cls.write(path, (folder / name).read_bytes(), mode)
+                cls.restore_file(name, path, folder)
         return {"ok": True}
+
+    @classmethod
+    def restore_file(cls, name: str, path: Path, folder: Path) -> None:
+        """Puts one copied file back; a file that already equals its copy is not rewritten."""
+        copy = folder / name
+        mode = int((folder / f"{name}.mode").read_text() or "600", 8)
+        if name == ACCOUNTS:
+            cls.sqlite_copy(copy, path, mode)
+        elif not (
+            path.exists()
+            and path.stat().st_mode & 0o777 == mode
+            and path.read_bytes() == copy.read_bytes()
+        ):
+            cls.write(path, copy.read_bytes(), mode)
+
+    @staticmethod
+    def sqlite_copy(source: Path, target: Path, mode: int) -> None:
+        """Copies the database at `source` into `target` with SQLite's backup, never a rename.
+
+        The target file keeps its inode, so a connection open on it sees the copied database.
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(target, os.O_CREAT | os.O_RDWR, mode))
+        target.chmod(mode)
+        with (
+            contextlib.closing(sqlite3.connect(source)) as src,
+            contextlib.closing(sqlite3.connect(target)) as dst,
+        ):
+            src.backup(dst)
 
     @classmethod
     def node_forget(cls, inputs: Mapping[str, Any]) -> Answer:
@@ -716,7 +885,13 @@ class MovePrimary:
         data = base64.b64decode(text, validate=True)
         if len(data) > MAX_ACCOUNTS_BYTES or not data.startswith(b"SQLite format 3\x00"):
             raise ValueError("accounts")
-        cls.write(cls.paths()["accounts"], data, PRIVATE_MODE)
+        with tempfile.TemporaryDirectory(prefix="ragon-move-") as work:
+            staged = Path(work) / "accounts.db"
+            cls.write(staged, data, PRIVATE_MODE)
+            try:
+                cls.sqlite_copy(staged, cls.paths()["accounts"], PRIVATE_MODE)
+            except sqlite3.DatabaseError as error:
+                raise ValueError("accounts") from error
         return {"ok": True}
 
     @classmethod
@@ -791,6 +966,7 @@ class MovePrimary:
         public = paths["ticketPublic"]
         return {
             "ok": True,
+            "steps": [step for step in NODE_STEPS if step not in NOT_HERE or step in cls.WIRED],
             "primary": primary,
             "follows": None if primary else NodeSettings.pinned_primary(),
             "keyMatches": bool(expected) and pinned.exists() and pinned.read_bytes() == expected,
