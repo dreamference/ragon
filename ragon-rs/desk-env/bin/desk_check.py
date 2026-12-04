@@ -171,6 +171,8 @@ def check(args: list[str], *, root: Path, worker_command, docs_command: Path | N
     if mode not in FILE_TYPES or not source.is_file():
         print("Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files.")
         return 2
+    # Work reads measured facts after the single-line opening record.
+    report_name = source.name.replace("\r", r"\r").replace("\n", r"\n")
     if len(args) > 1:
         docs_command = Path(args[1]).absolute()
     with tempfile.TemporaryDirectory(prefix="ragon-desk-check-") as directory:
@@ -178,13 +180,13 @@ def check(args: list[str], *, root: Path, worker_command, docs_command: Path | N
         try:
             inspected = _stage(worker_command, root, scratch, source, mode, "_inspect")
         except (CheckError, OSError) as error:
-            print(f"Could not open {source.name}: {error}")
+            print(f"Could not open {report_name}: {error}")
             return 2
         facts = inspected["facts"]
         findings = inspected["findings"]
         text_source = source
         images = []
-        first = f"Opened {source.name}."
+        first = f"Opened {report_name}."
         try:
             pdf, text_source = _prepare_preview(
                 worker_command, root, scratch, source, mode, inspected
@@ -210,7 +212,7 @@ def check(args: list[str], *, root: Path, worker_command, docs_command: Path | N
                 elif mode == "pptx":
                     facts.append("Text overflow is unavailable without rendered slides.")
         except (CheckError, OSError) as error:
-            first = f"Opened {source.name}, but the visual or recalculation check failed."
+            first = f"Opened {report_name}, but the visual or recalculation check failed."
             findings.append(str(error))
         extracted = _extract(docs_command, text_source)
         if extracted is None:
