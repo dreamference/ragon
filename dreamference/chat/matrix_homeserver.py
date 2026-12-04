@@ -708,27 +708,6 @@ class MatrixHomeserver:
         return True
 
     @classmethod
-    def typed_matrix_start_command(cls, raw_argv: list[str]) -> str | None:
-        """Returns the exact `ragon-admin matrix start ...` command as typed, or None if invalid."""
-        match raw_argv:
-            case ["matrix", "start"]:
-                return "ragon-admin matrix start"
-            case ["matrix", "start", "--network", ("overlay" | "tailscale") as net]:
-                return f"ragon-admin matrix start --network {net}"
-            case ["matrix", "start", ("--network=overlay" | "--network=tailscale") as opt]:
-                return f"ragon-admin matrix start {opt}"
-            case _:
-                return None
-
-    @classmethod
-    def refuse_cli_if_secondary(cls, raw_argv: list[str]) -> bool:
-        """Refuses a valid `matrix start` CLI invocation on a secondary before logging or sandbox setup."""
-        typed = cls.typed_matrix_start_command(raw_argv)
-        if typed is None:
-            return False
-        return cls._refuse_if_secondary(None, typed_command=typed)
-
-    @classmethod
     def _refuse_if_secondary(cls, network: str | None, typed_command: str | None = None) -> bool:
         """Prints the spec §2.2 refusal on stderr and returns True when this node is a secondary."""
         from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
