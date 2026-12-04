@@ -1,9 +1,7 @@
 import { useEffect, useState } from "react";
 import type { NodeInfo } from "../../../transport";
-import { choose, confirm, follow, moveRequest, start, stepLines, type MoveState, type MoveTransport } from "./moveFlow";
+import { choose, confirm, follow, followDelay, moveRequest, start, stepLines, type MoveState, type MoveTransport } from "./moveFlow";
 import { moveText as t } from "./text";
-
-const FOLLOW_MS = 3000;
 
 /** The view of one wizard page, with no hooks: the page and the tests share it. */
 export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
@@ -37,7 +35,7 @@ export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
         <button type="button" onClick={() => void navigator.clipboard?.writeText(line)}>{t.copy}</button></li>)}</ul>}
       <ul>{stepLines(state.steps).map((line, i) => <li key={i}>{line}</li>)}</ul>
     </>}
-    {state.phase === "failed" && <p role="alert">{state.line}</p>}
+    {(state.phase === "failed" || state.phase === "lost") && <p role="alert">{state.line}</p>}
   </section>;
 }
 
@@ -45,13 +43,14 @@ export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
 export function MovePage({ nodes, primary, transport }: { nodes: NodeInfo[]; primary: string; transport: MoveTransport }) {
   const [state, setState] = useState<MoveState>(() => choose(nodes, primary));
   const [tick, setTick] = useState(0);
-  // While the job runs (and while the primary is out of reach, spec 4.6) the job is read again
-  // every few seconds: an unchanged answer bumps the tick so the next read is scheduled.
+  // While the job runs the job is read again every few seconds; while the primary is out of reach
+  // (spec 4.6) the reads back off for five minutes, then the page shows the last known state.
+  // An unchanged answer bumps the tick so the next read is scheduled.
   useEffect(() => {
     if (state.phase !== "running") return;
     const timer = setTimeout(() => {
       void follow(transport, primary, state).then(next => (next === state ? setTick(n => n + 1) : setState(next)));
-    }, FOLLOW_MS);
+    }, followDelay(state));
     return () => clearTimeout(timer);
   }, [state, tick, transport, primary]);
   const target = "target" in state ? state.target : "";

@@ -3,7 +3,7 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { NodeInfo } from "../../../transport";
 import { MoveBody } from "./MovePage";
-import { choose, confirm, ended, follow, mockMove, start, type MoveResult } from "./moveFlow";
+import { BACKOFF_MAX_MS, FOLLOW_MS, RECONNECT_MS, choose, confirm, ended, follow, followDelay, mockMove, start, type MoveResult } from "./moveFlow";
 
 const nodes: NodeInfo[] = [
   { id: "n-old", name: "old", state: "online" },
@@ -60,5 +60,35 @@ describe("A30 move primary", () => {
     expect(page(manual)).toContain("<code>On n-member: ragon-admin node primary n-old</code>");
     expect(page(ended(moved, "n-old", "n-new"))).toContain("n-new is the primary now. Open Admin mode on n-new to continue.");
     expect(ended(undefined, "n-old", "n-new")).toMatchObject({ phase: "failed" });
+  });
+
+  it("backs off while the primary does not answer, then shows the last known state after five minutes (spec 4.6)", async () => {
+    const running = { phase: "running" as const, target: "n-new", job: "job1" };
+    const down = mockMove({ down: true });
+    expect(followDelay(running)).toBe(FOLLOW_MS);
+    let state = await follow(down, "n-old", running, 1000);
+    expect(state).toMatchObject({ phase: "running", misses: 1, since: 1000 });
+    const delays: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      if (state.phase !== "running") throw new Error(state.phase);
+      delays.push(followDelay(state));
+      state = await follow(down, "n-old", state, 2000 + i);
+    }
+    expect(delays).toEqual([3000, 6000, 12000, 24000, BACKOFF_MAX_MS, BACKOFF_MAX_MS]);
+    if (state.phase !== "running") throw new Error(state.phase);
+    expect(await follow(mockMove(), "n-old", state, 5000)).toEqual(running);
+    const lost = await follow(down, "n-old", state, 1000 + RECONNECT_MS);
+    expect(lost).toMatchObject({ phase: "lost", target: "n-new" });
+    expect(page(lost)).toContain("n-old has not answered for five minutes; the move was still running when it last answered. Open Admin mode on n-new");
+  });
+
+  it("names a lost seal: the new node is the primary and nothing was rolled back", () => {
+    const unsealed: MoveResult = { ok: false, summary: "", primary: "n-new", steps, manual: ["On n-new: rm ~/.config/dreamference/primary-jwt.pub.pem"] };
+    const state = ended(unsealed, "n-old", "n-new");
+    expect(state.phase).toBe("manual");
+    const html = page(state);
+    expect(html).toContain("n-new is the primary now and every node follows it, but n-new did not confirm its last step. Nothing was rolled back.");
+    expect(html).not.toContain("could not be set back");
+    expect(html).toContain("<code>On n-new: rm ~/.config/dreamference/primary-jwt.pub.pem</code>");
   });
 });

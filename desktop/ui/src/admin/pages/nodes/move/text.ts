@@ -32,6 +32,11 @@ export const moveText = {
   moved: (to: string) => `${to} is the primary now. Open Admin mode on ${to} to continue.`,
   rolledBack: (from: string) => `The move failed and was rolled back. ${from} is still the primary.`,
   notRolledBack: "The move failed and some nodes could not be set back. Run these at each node:",
+  unsealed: (to: string) =>
+    `${to} is the primary now and every node follows it, but ${to} did not confirm its last step. Nothing was rolled back. Run this on ${to}:`,
+  lost: (from: string, to: string) =>
+    `${from} has not answered for five minutes; the move was still running when it last answered. Open Admin mode on ${to} to see how it ended, or on ${from} if it is still the primary.`,
+  jobEnded: (state: string) => `The move's job ended (${state}) without an answer.`,
   failed: "The primary did not accept the request.",
   copy: "Copy",
 } as const;

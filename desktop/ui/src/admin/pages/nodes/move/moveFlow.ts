@@ -21,11 +21,19 @@ export type MoveState =
   | { phase: "choose"; candidates: string[]; blocked: string | null }
   | { phase: "confirm"; target: string; lines: string[] }
   | { phase: "step-up"; target: string }
-  | { phase: "running"; target: string; job: string }
+  /** `misses` counts the job reads in a row that got no answer, the first of them at `since`. */
+  | { phase: "running"; target: string; job: string; misses?: number; since?: number }
   | { phase: "moved"; target: string; line: string }
   | { phase: "rolled-back"; line: string; steps: MoveResult["steps"] }
   | { phase: "manual"; line: string; manual: string[]; steps: MoveResult["steps"] }
+  | { phase: "lost"; target: string; line: string }
   | { phase: "failed"; line: string };
+
+/** A running job is read every few seconds; with no answer the reads back off (spec 4.6). */
+export const FOLLOW_MS = 3000;
+export const BACKOFF_MAX_MS = 30_000;
+/** How long the page keeps trying to reach the primary before it shows the job's last known state. */
+export const RECONNECT_MS = 5 * 60_000;
 
 /** The first page: every secondary is a candidate, and one offline node blocks the move (every node must follow). */
 export function choose(nodes: NodeInfo[], primary: string): MoveState {
@@ -61,18 +69,32 @@ export async function start(transport: MoveTransport, primary: string, target: s
 export function ended(result: MoveResult | undefined, primary: string, target: string): MoveState {
   if (!result) return { phase: "failed", line: t.failed };
   if (result.ok && result.primary === target) return { phase: "moved", target, line: t.moved(target) };
+  // The seal's answer was lost: the target is the primary and nothing was rolled back.
+  if (result.primary === target) return { phase: "manual", line: t.unsealed(target), manual: result.manual, steps: result.steps };
   if (result.manual.length > 0) return { phase: "manual", line: t.notRolledBack, manual: result.manual, steps: result.steps };
   return { phase: "rolled-back", line: t.rolledBack(primary), steps: result.steps };
 }
 
-/** Reads the job once; a running job stays on the running page. */
-export async function follow(transport: MoveTransport, primary: string, state: Extract<MoveState, { phase: "running" }>): Promise<MoveState> {
+type Running = Extract<MoveState, { phase: "running" }>;
+
+/** The wait before the next read of the job: steady while it answers, doubling up to a cap while it does not. */
+export function followDelay(state: Running): number {
+  const misses = state.misses ?? 0;
+  return misses === 0 ? FOLLOW_MS : Math.min(FOLLOW_MS * 2 ** (misses - 1), BACKOFF_MAX_MS);
+}
+
+/** Reads the job once: a running job stays on the running page; an end shows the job record's answer.
+ *  With no answer the page backs off, and after five minutes without one it shows the last known state. */
+export async function follow(transport: MoveTransport, primary: string, state: Running, now: number = Date.now()): Promise<MoveState> {
   try {
     const job = await transport.job(primary, state.job);
-    if (job.state === "running") return state;
+    if (job.state === "running") return state.misses ? { phase: "running", target: state.target, job: state.job } : state;
+    if (!job.result) return { phase: "failed", line: t.jobEnded(job.state) };
     return ended(job.result, primary, state.target);
   } catch {
-    return state;
+    const since = state.since ?? now;
+    if (now - since >= RECONNECT_MS) return { phase: "lost", target: state.target, line: t.lost(primary, state.target) };
+    return { ...state, misses: (state.misses ?? 0) + 1, since };
   }
 }
 
@@ -80,7 +102,7 @@ export async function follow(transport: MoveTransport, primary: string, state: E
 export const stepLines = (steps: MoveResult["steps"]) =>
   steps.map(s => `${s.ok ? "✓" : "✗"} ${t.steps[s.step] ?? s.step}${s.ok ? "" : `: ${s.summary}`}`);
 
-export function mockMove(options: { result?: MoveResult; stepUp?: boolean; reject?: boolean } = {}): MoveTransport & { calls: Request[] } {
+export function mockMove(options: { result?: MoveResult; stepUp?: boolean; reject?: boolean; down?: boolean } = {}): MoveTransport & { calls: Request[] } {
   const calls: Request[] = [];
   return {
     calls,
@@ -91,6 +113,9 @@ export function mockMove(options: { result?: MoveResult; stepUp?: boolean; rejec
       return { summary: "started", job: "job1" };
     },
     stepUp: async () => "token",
-    job: async () => (options.result ? { state: options.result.ok ? "done" : "failed", result: options.result } : { state: "running" }),
+    job: async () => {
+      if (options.down) throw new Error("unreachable");
+      return options.result ? { state: options.result.ok ? "done" : "failed", result: options.result } : { state: "running" };
+    },
   };
 }
