@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 pub use ragon_node_locator::Node;
 use ragon_node_locator as locator;
 
@@ -535,6 +535,7 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     // Whatever an earlier resolve proved is not carried into this one (a long-lived process may
     // resolve again after leaving the overlay).
     crate::proxy::bind_overlay(None);
+    crate::destination::reset();
     let inputs = inputs();
     let resolution = resolve(&inputs, &MdnsBrowser);
     let missed = browse_missed(&resolution);
@@ -546,6 +547,9 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
             return overlay_host_session(&crate::auth::system_resolver, locator::codex_home().as_deref(), &host, locator::remembered().as_ref()).await;
         }
         Resolution::Host(host) => {
+            if let Some(secured) = checked_overlay(&host, inputs.remembered.as_ref()).await? {
+                return Ok(secured);
+            }
             if on_own_port(&inputs) {
                 wait_for_own_port(&host, OWN_PORT_WAIT).await?;
             }
@@ -617,6 +621,25 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     Ok(host)
 }
 
+/// A remembered node on a VPN address still proves its identity by certificate name.
+async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
+    let home = locator::codex_home().context("missing client home")?;
+    let crate::destination::Destination::Overlay(addresses) = crate::destination::inspect(host, &home)? else {
+        return Ok(None);
+    };
+    if addresses.is_empty() {
+        return overlay_host_session(&crate::auth::system_resolver, Some(&home), host, node).await.map(Some);
+    }
+    let url = reqwest::Url::parse(host)?;
+    let name = url.host_str().unwrap_or("").trim_matches(['[', ']']);
+    let Some(node) = node.filter(|n| n.overlay_name_is_its_own() && n.address.eq_ignore_ascii_case(name)) else {
+        bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY);
+    };
+    let node = Node { model_port: url.port_or_known_default().unwrap_or(node.model_port), ..node.clone() };
+    let resolve = |_: &str, port: u16| addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), port)).collect();
+    overlay_session(&resolve, Some(&home), &node).await.map(Some)
+}
+
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
 /// first and returns `https://<overlay name>:<port>`, with the name bound to the addresses the proof
 /// used and the pin as the only root for every launcher client and, through patch 0047, Codex's. A
@@ -662,10 +685,8 @@ pub async fn overlay_host_session(resolver: crate::auth::Resolver<'_>, home: Opt
 /// §5.1, §6). Anything else keeps `host`. At the node's overlay name a refusal never advises
 /// dropping the pin (`auth::not_the_pinned_node_line`).
 async fn secured(host: String, node: &Node) -> anyhow::Result<String> {
-    if crate::proxy::is_overlay_host(&host) {
-        bail!("{}", crate::auth::NO_PIN_OVERLAY);
-    }
-    let Some(home) = locator::codex_home() else { return Ok(host) };
+    if let Some(gate) = checked_overlay(&host, Some(node)).await? { return Ok(gate); }
+    let home = locator::codex_home().context("missing client home")?;
     Ok(match crate::auth::secure_gate_at(&host, &home, &node.node, label(node), at_overlay_name(node)).await? {
         crate::auth::Secured::Https(gate) => gate,
         crate::auth::Secured::AsIs => host,
@@ -711,10 +732,7 @@ fn choose(adverts: &[Advert], gone: Option<&str>, interactive: bool) -> anyhow::
 }
 
 async fn answers(host: &str) -> bool {
-    let Ok(client) = crate::proxy::direct_client(Duration::from_secs(2)) else {
-        return false;
-    };
-    crate::served_model(&client, host).await.is_some()
+    served(host).await.is_some()
 }
 
 /// The node this session picked as the least loaded of several, set once by [`resolve_host`]. It
@@ -725,15 +743,9 @@ static SESSION_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
 /// one that did not answer within two seconds. A node busy with other sessions answers later, so
 /// this is the load the client can see: nothing that changes minute to minute is advertised.
 async fn answer_times(adverts: &[Advert]) -> Vec<Option<Duration>> {
-    let Ok(client) = crate::proxy::direct_client(Duration::from_secs(2)) else {
-        return vec![None; adverts.len()];
-    };
-    let asks = adverts.iter().map(|advert| {
-        let (client, host) = (&client, advert.node.model_url());
-        async move {
-            let started = Instant::now();
-            crate::served_model(client, &host).await.map(|_| started.elapsed())
-        }
+    let asks = adverts.iter().map(|advert| async move {
+        let started = Instant::now();
+        served(&advert.node.model_url()).await.map(|_| started.elapsed())
     });
     futures::future::join_all(asks).await
 }
@@ -823,13 +835,13 @@ pub fn remember_enrolled(node: &Node) -> Result<(), String> {
 }
 
 fn write_node_file(path: &Path, node: &Node) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let staging = path.with_file_name(format!(".{}.{}.tmp", locator::NODE_FILE, std::process::id()));
-    std::fs::write(&staging, node.render())?;
-    std::fs::rename(&staging, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&staging);
+    crate::destination::update_record(path, |record| {
+        let mut next: serde_json::Value = serde_json::from_str(&node.render())?;
+        for key in ["netbird_network", "netbird_domain"] {
+            if let Some(value) = record.get(key) { next[key] = value.clone(); }
+        }
+        *record = next;
+        Ok(())
     })
 }
 
@@ -947,21 +959,13 @@ pub async fn run_cli(args: &[String]) -> i32 {
             use_overlay(&path, &name, yes).await
         }
         Request::Use(name) | Request::UseConfirmed(name) => {
-            let adverts = MdnsBrowser.browse(Some(&named(&name)));
-            let node = match pick(&adverts, &name) {
+            let node = match pick_destination(&path, &name) {
                 Ok(node) => node,
                 Err(message) => {
-                    eprintln!("{}", with_hint(message, wifi_hint(adverts.is_empty())));
+                    eprintln!("{message}");
                     return 1;
                 }
             };
-            let reachable = answers(&node.model_url()).await;
-            let mut remembered = node.clone();
-            remembered.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-            if let Err(error) = write_node_file(&path, &remembered) {
-                eprintln!("Could not write {}: {error}", path.display());
-                return 1;
-            }
             // A node with accounts is used at its HTTPS gate, by name, with its CA pinned here.
             let host = match secured(node.model_url(), &node).await {
                 Ok(host) => host,
@@ -970,6 +974,13 @@ pub async fn run_cli(args: &[String]) -> i32 {
                     return 1;
                 }
             };
+            let reachable = answers(&host).await;
+            let mut remembered = node.clone();
+            remembered.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+            if let Err(error) = write_node_file(&path, &remembered) {
+                eprintln!("Could not write {}: {error}", path.display());
+                return 1;
+            }
             println!("Using node {} at {host}.", label(&node));
             if let Some(why) = crate::auth::https_fallback() {
                 println!("{why}");
@@ -1215,8 +1226,25 @@ pub fn peers_json(peers: &[Node], remembered: Option<&Node>) -> serde_json::Valu
 }
 
 async fn served(host: &str) -> Option<crate::ServedModel> {
-    let client = crate::proxy::direct_client(Duration::from_secs(2)).ok()?;
+    let home = locator::codex_home()?;
+    let route = crate::destination::require_direct(host, &home).ok()?;
+    let client = route.apply(crate::proxy::direct_client_builder(Duration::from_secs(2))).build().ok()?;
     crate::served_model(&client, host).await
+}
+
+/// Refuse or prove a typed VPN address before the first probe or discovery fallback.
+fn pick_destination(path: &Path, name: &str) -> anyhow::Result<Node> {
+    if let Ok(typed) = pick(&[], name) {
+        let home = path.parent().context("missing client home")?;
+        if matches!(crate::destination::inspect(&typed.model_url(), home)?, crate::destination::Destination::Overlay(_)) {
+            return Ok(match locator::remembered_at(path).filter(|n| n.address.eq_ignore_ascii_case(&typed.address)) {
+                Some(node) => Node { model_port: typed.model_port, ..node },
+                None => typed,
+            });
+        }
+    }
+    let adverts = MdnsBrowser.browse(Some(&named(name)));
+    pick(&adverts, name).map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
 }
 
 /// The node `name` names among those that answered; or, when none does and `name` is an address
@@ -1262,7 +1290,18 @@ pub fn pick(adverts: &[Advert], name: &str) -> Result<Node, String> {
 }
 
 fn forget(path: &Path) -> Vec<String> {
-    match std::fs::remove_file(path) {
+    let result = crate::destination::update_record(path, |record| {
+        if record.get("address").is_none() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        if record.get("netbird_network").is_some() {
+            record.as_object_mut().expect("node record").retain(|k, _| matches!(k.as_str(), "netbird_network" | "netbird_domain"));
+        } else {
+            *record = serde_json::Value::Null;
+        }
+        Ok(())
+    });
+    match result {
         Ok(()) => vec!["Forgotten. The next start looks for a node on the network again.".to_string()],
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec!["No node was remembered.".to_string()],
         Err(error) => vec![format!("Could not remove {}: {error}", path.display())],
@@ -2258,9 +2297,10 @@ mod tests {
         let node = Node { last_seen: "2015-10-02T09:00:00+01:00".into(), ..spark1().node };
         assert!(write_node_file(&path, &node).is_ok());
         assert_eq!(locator::remembered_at(&path), Some(node));
-        // No staging file is left beside it.
-        let left: Vec<String> = std::fs::read_dir(dir.join("home")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(left, vec![locator::NODE_FILE.to_string()]);
+        // Only the stable lock and record remain, never a partial staging file.
+        let mut left: Vec<String> = std::fs::read_dir(dir.join("home")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [locator::NODE_FILE, "node.json.lock"]);
         assert_eq!(forget(&path), vec!["Forgotten. The next start looks for a node on the network again.".to_string()]);
         assert_eq!(forget(&path), vec!["No node was remembered.".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
