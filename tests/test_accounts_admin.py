@@ -163,3 +163,25 @@ def test_accounts_admin_bind_prints_one_json_line_with_a_working_key_and_unbind_
     assert AccountsAdmin.run(_parse("unbind", "dave", "signal", "+15550002"), store) == 0
     assert AccountsAdmin.run(_parse("bind", "ghost", "signal", "+1"), store) == 1
     assert AccountsAdmin.run(_parse("bind", "dave", "fax", "+1"), store) == 1
+
+
+def test_cli_role_changes_revoke_only_scoped_keys_without_an_intervening_request(tmp_path):
+    store = _store(tmp_path, [])
+    store.create_user("root", "pw")
+    person = store.create_user("operator", "pw")
+    assert AccountsAdmin.run(_parse("promote", "operator"), store) == 0
+    token = store.issue_refresh_token("operator", "ragon-web", "")
+    session = store.session_for_refresh(token)
+    scoped = store.mint_admin_key(person["user_id"], session["session_id"], "ci", 60)
+    ordinary = store.mint_key("operator", "laptop")
+
+    # The CLI opens a separate connection to the primary's DB and matches names case-insensitively.
+    cli_store = _store(tmp_path, [])
+    assert AccountsAdmin.run(_parse("demote", "OPERATOR"), cli_store) == 0
+    assert AccountsAdmin.run(_parse("promote", "OPERATOR"), cli_store) == 0
+
+    assert store.verify_key(scoped, allow_admin=True) is None
+    assert store.verify_key(ordinary) is not None
+    assert store.admin_key_hashes(person["user_id"]) == []
+    replacement = store.mint_admin_key(person["user_id"], session["session_id"], "ci", 60)
+    assert store.verify_key(replacement, allow_admin=True) is not None

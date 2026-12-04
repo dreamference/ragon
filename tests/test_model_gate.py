@@ -1096,7 +1096,15 @@ def test_only_the_auth_routes_go_to_the_accounts_service():
         "/ragon/v1/setup",
     ):
         assert ModelGateService.is_account_route(path), path
-    for path in ("/v1/responses", "/v1/models", "/ragon/v1/usersX", "/oauth", "/ragon-gate"):
+    for path in (
+        "/v1/responses",
+        "/v1/models",
+        "/ragon/v1/usersX",
+        "/oauth",
+        "/ragon-gate",
+        "/internal/admin/identity",
+        "/internal/admin/keys",
+    ):
         assert not ModelGateService.is_account_route(path), path
 
 

@@ -187,3 +187,20 @@ def test_export_link_carries_the_base_url_and_dies_with_the_keep(fx: Fixture) ->
     fx.store.db.execute("UPDATE lifecycle_exports SET expires = ?", (fx.now + DAY,))
     with pytest.raises(AccountsError):
         fx.life.redeem_export(token)
+
+
+def test_restoring_a_disabled_admin_never_revives_the_scoped_key(fx: Fixture) -> None:
+    fx.store.set_role("ana", "admin")
+    session = fx.store.session_for_refresh(fx.token)
+    assert session is not None
+    key = fx.store.mint_admin_key(fx.uid, session["session_id"], "ci", 60)
+    assert fx.store.verify_key(key, allow_admin=True) is not None
+
+    fx.life.remove("ANA", "root")
+    fx.life.restore("ana", "root")
+
+    assert fx.store.user_by_name("ana")["role"] == "admin"
+    assert fx.store.verify_key(key, allow_admin=True) is None
+    assert fx.store.admin_key_hashes(fx.uid) == []
+    with pytest.raises(AccountsError, match="active admin session"):
+        fx.store.mint_admin_key(fx.uid, session["session_id"], "ci", 60)

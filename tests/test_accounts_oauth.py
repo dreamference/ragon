@@ -1039,3 +1039,60 @@ def test_the_device_flow_refuses_the_ragon_web_client(oauth, users):
         },
     )
     assert (status, body["error"]) == (400, "unauthorized_client")
+
+
+def test_admin_keys_are_scoped_expire_and_release_their_names(
+    oauth, users, store, lines, monkeypatch
+):
+    me = "/ragon/v1/users/me"
+    endpoint = "/internal/admin/keys"
+    identity = "/internal/admin/identity"
+    session = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    member = store.mint_key("t-bob", "ci")
+    node = store.ensure_service_account("00000000")
+    service = store.mint_key(node["username"], "ci")
+    ordinary = store.mint_key("t-alice", "laptop")
+
+    status, headers, body = call(oauth, "POST", endpoint, session, {"name": "ci", "life": 60})
+    assert status == 200 and headers["Cache-Control"] == "no-store"
+    scoped = body["key"]
+    digest = hashlib.sha256(scoped.encode()).hexdigest()
+    assert call(oauth, "GET", me, scoped)[0] == 401
+    assert call(oauth, "DELETE", endpoint, scoped, {"hash": digest})[0] == 401
+    assert call(oauth, "GET", identity, scoped)[2]["admin_key"] is True
+    assert call(oauth, "GET", endpoint, session)[2] == {"hashes": [digest]}
+    assert digest not in store.export_json()
+    assert call(oauth, "POST", endpoint, session, {"name": "ci", "life": 60})[0] == 409
+    assert call(oauth, "POST", endpoint, session, {"name": "laptop", "life": 60})[0] == 409
+    assert (
+        call(oauth, "POST", endpoint, session, {"name": "long", "life": 90 * 86400 + 1})[0] == 400
+    )
+    assert call(oauth, "POST", endpoint, member, {"name": "ci", "life": 60})[0] == 403
+    assert (
+        call(
+            oauth,
+            "DELETE",
+            endpoint,
+            session,
+            {"hash": hashlib.sha256(ordinary.encode()).hexdigest()},
+        )[0]
+        == 404
+    )
+
+    expires = store.db.execute("SELECT expires FROM admin_key_expiry").fetchone()[0]
+    with monkeypatch.context() as clock:
+        clock.setattr("dreamference.accounts.accounts_store.time.time", lambda: expires)
+        assert call(oauth, "GET", identity, scoped)[0] == 401
+        assert call(oauth, "GET", endpoint, session)[2] == {"hashes": []}
+        status, _, body = call(oauth, "POST", endpoint, session, {"name": "ci", "life": 60})
+        assert status == 200 and body["key"] != scoped
+        replacement = body["key"]
+        assert call(oauth, "DELETE", endpoint, session, {"hash": digest})[0] == 404
+        assert call(oauth, "GET", identity, replacement)[0] == 200
+        replacement_hash = hashlib.sha256(replacement.encode()).hexdigest()
+        assert call(oauth, "DELETE", endpoint, session, {"hash": replacement_hash})[0] == 200
+        assert call(oauth, "GET", identity, replacement)[0] == 401
+    for key in (member, service, ordinary):
+        assert call(oauth, "GET", me, key)[0] == 200
+        assert call(oauth, "GET", identity, key)[2]["admin_key"] is False
+    assert all(scoped not in line and replacement not in line for line in lines)
