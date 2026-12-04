@@ -7,7 +7,6 @@ primary's key, is for another node, is expired or used, or whose inputs are not 
 """
 
 import base64
-import fcntl
 import hashlib
 import hmac
 import json
@@ -151,7 +150,7 @@ class NodeAdminHop:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         with os.fdopen(descriptor, "r+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            NodeServe.lock_exclusive(handle)
             live: dict[str, float] = {}
             for line in handle.read().splitlines():
                 seen, _, until = line.partition(" ")
@@ -304,6 +303,9 @@ class NodeAdminHop:
         entry = catalogue.load_catalogue()["actions"][action]
         if not (entry.get("long") or entry.get("cuts")):
             return cls.hop_refused("not_long")
+        grey = NodeServe.admin_platform_answer(action, job=True)
+        if grey is not None:
+            return grey
         admin = cls.hop_admin(envelope)
         record = AdminJobs.start(
             {

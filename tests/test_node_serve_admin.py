@@ -181,3 +181,52 @@ def test_serve_routes_the_operations(member, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert Serve.serve("admin-job explode") == 2
     assert Serve.serve("admin-action extra") == 2
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_windows_and_mac_members_take_the_hop_and_grey_what_they_cannot_do(
+    platform, member, monkeypatch
+):
+    import types
+
+    from dreamference.admin.runner import AdminRunner
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "msvcrt",
+        types.SimpleNamespace(LK_LOCK=1, locking=lambda fileno, mode, size: None),
+    )
+    monkeypatch.setattr("sys.platform", platform)
+    # The hop itself works: a good envelope is accepted, a used nonce is still refused.
+    assert _answer(_envelope(nonce=f"{platform}-1"))["ok"] is True
+    assert _answer(_envelope(nonce=f"{platform}-1"))["refused"] == "used"
+    # An action the member's platform cannot do comes back greyed with its reason, never missing.
+    grey = Hop.hop_job_start(
+        {"action": "server.start", "inputs": {}, "admin": {"id": "a", "username": "a"}}
+    )
+    assert grey["greyed"] is True and grey["reason"] and grey["ok"] is False
+    # A job needs a user unit: a cross-platform long action is greyed as a job on these members.
+    job = Hop.hop_job_start({"action": "model.download", "inputs": {}})
+    assert job["greyed"] is True and "jobs" in job["reason"]
+    assert AdminRunner.platform_answer("model.download", platform) is None
+
+
+def test_the_member_lock_and_executable_work_without_fcntl(monkeypatch, tmp_path):
+    import types
+
+    from dreamference.node.node_serve import NodeServe
+
+    locked = []
+    fake = types.SimpleNamespace(
+        LK_LOCK=1, locking=lambda fileno, mode, size: locked.append((mode, size))
+    )
+    monkeypatch.setitem(__import__("sys").modules, "msvcrt", fake)
+    monkeypatch.setattr("sys.platform", "win32")
+    with Path(tmp_path / "lock").open("w+") as handle:
+        NodeServe.lock_exclusive(handle)
+    assert locked == [(1, 1)]
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    (scripts / "ragon-admin.exe").write_text("")
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
+    assert NodeServe.admin_executable().endswith("ragon-admin.exe")

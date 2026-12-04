@@ -25,6 +25,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import KEY_COMMENT, WIPE_TOKEN_PREFIX, NodePairing
 
 # A paired sender's copy of one signed adapter (RAGON_ADAPTERS §6.4), after the model.
+WINDOWS: Final[str] = "win32"
 RECEIVE_OPERATION: Final[str] = "adapter-receive"
 
 # A neighbour at the same site switching one of this node's configured smart plugs (node_power_cycle.py).
@@ -104,11 +105,67 @@ class NodeServe:
             str: The absolute path of this node's `ragon-admin`. sshd runs the forced command
             with a minimal PATH, so the line names the program by path.
         """
-        linked = Path("~/.local/bin/ragon-admin").expanduser()
+        suffix = ".exe" if sys.platform == WINDOWS else ""
+        linked = Path(f"~/.local/bin/ragon-admin{suffix}").expanduser()
         if linked.exists():
             return str(linked)
-        candidate = Path(sys.executable).parent / "ragon-admin"
-        return str(candidate if candidate.exists() else Path(sys.argv[0]).resolve())
+        # A Windows install keeps its console scripts in `Scripts`, beside the interpreter.
+        for folder in (Path(sys.executable).parent, Path(sys.executable).parent / "Scripts"):
+            candidate = folder / f"ragon-admin{suffix}"
+            if candidate.exists():
+                return str(candidate)
+        return str(Path(sys.argv[0]).resolve())
+
+    @classmethod
+    def lock_exclusive(cls, handle) -> None:
+        """Takes an exclusive lock on an open file, on Linux, macOS and Windows.
+
+        Args:
+            handle: An open file; the lock lasts until it is closed.
+        """
+        if sys.platform == WINDOWS:
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            return
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX)
+
+    @classmethod
+    def admin_platform_answer(
+        cls, action: str, job: bool = False, platform: str | None = None
+    ) -> dict | None:
+        """The greyed answer when this member's platform cannot carry out `action`, else None.
+
+        Args:
+            action: A catalogue action id.
+            job: True for a start as a job; jobs are user units, which only Linux members have.
+            platform: `linux`, `darwin` or `win32`; this node's when absent.
+
+        Returns:
+            dict | None: The runner's greyed answer (`ok` false, `greyed`, `reason`), never a missing action.
+        """
+        from dreamference.admin.runner import LINUX, PLATFORM_NAMES, AdminRunner
+
+        platform = platform or AdminRunner.platform_name()
+        grey = AdminRunner.platform_answer(action, platform)
+        if grey is None and job and platform != LINUX:
+            reason = (
+                f"This node runs {PLATFORM_NAMES.get(platform, platform)}; "
+                "long actions run as jobs, which need Linux for now."
+            )
+            return {
+                "ok": False,
+                "summary": reason,
+                "fields": {},
+                "log": [],
+                "once": {},
+                "greyed": True,
+                "reason": reason,
+            }
+        return grey
 
     @classmethod
     def key_tag(cls, public_key: str) -> str:
