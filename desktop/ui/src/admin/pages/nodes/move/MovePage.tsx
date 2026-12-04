@@ -1,0 +1,62 @@
+import { useEffect, useState } from "react";
+import type { NodeInfo } from "../../../transport";
+import { choose, confirm, follow, moveRequest, start, stepLines, type MoveState, type MoveTransport } from "./moveFlow";
+import { moveText as t } from "./text";
+
+const FOLLOW_MS = 3000;
+
+/** The view of one wizard page, with no hooks: the page and the tests share it. */
+export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
+  state: MoveState; primary: string; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
+}) {
+  return <section className="admin-move">
+    <h2>{t.title}</h2>
+    {state.phase === "choose" && <>
+      <p>{t.intro(primary)}</p>
+      {state.blocked && <p role="alert">{state.blocked}</p>}
+      <label>{t.choose}{" "}
+        <select disabled={!!state.blocked} defaultValue="" onChange={e => onPick(e.target.value)}>
+          <option value="" disabled />
+          {state.candidates.map(id => <option key={id} value={id}>{id}</option>)}
+        </select></label>
+    </>}
+    {state.phase === "confirm" && <>
+      {state.lines.map((line, i) => i === 0 ? <h3 key={i}>{line}</h3> : <p key={i}>{line}</p>)}
+      <button type="button" onClick={onBack}>{t.back}</button>
+      <button type="button" className="danger" onClick={onStart}>{t.start}</button>
+    </>}
+    {state.phase === "step-up" && <form onSubmit={e => { e.preventDefault(); onProof(String(new FormData(e.currentTarget).get("password") ?? "")); }}>
+      <label>{t.stepUp} <input name="password" type="password" autoComplete="current-password" /></label>
+      <button type="submit">{t.start}</button>
+    </form>}
+    {state.phase === "running" && <p role="status">{t.running(state.target)}</p>}
+    {state.phase === "moved" && <p role="status">{state.line}</p>}
+    {(state.phase === "rolled-back" || state.phase === "manual") && <>
+      <p role="alert">{state.line}</p>
+      {state.phase === "manual" && <ul>{state.manual.map(line => <li key={line}><code>{line}</code>{" "}
+        <button type="button" onClick={() => void navigator.clipboard?.writeText(line)}>{t.copy}</button></li>)}</ul>}
+      <ul>{stepLines(state.steps).map((line, i) => <li key={i}>{line}</li>)}</ul>
+    </>}
+    {state.phase === "failed" && <p role="alert">{state.line}</p>}
+  </section>;
+}
+
+/** The move-primary wizard on the primary: choose, confirm (with the password), then follow the job to its end. */
+export function MovePage({ nodes, primary, transport }: { nodes: NodeInfo[]; primary: string; transport: MoveTransport }) {
+  const [state, setState] = useState<MoveState>(() => choose(nodes, primary));
+  useEffect(() => {
+    if (state.phase !== "running") return;
+    const timer = setTimeout(() => { void follow(transport, primary, state).then(setState); }, FOLLOW_MS);
+    return () => clearTimeout(timer);
+  }, [state, transport, primary]);
+  const target = "target" in state ? state.target : "";
+  return <MoveBody state={state} primary={primary}
+    onPick={id => setState(confirm(nodes, primary, id))}
+    onBack={() => setState(choose(nodes, primary))}
+    onStart={() => { void start(transport, primary, target).then(setState); }}
+    onProof={password => {
+      void transport.stepUp(moveRequest(primary, target), password)
+        .then(token => start(transport, primary, target, token), () => ({ phase: "failed", line: t.failed }) as MoveState)
+        .then(setState);
+    }} />;
+}
