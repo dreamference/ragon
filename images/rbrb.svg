@@ -54,7 +54,7 @@
 <text class="hd" x="224.0" y="118.0" text-anchor="middle" font-size="12" font-weight="bold">11.72 %</text>
 <text class="hd" x="336.0" y="128.1" text-anchor="middle" font-size="12" font-weight="bold">10.15 %</text>
 <text class="hd" x="448.0" y="133.3" text-anchor="middle" font-size="12" font-weight="bold">2026-W48 so far 14.49 %</text>
-<text class="hd" x="560.0" y="213.8" text-anchor="end" font-size="12" font-weight="bold">2026-W49 so far 1.91 %</text>
+<text class="hd" x="560.0" y="213.8" text-anchor="end" font-size="12" font-weight="bold">2026-W49 so far 1.90 %</text>
 <text class="hd" x="56" y="386" font-size="14" font-weight="bold">Quality band: revert rate (%), Ragon vs others</text>
 <line class="gr" x1="56" y1="560.0" x2="616" y2="560.0"/>
 <text class="tx" x="50" y="564.0" text-anchor="end">0</text>
