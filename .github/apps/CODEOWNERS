@@ -95,6 +95,11 @@
 /.gitignore                                     @dreamference/release
 /.gitmodules                                    @dreamference/release
 /scripts/package_ragon.sh                   @dreamference/release
+/.github/workflows/amd-linux-platform.yml        @dreamference/release
+/scripts/amd_linux_release_check.sh             @dreamference/release
+/scripts/amd_linux_release_check.ids            @dreamference/release
+/tests/test_amd_linux_ci.py                    @dreamference/release
+/tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
