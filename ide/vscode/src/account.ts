@@ -131,7 +131,7 @@ export class AccountGate {
   /**
    * auth.json changed: reads the state once more (one read at a time; a change during a read means
    * one more). When the stored session has gone since the last read, this window's child is told
-   * `account/logout`. Never throws.
+   * `account/logout`, and the panel to read its state again. Never throws or rejects.
    */
   authChanged(): Promise<void> {
     if (this.checking) {
@@ -139,11 +139,16 @@ export class AccountGate {
       return this.checking;
     }
     this.checking = (async () => {
-      do {
-        this.again = false;
-        await this.checkOnce();
-      } while (this.again);
-      this.checking = null;
+      try {
+        do {
+          this.again = false;
+          await this.checkOnce();
+        } while (this.again);
+      } catch {
+        // A part of the host threw (a panel already gone): the next change checks again.
+      } finally {
+        this.checking = null;
+      }
     })();
     return this.checking;
   }
@@ -157,13 +162,28 @@ export class AccountGate {
     } catch {
       return;
     }
+    if (await this.observe(state, true)) this.host.refresh?.();
+  }
+
+  /**
+   * Compares a state read, the watch's or the panel's own, with the last one and keeps it. When the
+   * stored session has gone in between, this window's child is told `account/logout`: whichever read
+   * sees the change first acts on it, so the panel reading its state before the watch's read cannot
+   * hide it. Resolves with whether the stored sign-in changed.
+   *
+   * @param unknownWasSignedIn - Whether a first read (nothing known yet) counts as a change from
+   *   signed in: yes for a change of the file; no for the panel's first read when it opens, as its
+   *   child started from the same file.
+   */
+  private async observe(state: AccountState, unknownWasSignedIn: boolean): Promise<boolean> {
     // An unreadable state (the node not reached) says nothing about the stored sign-in; this window's own
-    // sign-out makes the change itself and says so to its child.
-    if (state.error !== null || this.signingOut) return;
+    // sign-out makes the change itself and tells its child.
+    if (state.error !== null || this.signingOut) return false;
     const before = this.known;
-    const now = this.remember(state);
-    if (before !== null && before.signedIn === now.signedIn && before.user === now.user) return;
-    if (before?.signedIn !== false && !now.signedIn) {
+    const now = { signedIn: state.signedIn || state.apiKey, user: state.user };
+    this.known = now;
+    if (before !== null && before.signedIn === now.signedIn && before.user === now.user) return false;
+    if ((before === null ? unknownWasSignedIn : before.signedIn) && !now.signedIn) {
       // Not signOut(): its `ragon logout` fallback would delete whatever entry is active now. With no
       // child running there is no cached auth to drop; the next child reads the file at its start.
       try {
@@ -172,14 +192,7 @@ export class AccountGate {
         // No child runs.
       }
     }
-    this.host.refresh?.();
-  }
-
-  /** Keeps what a state read says of the stored sign-in, when the read worked. */
-  private remember(state: AccountState): Known {
-    const known = { signedIn: state.signedIn || state.apiKey, user: state.user };
-    if (state.error === null) this.known = known;
-    return known;
+    return true;
   }
 
   /** One account message from the panel; never throws, and a refusal names no value the message carried. */
@@ -195,7 +208,7 @@ export class AccountGate {
           const ragon = this.host.ragon();
           if (!ragon) throw new Error(TEXT.notInstalled);
           const state = await accountState(ragon, this.host.locale(), run, env);
-          this.remember(state);
+          await this.observe(state, false);
           return state;
         }
         case "account/signIn": {
