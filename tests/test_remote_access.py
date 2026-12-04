@@ -939,7 +939,11 @@ def seams(monkeypatch):
     monkeypatch.setattr(
         RemoteNodePeer,
         "enrol",
-        classmethod(lambda cls, ca, url, key, node, yes: log.append(("join", url, key)) or True),
+        classmethod(
+            lambda cls, ca, url, key, node, yes, peer_name=None: (
+                log.append(("join", url, key)) or True
+            )
+        ),
     )
     monkeypatch.setattr(
         RemoteAccess,
@@ -1047,7 +1051,7 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
         stop_gate(gate)
 
 
-@pytest.mark.parametrize("failure", ["absent", "duplicate", "suffix"])
+@pytest.mark.parametrize("failure", ["unavailable", "duplicate", "suffix"])
 def test_failed_management_check_retries_the_enrolled_legacy_peer(monkeypatch, seams, failure):
     from dreamference.node.node_identity import NodeIdentity
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -1058,11 +1062,15 @@ def test_failed_management_check_retries_the_enrolled_legacy_peer(monkeypatch, s
     RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
     peer = {"name": name.split(".")[0], "dns_label": name}
     peers = {
-        "absent": [],
+        "unavailable": [],
         "duplicate": [peer, peer],
         "suffix": [{**peer, "dns_label": name.replace(".", "-1.", 1)}],
     }[failure]
-    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: peers))
+    monkeypatch.setattr(
+        RemoteControlPlane,
+        "peers",
+        classmethod(lambda cls, d, t: peers if peers or failure != "unavailable" else None),
+    )
     # Exercise the production management response parser without its discovery wait.
     monkeypatch.setattr(
         RemoteAccess,
@@ -1078,6 +1086,31 @@ def test_failed_management_check_retries_the_enrolled_legacy_peer(monkeypatch, s
     assert RemoteAccess.setup(BOX, yes=True) == 0
     assert name in ModelGateTls.names()
     assert not any(entry[0] == "join" for entry in seams)
+
+
+@pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
+def test_setup_recovers_a_missing_peer_with_its_enrolled_label(monkeypatch, seams, prefix):
+    name = _label(prefix).rstrip(".")
+    label = name.split(".")[0]
+    RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
+    peers = []
+    used_names = []
+
+    def enrol(*args, peer_name):
+        used_names.append(peer_name)
+        peers.append({"name": peer_name, "dns_label": name})
+        return True
+
+    monkeypatch.setattr(RemoteNodePeer, "enrol", classmethod(enrol))
+    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: peers))
+    monkeypatch.setattr(
+        RemoteAccess,
+        "node_label",
+        classmethod(lambda cls, d, t, n: REAL_NODE_LABEL(d, t, n, seconds=0)),
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert used_names == [label]
+    assert RemoteSettings.read()["overlay_name"] == name
 
 
 @pytest.mark.parametrize("damage", ["missing-key", "different-root"])
