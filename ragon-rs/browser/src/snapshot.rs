@@ -491,16 +491,21 @@ impl<'a> NameTree<'a> {
 // These sources identify the name without consulting the rest of the AX tree.
 fn literal_or_value_name(node: &Value) -> Option<&str> {
     let name = ax_string(node, "name")?;
+    // Submit and image inputs can have authored captions on non-editable buttons.
+    let caption_button = ax_string(node, "role") == Some("button") && !has_editable_value(node);
     let mut literal = None;
     for source in name_sources(node) {
-        if source["attribute"] == "value" {
+        let attribute = source["attribute"].as_str();
+        if attribute == Some("value") && !caption_button {
             return Some("");
         }
-        if matches!(source["type"].as_str(), Some("attribute" | "placeholder"))
-            && matches!(
-                source["attribute"].as_str(),
-                Some("aria-label" | "title" | "placeholder" | "aria-placeholder")
-            )
+        let authored_attribute = match attribute {
+            Some("aria-label" | "title" | "placeholder" | "aria-placeholder") => true,
+            Some("value" | "alt") => caption_button,
+            _ => false,
+        };
+        if authored_attribute
+            && matches!(source["type"].as_str(), Some("attribute" | "placeholder"))
             && ax_string(source, "value") == Some(name)
         {
             literal = Some(name);
@@ -881,6 +886,88 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(resolved, id);
+        }
+    }
+
+    #[test]
+    fn authored_button_captions_survive_beside_an_editor_and_invalidate_old_refs() {
+        let fixture = |submit: &str, image: &str, draft: &str| {
+            let mut nodes = vec![root(1, "frame", &["2", "3", "4"])];
+            for (id, role, attribute, name) in [
+                (2, "button", "value", submit),
+                (3, "button", "alt", image),
+                (4, "textbox", "value", draft),
+            ] {
+                let mut control = node(id, role, name, &[]);
+                control["parentId"] = json!("1");
+                control["name"]["sources"] = json!([{
+                    "type": "attribute", "attribute": attribute,
+                    "value": {"type": "computedString", "value": name},
+                }]);
+                if role == "textbox" {
+                    control["value"] = json!({"type": "string", "value": name});
+                }
+                nodes.push(control);
+            }
+            nodes
+        };
+        let mut snapshots = Snapshots::default();
+        let snapshot = snapshots
+            .capture(
+                "tab",
+                None,
+                request(
+                    "tab",
+                    "doc",
+                    fixture("Send form", "Preview image", "Draft one"),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot.text,
+            concat!(
+                "button \"Send form\" [ref=e1]\n",
+                "button \"Preview image\" [ref=e2]\n",
+                "textbox \"\" [ref=e3]\n",
+            )
+        );
+        let current = fixture("Send form", "Preview image", "Draft two");
+        for (reference, label, id) in [
+            ("e1", "Send form", 2),
+            ("e2", "Preview image", 3),
+            ("e3", "", 4),
+        ] {
+            assert_eq!(
+                snapshots
+                    .resolve_click(
+                        "tab",
+                        reference,
+                        label,
+                        request("tab", "doc", current.clone())
+                    )
+                    .unwrap(),
+                id
+            );
+        }
+        for (reference, old_label, changed) in [
+            (
+                "e1",
+                "Send form",
+                fixture("Submit form", "Preview image", "Draft two"),
+            ),
+            (
+                "e2",
+                "Preview image",
+                fixture("Send form", "Open image", "Draft two"),
+            ),
+        ] {
+            assert_eq!(
+                snapshots
+                    .resolve_click("tab", reference, old_label, request("tab", "doc", changed))
+                    .unwrap_err()
+                    .to_string(),
+                STALE_REF,
+            );
         }
     }
 
