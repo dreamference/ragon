@@ -146,6 +146,22 @@ def test_a_systemctl_that_raises_fails_the_job_and_forgets_its_secrets(monkeypat
     assert not (AdminJobs.job_dir(record["id"]) / ".secrets.json").exists()
 
 
+@pytest.mark.parametrize("failed_file", ["log.txt", ".record.json.*.tmp"])
+def test_a_failed_create_leaves_no_secrets(monkeypatch, failed_file):
+    private_open = AdminJobs.private_open
+
+    def fail_open(path, flags):
+        if path.match(failed_file):
+            raise OSError("job file creation failed")
+        return private_open(path, flags)
+
+    monkeypatch.setattr(AdminJobs, "private_open", staticmethod(fail_open))
+    with pytest.raises(OSError, match="job file creation failed"):
+        AdminJobs.create("node-1", "models.download", {"hfToken": "s3cret"}, ADMIN)
+
+    assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
+
+
 def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     record = start(inputs={"model": "m1", "token": "s3cret"}, secret_fields=("token",))
     directory = AdminJobs.job_dir(record["id"])

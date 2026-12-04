@@ -476,14 +476,15 @@ class AdminJobs:
         cls.private_dir(cls.jobs_dir())
         directory.mkdir(mode=PRIVATE_DIR_MODE)
         directory.chmod(PRIVATE_DIR_MODE)
+        os.close(cls.private_open(directory / LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+        cls.write(record)
+        # Publish the record before persisting secrets so the job can be found for cleanup.
         if hidden:
             descriptor = cls.private_open(
                 directory / SECRETS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL
             )
             with os.fdopen(descriptor, "w") as handle:
                 json.dump(hidden, handle)
-        os.close(cls.private_open(directory / LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
-        cls.write(record)
         return record
 
     @classmethod
