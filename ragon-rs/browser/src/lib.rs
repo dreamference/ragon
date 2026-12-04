@@ -2,5 +2,6 @@
 //! This is the skeleton: it lists the tools of §4.2 with their annotations and answers every
 //! call with a not-implemented error. Later rows fill in the browser behind each tool.
 
+pub mod config;
 pub mod mcp;
 pub mod tools;
