@@ -400,10 +400,15 @@ def test_the_key_is_appended_on_a_line_of_its_own_when_the_file_has_no_final_new
 )
 def test_an_unsafe_matching_helper_is_rewritten(role_fleet, meta):
     machine = FakeSession.machines["new-node"] = StandIn()
-    machine.files = {HELPER_PATH: HostRootHelper.render()}
+    machine.files = {
+        HELPER_PATH: HostRootHelper.render(
+            node_id="node-a", mdns_service=HostRootHelper.mdns_service_text("node-a")
+        )
+    }
     machine.meta = {HELPER_PATH: meta}
     assert provision() == 0
     assert any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
+    assert machine.files[HELPER_PATH] == HostRootHelper.render()
 
 
 @pytest.mark.parametrize(
@@ -473,7 +478,12 @@ def test_trusted_folders_leave_the_helper_and_dropin_to_the_file_checks(role_fle
 
 def test_a_pinned_node_keeps_its_pins_after_a_role_run(role_fleet):
     ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
-    pinned = HostRootHelper.render(ticket, DESKTOP_RELEASE_PROFILE)
+    pinned = HostRootHelper.render(
+        ticket,
+        DESKTOP_RELEASE_PROFILE,
+        node_id="node-a",
+        mdns_service=HostRootHelper.mdns_service_text("node-a"),
+    )
     machine = FakeSession.machines["new-node"] = StandIn()
     machine.files = {HELPER_PATH: pinned}
     assert provision() == 0
@@ -483,13 +493,15 @@ def test_a_pinned_node_keeps_its_pins_after_a_role_run(role_fleet):
 
 def test_a_stale_pinned_helper_is_rewritten_with_its_pins(role_fleet):
     ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
-    stale = HostRootHelper.render(ticket, DESKTOP_RELEASE_PROFILE).replace("set -", "set -e\n#", 1)
+    node_id = "node-a"
+    mdns_service = HostRootHelper.mdns_service_text(node_id) + "<!-- installed service -->\n"
+    pinned = HostRootHelper.render(ticket, DESKTOP_RELEASE_PROFILE, node_id, mdns_service)
+    stale = pinned.replace("set -", "set -e\n#", 1)
     machine = FakeSession.machines["new-node"] = StandIn()
     machine.files = {HELPER_PATH: stale}
     assert provision() == 0
-    now = HostRootHelper.installed_pins(machine.files[HELPER_PATH])
-    assert now["ticket_key"].strip() == ticket
-    assert now["desktop_profile"] == DESKTOP_RELEASE_PROFILE
+    assert machine.files[HELPER_PATH] == pinned
+    assert any(HELPER_PATH in c and "base64 -d" in c for c in machine.commands)
 
 
 @pytest.mark.parametrize(

@@ -341,10 +341,9 @@ class NodeRoleProvisioner:
     def _pinned_helper(session: FleetSession, password: str | None) -> str:
         """Render the helper with the pins the node's safe, installed copy carries.
 
-        As `HostRootHelper.install` does for the ticket key (and `status` for the desktop
-        profile): a role run must not drop what A6 pinned, while any non-release desktop
-        profile pin is cleared. A node with no safe helper, or one whose pins no longer render,
-        gets the unpinned helper.
+        Carry the ticket key, node ID and mDNS service text forward from the installed helper.
+        Keep the desktop profile only if it matches the release profile. A node with no safe
+        helper, or one whose pins no longer render, gets the unpinned helper.
 
         Args:
             session: The open session.
@@ -362,6 +361,8 @@ class NodeRoleProvisioner:
             return HostRootHelper.render(
                 pinned.get("ticket_key", "").strip() or None,
                 desktop_profile if desktop_profile == DESKTOP_RELEASE_PROFILE else "",
+                node_id=pinned.get("node_id", "").strip() or None,
+                mdns_service=pinned.get("mdns_service", ""),
             )
         except ValueError:
             return HostRootHelper.render()
