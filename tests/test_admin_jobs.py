@@ -131,6 +131,19 @@ def test_a_failing_prepare_step_fails_the_job_and_forgets_its_secrets(monkeypatc
     assert "bad path" in record["note"]
     assert AdminJobs.read(record["id"])["state"] == "failed"
     assert not (AdminJobs.job_dir(record["id"]) / ".secrets.json").exists()
+    assert not any(c[0] == "start" for c in fake.calls)
+
+
+def test_a_systemctl_that_raises_fails_the_job_and_forgets_its_secrets(monkeypatch):
+    def missing(cls, arguments):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(AdminJobs, "install_unit", classmethod(lambda cls, admin_bin: None))
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(missing))
+    record = start(inputs={"token": "s3cret"}, secret_fields=("token",))
+    assert record["state"] == "failed"
+    assert AdminJobs.read(record["id"])["state"] == "failed"
+    assert not (AdminJobs.job_dir(record["id"]) / ".secrets.json").exists()
 
 
 def test_secrets_never_reach_the_record_but_reach_the_function(manager):
