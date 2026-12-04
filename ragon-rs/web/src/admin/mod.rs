@@ -800,6 +800,12 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
         }
     }
+    // A move of the primary holds every node's lock until its job ends (§4.5, §5.2). Only a board
+    // that reads member jobs to their end can see that end, so without one the move is not started
+    // at all: nothing is sent and no lock is taken (row A30-F2 wires its caller and that board).
+    if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().tracks_member_jobs() {
+        return refuse(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
+    }
     // A repeated nonce does not run the action again. Its cached answer omits once-only output.
     let now = admin.clock.now();
     match admin.state().peek(&caller.user_id, &nonce, now) {
@@ -872,8 +878,11 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     };
     match outcome {
         RunAnswer::Started { job, member } => {
-            // Without a member job board, no completion read can release a bound lock.
-            if member && !admin.jobs.board().tracks_member_jobs() {
+            // Without a member job board no read here can see the job end, so the primary lets go
+            // once the member has started it, and the member's own job record holds its node until
+            // the job ends (`AdminJobs.change_holder`, §5.2). A group lock is never let go here:
+            // without such a board it is refused before anything runs, above.
+            if member && locked.len() == 1 && !admin.jobs.board().tracks_member_jobs() {
                 release();
             } else {
                 admin.state().bind_group(&locked, &job);

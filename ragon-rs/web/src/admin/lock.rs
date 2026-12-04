@@ -163,8 +163,15 @@ impl State {
         }
     }
 
-    /// A job ended on `node`: its lock there is let go, and every other lock it took with it.
+    /// A job ended on `node`: its lock there is let go, and every other lock it took with it. Only
+    /// a node the job holds speaks for it: an end read from a node outside the job's group (or with
+    /// a job id the node's lock does not name) lets nothing go.
     pub fn release_job(&mut self, node: &str, job: &str) {
+        let in_group = self.groups.get(job).is_some_and(|nodes| nodes.iter().any(|each| each == node));
+        let holds = self.locks.get(node).is_some_and(|held| held.job.as_deref() == Some(job));
+        if !in_group && !holds {
+            return;
+        }
         self.release(node, Some(job));
         for other in self.groups.remove(job).unwrap_or_default() {
             self.release(&other, Some(job));
@@ -241,6 +248,26 @@ mod tests {
             assert_eq!(state.holder(node), None);
         }
         assert_eq!(state.holder("n4").unwrap().job.as_deref(), Some("bbbbbbbbbbbbbbbb"), "another job keeps its lock");
+    }
+
+    #[test]
+    fn an_end_read_from_a_node_outside_the_group_lets_nothing_go() {
+        let mut state = State::default();
+        state.take_all(&ids(&["n1", "n2"]), holder("ana", "node.primary")).unwrap();
+        state.bind_group(&ids(&["n1", "n2"]), "aaaaaaaaaaaaaaaa");
+        state.take_all(&ids(&["n3"]), holder("bo", "chat.stop")).unwrap();
+        state.bind_group(&ids(&["n3"]), "bbbbbbbbbbbbbbbb");
+        // n3 answers an end for the group's job id: it does not hold that job, so it is not heard.
+        state.release_job("n3", "aaaaaaaaaaaaaaaa");
+        state.release_job("n9", "aaaaaaaaaaaaaaaa");
+        for node in ["n1", "n2"] {
+            assert_eq!(state.holder(node).unwrap().job.as_deref(), Some("aaaaaaaaaaaaaaaa"));
+        }
+        assert_eq!(state.holder("n3").unwrap().job.as_deref(), Some("bbbbbbbbbbbbbbbb"));
+        state.release_job("n2", "aaaaaaaaaaaaaaaa");
+        for node in ["n1", "n2"] {
+            assert_eq!(state.holder(node), None);
+        }
     }
 
     #[test]

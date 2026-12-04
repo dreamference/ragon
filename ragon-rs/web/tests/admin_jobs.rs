@@ -322,6 +322,8 @@ struct Board {
     logs: Mutex<HashMap<String, (Vec<String>, bool)>>,
     cancelled: Mutex<Vec<(String, String, String)>>,
     refuse_cancel: Mutex<Option<String>>,
+    /// The state a cancel answers when set (a unit that still stops); `cancelled` otherwise.
+    cancel_state: Mutex<Option<String>>,
     down: Mutex<bool>,
 }
 
@@ -341,9 +343,10 @@ impl JobBoard for Board {
             return Box::pin(async move { Err(JobError::Refused(reason)) });
         }
         self.cancelled.lock().unwrap().push((id.to_string(), by_id.to_string(), by_name.to_string()));
+        let state = self.cancel_state.lock().unwrap().clone().unwrap_or_else(|| "cancelled".into());
         let mut entries = self.entries.lock().unwrap();
         let found = entries.iter_mut().find(|e| e["id"] == id).map(|e| {
-            e["state"] = json!("cancelled");
+            e["state"] = json!(state);
             e.clone()
         });
         Box::pin(async move { found.ok_or(JobError::Missing) })
@@ -467,6 +470,112 @@ async fn a_job_that_must_not_stop_half_way_answers_409_with_the_boards_sentence(
     assert_eq!(send(&env, &Spec::post("cancel", json!({ "job": JOB2, "nonce": uuid(20) }))).await.0, StatusCode::OK);
     assert_eq!(send(&env, &Spec::post("cancel", json!({ "job": "dddddddddddddddd", "nonce": uuid(21) }))).await.0, StatusCode::NOT_FOUND);
     assert_eq!(send(&env, &Spec::post("cancel", json!({ "job": JOB2 }))).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_cancel_that_has_not_ended_the_job_keeps_its_lock_until_a_read_sees_the_end() {
+    let (env, board) = with_board("cancel-stopping").await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: JOB2.into(), member: true };
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "node.add", json!({}), 30))).await.0, StatusCode::ACCEPTED);
+    *board.cancel_state.lock().unwrap() = Some("running".into());
+    let (status, body) = send(&env, &Spec::post("cancel", json!({ "job": JOB2, "nonce": uuid(31) }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(held(&env).await["action"], "node.add", "the unit still stops: the job keeps its node");
+    board.entries.lock().unwrap().iter_mut().find(|e| e["id"] == JOB2).unwrap()["state"] = json!("cancelled");
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={JOB2}"))).await.0, StatusCode::OK);
+    assert!(held(&env).await.is_null(), "the read that sees the end lets it go");
+}
+
+// The group lock of a move of the primary (ADMIN_UI §4.5, §5.2; rows A30-F1, A30-F2).
+
+const MOVE: &str = "dddddddddddddddd";
+const N3: &str = "33333333-3333-4333-8333-333333333333";
+
+/// Who holds a node's change lock, as the page reads it.
+async fn lock_of(env: &Env, node: &str) -> Value {
+    let nodes = json_of(&send(env, &Spec::get("nodes")).await.1);
+    nodes["nodes"].as_array().unwrap().iter().find(|each| each["id"] == node).map(|each| each["lock"].clone()).unwrap_or(Value::Null)
+}
+
+fn move_body(nonce: u32) -> Value {
+    json!({ "node": N1, "action": "node.primary", "inputs": { "primaryId": N2 }, "nonce": uuid(nonce), "stepUp": "good" })
+}
+
+#[tokio::test]
+async fn a_move_of_the_primary_is_refused_while_no_board_reads_member_jobs_to_their_end() {
+    let env = env("move-no-board", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: MOVE.into(), member: true };
+    let (status, body) = send(&env, &Spec::post("run", move_body(1))).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(runs(&env), 0, "nothing was sent");
+    assert!(lock_of(&env, N1).await.is_null() && lock_of(&env, N2).await.is_null(), "no lock was taken");
+    assert_eq!(last_audit(&env)["result"], "refused: group lock needs a job board");
+    assert!(env.tokens.asked.lock().unwrap().is_empty(), "the step-up was not spent");
+    // Pinning a node (`self`) is no move: it takes its own node's lock only, as before.
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
+    let pin = json!({ "node": N1, "action": "node.primary", "inputs": { "self": true }, "nonce": uuid(2), "stepUp": "good" });
+    assert_eq!(send(&env, &Spec::post("run", pin)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_move_of_the_primary_takes_every_node_or_none_and_holds_them_to_the_jobs_end() {
+    let (env, board) = with_board("move-group").await;
+    board.entries.lock().unwrap().clear();
+    // Another admin's job holds N2: the move takes nothing and names it.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: JOB3.into(), member: true };
+    assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.stop", json!({}), 1)).as_token(BO)).await.0, StatusCode::ACCEPTED);
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: MOVE.into(), member: true };
+    let (status, body) = send(&env, &Spec::post("run", move_body(2))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(json_of(&body)["holder"]["action"], "chat.stop");
+    assert!(lock_of(&env, N1).await.is_null(), "all or none: N1 was not taken");
+    assert_eq!(runs(&env), 1);
+    board.entries.lock().unwrap().push(entry(JOB3, N2, "chat.stop", "done", "2026-12-04T10:00:00Z"));
+    assert_eq!(send(&env, &Spec::get("jobs")).await.0, StatusCode::OK);
+    assert!(lock_of(&env, N2).await.is_null());
+
+    for (round, end) in ["done", "failed", "cancelled", "interrupted"].into_iter().enumerate() {
+        let job = format!("{:x}", 0xd0u64 + round as u64).repeat(8);
+        *env.answer.lock().unwrap() = RunAnswer::Started { job: job.clone(), member: true };
+        let nonce = 10 + 10 * round as u32;
+        let (status, body) = send(&env, &Spec::post("run", move_body(nonce))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        for node in [N1, N2] {
+            assert_eq!(lock_of(&env, node).await["action"], "node.primary", "the move holds {node}");
+        }
+        // Not an end: a running or unreadable job, a board that is down, a state nobody knows,
+        // and an end read from a node the move does not hold, all keep every lock.
+        board.entries.lock().unwrap().retain(|e| e["id"] != job.as_str());
+        for state in ["queued", "running", "unknown", "paused", ""] {
+            board.entries.lock().unwrap().push(entry(&job, N2, "node.primary", state, "2026-12-04T11:00:00Z"));
+            send(&env, &Spec::get("jobs")).await;
+            send(&env, &Spec::get(&format!("job?job={job}"))).await;
+            board.entries.lock().unwrap().retain(|e| e["id"] != job.as_str());
+        }
+        board.entries.lock().unwrap().push(json!({ "id": job, "node": N2, "action": "node.primary" }));
+        send(&env, &Spec::get("jobs")).await;
+        board.entries.lock().unwrap().clear();
+        board.entries.lock().unwrap().push(entry(&job, N3, "node.primary", end, "2026-12-04T11:00:00Z"));
+        send(&env, &Spec::get("jobs")).await;
+        *board.down.lock().unwrap() = true;
+        assert_eq!(send(&env, &Spec::get("jobs")).await.0, StatusCode::NOT_IMPLEMENTED);
+        *board.down.lock().unwrap() = false;
+        for node in [N1, N2] {
+            assert_eq!(lock_of(&env, node).await["action"], "node.primary", "{end}: {node} is still held");
+        }
+        // A second admin is refused on any node of the group while the move runs.
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
+        let busy = send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), nonce + 1)).as_token(BO)).await;
+        assert_eq!(busy.0, StatusCode::CONFLICT, "{}", busy.1);
+        // The end, read from a node of the move, lets every node go at once.
+        board.entries.lock().unwrap().clear();
+        board.entries.lock().unwrap().push(entry(&job, N2, "node.primary", end, "2026-12-04T11:00:00Z"));
+        send(&env, &Spec::get("jobs")).await;
+        for node in [N1, N2] {
+            assert!(lock_of(&env, node).await.is_null(), "{end}: {node} is free");
+        }
+        board.entries.lock().unwrap().clear();
+    }
 }
 
 // T11: the live log.

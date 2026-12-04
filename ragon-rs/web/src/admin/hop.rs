@@ -343,6 +343,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_member_held_by_its_own_job_refuses_and_names_the_holder() {
+        // The member's change lock (`NodeAdminHop.hop_exclusive`): its refusal is the answer, for an
+        // action and a job start alike, so the primary lets its own lock go (`RunAnswer::Failed`).
+        let line = r#"{"ok":false,"refused":"busy","summary":"bo is running server.stop on this node since 2026-12-04T10:00:00Z."}"#;
+        for job in [false, true] {
+            let (hop, _, transport) = hop(Arc::new(Here), line);
+            let answer = hop.run(request(job)).await;
+            assert!(matches!(answer, RunAnswer::Failed { ref reason } if reason.contains("bo is running server.stop")), "{job}");
+            assert_eq!(transport.1.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn the_ticket_travels_in_the_envelope_and_its_hash_is_signed() {
         let (mut h, _, _) = hop(Arc::new(Here), "{}");
         h.ticket = Some("ticket text".into());

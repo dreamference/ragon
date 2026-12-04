@@ -46,6 +46,9 @@ const POLL: Duration = Duration::from_millis(500);
 const LINE_CAP: usize = 64 * 1024;
 /// The states of a job that is still going (`unknown` is a member that could not be read).
 const ACTIVE: [&str; 3] = ["queued", "running", "unknown"];
+/// The states of a job that has ended (§5.1): only these let go of a change lock. Any other state,
+/// a missing one, or a record the board could not read keeps the lock (fail closed).
+const ENDED: [&str; 4] = ["done", "failed", "cancelled", "interrupted"];
 
 /// How long an open log socket lives at most; the page reopens it with a new ticket, and that
 /// ticket is only handed to an admin who is one now (§3.2), so a demoted admin's socket ends here.
@@ -197,6 +200,10 @@ fn active(state: &str) -> bool {
     ACTIVE.contains(&state)
 }
 
+fn ended(state: &str) -> bool {
+    ENDED.contains(&state)
+}
+
 fn state_of(entry: &Value) -> &str {
     entry.get("state").and_then(Value::as_str).unwrap_or("unknown")
 }
@@ -212,10 +219,11 @@ fn board_failure(error: &JobError) -> Response {
 }
 
 /// A job that has ended lets go of its node's change lock (the runner tells the board, the board
-/// tells the next read).
+/// tells the next read). Only a state that names the end does; the lock is the job's own, so an
+/// entry of another job, or one that names a node its job does not hold, lets nothing go.
 fn release_ended(server: &Server, entries: &[Value]) {
     for entry in entries {
-        if active(state_of(entry)) {
+        if !entry.get("state").and_then(Value::as_str).is_some_and(ended) {
             continue;
         }
         if let (Some(node), Some(id)) = (entry.get("node").and_then(Value::as_str), entry.get("id").and_then(Value::as_str)) {
@@ -341,7 +349,8 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
     match admin.jobs.board().cancel(&id, &caller.user_id, &caller.username).await {
         Ok(updated) => {
             let node = updated.get("node").and_then(Value::as_str).unwrap_or("-").to_string();
-            admin.finished(&node, &id);
+            // A cancel that has not ended the job yet keeps its lock: the next read lets it go.
+            release_ended(server, std::slice::from_ref(&json!({ "node": node, "id": id, "state": updated.get("state").cloned().unwrap_or(Value::Null) })));
             record(&node, "ok");
             let first = json!({ "ok": true, "job": id, "state": updated.get("state").cloned().unwrap_or_else(|| json!("cancelled")) });
             admin.state().answer(&caller.user_id, &nonce, first.clone());

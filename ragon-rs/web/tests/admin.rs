@@ -972,6 +972,23 @@ async fn a_member_job_without_a_board_releases_its_change_lock() {
 }
 
 #[tokio::test]
+async fn a_member_held_by_its_own_job_refuses_and_the_primary_keeps_no_lock() {
+    // The member's job record holds its node after the primary let go at dispatch (no board):
+    // the member refuses the next change itself, naming the holder, and the primary's lock is free.
+    const BUSY: &str = "bo is running server.stop on this node since 2026-12-04T10:00:00Z.";
+    for restarted in [false, true] {
+        // A restart of `ragon web` leaves the primary with no locks; the member still refuses.
+        let env = env(if restarted { "member-held-restart" } else { "member-held" }, true, &[]).await;
+        *env.answer.lock().unwrap() = RunAnswer::Failed { reason: BUSY.into() };
+        let (status, body) = send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), 1))).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(json_of(&body)["error"], BUSY);
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
+        assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), 1))).await.0, StatusCode::OK, "the refused nonce and the lock are free");
+    }
+}
+
+#[tokio::test]
 async fn an_action_that_ran_to_the_end_lets_the_lock_go() {
     let env = env("t22-done", true, &[]).await;
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1))).await.0, StatusCode::OK);
