@@ -150,16 +150,22 @@ fn unescape(field: &str) -> String {
 }
 
 /// Parses `/proc/self/mountinfo`; a line that does not parse is skipped. The mount point is the
-/// fifth field and the per-mount options the sixth.
+/// fifth field and the per-mount options the sixth; the super options come after the ` - `
+/// separator (fstype, source, super options). A mount is read-only when either set says `ro`:
+/// a read-only disk with a read-write bind mount shows `rw` per mount but `ro` in the superblock.
 pub fn parse_mountinfo(text: &str) -> Vec<MountEntry> {
     text.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split(' ').collect();
             let point = unescape(f.get(4)?);
             let opts = f.get(5)?;
+            let sep = f.iter().skip(6).position(|x| *x == "-").map(|i| i + 6);
+            let super_ro = sep
+                .and_then(|i| f.get(i + 3))
+                .is_some_and(|o| o.split(',').any(|o| o == "ro"));
             Some(MountEntry {
                 point,
-                read_only: opts.split(',').any(|o| o == "ro"),
+                read_only: super_ro || opts.split(',').any(|o| o == "ro"),
             })
         })
         .collect()
@@ -172,6 +178,10 @@ fn find_mount<'a>(entries: &'a [MountEntry], path: &str) -> Option<&'a MountEntr
     entries.iter().rev().find(|e| e.point == want)
 }
 
+/// Wiring: nothing calls this yet. Row FM-08b (`child_probe.rs`) wraps the `statvfs` below in a
+/// child process with a deadline, one child per mount, so a hung network mount cannot stall the
+/// sampler, and wires `probe_mounts` and `expected_for_node` into the collection.
+///
 /// One item per expected mount: red when it is not in mountinfo, read-only where it must be
 /// writable, or under its floor. `statvfs` needs no root.
 pub fn probe_mounts(host: &dyn Host, expected: &[ExpectedMount]) -> Vec<Item> {
@@ -195,8 +205,13 @@ pub fn probe_mounts(host: &dyn Host, expected: &[ExpectedMount]) -> Vec<Item> {
 fn mount_item(host: &dyn Host, entries: &[MountEntry], m: &ExpectedMount) -> Item {
     let name = format!("mount:{}", m.path);
     let Some(entry) = find_mount(entries, &m.path) else {
-        return Item::new(&name, State::Down, Weight::Item, "not mounted")
-            .with_values(json!({ "mounted": false }));
+        return Item::new(
+            &name,
+            State::Down,
+            Weight::Item,
+            "not mounted (the path must be a mount point of its own, not a folder inside another mount)",
+        )
+        .with_values(json!({ "mounted": false }));
     };
     if entry.read_only && m.must_be_writable {
         return Item::new(&name, State::Down, Weight::Item, "mounted read-only")
@@ -239,9 +254,22 @@ fn mount_item(host: &dyn Host, entries: &[MountEntry], m: &ExpectedMount) -> Ite
     }))
 }
 
-/// The mounts to watch on `node`: the additions file's `[[mount]]` rules and its backup
-/// destinations with `mount = true`, each path once (an explicit `[[mount]]` floor wins).
-pub fn expected_for_node(cfg: &crate::fleet_config::FleetConfig, node: &str) -> Vec<ExpectedMount> {
+/// Paths the node itself knows and the additions file does not: the forge's data folder and the
+/// model cache when it lives on another disk than `/` (the caller decides that).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeMountSources {
+    pub forge_data: Option<String>,
+    pub model_cache: Option<String>,
+}
+
+/// The mounts to watch on `node`: the additions file's `[[mount]]` rules, its backup
+/// destinations with `mount = true`, and the forge data folder and model cache in `extra`, each
+/// path once (an explicit `[[mount]]` floor wins).
+pub fn expected_for_node(
+    cfg: &crate::fleet_config::FleetConfig,
+    node: &str,
+    extra: &NodeMountSources,
+) -> Vec<ExpectedMount> {
     let mut out: Vec<ExpectedMount> = cfg
         .mounts
         .iter()
@@ -260,6 +288,15 @@ pub fn expected_for_node(cfg: &crate::fleet_config::FleetConfig, node: &str) -> 
                 min_free_bytes: None,
                 must_be_writable: true,
             }),
+        }
+    }
+    for p in extra.forge_data.iter().chain(&extra.model_cache) {
+        if !out.iter().any(|m| &m.path == p) {
+            out.push(ExpectedMount {
+                path: p.clone(),
+                min_free_bytes: None,
+                must_be_writable: false,
+            });
         }
     }
     out
@@ -348,7 +385,8 @@ mod tests {
     fn an_unmounted_mount_point_is_red_even_with_free_space() {
         let h = mi(&[("/", "rw")]).volume("/mnt/b", 1, 900, 800);
         let i = &probe_mounts(&h, &[want("/mnt/b", None, true)])[0];
-        assert_eq!((i.state, i.detail.as_str()), (State::Down, "not mounted"));
+        assert_eq!(i.state, State::Down);
+        assert!(i.detail.starts_with("not mounted"));
     }
 
     #[test]
@@ -463,8 +501,42 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            expected_for_node(&cfg, "a"),
+            expected_for_node(&cfg, "a", &NodeMountSources::default()),
             vec![want("/mnt/x", Some(7), true), want("/mnt/z", None, true)]
         );
+        let extra = NodeMountSources {
+            forge_data: Some("/srv/forge".into()),
+            model_cache: Some("/mnt/x".into()),
+        };
+        assert_eq!(
+            expected_for_node(&cfg, "a", &extra),
+            vec![
+                want("/mnt/x", Some(7), true),
+                want("/mnt/z", None, true),
+                want("/srv/forge", None, false)
+            ],
+            "the forge folder is added, a path already listed is not doubled"
+        );
+    }
+
+    #[test]
+    fn a_read_only_superblock_under_a_read_write_bind_is_read_only() {
+        let text = "1 0 8:1 / /mnt/b rw,relatime shared:1 - ext4 /dev/sda1 ro,errors=remount-ro\n";
+        assert!(parse_mountinfo(text)[0].read_only);
+        let text = "1 0 8:1 / /mnt/b rw,relatime - ext4 /dev/sda1 rw\n";
+        assert!(!parse_mountinfo(text)[0].read_only);
+        let text = "1 0 8:1 / /mnt/b rw - ext4 /dev/sda1\n";
+        assert!(
+            !parse_mountinfo(text)[0].read_only,
+            "no super options is not ro"
+        );
+    }
+
+    #[test]
+    fn a_subdirectory_of_a_mount_says_it_must_be_a_mount_point() {
+        let h = mi(&[("/mnt", "rw")]).volume("/mnt/b", 1, 900, 800);
+        let i = &probe_mounts(&h, &[want("/mnt/b", None, false)])[0];
+        assert_eq!(i.state, State::Down);
+        assert!(i.detail.contains("must be a mount point"));
     }
 }
