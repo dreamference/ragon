@@ -3953,10 +3953,20 @@ def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(cap
         assert NodeSettings.role() == case["role"], case["name"]
         assert NodeSettings.pinned_primary() == case["primary_id"], case["name"]
         err = capsys.readouterr().err
-        if case["name"] in {"malformed", "invalid_utf8"}:
+        if case["name"] in {"malformed", "invalid_utf8", "unpaired_surrogate"}:
             assert "malformed" in err and "single" in err
         else:
             assert err == "", case["name"]
+
+    for surrogate_doc in (
+        '{"k\\udc00": 1, "primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}',
+        '{"extra": ["\\ud800"], "extra": "ok", "primary": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}',
+    ):
+        path.write_text(surrogate_doc, encoding="utf-8")
+        capsys.readouterr()
+        assert NodeSettings.role() == ROLE_SINGLE
+        assert NodeSettings.pinned_primary() is None
+        assert "malformed" in capsys.readouterr().err
 
     # Check the nesting limit and Python recursion-error path.
     path.write_text('{"a": ' + ("[" * 32) + ("]" * 32) + "}", encoding="utf-8")
@@ -4022,13 +4032,42 @@ def test_node_settings_primary_name_rejects_invalid_explicit_display_name(monkey
     assert NodeSettings.primary_name() == "node-7c1e0c7a"
 
 
-def test_explicit_node_display_name_survives_service_updates(tmp_path, monkeypatch):
-    service = tmp_path / "ragon-node.service"
-    monkeypatch.setattr(NodeServiceFile, "service_path", service)
+def test_explicit_node_display_name_survives_service_updates(machine, monkeypatch):
+    monkeypatch.setattr(NodeAdvertiser, "is_gb10", classmethod(lambda cls: True))
     NodeSettings.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeSettings.path().write_text('{"display_name": "Test Primary"}')
-    service.write_text(
-        NodeServiceFile.render(8000, NODE_ID, "1.0", display_name=NodeSettings.display_name())
+    NodeSettings.path().write_text('{"auth": "primary", "display_name": "Test Primary"}')
+    NodeServiceFile.service_path.write_text("")
+    assert NodeAdvertiser.enable(no_web=True) is True
+    records = NodeServiceFile.read() or {}
+    assert records["auth"] == "primary"
+    assert records["platform"] == "gb10"
+    assert records["display-name"] == "Test Primary"
+
+    rendered = NodeServiceFile.render(
+        8000,
+        NODE_ID,
+        "1.0",
+        auth_primary=True,
+        platform="gb10",
+        display_name="Test Primary",
+        forge=("record", 3000),
     )
+    NodeServiceFile.service_path.write_text(rendered)
+    txt_order = [
+        line.strip()
+        for line in rendered.splitlines()
+        if any(key in line for key in ("auth=", "platform=", "display-name="))
+    ]
+    assert txt_order == [
+        "<txt-record>auth=primary</txt-record>",
+        "<txt-record>platform=gb10</txt-record>",
+        "<txt-record>display-name=Test Primary</txt-record>",
+    ]
     assert NodeServiceFile.update(state="ready") is True
-    assert (NodeServiceFile.read() or {})["display-name"] == "Test Primary"
+    updated_text = NodeServiceFile.service_path.read_text()
+    updated = NodeServiceFile.parse(updated_text) or {}
+    assert updated["state"] == "ready"
+    assert updated["auth"] == "primary"
+    assert updated["platform"] == "gb10"
+    assert updated["display-name"] == "Test Primary"
+    assert NodeServiceFile.parse_forge(updated_text) == ("record", 3000)
