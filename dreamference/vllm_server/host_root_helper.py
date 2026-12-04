@@ -161,15 +161,13 @@ PIN_BLOCK: Final[re.Pattern[str]] = re.compile(
 # overlay client's. `overlay-client install` takes its package from here too.
 PACKAGES: Final[tuple[str, ...]] = ("sysstat", "earlyoom", "bubblewrap", "socat", OVERLAY_PACKAGE)
 UNREADABLE_KEY: Final[str] = "unreadable"
-# The same pattern for `grep -E` in the helper (a test holds the two equal).
+# One pattern for the Python installer and the helper's `grep -E` checks.
 SSH_PUBLIC_KEY_ERE: Final[str] = (
     "(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:+-]+)?"
 )
 NODE_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 PACKAGE_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9+.-]*")
-SSH_PUBLIC_KEY: Final[re.Pattern[str]] = re.compile(
-    r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}(?: [A-Za-z0-9@._:+-]+)?"
-)
+SSH_PUBLIC_KEY: Final[re.Pattern[str]] = re.compile(SSH_PUBLIC_KEY_ERE)
 
 
 TEMPLATE: Final[str] = r"""#!/bin/sh
@@ -217,6 +215,7 @@ need_ticket() {
     key=$(pinned_ticket_key | head -n1 | cut -d' ' -f1,2)
     node=$(pinned_node_id | head -n1)
     [ -n "$key" ] || die "refused: no ticket key is pinned"
+    printf '%s\n' "$key" | grep -Eqx @KEY_PATTERN@ || die "refused: invalid pinned ticket key"
     [ -n "$node" ] || die "refused: no node id is pinned"
     head -c 65536 > "$work/in"
     awk -v b="$work/body" -v s="$work/sig" -v p="$work/payload" '
@@ -1038,8 +1037,9 @@ class HostRootHelper:
         """Report the helper without root: whether it is there, current, allowed, and its verbs.
 
         Returns:
-            dict[str, Any]: `installed`, `current` (None when absent), `verbs` (read from the
-            installed copy's usage line), `sudoers` (None when this user may not look),
+            dict[str, Any]: `installed`, `current` (None when absent, False for a stale desktop
+            profile pin), `verbs` (read from the installed copy's usage line),
+            `sudoers` (None when this user may not look),
             `works` (`sudo -n <helper> probe` succeeds), `path`, `safe` (a regular file owned
             by root, mode 0755, in folders only root may write; None when absent; `current` is
             False when it is not) and `pins` (the fingerprints of the pinned content).
@@ -1069,7 +1069,7 @@ class HostRootHelper:
             try:
                 rendered = cls.render(
                     pinned.get("ticket_key", "").strip() or None,
-                    pinned.get("desktop_profile", ""),
+                    cls.desktop_profile(),
                     pinned.get("node_id", "").strip() or None,
                     pinned.get("mdns_service", ""),
                 )

@@ -10,11 +10,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from dreamference.admin.root_ticket import RootTicket
 from dreamference.vllm_server import host_safety_setup
 from dreamference.vllm_server.host_root_helper import (
     BRIDGE_UNIT_TEXT,
@@ -24,11 +26,11 @@ from dreamference.vllm_server.host_root_helper import (
     PACKAGES,
     PIN_BLOCK,
     SSH_PUBLIC_KEY,
-    SSH_PUBLIC_KEY_ERE,
     VERBS,
     HostRootHelper,
 )
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+from tests.test_admin_root import Box
 from tests.test_release_install import host as release_host  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="the helper would really run as root")
@@ -378,6 +380,32 @@ def test_status_says_when_the_installed_helper_is_from_another_release(
     assert "differs from this release" in out and "Verbs: probe, sysctl." in out
 
 
+@pytest.mark.parametrize(
+    ("pinned_profile", "current_profile", "current"),
+    [
+        (PROFILE, PROFILE + "\n", True),
+        ("", "", True),
+        (PROFILE, PROFILE.replace("userns", "audit userns"), False),
+        (PROFILE, "", False),
+        ("", PROFILE, False),
+    ],
+)
+def test_status_checks_the_pinned_profile_against_the_current_desktop_profile(
+    helper_root, monkeypatch, pinned_profile, current_profile, current
+):
+    helper = helper_root["sbin"] / "ragon-node-root"
+    helper.write_text(HostRootHelper.render(desktop_profile=pinned_profile))
+    helper.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "desktop_profile", classmethod(lambda cls: current_profile))
+
+    state = HostRootHelper.status()
+
+    assert state["safe"] is True and state["works"] is True
+    assert state["current"] is current
+    expected_pin = "sha256:" + hashlib.sha256(pinned_profile.encode()).hexdigest()
+    assert state["pins"]["desktop_profile"] == (expected_pin if pinned_profile else None)
+
+
 def test_no_root_helper_command_has_a_field_that_could_carry_a_password():
     import argparse
 
@@ -693,11 +721,67 @@ def test_a_malformed_key_in_the_installed_copy_shows_as_unreadable_not_as_a_trac
     assert shown["ticket_key"] == "unreadable" and shown["release_keys"] == ["unreadable"]
 
 
-def test_the_helper_s_key_pattern_for_grep_is_the_one_python_checks_with():
-    import re
-
+def test_the_helper_s_key_pattern_for_grep_is_the_one_python_checks_with(helper):
     for line in (TICKET_KEY, "ecdsa-sha2-nistp256 AAAAB3Nz=", "ssh-rsa AAAA", "x y"):
-        assert bool(re.fullmatch(SSH_PUBLIC_KEY_ERE, line)) == bool(SSH_PUBLIC_KEY.fullmatch(line))
+        result = helper("primary-key", "set", line)
+        assert result.returncode == (1 if SSH_PUBLIC_KEY.fullmatch(line) else 2)
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize(
+    ("key_type", "bits", "allowed"),
+    [
+        ("ed25519", 256, True),
+        ("ecdsa", 256, True),
+        ("ecdsa", 384, True),
+        ("ecdsa", 521, True),
+        ("rsa", 2048, False),
+    ],
+)
+def test_ticket_key_policy_matches_the_helper_allowed_signers(
+    tmp_path, monkeypatch, key_type, bits, allowed
+):
+    box = Box(tmp_path, monkeypatch)
+    key_path = tmp_path / "test-key"
+    subprocess.run(
+        [
+            "ssh-keygen",
+            "-q",
+            "-t",
+            key_type,
+            "-b",
+            str(bits),
+            "-N",
+            "",
+            "-C",
+            "ticket",
+            "-f",
+            str(key_path),
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    public_key = key_path.with_suffix(".pub").read_text().strip()
+    if allowed:
+        box.render(public_key)
+    else:
+        with pytest.raises(ValueError, match="ticket_key"):
+            box.render(public_key)
+        # Exercise verification with an unsupported key already present in the installed copy.
+        text = box.script_path.read_text().replace(box.ticket_pub, public_key)
+        box.script_path.write_text(text)
+
+    args = ["install", "socat"]
+    ticket = RootTicket.issue(str(key_path), "job-1", "node-a", "package", args)
+    result = box.run("package", *args, stdin=ticket)
+
+    if allowed:
+        assert result.returncode == 0, result.stderr
+        assert box.system_calls() == ["apt-get install -y socat"]
+    else:
+        assert result.returncode == 1
+        assert "invalid pinned ticket key" in result.stderr
+        assert box.system_calls() == []
 
 
 # Admin row R2-F1: status survives a malformed pinned key and an unreadable ancestor folder.
