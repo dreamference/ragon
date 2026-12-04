@@ -111,6 +111,7 @@ const KEYS: &[&str] = &[
     "version",
     "last_seen",
     "remote",
+    "remote_management",
     "other",
 ];
 
@@ -184,6 +185,7 @@ fn expected(value: &Value) -> Option<Node> {
         search_port: port("search_port"),
         version: get("version").unwrap_or_default(),
         last_seen: get("last_seen").unwrap_or_default(),
+        remote_management: get("remote_management").unwrap_or_default(),
         remote: get("remote").unwrap_or_default(),
     })
 }
