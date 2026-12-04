@@ -101,6 +101,8 @@ SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "remote.code",
         "chat.telegram.pair",
         "signal.pair-code",
+        "second-step.enrol",
+        "second-step.confirm",
         "chat.pair-code",
         "forge.password",
         "admin.key.mint",
@@ -115,6 +117,8 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "admin.key.list",
         "admin.key.revoke",
         "backup.destination",
+        "second-step.remove",
+        "node.user.second-step.reset",
     }
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).

@@ -2602,6 +2602,191 @@
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
       "accept": false
+    },
+    {
+      "name": "second step status",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "second-step.status",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read"
+    },
+    {
+      "name": "second step enrol",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "second-step.enrol",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "change"
+    },
+    {
+      "name": "second step enrol with a stray input",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "second-step.enrol",
+        "inputs": {
+          "code": "123456"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "second step confirm",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "second-step.confirm",
+        "inputs": {
+          "code": "123456"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "change"
+    },
+    {
+      "name": "second step confirm without a code",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "second-step.confirm",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "second step remove",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "second-step.remove",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "reset a user's second step",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.second-step.reset",
+        "inputs": {
+          "name": "user-one"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "reset a second step without a name",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "node.user.second-step.reset",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for second step status",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "second-step.status"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "danger"
+    },
+    {
+      "name": "mint a key for second step enrol",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "second-step.enrol"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for second step confirm",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "second-step.confirm"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for second step remove",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "second-step.remove"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for a second step reset",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "node.user.second-step.reset"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
     }
   ]
 }

@@ -52,6 +52,11 @@ AREA_ACTIONS = (
     "backup.destination",
     "backup.destinations",
     "node.user.channels",
+    "second-step.status",
+    "second-step.enrol",
+    "second-step.confirm",
+    "second-step.remove",
+    "node.user.second-step.reset",
 )
 
 # Actions that grant access or let a box or device in: never in an admin API key's set.
@@ -70,6 +75,10 @@ NO_KEY = (
     "backup.destination",
     "host.root-helper.install",
     "host.root-helper.remove",
+    "second-step.enrol",
+    "second-step.confirm",
+    "second-step.remove",
+    "node.user.second-step.reset",
 )
 
 
