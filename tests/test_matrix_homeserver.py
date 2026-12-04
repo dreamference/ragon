@@ -883,7 +883,7 @@ def test_matrix_start_refuses_on_secondary_and_writes_nothing(machine, monkeypat
 
     for option in ("--network=overlay", "--net=overlay"):
         with pytest.raises(SystemExit) as eq_exit:
-            main(["matrix", "start", option])
+            main(["--config", "example.toml", "matrix", "start", option])
         assert eq_exit.value.code == 2
         captured = capsys.readouterr()
         assert captured.out == ""
