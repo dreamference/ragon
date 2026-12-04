@@ -251,7 +251,9 @@ def test_a_message_of_a_named_account_is_read_only_from_that_account(monkeypatch
     named = _Mailbox(failure=imaplib.IMAP4.error("connection reset"))
     other = _Mailbox(uid=b"7")
     monkeypatch.setattr(
-        GmailSearchService, "_fetch_body", classmethod(lambda cls, conn, uid: {"body": "other"})
+        GmailSearchService,
+        "_fetch_body",
+        classmethod(lambda cls, conn, uid, attachment=None: {"body": "other"}),
     )
     found = GmailSearchService._find_message({"a@x.com": named, "b@x.com": other}, "a@x.com", "42")
     assert found == {"error": "connection reset"}
@@ -264,7 +266,9 @@ def test_a_message_without_an_account_is_read_from_the_first_account_that_holds_
     holding = _Mailbox(uid=b"9")
     bodies = {id(unreadable): {"error": "Message could not be read."}, id(holding): {"body": "hi"}}
     monkeypatch.setattr(
-        GmailSearchService, "_fetch_body", classmethod(lambda cls, conn, uid: bodies[id(conn)])
+        GmailSearchService,
+        "_fetch_body",
+        classmethod(lambda cls, conn, uid, attachment=None: bodies[id(conn)]),
     )
     connections = {"a@x.com": failing, "b@x.com": unreadable, "c@x.com": holding}
     assert GmailSearchService._find_message(connections, None, "42") == {"body": "hi"}
@@ -275,7 +279,9 @@ def test_a_message_no_account_can_read_is_not_found(monkeypatch):
     monkeypatch.setattr(
         GmailSearchService,
         "_fetch_body",
-        classmethod(lambda cls, conn, uid: {"error": "Message could not be read."}),
+        classmethod(
+            lambda cls, conn, uid, attachment=None: {"error": "Message could not be read."}
+        ),
     )
     connections = {"a@x.com": _Mailbox(failure=OSError("down")), "b@x.com": _Mailbox(uid=b"5")}
     assert GmailSearchService._find_message(connections, None, "42") == {
