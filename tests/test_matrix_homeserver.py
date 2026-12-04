@@ -817,3 +817,80 @@ def test_matrix_homeserver_existing_name_refuses_a_network_its_name_contradicts(
     assert "--network tailscale" in capsys.readouterr().out
     assert MatrixHomeserver._existing_name(on_overlay, None) == OVERLAY_NAME
     assert MatrixHomeserver._existing_name(tailnet, mh.NETWORK_TAILSCALE) == "node.tail1234.ts.net"
+
+
+def test_matrix_start_is_unchanged_on_single_and_primary_nodes(machine, capsys):
+    """T2 (BRIDGES_ON_PRIMARY §8): missing file, advertise-only, and primary start unchanged."""
+    from dreamference.node import NodeSettings
+
+    assert not NodeSettings.path().exists()
+    assert MatrixHomeserver.start() == 0
+    assert capsys.readouterr().err == ""
+
+    NodeSettings.save(advertise=True)
+    assert MatrixHomeserver.start() == 0
+    assert capsys.readouterr().err == ""
+
+    NodeSettings.set_self_primary()
+    assert MatrixHomeserver.start() == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_matrix_start_refuses_on_secondary_and_writes_nothing(machine, monkeypatch, capsys):
+    """T3 (BRIDGES_ON_PRIMARY §8): exits 2 with exact stderr sentence and writes nothing."""
+    from dreamference.cli import main
+    from dreamference.node import NodeBrowser, NodeSettings
+
+    pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
+    NodeSettings.set_pinned_primary(pin)
+
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(lambda cls, timeout=6: [{"node": pin, "name": "primary-box"}]),
+    )
+    assert MatrixHomeserver.start() == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "Phone bridges run only on the primary node, primary-box; run `ragon-admin matrix start` there.\n"
+    )
+
+    assert MatrixHomeserver.start("tailscale") == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "Phone bridges run only on the primary node, primary-box; "
+        "run `ragon-admin matrix start --network tailscale` there.\n"
+    )
+
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
+    monkeypatch.setattr("sys.argv", ["ragon-admin", "matrix", "start"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon-admin matrix start` there.\n"
+    )
+
+    assert machine.runs == []
+    assert machine.http == []
+    assert not pathlib.Path(MatrixHomeserver.chat_dir()).exists()
+    assert not pathlib.Path(MatrixHomeserver.unit_dir()).exists()
+
+
+def test_matrix_status_stop_and_remove_are_never_refused_on_secondary(machine, capsys):
+    """T4 (BRIDGES_ON_PRIMARY §8): cleanup and status commands continue to run on a secondary."""
+    from dreamference.node import NodeSettings
+
+    NodeSettings.set_pinned_primary("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001")
+    assert MatrixHomeserver.status() == 0
+    assert capsys.readouterr().err == ""
+    assert MatrixHomeserver.stop() == 0
+    assert capsys.readouterr().err == ""
+    assert MatrixHomeserver.remove(confirmed=True) == 0
+    assert capsys.readouterr().err == ""
