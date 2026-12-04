@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from dreamference.node.node_admin_hop import NodeAdminHop as Hop
-from dreamference.node.node_admin_runtime import NodeAdminRuntime
+from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_pairing import KEY_COMMENT, KEY_RESTRICTIONS, NodePairing
 from dreamference.node.node_serve import NodeServe as Serve
 from dreamference.node.node_settings import NodeSettings
@@ -136,7 +136,58 @@ def test_catalogue_authority_requires_the_current_membership(member):
     assert not Hop.hop_primary("primary", pem, {"action": "move-primary.check"}, "")
 
 
-def test_authenticated_pairing_upgrades_a_matching_legacy_pin(member):
+@pytest.mark.parametrize("choice", ["primary", "other", None])
+def test_roleless_member_pairs_then_chooses_an_accounts_role(choice, member, monkeypatch, capsys):
+    from dreamference.accounts.accounts_migrate import AccountsMigrate
+    from dreamference.node.node_identity import NodeIdentity
+
+    pin = Hop.primary_key_path()
+    pin.unlink()
+    NodeSettings.path().unlink()
+    if choice == "primary":
+        NodeSettings.save(advertise=False)
+    monkeypatch.setattr(NodeIdentity, "ensure", classmethod(lambda cls: NODE))
+    der = KEY.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    pairing = f"ssh-ed25519 synthetic {PIN_COMMENT}:primary:{NODE}:{base64.b64encode(der).decode()}"
+    assert Serve.authorize(pairing)
+    assert NodeSettings.primary_unchosen()
+    assert _answer(_envelope())["ok"]
+    pinned = pin.read_bytes()
+    assert Serve.authorize(pairing) and pin.read_bytes() == pinned
+    assert _answer(_envelope(nonce="after-pairing-again"))["ok"]
+    capsys.readouterr()
+
+    AccountsMigrate.choose_primary(choice)
+    message = capsys.readouterr().out
+    assert NodeSettings.auth_primary() == (choice is None)
+    assert NodeSettings.pinned_primary() == choice
+    answer = _answer(_envelope(nonce="after-choice"))
+    if choice == "primary":
+        assert "cleared" not in message and pin.read_bytes() == pinned
+        assert answer["ok"] and member == ["status"] * 3
+    else:
+        assert "Admin pairing from the old primary is cleared" in message
+        assert not pin.exists() and member == ["status"] * 2
+        assert (
+            answer["refused"] == "no_primary_key"
+            and "pair it from the primary" in answer["summary"]
+        )
+
+
+def test_unreadable_role_settings_do_not_authorize_an_unchosen_primary(member):
+    path = NodeSettings.path()
+    path.unlink()
+    path.mkdir()
+    assert _answer(_envelope())["refused"] == "pair_again"
+    assert not member
+
+
+@pytest.mark.parametrize("unchosen", [False, True])
+def test_authenticated_pairing_upgrades_a_matching_legacy_pin(member, unchosen):
+    if unchosen:
+        NodeSettings.path().unlink()
     path = Hop.primary_key_path()
     _, pem = NodeAdminRuntime.read_pin(path)
     path.write_bytes(pem)

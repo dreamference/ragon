@@ -93,12 +93,12 @@ class NodeAdminRuntime:
             )
             cleared = False
             if path.exists():
-                # A pair may have been made before the operator chose the accounts primary.
-                # A repeat selection keeps its pin unless the pin names a different primary.
                 try:
                     bound, _ = cls.read_pin(path)
                 except ValueError:
                     bound = ""
+                if primary and primary == bound and NodeSettings.primary_unchosen():
+                    same = True
                 cleared = not same or bool(primary and bound and bound != primary)
             if cleared:
                 path.unlink()

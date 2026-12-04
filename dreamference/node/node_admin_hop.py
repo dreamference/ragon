@@ -226,9 +226,12 @@ class NodeAdminHop:
 
     @classmethod
     def hop_primary(cls, primary: str, pem: bytes, envelope: dict, verb: str) -> bool:
-        """A member follows the pin's id. After TAKE only node steps use the move's saved pin."""
+        """Check member pairing and any chosen role, or the saved move pin after TAKE."""
         if not NodeSettings.auth_primary():
-            return bool(primary and primary == NodeSettings.pinned_primary())
+            return bool(
+                primary
+                and (primary == NodeSettings.pinned_primary() or NodeSettings.primary_unchosen())
+            )
         if verb or not cls.hop_step(envelope.get("action")):
             return False
         from dreamference.node.move_primary import MovePrimary
