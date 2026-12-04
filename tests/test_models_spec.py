@@ -60,7 +60,7 @@ def test_the_recipe_s_engine_context_memory_parsers_and_drafter_are_the_spec_s()
         12,
     )
     assert spec["model"] == "dreamference/qwen3.8-27b-dflash2-nvfp4-scalesearch"
-    assert len(recipe["runtime_patches"]) == 2 and len(recipe["chat_template_patches"]) == 2
+    assert len(recipe["runtime_patches"]) == 3 and len(recipe["chat_template_patches"]) == 2
 
 
 @pytest.mark.parametrize(

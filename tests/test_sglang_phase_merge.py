@@ -15,6 +15,7 @@ import pathlib
 import subprocess
 import types
 from pathlib import Path
+from textwrap import dedent
 from typing import Any, Optional
 
 import pytest
@@ -25,6 +26,7 @@ from dreamference.hardware.model_matrix_registry import (
     QWEN38_LORA_RECIPE,
     QWEN38_SGLANG_IMAGE,
     QWEN38_SGLANG_RECIPE,
+    SGLANG_IMAGE_BUDGET_PATCH,
     SGLANG_PHASE_MERGE_PATCH,
     SGLANG_SERVING_RESPONSES,
     SGLANG_STREAM_PHASE_PATCH,
@@ -126,13 +128,14 @@ def test_the_patch_is_pinned_to_the_recipes_image_and_the_images_own_file():
     assert len(SGLANG_PHASE_MERGE_PATCH["sha256"]) == 64
     for model in (DEFAULT_MODEL_ALIAS, MINIMA):
         recipe = ModelMatrixRegistry.get_launch_overrides(model, "sglang")
-        patches = [SGLANG_PHASE_MERGE_PATCH, SGLANG_STREAM_PHASE_PATCH]
+        patches = [SGLANG_PHASE_MERGE_PATCH, SGLANG_STREAM_PHASE_PATCH, SGLANG_IMAGE_BUDGET_PATCH]
         assert recipe["runtime_patches"] == patches, model
         assert recipe["docker_image"] == QWEN38_SGLANG_IMAGE, model
-    # The adapters' patch of the same file pins the same original, so the two become one file.
+    # All substitutions for the file pin the same original and share one mount.
     (lora,) = QWEN38_LORA_RECIPE["runtime_patches"]
     for key in ("path", "sha256", "image"):
         assert lora[key] == SGLANG_PHASE_MERGE_PATCH[key]
+        assert SGLANG_IMAGE_BUDGET_PATCH[key] == lora[key]
 
 
 def test_the_rollout_that_stopped_early_renders_its_announcements_with_their_calls():
@@ -143,6 +146,239 @@ def test_the_rollout_that_stopped_early_renders_its_announcements_with_their_cal
     # text, which has no call, is the one text-only block left.
     assert before == {"text_only": 4, "text_and_calls": 0, "split": 3}
     assert after == {"text_only": 1, "text_and_calls": 3, "split": 0}
+
+
+# SGLang v0.5.21 excerpts, copyright the SGLang authors, Apache License 2.0.
+
+# Responses budget calculation (serving_responses.py, lines 452 to 489).
+RESPONSES_BUDGET = """
+                    # Calculate default max tokens from context length minus prompt length
+                    if isinstance(engine_prompt, list):
+                        prompt_length = len(engine_prompt)
+                    elif isinstance(engine_prompt, str):
+                        prompt_length = len(tokenizer.encode(engine_prompt))
+                    else:
+                        prompt_length = 0
+
+                    context_len = (
+                        self.tokenizer_manager.model_config.context_len
+                        if hasattr(self.tokenizer_manager.model_config, "context_len")
+                        else 4096
+                    )
+                    # Account for reserved tokens (e.g., EAGLE speculative decoding slots)
+                    # that the tokenizer_manager adds during validation
+                    num_reserved_tokens = self.tokenizer_manager.num_reserved_tokens
+                    default_max_tokens = max(
+                        context_len - prompt_length - num_reserved_tokens, 512
+                    )  # Ensure minimum 512 tokens
+                    sampling_params = request.to_sampling_params(
+                        default_max_tokens,
+                        self.default_sampling_params,
+                        stop=(
+                            processed_messages.stop
+                            if processed_messages
+                            else request.stop
+                        ),
+                        tool_call_constraint=(
+                            processed_messages.tool_call_constraint
+                            if processed_messages
+                            else None
+                        ),
+                    )
+                    if processed_messages is not None:
+                        set_request_reasoning_end_token_ids(
+                            sampling_params,
+                            processed_messages.reasoning_end_token_ids,
+                        )
+"""
+
+# Prompt and total length checks (tokenizer_manager.py, lines 1286 to 1331).
+TOKENIZER_VALIDATION = """
+        _max_req_len = self.context_len
+        input_token_num = len(input_ids) if input_ids is not None else 0
+        input_token_num += self.num_reserved_tokens
+
+        # Validate input length
+        if input_token_num >= self.context_len:
+            if self.allow_auto_truncate:
+                logger.warning(
+                    f"The input ({input_token_num} tokens) is longer than the "
+                    f"model's context length ({self.context_len} tokens). "
+                    "Truncating the input."
+                )
+                del input_ids[_max_req_len:]
+                input_token_num = len(input_ids)
+            else:
+                raise ValueError(
+                    f"The input ({input_token_num} tokens) is longer than the "
+                    f"model's context length ({self.context_len} tokens)."
+                )
+
+        # Validate total tokens (input + max_new_tokens)
+        max_new_tokens = obj.sampling_params.get("max_new_tokens")
+        if (
+            self.validate_total_tokens
+            and max_new_tokens is not None
+            and (max_new_tokens + input_token_num) > _max_req_len
+        ):
+            if self.allow_auto_truncate:
+                logger.warning(
+                    f"Requested token count ({input_token_num} input + {max_new_tokens} new) "
+                    f"exceeds the model's context length ({self.context_len} tokens). "
+                    "Truncating max_new_tokens."
+                )
+                obj.sampling_params["max_new_tokens"] = max(
+                    0, _max_req_len - input_token_num
+                )
+            else:
+                total_tokens = max_new_tokens + input_token_num
+                error_msg = (
+                    f"Requested token count exceeds the model's maximum context length "
+                    f"of {self.context_len} tokens. You requested a total of {total_tokens} "
+                    f"tokens: {input_token_num} tokens from the input messages and "
+                    f"{max_new_tokens} tokens for the completion. Please reduce the number "
+                    f"of tokens in the input messages or the completion to fit within the limit."
+                )
+                raise ValueError(error_msg)
+"""
+
+# Scheduler context limit (scheduler.py, lines 2516 to 2538).
+SCHEDULER_BUDGET = """
+        input_len = len(req.origin_input_ids)
+        max_new_tokens = (
+            req.sampling_params.max_new_tokens
+            if req.sampling_params.max_new_tokens is not None
+            else 1 << 30
+        )
+        if self.max_new_tokens_limit is not None and self.max_new_tokens_limit > 0:
+            if max_new_tokens > self.max_new_tokens_limit:
+                logger.warning(
+                    f"Capping max_new_tokens of request {req.rid} to "
+                    f"SGLANG_MAX_NEW_TOKENS_LIMIT={self.max_new_tokens_limit} "
+                    f"(requested: {req.sampling_params.max_new_tokens})."
+                )
+            max_new_tokens = min(max_new_tokens, self.max_new_tokens_limit)
+
+        # Keep this bound consistent with PrefillAdder's admission budget.
+        max_new_tokens = max(
+            0,
+            min(
+                max_new_tokens,
+                self.max_req_len - input_len - 1,
+            ),
+        )
+"""
+
+CONTEXT_LEN = 262_144
+TEXT_TOKENS = 18_665
+IMAGE_PROMPT_TOKENS = 18_754
+
+
+def response_budget(
+    source: str, processed_messages: types.SimpleNamespace | None, cap: int | None
+) -> dict[str, int | None]:
+    def to_sampling_params(default_max_tokens: int, *_args: Any, **_kwargs: Any) -> dict[str, int]:
+        # ResponsesRequest.to_sampling_params in protocol.py:1997-2003.
+        limit = default_max_tokens if cap is None else min(cap, default_max_tokens)
+        return {"max_new_tokens": limit - 2}
+
+    namespace = {
+        "self": types.SimpleNamespace(
+            tokenizer_manager=types.SimpleNamespace(
+                model_config=types.SimpleNamespace(context_len=CONTEXT_LEN),
+                num_reserved_tokens=0,
+            ),
+            default_sampling_params={},
+        ),
+        "request": types.SimpleNamespace(
+            max_output_tokens=cap, stop=None, to_sampling_params=to_sampling_params
+        ),
+        "engine_prompt": [0] * TEXT_TOKENS,
+        "processed_messages": processed_messages,
+        "set_request_reasoning_end_token_ids": lambda *_args: None,
+    }
+    exec(dedent(source), namespace)
+    return namespace["sampling_params"]
+
+
+@pytest.fixture
+def budget_source() -> str:
+    (patch,) = SGLangRuntimePatcher.for_launch(QWEN38_SGLANG_RECIPE, lora=False)
+    ((anchor, replacement),) = SGLANG_IMAGE_BUDGET_PATCH["substitutions"]
+    assert [anchor, replacement] in patch["substitutions"]
+    source, failed = ChatTemplatePatcher.apply(RESPONSES_BUDGET, [(anchor, replacement)])
+    assert failed == []
+    return source
+
+
+@pytest.fixture
+def image_messages() -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        stop=None, tool_call_constraint=None, image_data=[object()], reasoning_end_token_ids=None
+    )
+
+
+def validate_budget(params: dict[str, int | None], prompt_tokens: int) -> None:
+    manager = types.SimpleNamespace(
+        context_len=CONTEXT_LEN,
+        num_reserved_tokens=0,
+        allow_auto_truncate=False,
+        validate_total_tokens=True,
+    )
+    exec(
+        dedent(TOKENIZER_VALIDATION),
+        {
+            "self": manager,
+            "obj": types.SimpleNamespace(sampling_params=params),
+            "input_ids": [0] * prompt_tokens,
+        },
+    )
+
+
+def test_default_image_requests_use_the_expanded_prompt_for_the_completion_budget(
+    budget_source: str, image_messages: types.SimpleNamespace
+) -> None:
+    original = response_budget(RESPONSES_BUDGET, image_messages, cap=None)
+    with pytest.raises(ValueError, match="262231"):
+        validate_budget(original, IMAGE_PROMPT_TOKENS)
+
+    patched_budget = response_budget(budget_source, image_messages, cap=None)
+    assert patched_budget["max_new_tokens"] is None
+    validate_budget(patched_budget, IMAGE_PROMPT_TOKENS)
+    namespace = {
+        "self": types.SimpleNamespace(max_new_tokens_limit=None, max_req_len=CONTEXT_LEN),
+        "req": types.SimpleNamespace(
+            origin_input_ids=[0] * IMAGE_PROMPT_TOKENS,
+            sampling_params=types.SimpleNamespace(**patched_budget),
+        ),
+    }
+    exec(dedent(SCHEDULER_BUDGET), namespace)
+    assert namespace["max_new_tokens"] == 243_389
+
+
+@pytest.mark.parametrize("processed", [False, True])
+def test_default_text_only_requests_keep_the_original_budget(
+    budget_source: str, image_messages: types.SimpleNamespace, processed: bool
+) -> None:
+    image_messages.image_data = []
+    messages = image_messages if processed else None
+    assert response_budget(budget_source, messages, cap=None) == {"max_new_tokens": 243_477}
+
+
+def test_image_prompt_that_fills_context_is_still_rejected(
+    budget_source: str, image_messages: types.SimpleNamespace
+) -> None:
+    params = response_budget(budget_source, image_messages, cap=None)
+    with pytest.raises(ValueError, match=r"The input \(262144 tokens\)"):
+        validate_budget(params, CONTEXT_LEN)
+
+
+def test_image_requests_keep_explicit_output_caps(
+    budget_source: str, image_messages: types.SimpleNamespace
+) -> None:
+    params = response_budget(budget_source, image_messages, cap=4096)
+    assert params == {"max_new_tokens": 4094}
+    validate_budget(params, IMAGE_PROMPT_TOKENS)
 
 
 # -- the launch ----------------------------------------------------------------------------------
@@ -169,13 +405,14 @@ def test_every_sglang_launch_mounts_the_patched_file_without_adapters(verified):
     assert len(mounts(mgr.build_launch_command(model=MINIMA, gate=True))) == 1
 
 
-def test_with_adapters_the_one_mounted_file_carries_both_patches(verified):  # noqa: F811
+def test_with_adapters_the_one_mounted_file_carries_all_patches(verified):  # noqa: F811
     install()
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")
     (both,) = SGLangRuntimePatcher.for_launch(recipe, lora=True)
     assert both["substitutions"] == [
         *SGLANG_PHASE_MERGE_PATCH["substitutions"],
         *SGLANG_STREAM_PHASE_PATCH["substitutions"],
+        *SGLANG_IMAGE_BUDGET_PATCH["substitutions"],
         *QWEN38_LORA_RECIPE["runtime_patches"][0]["substitutions"],
     ]
     cmd = VLLMServerManager().build_launch_command(
