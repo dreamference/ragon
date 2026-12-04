@@ -726,19 +726,22 @@ class AdminRunner:
         Returns:
             0 whenever an answer was written (a refusal is an answer), 1 when none could be.
         """
-        from dreamference.node.move_primary import MAX_STEP_BYTES
+        from dreamference.node.move_primary import MAX_STEP_BYTES, MovePrimary
 
         source, sink = stdin or sys.stdin, stdout or sys.stdout
-        # Only a node step may pass the usual cap (the accounts database of a move-primary).
-        raw = source.read(MAX_STEP_BYTES + 1)
+        # Only a node step may pass the usual cap (the accounts database of a move-primary); the
+        # cap counts bytes, and a request past 1 MiB must show a node step's shape before it is
+        # parsed (the hop's own gate, `MovePrimary.large_request_ok`).
+        raw, size = MovePrimary.read_request(source, MAX_STEP_BYTES)
+        large = size > MAX_REQUEST_BYTES
         request: object = None
-        if len(raw) <= MAX_STEP_BYTES:
+        if raw is not None and (not large or MovePrimary.large_request_ok(raw, size)):
             try:
                 request = json.loads(raw)
             except (ValueError, RecursionError):
                 request = None
         step = isinstance(request, dict) and cls.node_step(str(request.get("action"))) is not None
-        if len(raw) > MAX_STEP_BYTES or (len(raw) > MAX_REQUEST_BYTES and not step):
+        if size > MAX_STEP_BYTES or (large and not step):
             answer = cls._refused(cls._text("too_large"), refused="request")
         elif isinstance(request, dict):
             answer = cls.run(request)

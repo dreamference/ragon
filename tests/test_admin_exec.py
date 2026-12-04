@@ -474,3 +474,33 @@ def test_a_request_past_the_step_cap_is_refused_unread(monkeypatch):
     AdminRunner.main(io.StringIO(json.dumps(request)), sink)
     answer = json.loads(sink.getvalue())
     assert answer["ok"] is False and answer["refused"] == "request"
+
+
+def test_admin_exec_refuses_a_large_request_of_many_containers_unparsed(monkeypatch):
+    from dreamference.admin import runner as runner_module
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("parsed")
+
+    body = "[" + "{}," * 400_000 + "{}]"
+    request = json.dumps({"action": "move-primary.check", "inputs": {"x": body}})
+    monkeypatch.setattr(runner_module.json, "loads", never)
+    assert len(request) > 1024 * 1024
+    out = io.StringIO()
+    assert AdminRunner.main(io.StringIO(request), out) == 0
+    monkeypatch.undo()
+    assert json.loads(out.getvalue())["refused"] == "request"
+
+
+def test_admin_exec_cap_counts_bytes(monkeypatch):
+    monkeypatch.setattr("dreamference.node.move_primary.MAX_STEP_BYTES", 2 * 1024 * 1024)
+    request = json.dumps(
+        {"action": "move-primary.check", "inputs": {"x": "\U0001f600" * 600_000}},
+        ensure_ascii=False,
+    )
+    data = io.BytesIO(request.encode("utf-8"))
+    out = io.StringIO()
+    stream = io.TextIOWrapper(data, encoding="utf-8")
+    assert AdminRunner.main(stream, out) == 0
+    assert data.tell() == 2 * 1024 * 1024 + 1
+    assert json.loads(out.getvalue())["refused"] == "request"
