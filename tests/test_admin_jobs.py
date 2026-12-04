@@ -18,6 +18,7 @@ import pytest
 
 from dreamference.admin import jobs as jobs_module
 from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.runner import AdminRunner
 
 ADMIN = {"id": "u-1", "username": "alex"}
 OTHER = {"id": "u-2", "username": "sam"}
@@ -662,6 +663,52 @@ def test_t12_a_secret_in_a_log_line_stage_or_result_is_scrubbed(manager):
     assert stored["result"] == {"ok": True, "summary": "used <secret>", "items": ["<secret>"]}
     assert "running with <secret>" in AdminJobs.read_log(record["id"])[0]
     assert SECRET not in every_text(Path.home())
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize(
+    "secret",
+    [SECRET, f"{SECRET}\nanother planted line", f"{SECRET}  with spaces"],
+    ids=["single_line", "multiline", "repeated_spaces"],
+)
+def test_runner_captures_job_output_and_scrubs_all_persisted_outputs(manager, capfd, fails, secret):
+    record = start(inputs={"model": "m1", "credential": secret}, secret_fields=("credential",))
+    job_id = record["id"]
+
+    def function(inputs, progress, log):
+        secret = inputs["credential"]
+        print(f"stdout: {secret}")
+        print(f"stderr: {secret}", file=sys.stderr)
+        os.write(1, f"fd 1: {secret}\n".encode())
+        os.write(2, f"fd 2: {secret}\n".encode())
+        progress(50, f"using {secret}")
+        log(f"hook: {secret}")
+        if fails:
+            raise RuntimeError(f"failed with {secret}")
+        return {"ok": True, "fields": {"credential": secret}}
+
+    assert AdminRunner.run_job(job_id, function) == int(fails)
+    stored = AdminJobs.read(job_id)
+    assert stored["stage"] == "using <secret>"
+    text = (AdminJobs.job_dir(job_id) / "log.txt").read_text(encoding="utf-8")
+    assert set(text.splitlines()) >= {
+        "stdout: <secret>",
+        "stderr: <secret>",
+        "fd 1: <secret>",
+        "fd 2: <secret>",
+        "hook: <secret>",
+    }
+    if fails:
+        assert stored["state"] == "failed"
+        assert stored["result"] == {"ok": False, "error": "failed with <secret>"}
+        assert "error: RuntimeError: failed with <secret>" in text
+    else:
+        assert stored["state"] == "done"
+        assert stored["result"] == {"ok": True, "fields": {"credential": "<secret>"}}
+    out, err = capfd.readouterr()
+    persisted = out + err + text + json.dumps(stored)
+    assert SECRET not in persisted
+    assert all(line not in persisted for line in secret.splitlines())
 
 
 def test_fields_named_like_a_secret_are_hidden_when_the_caller_leaves_them_out(manager):
