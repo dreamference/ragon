@@ -476,6 +476,38 @@ def test_a_name_an_adapter_of_another_repository_holds_here_is_refused(keys, rem
     assert AdapterStore.get("rust")["repo"] == "someone/rust"
 
 
+def test_admin_installs_pinned_adapter_only_after_matching_manifest_name(keys, remote, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.config import DreamferenceConfig
+
+    source, fetched = remote
+    make_adapter(source, keys, key="stranger")
+    base = served(base_snapshot())
+    monkeypatch.setattr(AdminRunner, "_adapter_base", lambda: (DreamferenceConfig(), base, None))
+
+    def install(**extra):
+        return AdminRunner.run(
+            {
+                "action": "adapter.install",
+                "inputs": {"repo": ADAPTER_REPO, "commit": COMMIT, "thirdParty": True, **extra},
+            },
+            platform="linux",
+            airgapped=False,
+        )
+
+    assert install()["ok"] is False
+    assert install(commit="main", confirmation="rust")["ok"] is False
+    assert fetched == []
+    refused = install(confirmation="wrong")
+    assert refused["ok"] is False and "not confirmed" in refused["summary"]
+    assert AdapterStore.entries() == {}
+    assert len(fetched) == 1 and "adapter.safetensors" not in fetched[0]
+    result = install(confirmation="rust")
+    assert result["ok"] is True
+    assert result["fields"]["trust"] == "third-party"
+    assert AdapterStore.get("rust")["commit"] == COMMIT
+
+
 def test_a_third_party_adapter_installs_only_with_its_name_typed(keys, remote):
     source, _ = remote
     make_adapter(source, keys, key="stranger")

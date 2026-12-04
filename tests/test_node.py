@@ -3327,7 +3327,18 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
         {"model.safetensors": b"w" * 1000, "config.json": b"{}"},
         revision=pins[repos[0]],
     )
-    assert NodeModelSync.sync("spark-2", SYNC_KEY) == 0
+    from dreamference.admin.runner import AdminRunner
+
+    result = AdminRunner.run(
+        {"action": "node.sync-model", "inputs": {"name": "spark-2", "model": SYNC_KEY}},
+        lists={"node.list": ["spark-2"], "model.list": [SYNC_KEY]},
+        platform="linux",
+        airgapped=False,
+    )
+    assert result["ok"] is True
+    assert result["fields"]["bytesCopied"] == sum(
+        item.stat().st_size for item in there.rglob("*") if item.is_file() and not item.is_symlink()
+    )
     for repo in repos:
         folder = there / ("models--" + repo.replace("/", "--"))
         assert (folder / "snapshots" / pins[repo] / "config.json").read_bytes() == b"{}"
@@ -3340,7 +3351,7 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     assert sorted(p.name for p in (checkpoint / "snapshots").iterdir()) == [pins[repos[0]]]
     assert len(list((checkpoint / "blobs").iterdir())) == 2
     assert not list(there.glob(".ragon-sync-*"))
-    assert "Serve it there with: ragon-admin node set spark-2" in capsys.readouterr().out
+    assert "Serve it there with: ragon-admin node set spark-2" in "\n".join(result["log"])
     # A model this machine does not have is not sent.
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty"))
     assert NodeModelSync.sync("spark-2", SYNC_KEY) == 1
