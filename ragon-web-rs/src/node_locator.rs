@@ -939,8 +939,8 @@ pub fn node_role(home: &Path) -> NodeRole {
         .join(".config")
         .join("dreamference")
         .join(NODE_ADVERTISE_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return NodeRole::Single,
         Err(err) => {
             eprintln!(
@@ -949,6 +949,13 @@ pub fn node_role(home: &Path) -> NodeRole {
             );
             return NodeRole::Single;
         }
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        eprintln!(
+            "warning: {} is malformed; treating this node as single",
+            path.display()
+        );
+        return NodeRole::Single;
     };
     match parse_node_role(&text) {
         Some(role) => role,
@@ -962,22 +969,39 @@ pub fn node_role(home: &Path) -> NodeRole {
     }
 }
 
-/// Short display form of a node id (`node-` + up to 8 characters) when no browse answers.
-/// Never echoes a host name or IP address.
+/// Short display form of a node id (`node-` + 8 hex characters) when no browse answers.
+/// Never echoes a host name, IP address, or non-hex identifier.
 pub fn short_node_id(node_id: &str) -> String {
     let trimmed = node_id.trim();
     let bare = trimmed.strip_prefix("node-").unwrap_or(trimmed);
     let prefix: String = bare
         .chars()
-        .take_while(|c| c.is_ascii_alphanumeric())
+        .take_while(|c| c.is_ascii_hexdigit())
         .take(8)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    if prefix.is_empty() {
-        "node-unknown".to_string()
-    } else {
+    if prefix.len() == 8 {
         format!("node-{prefix}")
+    } else {
+        "node-unknown".to_string()
     }
+}
+
+/// Validates a DNS-SD `_ragon-node._tcp` service instance `name` (`DREAMFERENCE_RAGON_NODE` §5.1)
+/// for display, rejecting empty strings, control characters, whitespace, and any `.` or `:` so a
+/// `.local`/FQDN `host` or IPv4/IPv6 `address` is never printed (`BRIDGES_ON_PRIMARY` §2.2).
+pub fn clean_display_node_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '.' | ':' | '/' | '\\' | '@')
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Parses the JSON object of `node-advertise.json` into a [`NodeRole`], or `None` when malformed.
@@ -2007,6 +2031,16 @@ mod tests {
             assert_eq!(node_role(&home), NodeRole::Single, "{broken}");
         }
 
+        // Invalid UTF-8 bytes and excessive nesting (>32 levels) warn and return Single.
+        std::fs::write(&file, [0xff_u8, 0xfe, b'{', b'}']).unwrap();
+        assert_eq!(node_role(&home), NodeRole::Single);
+        let ok_depth = format!("{{\"a\": {}{}}}", "[".repeat(32), "]".repeat(32));
+        assert_eq!(parse_node_role(&ok_depth), Some(NodeRole::Single));
+        let too_deep = format!("{{\"a\": {}{}}}", "[".repeat(33), "]".repeat(33));
+        assert_eq!(parse_node_role(&too_deep), None);
+        std::fs::write(&file, &too_deep).unwrap();
+        assert_eq!(node_role(&home), NodeRole::Single);
+
         // Replacing the file with a directory forces an unreadable io::Error even when run as root.
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
@@ -2014,6 +2048,12 @@ mod tests {
 
         assert_eq!(short_node_id(pin), "node-7c1e0c7a");
         assert_eq!(short_node_id("node-7c1e0c7a"), "node-7c1e0c7a");
+        assert_eq!(short_node_id("host.local"), "node-unknown");
+        assert_eq!(short_node_id("short"), "node-unknown");
+        assert_eq!(clean_display_node_name("primary-box").as_deref(), Some("primary-box"));
+        assert_eq!(clean_display_node_name("primary-box.local"), None);
+        assert_eq!(clean_display_node_name("192.0.2.10"), None);
+        assert_eq!(clean_display_node_name("fe80::1"), None);
 
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -19,6 +19,9 @@ ROLE_PRIMARY: Final[str] = "primary"
 ROLE_SECONDARY: Final[str] = "secondary"
 PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
 SHORT_ID_CHARS: Final[int] = 8
+MAX_ROLE_JSON_DEPTH: Final[int] = 32
+HEX_CHARS: Final[frozenset[str]] = frozenset("0123456789abcdefABCDEF")
+DISALLOWED_NAME_CHARS: Final[frozenset[str]] = frozenset(".:/\\@")
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
 # launcher asks for a sign-in; 0.9.8 shipped it off.
 DEFAULT_ACCOUNTS_ENABLED: Final[bool] = True
@@ -100,7 +103,7 @@ class NodeSettings:
         """Reads `node-advertise.json` strictly, warning on stderr when unreadable or malformed."""
         path = cls.path()
         try:
-            raw_text = path.read_text(encoding="utf-8")
+            raw_bytes = path.read_bytes()
         except FileNotFoundError:
             return None
         except OSError as error:
@@ -108,11 +111,8 @@ class NodeSettings:
                 f"warning: could not read {path}: {error}; treating this node as single\n"
             )
             return None
-        try:
-            data: object = json.loads(raw_text, parse_constant=_reject_json_constant)
-        except ValueError:
-            data = None
-        if not isinstance(data, dict):
+        data = _parse_role_bytes(raw_bytes)
+        if data is None:
             sys.stderr.write(f"warning: {path} is malformed; treating this node as single\n")
             return None
         return data
@@ -138,42 +138,58 @@ class NodeSettings:
 
     @classmethod
     def short_id(cls, node_id: str) -> str:
-        """Returns the short display form (`node-` + up to 8 characters) for a node id.
+        """Returns the short display form (`node-` + 8 hex characters) for a node id.
 
         Args:
             node_id: The full node identifier.
 
         Returns:
-            str: `node-<8 alnum>` (never a host name or IP address).
+            str: `node-<8 hex>` (never a host name, IP address, or non-hex string).
         """
         trimmed = node_id.strip()
         bare = trimmed.removeprefix("node-")
         prefix: list[str] = []
         for char in bare:
-            if not char.isascii() or not char.isalnum() or len(prefix) >= SHORT_ID_CHARS:
+            if char not in HEX_CHARS or len(prefix) >= SHORT_ID_CHARS:
                 break
             prefix.append(char.lower())
-        return f"node-{''.join(prefix)}" if prefix else "node-unknown"
+        return f"node-{''.join(prefix)}" if len(prefix) == SHORT_ID_CHARS else "node-unknown"
+
+    @classmethod
+    def clean_display_name(cls, raw: str) -> str | None:
+        """Validates an advertised DNS-SD service instance `name` (`DREAMFERENCE_RAGON_NODE` §5.1).
+
+         `_ragon-node._tcp` has no `name=` TXT record: `NodeBrowser.parse` exposes the DNS-SD
+        instance name as `name` (`fields[3]`), the SRV target host (`*.local`) as `host`
+        (`fields[6]`), and the IP as `address` (`fields[7]`). This helper rejects empty strings,
+        whitespace, control characters, and `.` / `:` so a `host` or `address` is never printed.
+        """
+        trimmed = raw.strip()
+        if not trimmed or any(
+            not char.isprintable() or char.isspace() or char in DISALLOWED_NAME_CHARS
+            for char in trimmed
+        ):
+            return None
+        return trimmed
 
     @classmethod
     def primary_name(cls, timeout: int = PRIMARY_BROWSE_TIMEOUT_S) -> str:
-        """Returns the pinned primary's advertised node name from a browse, else its short id.
+        """Returns the pinned primary's advertised node name from a <=2 s browse, else its short id.
 
         Args:
-            timeout: Maximum seconds for the mDNS browse (default 2 s per spec §2.2).
+            timeout: Seconds for the mDNS browse, clamped to at most 2 s per spec §2.2.
 
         Returns:
-            str: The primary's advertised name, or `node-<8 hex>` when no browse answers.
+            str: The primary's advertised service instance name, or `node-<8 hex>`.
         """
         pinned = cls.pinned_primary() or ""
+        clamped = max(0, min(timeout, PRIMARY_BROWSE_TIMEOUT_S))
         from dreamference.node.node_browser import NodeBrowser
 
-        for entry in NodeBrowser.browse(timeout=timeout):
+        for entry in NodeBrowser.browse(timeout=clamped):
             if entry.get("node") == pinned:
-                cleaned = "".join(
-                    char for char in entry.get("name", "").strip() if char.isprintable()
-                )
-                if cleaned:
+                cleaned = cls.clean_display_name(entry.get("name", ""))
+                if cleaned is not None:
                     return cleaned
         return cls.short_id(pinned)
 
@@ -240,3 +256,27 @@ class NodeSettings:
 
 def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(value)
+
+
+def _parse_role_bytes(raw_bytes: bytes) -> dict[str, object] | None:
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+        data: object = json.loads(raw_text, parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or _exceeds_json_depth(data):
+        return None
+    return data
+
+
+def _exceeds_json_depth(root: dict[str, object]) -> bool:
+    stack: list[tuple[object, int]] = [
+        (value, 1) for value in root.values() if isinstance(value, (dict, list))
+    ]
+    while stack:
+        current, depth = stack.pop()
+        if depth > MAX_ROLE_JSON_DEPTH:
+            return True
+        iterable = current.values() if isinstance(current, dict) else current
+        stack.extend((item, depth + 1) for item in iterable if isinstance(item, (dict, list)))
+    return False
