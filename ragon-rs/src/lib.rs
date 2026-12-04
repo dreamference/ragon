@@ -551,7 +551,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "desk"
     {
-        std::process::exit(ragon_desk::run(&user_args[index + 1..]));
+        std::process::exit(ragon_desk::run(
+            &user_args[index + 1..],
+            ragon_node_locator::codex_home().as_deref(),
+        ));
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).

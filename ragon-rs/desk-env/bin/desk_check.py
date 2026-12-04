@@ -1,0 +1,221 @@
+"""Orchestrate the report and the bounded workers for `ragon desk check`."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Final
+
+from desk_check_formats import TEXT_LIMIT
+from desk_limits import (
+    CONVERSION_SECONDS,
+    GIB,
+    conversion_lock,
+    handle_termination,
+    run_conversion,
+    scope_for,
+)
+
+FILE_TYPES: Final = {"docx", "xlsx", "pptx", "pdf"}
+TEXT_ONLY: Final = "Looked at as text only: LibreOffice is not installed"
+VIEW_IMAGES: Final = "View each image with `view_image` before answering."
+EXTRACT_JSON_LIMIT: Final = 1024 * 1024
+
+
+class CheckError(Exception):
+    """A check stage could not be completed."""
+
+
+def _stage(
+    command, root: Path, scratch: Path, source: Path, mode: str, action: str, *args: Path
+) -> dict:
+    report = scratch / f"{action}-{mode}.json"
+    with handle_termination(), conversion_lock(root / ".conversion.lock") as lock_fd:
+        scope = scope_for(GIB, CONVERSION_SECONDS)
+        cap = "0" if scope else str(GIB)
+        status = run_conversion(
+            [*scope, *command(action, cap, str(source), mode, str(report), *map(str, args))],
+            {**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+            lock_fd=lock_fd,
+        )
+    if status != 0 or not report.is_file():
+        raise CheckError(f"Desk worker exited with status {status}.")
+    data = json.loads(report.read_text(encoding="utf-8"))
+    if "error" in data:
+        raise CheckError(data["error"])
+    return data
+
+
+def _office(command, source: Path, mode: str, target: str, output: Path) -> Path | None:
+    output.mkdir()
+    status = subprocess.run(
+        [
+            *command("_check_office", mode),
+            "--convert-to",
+            target,
+            "--outdir",
+            str(output),
+            str(source),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        # Calc's export workers otherwise reserve thread stacks for all host cores.
+        env={**os.environ, "MAX_CONCURRENCY": "1"},
+        check=False,
+    ).returncode
+    if status == 127:
+        return None
+    converted = output / f"{source.stem}.{target.split(':', 1)[0]}"
+    if status or not converted.is_file() or converted.stat().st_size == 0:
+        raise CheckError(
+            f"LibreOffice could not convert the file to {target.split(':', 1)[0].upper()}."
+        )
+    return converted
+
+
+def _extract(command: Path | None, source: Path) -> str:
+    if command is None:
+        return ""
+    # The extractor may exceed its character target for the first page. Only read the excerpt.
+    try:
+        with tempfile.TemporaryFile() as output:
+            status = subprocess.run(
+                [str(command), "extract", str(source), "--max-chars", str(TEXT_LIMIT), "--json"],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                timeout=CONVERSION_SECONDS,
+                check=False,
+            ).returncode
+            if status == 0:
+                if output.tell() > EXTRACT_JSON_LIMIT:
+                    return ""
+                output.seek(0)
+                units = []
+                for unit in json.load(output)["pages"]:
+                    location = f"page {unit['page']}" if unit["page"] else unit.get("location")
+                    if not location:
+                        return ""
+                    units.append(f"--- {location} ---\n{unit['text']}")
+                return "\n".join(units)[:TEXT_LIMIT]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        pass
+    return ""
+
+
+def _publish(source: Path, rendered: Path) -> list[Path]:
+    images = sorted(rendered.glob("page-*.png"))
+    if not images:
+        return []
+    directory = Path.cwd()
+    for component in ("tmp", "check", source.name):
+        directory /= component
+        if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+            raise CheckError("The preview directory contains a symbolic link or junction.")
+        directory.mkdir(exist_ok=True)
+    # A unique run directory keeps concurrent checks and earlier reports independently usable.
+    run = Path(tempfile.mkdtemp(prefix="run-", dir=directory))
+    try:
+        return [Path(shutil.move(image, run / image.name)) for image in images]
+    except OSError:
+        shutil.rmtree(run, ignore_errors=True)
+        raise
+
+
+def _report(
+    first: str, facts: list[str], findings: list[str], excerpt: str, images: list[Path]
+) -> None:
+    print(first)
+    for fact in facts:
+        print(fact)
+    for finding in findings:
+        print(f"- {finding}")
+    if excerpt.strip():
+        print(f"\nText excerpt\n{excerpt[:TEXT_LIMIT].rstrip()}")
+    if images:
+        print()
+        for image in images:
+            print(image)
+        print(VIEW_IMAGES)
+
+
+def _prepare_preview(
+    command, root: Path, scratch: Path, source: Path, mode: str, inspected: dict
+) -> tuple[Path | None, Path]:
+    if mode == "pdf":
+        return source, source
+    text_source = source
+    if mode == "xlsx":
+        updated = _office(command, source, mode, "xlsx:Calc MS Excel 2007 XML", scratch / "calc")
+        if updated is None:
+            inspected["facts"].append(
+                "Formula syntax checked. Formula results and printed column widths are unknown."
+            )
+            return None, source
+        recalculated = _stage(command, root, scratch, updated, "recalculated", "_inspect")
+        findings = inspected["findings"]
+        findings.extend(item for item in recalculated["findings"] if item not in findings)
+        inspected["text"] = recalculated["text"]
+        inspected["facts"].append("Formulas recalculated with LibreOffice.")
+        text_source = updated
+    return _office(command, text_source, mode, "pdf", scratch / "pdf"), text_source
+
+
+def check(args: list[str], *, root: Path, worker_command, docs_command: Path | None) -> int:
+    """Reopen a file, check its content and optionally render its pages."""
+    source = Path(args[0]).absolute()
+    mode = source.suffix.lower().removeprefix(".")
+    if mode not in FILE_TYPES or not source.is_file():
+        print("Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files.")
+        return 2
+    if len(args) > 1:
+        docs_command = Path(args[1])
+    with tempfile.TemporaryDirectory(prefix="ragon-desk-check-") as directory:
+        scratch = Path(directory)
+        try:
+            inspected = _stage(worker_command, root, scratch, source, mode, "_inspect")
+        except (CheckError, OSError) as error:
+            print(f"Could not open {source.name}: {error}")
+            return 2
+        facts = inspected["facts"]
+        findings = inspected["findings"]
+        text_source = source
+        images = []
+        first = f"Opened {source.name}."
+        try:
+            pdf, text_source = _prepare_preview(
+                worker_command, root, scratch, source, mode, inspected
+            )
+            if pdf is not None:
+                rendered = scratch / "rendered"
+                rendered.mkdir()
+                preview = _stage(
+                    worker_command, root, scratch, source, mode, "_preview", pdf, rendered
+                )
+                facts.extend(preview["facts"])
+                findings.extend(preview["findings"])
+                images = _publish(source, rendered)
+                if mode == "docx":
+                    text_source = pdf
+                    inspected["text"] = preview["text"]
+            else:
+                first = TEXT_ONLY
+                if mode == "docx":
+                    facts.append(
+                        "Page count and empty pages are unavailable without a rendered document."
+                    )
+                elif mode == "pptx":
+                    facts.append("Text overflow is unavailable without rendered slides.")
+        except (CheckError, OSError) as error:
+            first = f"Opened {source.name}, but the visual or recalculation check failed."
+            findings.append(str(error))
+        extracted = _extract(docs_command, text_source)
+        if not extracted:
+            facts.append(
+                "Text extracted with the desk library because ragon-docs output was unavailable."
+            )
+        _report(first, facts, findings, extracted or inspected["text"], images)
+        return int(bool(findings))

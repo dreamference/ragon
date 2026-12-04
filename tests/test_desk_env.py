@@ -743,3 +743,237 @@ def test_scope_for_adds_runtime_bound_only_when_requested(monkeypatch, tmp_path)
     assert "--property=MemoryMax=1073741824" in bounded
     assert "--property=RuntimeMaxSec=60s" in bounded
     assert len(probed) == 2
+
+
+def _check(desk: Desk, file: Path):
+    return subprocess.run(
+        [
+            str(desk.root / "python" / "bin" / "python3"),
+            "-I",
+            "-S",
+            "-B",
+            str(desk.root / "bin" / "desk_tool.py"),
+            "check",
+            str(file),
+        ],
+        env=desk.env,
+        cwd=desk.root.parent,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_desk_check_rejects_an_unreadable_file_before_calling_other_tools(desk):
+    pytest.importorskip("docx")
+    bad = desk.root.parent / "broken.docx"
+    bad.write_text("invalid", encoding="utf-8")
+    desk.host_tool("soffice", "raise AssertionError('conversion ran on a file that cannot open')")
+    result = _check(desk, bad)
+    assert result.returncode == 2, result.stderr
+    assert result.stdout.splitlines()[0].startswith("Could not open broken.docx:")
+    assert not (desk.root.parent / "tmp").exists()
+
+
+def test_desk_check_word_text_only_checks_headings_placeholders_and_images(desk):
+    docx = pytest.importorskip("docx")
+    ox = pytest.importorskip("docx.oxml")
+    word = docx.Document()
+    word.add_heading("Heading", 1)
+    word.add_heading("Skipped level", 3)
+    word.add_paragraph("Hello {{recipient}} and [NAME]. See [reference].")
+    word.add_paragraph()._p.append(
+        ox.parse_xml('<a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>')
+    )
+    path = desk.root.parent / "letter.docx"
+    word.save(path)
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == "Looked at as text only: LibreOffice is not installed"
+    assert "Heading level 3 follows level 1" in result.stdout
+    assert "Placeholder '{{recipient}}'" in result.stdout
+    assert "Placeholder '[NAME]'" in result.stdout
+    assert "Placeholder '[reference]'" not in result.stdout
+    assert "was not embedded" in result.stdout
+    assert "View each image" not in result.stdout
+
+
+def _office_output(desk, **outputs):
+    """Stand in for LibreOffice while exercising the same conversion profile and dispatcher."""
+    desk.host_tool(
+        "soffice",
+        f"""
+        import os, pathlib, shutil, sys
+        assert os.environ["MAX_CONCURRENCY"] == "1"
+        args = sys.argv[1:]
+        source = pathlib.Path(args[-1])
+        output = pathlib.Path(args[args.index("--outdir") + 1])
+        fmt = args[args.index("--convert-to") + 1].split(":", 1)[0]
+        if fmt == "xlsx":
+            import urllib.parse
+            profile = urllib.parse.urlparse(args[0].split("=", 1)[1])
+            config = pathlib.Path(urllib.parse.unquote(profile.path)) / "user/registrymodifications.xcu"
+            assert "OOXMLRecalcMode" in config.read_text(encoding="utf-8")
+        shutil.copyfile({{fmt: path for fmt, path in {outputs!r}.items()}}[fmt], output / (source.stem + "." + fmt))
+        print("conversion chatter")
+        """,
+    )
+
+
+def test_desk_check_recalculation_reads_saved_formula_errors_and_printed_overflow(desk):
+    openpyxl = pytest.importorskip("openpyxl")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    pytest.importorskip("pypdfium2")
+    path = desk.root.parent / "budget.xlsx"
+    book = openpyxl.Workbook()
+    book.active["A1"] = "=1/0"
+    book.active["A2"] = "1200"
+    book.active["A3"] = "=SUM(1+)"
+    book.save(path)
+    before = path.read_bytes()
+    updated = desk.root.parent / "recalculated.xlsx"
+    book.active["A1"] = "#DIV/0!"
+    book.save(updated)
+    rendered = desk.root.parent / "printed.pdf"
+    pdf = canvas.Canvas(str(rendered))
+    pdf.drawString(40, 100, "###")
+    pdf.save()
+    _office_output(desk, xlsx=str(updated), pdf=str(rendered))
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == "Opened budget.xlsx."
+    assert "Formulas recalculated with LibreOffice." in result.stdout
+    assert "Sheet!A1 shows #DIV/0!" in result.stdout
+    assert "Sheet!A2 stores a number as text." in result.stdout
+    assert "Sheet!A3 has invalid formula syntax." in result.stdout
+    assert "Printed page 1 shows ###" in result.stdout
+    assert "conversion chatter" not in result.stdout
+    assert path.read_bytes() == before
+
+
+def test_desk_check_slides_uses_rendered_text_and_checks_placeholders(desk):
+    pptx = pytest.importorskip("pptx")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    pytest.importorskip("pypdfium2")
+    deck = pptx.Presentation()
+    clean_slide = deck.slides.add_slide(deck.slide_layouts[6])
+    box = clean_slide.shapes.add_textbox(254000, 254000, 2540000, 508000)
+    box.text = "Visible text"
+    overflow = clean_slide.shapes.add_textbox(254000, 1016000, 508000, 508000)
+    overflow.text = "Text runs outside"
+    deck.slides.add_slide(deck.slide_layouts[0])
+    path = desk.root.parent / "slides.pptx"
+    deck.save(path)
+    rendered = desk.root.parent / "rendered.pdf"
+    pdf = canvas.Canvas(str(rendered), pagesize=(720, 540))
+    pdf.drawString(25, 505, "Visible text")
+    pdf.drawString(25, 456, "Text runs outside")
+    pdf.showPage()
+    pdf.showPage()
+    pdf.save()
+    _office_output(desk, pdf=str(rendered))
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Slides: 2." in result.stdout
+    assert "Slide 2 has an empty placeholder" in result.stdout
+    assert "Slide 2 has no title" in result.stdout
+    assert f"text in {overflow.name!r} is clipped or extends beyond its box" in result.stdout
+    assert f"text in {box.name!r}" not in result.stdout
+
+
+def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = desk.root.parent / "nine pages.pdf"
+    pdf = canvas.Canvas(str(path), pagesize=(144, 72))
+    for page in range(9):
+        pdf.drawString(12, 24, f"Page {page + 1}")
+        pdf.showPage()
+    pdf.save()
+    desk.host_tool(
+        "ragon-docs",
+        """
+        import json, sys
+        assert sys.argv[1] == "extract"
+        assert sys.argv[3:] == ["--max-chars", "4000", "--json"]
+        print(json.dumps({"pages": [{"page": 1, "text": "é" * 4100}]}))
+        """,
+    )
+    result = _check(desk, path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Pages: 9." in result.stdout
+    assert "Text layer: present." in result.stdout
+    excerpt = result.stdout.split("Text excerpt\n", 1)[1].split("\n\n", 1)[0]
+    assert excerpt.startswith("--- page 1 ---\n")
+    assert len(excerpt) == 4000
+    images = sorted((desk.root.parent / "tmp/check/nine pages.pdf").glob("run-*/page-*.png"))
+    assert [image.name for image in images] == [f"page-{n}.png" for n in range(1, 9)]
+    assert all(_image_info(image)[0] == (160, 80) for image in images)
+    assert all(str(image) in result.stdout for image in images)
+    assert result.stdout.endswith("View each image with `view_image` before answering.\n")
+
+
+def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = desk.root.parent / "form.pdf"
+    pdf = canvas.Canvas(str(path))
+    pdf.acroForm.textfield(name="recipient", x=10, y=10, width=80, height=20, value="")
+    pdf.showPage()
+    pdf.save()
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Form field 'recipient' is empty." in result.stdout
+    assert "Text layer: absent." in result.stdout
+
+
+def test_desk_check_word_converted_pages_include_empty_pages(desk):
+    docx = pytest.importorskip("docx")
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    pytest.importorskip("pypdfium2")
+    path = desk.root.parent / "report.docx"
+    document = docx.Document()
+    document.add_paragraph("This is an office report.")
+    document.save(path)
+    rendered = desk.root.parent / "converted.pdf"
+    pdf = canvas.Canvas(str(rendered))
+    pdf.drawString(35, 100, "This is an office report.")
+    pdf.showPage()
+    pdf.showPage()
+    pdf.save()
+    _office_output(desk, pdf=str(rendered))
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Pages: 2." in result.stdout
+    assert "Page 2 is empty." in result.stdout
+    assert "--- page 1 ---\nThis is an office report." in result.stdout
+
+
+def test_desk_check_spreadsheet_without_office_uses_syntax_and_sheet_markers(desk):
+    openpyxl = pytest.importorskip("openpyxl")
+    path = desk.root.parent / "office-free.xlsx"
+    book = openpyxl.Workbook()
+    book.active["A1"] = "=SUM(1,2)"
+    book.create_sheet("Forecast")["A1"] = "=SUM(1+)"
+    book.save(path)
+    desk.host_tool(
+        "ragon-docs",
+        """
+        import json
+        print(json.dumps({"pages": [
+            {"page": None, "location": "sheet Sheet, rows 1-1", "text": "first sheet"},
+            {"page": None, "location": "sheet Forecast, rows 1-1", "text": "second sheet"},
+        ]}))
+        """,
+    )
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout.splitlines()[0] == "Looked at as text only: LibreOffice is not installed"
+    assert "Formula syntax checked." in result.stdout
+    assert "Forecast!A1 has invalid formula syntax." in result.stdout
+    assert "Sheet!A1 has invalid formula syntax." not in result.stdout
+    assert "--- sheet Sheet, rows 1-1 ---\nfirst sheet" in result.stdout
+    assert "--- sheet Forecast, rows 1-1 ---\nsecond sheet" in result.stdout
