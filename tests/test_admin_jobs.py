@@ -992,6 +992,21 @@ def test_read_log_follows_from_an_offset_and_restarts_after_a_cut(manager):
     assert AdminJobs.read_log(record["id"], 10_000)[0] == "one\ntwo\n"
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_index_lock_enforces_private_parent_permissions(existing):
+    parent = AdminJobs.index_path().parent
+    if existing:
+        parent.mkdir(parents=True)
+        parent.chmod(0o775)
+
+    previous = os.umask(0o002)
+    try:
+        with AdminJobs.index_locked():
+            assert parent.stat().st_mode & 0o777 == 0o700
+    finally:
+        os.umask(previous)
+
+
 def test_records_and_the_index_survive_a_restart_of_the_web_server(manager):
     record = start()
     AdminJobs.index_record(record)
