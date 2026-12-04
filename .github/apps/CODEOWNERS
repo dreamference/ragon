@@ -350,3 +350,4 @@
 /release/                                       @dreamference/release
 /scripts/fit_table.py                           @dreamference/release
 /tests/test_fit_table.py                        @dreamference/release
+/tests/test_site_fit.py                         @dreamference/docs

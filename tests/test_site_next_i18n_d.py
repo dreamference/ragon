@@ -27,6 +27,7 @@ SECTIONS = (
     "docs-map",
     "editor",
     "platforms",
+    "fc",
     "rbrb",
     "proof",
     "benchmarks",

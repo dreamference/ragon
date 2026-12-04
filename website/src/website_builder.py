@@ -80,6 +80,19 @@ COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
 RBRB_DATA: Final[Path] = WEBSITE_DIR.parent / "docs" / "rbrb.json"
+FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
+FIT_CMD_UNIX: Final[str] = (
+    "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh"
+)
+FIT_CMD_WINDOWS: Final[str] = (
+    "irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex"
+)
+FIT_FAMILY_NAMES: Final[dict[str, str]] = {
+    "nvidia-gb10": "NVIDIA GB10",
+    "apple-m5": "Apple M5",
+    "apple-m2": "Apple M2",
+    "amd-gfx1151": "AMD Ryzen AI Max+ 395",
+}
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
 # 250 KB (was 200 KB, then 230 KB): the install box and the makers' logos (Dec 1 steps 3 and 4) weigh about 20 KB;
 # the Devanagari and Telugu pages, whose letters take three bytes each, outgrew 230 KB once every string was translated.
@@ -560,6 +573,144 @@ class WebsiteBuilder:
         }
 
     @classmethod
+    def _fit_os_label(
+        cls, row: dict[str, Any], families: dict[str, dict[str, Any]], strings: dict[str, str]
+    ) -> str:
+        """Return the OS text for one fit table row.
+
+        Args:
+            row: One row of the fit table.
+            families: Chip families keyed by id.
+            strings: The language's strings.
+
+        Returns:
+            The OS label: translated ``fc.os.any`` for ``"any"``, ``macOS N+`` when the
+            family declares ``min_os``, otherwise ``Linux``, ``macOS`` or ``Windows``.
+        """
+        os_name = str(row.get("os", ""))
+        if os_name == "any":
+            return strings["fc.os.any"]
+        min_os = families.get(row["family"], {}).get("min_os")
+        if os_name == "macos" and isinstance(min_os, str) and min_os:
+            return f"macOS {min_os.split('.')[0]}+"
+        return {"linux": "Linux", "macos": "macOS", "windows": "Windows"}.get(os_name, os_name)
+
+    @classmethod
+    def _fit_value_cell(cls, cell: dict[str, Any], strings: dict[str, str], unit: str = "") -> str:
+        """Return the HTML for one measured or estimated value cell.
+
+        Args:
+            cell: A dict with ``value`` and ``kind`` (``"M"`` or ``"E"``).
+            strings: The language's strings.
+            unit: Optional unit suffix, such as ``"tok/s"``.
+
+        Returns:
+            The escaped value, optional unit, and translated measured/estimated badge.
+        """
+        value = cell["value"]
+        num = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+        val_text = html.escape(f"{num} {unit}" if unit else num)
+        kind = cell.get("kind", "")
+        if kind == "M":
+            badge = f' <span class="fit-kind">{html.escape(strings["fc.measured"])}</span>'
+        elif kind == "E":
+            badge = f' <span class="fit-kind fit-est">{html.escape(strings["fc.estimated"])}</span>'
+        else:
+            badge = ""
+        return f'<span class="fit-val">{val_text}</span>{badge}'
+
+    @staticmethod
+    def _fit_row_dates(row: dict[str, Any]) -> str:
+        """Return the sorted unique ``YYYY-MM-DD`` source dates referenced by a fit row."""
+        date_re = re.compile(r"\d{4}-\d{2}-\d{2}")
+        texts: list[str] = [row["source"]] if isinstance(row.get("source"), str) else []
+        for name in ("read_tps", "write_tps", "first_token_2k_s", "conversations"):
+            cell = row.get(name)
+            if isinstance(cell, dict):
+                texts.extend(v for k in ("source", "base") if isinstance((v := cell.get(k)), str))
+        compare = row.get("compare")
+        if isinstance(compare, dict):
+            texts.extend(v for k in ("date", "source") if isinstance((v := compare.get(k)), str))
+        found = {match for item in texts for match in date_re.findall(item)}
+        return ", ".join(sorted(found))
+
+    @classmethod
+    def fit_rows(cls, strings: dict[str, str]) -> str:
+        """Render the body rows of the fit table from ``release/fit-table.json``.
+
+        Args:
+            strings: The language's strings.
+
+        Returns:
+            One ``<tr>`` per row of ``release/fit-table.json``.
+        """
+        table = json.loads(FIT_TABLE_FILE.read_text(encoding="utf-8"))
+        families = {fam["id"]: fam for fam in table.get("families", [])}
+        unit = strings.get("benchmarks.unit", "tok/s")
+        na_html = f'<span class="fit-na">{html.escape(strings["fc.not_measured"])}</span>'
+        rows_html: list[str] = []
+        for row in table["rows"]:
+            family_id = str(row["family"])
+            family_label = FIT_FAMILY_NAMES.get(family_id, family_id)
+            os_label = cls._fit_os_label(row, families, strings)
+            tier = strings[f"fc.tier.{row['tier']}"]
+            machine_cell = (
+                f'<span class="fit-chip">{html.escape(family_label)}</span>'
+                f'<span class="fit-meta">{row["memory_gb"]} GB &middot; {html.escape(os_label)}</span>'
+            )
+            compare_note = (
+                f'<p class="fit-note">{html.escape(strings[row["compare"]["key"]])}</p>'
+                if "compare" in row
+                else ""
+            )
+            if row["tier"] == "client":
+                read_cell = write_cell = conv_cell = "&mdash;"
+            else:
+                read_cell = (
+                    cls._fit_value_cell(row["read_tps"], strings, unit)
+                    if "read_tps" in row
+                    else na_html
+                )
+                write_cell = (
+                    cls._fit_value_cell(row["write_tps"], strings, unit)
+                    if "write_tps" in row
+                    else na_html
+                )
+                conv_cell = (
+                    cls._fit_value_cell(row["conversations"], strings)
+                    if "conversations" in row
+                    else na_html
+                )
+            dates = html.escape(cls._fit_row_dates(row)) or "&mdash;"
+            rows_html.append(
+                f"<tr>"
+                f'<th scope="row">{machine_cell}{compare_note}</th>'
+                f'<td class="fit-tier">{html.escape(tier)}</td>'
+                f"<td>{read_cell}</td>"
+                f"<td>{write_cell}</td>"
+                f"<td>{conv_cell}</td>"
+                f'<td class="fit-source">{dates}</td>'
+                f"</tr>"
+            )
+        return "".join(rows_html)
+
+    @classmethod
+    def fit_values(cls, strings: dict[str, str]) -> dict[str, str]:
+        """Return the fit tokens of a page: the table rows and the two check commands.
+
+        Args:
+            strings: The language's strings.
+
+        Returns:
+            A mapping of the three fit tokens to their HTML values.
+        """
+        return {
+            "[[fit:rows]]": cls.fit_rows(strings),
+            "[[fit:cmd_unix]]": html.escape(FIT_CMD_UNIX),
+            "[[fit:cmd_windows]]": html.escape(FIT_CMD_WINDOWS),
+        }
+
+    @classmethod
     def lang_menu(
         cls, current: dict[str, Any], languages: list[dict[str, Any]], label: str, tail: str = ""
     ) -> str:
@@ -647,6 +798,8 @@ class WebsiteBuilder:
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
         values.update(cls.rbrb_values())
+        if "[[fit:rows]]" in text:
+            values.update(cls.fit_values(strings))
         for token, value in values.items():
             text = text.replace(token, value)
         return text

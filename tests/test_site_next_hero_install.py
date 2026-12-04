@@ -49,7 +49,9 @@ def test_install_button_is_one_link_to_the_docs_install_page() -> None:
 
 def test_front_page_has_no_install_command_and_no_copy_button() -> None:
     page = _english_page()
-    assert "curl -fsSL" not in page and "irm https" not in page
+    without_fit = re.sub(r'<section id="fit"[^>]*>.*?</section>', "", page, flags=re.DOTALL)
+    assert "download/install.sh" not in page and "download/install.ps1" not in page
+    assert "curl -fsSL" not in without_fit and "irm https" not in without_fit
     assert "data-copy" not in page and "/copy.js" not in page
     assert 'id="install"' in page and 'id="install-' not in page.replace('id="install"', "")
 

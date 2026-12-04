@@ -542,6 +542,33 @@ main > section {
 .live-detail strong { font-weight: 500; }
 .live-note { margin: 8px 0 0; font: 12px/1.5 ui-monospace, monospace; }
 .live-note b { font-weight: 500; color: var(--color-accent-ink); }
+.fit { padding: 0; }
+.fit .section-intro { padding: var(--section-space) var(--gutter) 24px; }
+.fit-cmds { display: grid; gap: 12px; margin: 0 var(--gutter) 20px; }
+.fit-cmd { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px 16px; background: var(--color-bg-soft); border: 1px solid var(--color-line); border-radius: var(--radius-card); }
+.fit-cmd-os { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.fit-pre { margin: 0; overflow-x: auto; font-size: 13px; color: var(--color-code-ink); }
+.fit-scroll { overflow-x: auto; margin: 0 var(--gutter) var(--gutter); border: 1px solid var(--color-line); border-radius: var(--radius-card); }
+.fit-table { border-collapse: collapse; width: 100%; min-width: 640px; text-align: start; }
+.fit-table th, .fit-table td { padding: 16px; vertical-align: top; text-align: start; border-bottom: 1px solid var(--color-line); border-inline-end: 1px solid var(--color-line); }
+.fit-table thead th { background: var(--color-bg-soft); font-weight: 600; font-size: 14px; }
+.fit-table tbody th { font-weight: 600; font-size: 14px; width: 28%; }
+.fit-table th:last-child, .fit-table td:last-child { border-inline-end: 0; }
+.fit-table tbody tr:last-child > * { border-bottom: 0; }
+.fit-chip { display: block; font-weight: 600; }
+.fit-meta { display: block; font-size: 13px; font-weight: 400; color: var(--color-ink-soft); margin-top: 4px; }
+.fit-note { margin: 8px 0 0; font-size: 13px; font-weight: 400; color: var(--color-ink-soft); }
+.fit-tier { font-weight: 600; font-size: 14px; }
+.fit-val { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.fit-kind { font-weight: 400; font-size: 13px; color: var(--color-ink-soft); }
+.fit-est { color: var(--color-accent-ink); }
+.fit-na { color: var(--color-ink-soft); }
+.fit-source { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--color-ink-soft); white-space: nowrap; }
+@media (max-width: 767px) {
+  .fit .section-intro { padding-block-end: 16px; }
+  .fit-cmd { grid-template-columns: minmax(0, 1fr); }
+  .fit-table th, .fit-table td { padding: 12px 10px; }
+}
 #footer {
   max-width: var(--container);
   margin: 0 auto;

@@ -24,6 +24,7 @@ SECTION_IDS = [
     "surfaces",
     "editor",
     "platforms",
+    "fit",
     "rbrb",
     "proof",
     "benchmarks",
