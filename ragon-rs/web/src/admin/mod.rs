@@ -21,6 +21,7 @@ mod arrival;
 mod audit;
 pub mod hop;
 pub mod jobs;
+pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod placement;
@@ -55,7 +56,9 @@ pub use audit::AuditFile;
 pub use audit::AuditSink;
 pub use audit::SECRET;
 pub use jobs::JobBoard;
+pub use keys::KeyRecord;
 pub use keys::KeyStore;
+pub use keys::MintError;
 pub use jobs::JobError;
 pub use jobs::NO_CANCEL;
 pub use jobs::LogChunk;
@@ -190,6 +193,8 @@ struct Caller {
     username: String,
     /// The API key's name when the credential is a key.
     key: Option<String>,
+    /// SHA-256 of the key's value (empty for a person), which the key's rules are bound to.
+    key_hash: String,
     client: &'static str,
     reach: Reach,
     /// Accounts are off: the node's own session, confirmed by the node's name.
@@ -244,13 +249,15 @@ fn accounts_enabled(server: &Server) -> bool {
 }
 
 /// Asks the accounts service who the token is, now: no cache, so a demotion, a removal or a
-/// revoked token takes effect on the next request (§3.2).
-async fn live_profile(server: &Server, token: &str) -> Option<Profile> {
-    let (status, profile) = server.login.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
+/// revoked token takes effect on the next request (§3.2). The error says whether the service definitely refused the token (401, 403,
+/// 404) rather than being unreachable or answering something unreadable.
+async fn live_profile_checked(server: &Server, token: &str) -> Result<Profile, bool> {
+    let (status, profile) = server.login.as_user("GET", "/ragon/v1/users/me", token, None).await.map_err(|_| false)?;
     if status != 200 {
-        return None;
+        return Err(matches!(status, 401 | 403 | 404));
     }
-    let username = profile.get("username")?.as_str()?.to_string();
+    let unreadable = || false;
+    let username = profile.get("username").and_then(Value::as_str).ok_or_else(unreadable)?.to_string();
     let user_id = match profile.get("user_id").or_else(|| profile.get("id")) {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Number(number)) => number.to_string(),
@@ -262,7 +269,7 @@ async fn live_profile(server: &Server, token: &str) -> Option<Profile> {
         || flag("disabled")
         || profile.get("kind").and_then(Value::as_str) == Some("service")
         || username.starts_with("ragon-node-");
-    Some(Profile {
+    Ok(Profile {
         user_id,
         username,
         role: profile.get("role").and_then(Value::as_str).unwrap_or("user").to_string(),
@@ -349,7 +356,7 @@ impl Admin {
 async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
     let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
         if let Some((user_id, username, key)) = caller {
-            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), client: client_kind(headers, key.is_some()), reach, owner: false };
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, owner: false };
             server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         }
         not_found()
@@ -366,7 +373,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         // No users and no roles: only someone at the node itself, with the node's own session.
         // The owner token file is no credential: a sandboxed command can read it.
         if reach == Reach::Node && server.owner_session(headers) {
-            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, client: client_kind(headers, false), reach, owner: true });
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, owner: true });
         }
         return Err(refused(None, "accounts off"));
     }
@@ -375,8 +382,26 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     if server.is_owner_token(token) {
         return Err(refused(None, "owner token"));
     }
-    let Some(profile) = live_profile(server, token).await else { return Err(refused(None, "not signed in")) };
+    let profile = match live_profile_checked(server, token).await {
+        Ok(profile) => profile,
+        Err(rejected) => {
+            if rejected {
+                // The service no longer knows the token (a revoked key, a deleted account): rules bound to it go too.
+                server.admin.parts().keys.forget_hash(&crate::auth::sha256_hex(token));
+            }
+            return Err(refused(None, "not signed in"));
+        }
+    };
     let who = Some((profile.user_id.as_str(), profile.username.as_str(), profile.key_name.as_deref()));
+    // A key does not outlive the admin it was minted for: the first call that sees that admin demoted
+    // or disabled drops the rules (and revokes the key at the accounts service, as far as it allows),
+    // so promoting or enabling the admin again does not bring the key back (RQ-41.2, T25).
+    if let Some(name) = profile.key_name.as_deref().filter(|name| !name.starts_with(web_login::BINDING_KEY_PREFIX)) {
+        if profile.unfit || profile.role != "admin" {
+            server.admin.parts().keys.forget_user(&profile.user_id);
+            let _ = server.login.as_user("DELETE", &format!("/ragon/v1/users/me/keys/{name}"), token, None).await;
+        }
+    }
     if profile.unfit {
         return Err(refused(who, "service account"));
     }
@@ -394,7 +419,8 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     }
     let key = profile.key_name.is_some();
     server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
-    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, client: client_kind(headers, key), reach, owner: false })
+    let key_hash = if key { crate::auth::sha256_hex(token) } else { String::new() };
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false })
 }
 
 /// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
@@ -472,7 +498,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
-            run(&server, &caller, &bytes).await
+            run(&server, &caller, &headers, &bytes).await
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &head.uri).await,
@@ -652,7 +678,7 @@ fn scrub(action: &str, result: &Value) -> Value {
 }
 
 /// `admin/run`.
-async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
+async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let parts = admin.parts();
@@ -693,7 +719,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
     // An admin API key has no password to type again: it never runs what needs one, nor what grants access.
     if let Some(key) = caller.key.as_deref() {
         let no_key = catalogue.actions().get(&action).and_then(|entry| entry.get("noKey")).and_then(Value::as_bool).unwrap_or(false);
-        if no_key || needs_step_up || !parts.keys.allows(key, &caller.user_id, &action) {
+        if no_key || needs_step_up || !parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action) {
             return refuse(StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
         }
     }
@@ -755,7 +781,17 @@ async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
         }
     }
     let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
-    let outcome = parts.runner.run(request).await;
+    let outcome = if action.starts_with("admin.key.") {
+        key_actions::run(server, caller, headers, &action, &inputs).await
+    } else {
+        parts.runner.run(request).await
+    };
+    // Whoever the action took the admin role from, or switched off, or removed, has no admin key any more.
+    if matches!(action.as_str(), "node.user.demote" | "node.user.disable" | "node.user.remove") && matches!(outcome, RunAnswer::Done { .. } | RunAnswer::Started { .. }) {
+        if let Some(name) = inputs.get("name").and_then(Value::as_str) {
+            parts.keys.forget_named(name);
+        }
+    }
     let write = |result: &str, job: Option<&str>| admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: result.to_string(), job });
     let release = || {
         let mut state = admin.state();

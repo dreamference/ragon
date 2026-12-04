@@ -8,6 +8,10 @@ use std::pin::Pin;
 
 use serde_json::Value;
 
+use super::keys::KeyRecord;
+use super::keys::MintError;
+use crate::policy::AdminCatalogue;
+
 pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// One action to run, after every check of the primary.
@@ -94,16 +98,40 @@ impl Fleet for SoleNode {
     }
 }
 
-/// Admin API keys (row A17): which actions a key was minted for.
+/// Admin API keys (row A17): which actions a key was minted for. A record is bound to the key's
+/// value (`key_hash`, the SHA-256 of it), never to its name alone.
 pub trait Keys: Send + Sync {
-    fn allows(&self, key_name: &str, user_id: &str, action: &str) -> bool;
+    fn allows(&self, key_name: &str, user_id: &str, key_hash: &str, action: &str) -> bool;
+    /// Whether a key of this form could be minted now.
+    fn check_mint(&self, _catalogue: &AdminCatalogue, _user_id: &str, _name: &str, _actions: &[String], _expires: &str) -> Result<(), MintError> {
+        Err(MintError::Full)
+    }
+    /// Keeps the rules of a key the accounts service just made.
+    #[allow(clippy::too_many_arguments)]
+    fn record(&self, _catalogue: &AdminCatalogue, _user_id: &str, _username: &str, _name: &str, _key_hash: &str, _actions: &[String], _expires: &str) -> Result<KeyRecord, MintError> {
+        Err(MintError::Full)
+    }
+    /// The live keys of one admin.
+    fn list(&self, _user_id: &str) -> Vec<KeyRecord> {
+        Vec::new()
+    }
+    /// Drops a key's rules; whether there were any.
+    fn revoke(&self, _user_id: &str, _name: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Drops every record of an admin who is no longer an active admin.
+    fn forget_user(&self, _user_id: &str) {}
+    /// Drops every record of the admin of that user name.
+    fn forget_named(&self, _username: &str) {}
+    /// Drops the record bound to the key whose value hashes to `key_hash`.
+    fn forget_hash(&self, _key_hash: &str) {}
 }
 
 /// No key may run anything yet.
 pub struct NoKeys;
 
 impl Keys for NoKeys {
-    fn allows(&self, _key_name: &str, _user_id: &str, _action: &str) -> bool {
+    fn allows(&self, _key_name: &str, _user_id: &str, _key_hash: &str, _action: &str) -> bool {
         false
     }
 }

@@ -100,7 +100,7 @@ impl StepUp for Tokens {
 struct KeySet(Vec<(&'static str, &'static str)>);
 
 impl Keys for KeySet {
-    fn allows(&self, key_name: &str, _user_id: &str, action: &str) -> bool {
+    fn allows(&self, key_name: &str, _user_id: &str, _key_hash: &str, action: &str) -> bool {
         self.0.iter().any(|(key, allowed)| *key == key_name && *allowed == action)
     }
 }
@@ -162,6 +162,11 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                             _ => ("403 Forbidden", json!({ "error": { "code": "invalid_password" } }).to_string()),
                         }
                     }
+                    Some(_) if head.starts_with("POST /ragon/v1/users/me/keys ") => {
+                        let name = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["name"].as_str().map(str::to_string)).unwrap_or_default();
+                        ("200 OK", json!({ "name": name, "key": format!("rgn-{name}-secret") }).to_string())
+                    }
+                    Some(_) if head.starts_with("DELETE /ragon/v1/users/me/keys/") => ("200 OK", json!({ "revoked": 1 }).to_string()),
                     Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
@@ -455,28 +460,129 @@ async fn an_admin_key_passes_only_for_its_actions() {
 
 // T25: the key store.
 
+fn key_user(env: &Env, role: &str, extra: Value) {
+    let mut profile = json!({ "user_id": "u1", "username": "ana", "role": role, "key_name": "ci" });
+    for (name, value) in extra.as_object().into_iter().flatten() {
+        profile[name] = value.clone();
+    }
+    env.users.lock().unwrap().insert("tok-key".into(), profile);
+}
+
+/// A store holding one key, `ci` of `u1`, bound to the value `tok-key`.
+fn keyed(env: &Env) -> Arc<KeyStore> {
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    let set = ["dashboard.summary", "chat.stop"].iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    store.mint(&env.server.policy.admin_actions, "u1", "ana", "ci", &ragon_web_server::auth::sha256_hex("tok-key"), &set, "1h").unwrap();
+    let keys = store.clone();
+    env.server.admin.set_parts(move |parts| parts.keys = keys);
+    store
+}
+
+async fn key_run(env: &Env, action: &str, nonce: u32) -> (StatusCode, String) {
+    let inputs = if action == "node.user.list" { json!({ "sessions": false }) } else { json!({}) };
+    send(env, &Spec::post("run", run_body(N1, action, inputs, nonce)).as_token("tok-key")).await
+}
+
 #[tokio::test]
 async fn t25_a_minted_key_runs_its_set_until_it_expires_and_dies_with_its_admin() {
     let env = env("t25-store", true, &[]).await;
-    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    key_user(&env, "admin", json!({}));
     let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
     let catalogue = &env.server.policy.admin_actions;
     let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-    assert!(store.mint(catalogue, "u1", "ci", &set(&["node.user.invite"]), "1d").is_err());
-    store.mint(catalogue, "u1", "ci", &set(&["dashboard.summary", "chat.stop"]), "1h").unwrap();
-    let keys = store.clone();
-    env.server.admin.set_parts(move |parts| parts.keys = keys);
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)).as_token("tok-key")).await.0, StatusCode::OK);
+    assert!(store.mint(catalogue, "u1", "ana", "ci", "x", &set(&["node.user.invite"]), "1d").is_err());
+    drop(store);
+    keyed(&env);
+    assert_eq!(key_run(&env, "dashboard.summary", 1).await.0, StatusCode::OK);
     assert_eq!(last_audit(&env)["key"], "ci");
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "node.user.list", json!({ "sessions": false }), 2)).as_token("tok-key")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(key_run(&env, "node.user.list", 2).await.0, StatusCode::FORBIDDEN);
     // Risky: at the node or on the LAN, never over the overlay.
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 3)).as_token("tok-key").from("100.101.102.103")).await.0, StatusCode::FORBIDDEN);
-    // Its admin demoted: dead at once, then revoked and expired stay dead.
-    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "user", "key_name": "ci" }));
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 4)).as_token("tok-key")).await.1, NOT_FOUND);
-    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    // Its admin demoted: dead at once, and promoted again it stays dead.
+    key_user(&env, "user", json!({}));
+    assert_eq!(key_run(&env, "dashboard.summary", 4).await.1, NOT_FOUND);
+    key_user(&env, "admin", json!({}));
+    assert_eq!(key_run(&env, "dashboard.summary", 5).await.0, StatusCode::FORBIDDEN, "a re-promoted admin does not get the old key back");
+    // A new key minted after that works on its own.
+    keyed(&env);
+    assert_eq!(key_run(&env, "dashboard.summary", 6).await.0, StatusCode::OK);
     env.server.admin.clock.advance(3601);
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 5)).as_token("tok-key")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(key_run(&env, "dashboard.summary", 7).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn t25_a_disabled_admins_key_stays_dead_when_the_admin_is_enabled_again() {
+    let env = env("t25-disabled", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    keyed(&env);
+    assert_eq!(key_run(&env, "dashboard.summary", 1).await.0, StatusCode::OK);
+    key_user(&env, "admin", json!({ "disabled": true }));
+    assert_eq!(key_run(&env, "dashboard.summary", 2).await.1, NOT_FOUND);
+    key_user(&env, "admin", json!({}));
+    assert_eq!(key_run(&env, "dashboard.summary", 3).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn t25_a_deleted_admins_key_stays_dead_when_the_account_returns() {
+    let env = env("t25-deleted", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    keyed(&env);
+    assert_eq!(key_run(&env, "dashboard.summary", 1).await.0, StatusCode::OK);
+    // The service no longer knows the key (401): 404, and the rules are dropped with it.
+    env.users.lock().unwrap().remove("tok-key");
+    assert_eq!(key_run(&env, "dashboard.summary", 2).await.1, NOT_FOUND);
+    key_user(&env, "admin", json!({}));
+    assert_eq!(key_run(&env, "dashboard.summary", 3).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn t25_a_later_key_of_the_same_name_does_not_inherit_the_rules() {
+    let env = env("t25-name", true, &[]).await;
+    keyed(&env);
+    // An ordinary key of the same admin and name, another value: no admin API key.
+    env.users.lock().unwrap().insert("tok-other".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    let other = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)).as_token("tok-other");
+    assert_eq!(send(&env, &other).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_keys_are_minted_listed_and_revoked_through_the_actions() {
+    let env = env("a17-actions", true, &[]).await;
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    let keys = store.clone();
+    env.server.admin.set_parts(move |parts| parts.keys = keys);
+    let call = |action: &str, inputs: Value, nonce: u32| {
+        let mut spec = Spec::post("run", run_body(N1, action, inputs, nonce));
+        spec.body.as_mut().unwrap()["stepUp"] = json!("good");
+        spec
+    };
+    // Minted with a safe set and an expiry; the key is in the one answer, never in the audit line.
+    let (status, body) = send(&env, &call("admin.key.mint", json!({ "name": "ci", "actions": ["dashboard.summary"], "expires": "1d" }), 1)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["result"]["key"], "rgn-ci-secret");
+    assert!(!last_audit(&env).to_string().contains("rgn-ci-secret"));
+    assert_eq!(runs(&env), 0, "the primary handles the key actions itself");
+    // The key passes for its set.
+    env.users.lock().unwrap().insert("rgn-ci-secret".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    let by_key = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 2)).as_token("rgn-ci-secret");
+    assert_eq!(send(&env, &by_key).await.0, StatusCode::OK);
+    // A set with a danger action, and a second key of the same name, are refused.
+    let (status, _) = send(&env, &call("admin.key.mint", json!({ "name": "bad", "actions": ["node.disable"], "expires": "1d" }), 3)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the catalogue's own vetting refuses an unsafe set");
+    let (status, _) = send(&env, &call("admin.key.mint", json!({ "name": "ci", "actions": ["dashboard.summary"], "expires": "1d" }), 4)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    // Listed: names, sets, expiry and last use, never a key.
+    let (_, body) = send(&env, &call("admin.key.list", json!({}), 5)).await;
+    let listed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(listed["result"]["keys"][0]["name"], "ci");
+    assert!(listed["result"]["keys"][0]["lastUse"].is_u64());
+    assert!(!body.contains("rgn-ci-secret"));
+    // Revoked: the rules are gone.
+    let (status, _) = send(&env, &call("admin.key.revoke", json!({ "key": "ci" }), 6)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 7)).as_token("rgn-ci-secret")).await.0, StatusCode::FORBIDDEN);
+    assert!(store.list("u1").is_empty());
 }
 
 // T6: accounts off.
