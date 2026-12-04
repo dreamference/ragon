@@ -832,7 +832,7 @@ fn admin_field(spec: &Value) -> Result<(Result<&str, &Vec<Value>>, bool), String
     }
 }
 
-fn duration_seconds(value: &str) -> Option<u64> {
+pub(crate) fn duration_seconds(value: &str) -> Option<u64> {
     let captures = DURATION.captures(value)?;
     let unit = match &captures[2] {
         "s" => 1,
@@ -973,6 +973,12 @@ impl AdminCatalogue {
             }
         }
         Ok(catalogue)
+    }
+
+    /// Whether an admin API key may carry the named action (row A17): it exists, is no `noKey`
+    /// action and can never resolve to danger.
+    pub fn key_may_hold(&self, action: &str) -> bool {
+        self.actions().get(action).is_some_and(key_may_hold)
     }
 
     /// The actions, by name.
