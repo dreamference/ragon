@@ -246,9 +246,24 @@ class RemoteSettings:
     @classmethod
     def held_overlay_name(cls, node_id: str | None, record: dict[str, Any] | None) -> str | None:
         """Return the exact management-confirmed name of this node, including older peers."""
+        return (
+            cls.enrolled_overlay_name(node_id, record)
+            if record and record.get("node_peer") is True
+            else None
+        )
+
+    @classmethod
+    def enrolled_overlay_name(
+        cls, node_id: str | None, record: dict[str, Any] | None
+    ) -> str | None:
+        """Return the enrolled name to recheck, even when its last confirmation failed."""
         from dreamference.remote.remote_relay_certificate import DNS_LABEL
 
-        if not node_id or not record or record.get("node_peer") is not True:
+        if (
+            not node_id
+            or not record
+            or not (record.get("node_peer") is True or record.get("peer_check_pending") is True)
+        ):
             return None
         name = str(record.get("overlay_name") or "").lower().rstrip(".")
         domain = str(record.get("overlay_domain") or OVERLAY_DOMAIN).lower().rstrip(".")
