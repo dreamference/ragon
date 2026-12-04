@@ -64,6 +64,163 @@ pub fn night_status_text(value: &Value) -> String {
     format!("Night Shift:\n{}", lines.join("\n"))
 }
 
+/// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>.";
+/// Cap on an automation report's text (AUTOMATIONS §4.7).
+pub const AUTO_REPORT_CHARS: usize = 3_500;
+
+/// What `/auto` asks `ragon web` to do (AUTOMATIONS §3.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoOp {
+    List,
+    Show(String),
+    Pause(String),
+    Resume(String),
+    Run(String),
+}
+
+/// An automation id is `[A-Za-z0-9_-]`, at most 128 characters, and never a route name (§3.1).
+pub fn valid_auto_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !matches!(id, "runs" | "reports")
+}
+
+/// Parses the arguments after `/auto`.
+pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    match words.as_slice() {
+        ["list"] => Ok(AutoOp::List),
+        ["show", id] => valid_auto_id(id).then(|| AutoOp::Show((*id).to_string())).ok_or("Invalid automation id."),
+        ["pause", id] => valid_auto_id(id).then(|| AutoOp::Pause((*id).to_string())).ok_or("Invalid automation id."),
+        ["resume", id] => valid_auto_id(id).then(|| AutoOp::Resume((*id).to_string())).ok_or("Invalid automation id."),
+        ["run", id] => valid_auto_id(id).then(|| AutoOp::Run((*id).to_string())).ok_or("Invalid automation id."),
+        _ => Err(AUTO_USAGE),
+    }
+}
+
+fn short_projects(file: Option<&Value>) -> String {
+    file.and_then(|f| f.get("cwds"))
+        .and_then(Value::as_array)
+        .map(|cwds| {
+            cwds.iter()
+                .filter_map(Value::as_str)
+                .filter(|p| !p.is_empty())
+                .map(|p| std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// `/api/automations` as lines for `/auto list` on the phone.
+pub fn auto_list_text(value: &Value) -> String {
+    let items = value.get("automations").and_then(Value::as_array).cloned().unwrap_or_default();
+    if items.is_empty() {
+        return "No scheduled automations.".to_string();
+    }
+    let lines: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+            if item.get("valid") == Some(&Value::Bool(false)) {
+                let err = item.get("validation_error").and_then(Value::as_str).unwrap_or("invalid file");
+                return format!("• {id} — invalid ({err})");
+            }
+            let file = item.get("file");
+            let status = file.and_then(|f| f.get("status")).and_then(Value::as_str).unwrap_or("ACTIVE");
+            let foreign = item.get("foreign") == Some(&Value::Bool(true));
+            let owner = item.get("owner").and_then(Value::as_str).unwrap_or_default();
+            let state = if foreign && !owner.is_empty() { format!("{status} (owned by {owner})") } else { status.to_string() };
+            let projects = short_projects(file);
+            let proj = if projects.is_empty() { String::new() } else { format!(" [{projects}]") };
+            let name = file.and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or_default();
+            let title = if name.is_empty() || name == id { String::new() } else { format!(" {name}") };
+            let rrule = file.and_then(|f| f.get("rrule")).and_then(Value::as_str).unwrap_or_default();
+            let rule = rrule.strip_prefix("RRULE:").unwrap_or(rrule);
+            let sched = if rule.is_empty() { String::new() } else { format!(" ({rule})") };
+            format!("• {id} — {state}{proj}{title}{sched}")
+        })
+        .collect();
+    format!("Automations:\n{}", lines.join("\n"))
+}
+
+/// `/api/automations` filtered to `id` for `/auto show <id>` on the phone.
+pub fn auto_show_text(value: &Value, id: &str) -> String {
+    let Some(item) = value
+        .get("automations")
+        .and_then(Value::as_array)
+        .and_then(|items| items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id)))
+    else {
+        return format!("No automation \"{id}\". /auto list lists them.");
+    };
+    if item.get("valid") == Some(&Value::Bool(false)) {
+        let err = item.get("validation_error").and_then(Value::as_str).unwrap_or("invalid file");
+        return format!("{id} — invalid: {err}");
+    }
+    let file = item.get("file");
+    let name = file.and_then(|f| f.get("name")).and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or(id);
+    let status = file.and_then(|f| f.get("status")).and_then(Value::as_str).unwrap_or("ACTIVE");
+    let foreign = item.get("foreign") == Some(&Value::Bool(true));
+    let owner = item.get("owner").and_then(Value::as_str).unwrap_or_default();
+    let status_line = if foreign && !owner.is_empty() { format!("{status} (owned by {owner})") } else { status.to_string() };
+    let rrule = file.and_then(|f| f.get("rrule")).and_then(Value::as_str).unwrap_or_default();
+    let projects = short_projects(file);
+    let projects_line = if projects.is_empty() { "(none)" } else { projects.as_str() };
+    let notify = item.pointer("/sidecar/notify").and_then(Value::as_str).unwrap_or("findings");
+    let raw_prompt = file.and_then(|f| f.get("prompt")).and_then(Value::as_str).unwrap_or_default().trim();
+    let mut prompt: String = raw_prompt.chars().take(400).collect();
+    if raw_prompt.chars().count() > 400 {
+        prompt.push('…');
+    }
+    format!("{name} ({id})\nStatus: {status_line}\nSchedule: {rrule}\nProjects: {projects_line}\nNotify: {notify}\nPrompt: {prompt}")
+}
+
+/// One item from `/api/automations/reports` as Markdown for the conversation, cut at
+/// [`AUTO_REPORT_CHARS`] while keeping `ragon://automations/<run>` (§4.7).
+pub fn auto_report_text(report: &Value) -> Option<String> {
+    if let Some(text) = report.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
+        if text.chars().count() <= AUTO_REPORT_CHARS {
+            return Some(text.to_string());
+        }
+        return Some(text.chars().take(AUTO_REPORT_CHARS).collect());
+    }
+    let run_id = report.get("run_id").and_then(Value::as_str).filter(|r| !r.is_empty())?;
+    let name = report
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .or_else(|| report.get("automation_id").and_then(Value::as_str))
+        .unwrap_or(run_id);
+    let project = report.get("project").and_then(Value::as_str).unwrap_or_default();
+    let header = if project.is_empty() { format!("**{name}**") } else { format!("**{name}** ({project})") };
+    let line = report
+        .get("summary")
+        .or_else(|| report.get("final_message"))
+        .or_else(|| report.get("error"))
+        .or_else(|| report.get("skip_reason"))
+        .and_then(Value::as_str)
+        .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
+        .map(str::trim)
+        .unwrap_or("Completed");
+    let link = report
+        .get("link")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("ragon://automations/{run_id}"));
+    let body = format!("{header}\n{line}");
+    let footer = format!("\n{link}");
+    if body.chars().count() + footer.chars().count() <= AUTO_REPORT_CHARS {
+        return Some(format!("{body}{footer}"));
+    }
+    let keep = AUTO_REPORT_CHARS.saturating_sub(footer.chars().count() + 1);
+    let mut out: String = body.chars().take(keep).collect();
+    out.push('…');
+    out.push_str(&footer);
+    Some(out.chars().take(AUTO_REPORT_CHARS).collect())
+}
+
 /// Files offered back after one answer, at most, and the largest Signal takes (100 MB, with room).
 pub const MAX_OFFERS: usize = 3;
 pub const FILE_LIMIT: u64 = 95 * 1024 * 1024;
@@ -303,6 +460,8 @@ pub enum Action {
     NightAdd { repo: String, task: String },
     /// Show the queue.
     NightStatus,
+    /// `/auto` from the phone (AUTOMATIONS §3.3).
+    Auto(AutoOp),
     /// Look for the files the agent changed in `thread` since `since_ms`; report them as
     /// [`AgentEvent::Made`] (§19.6).
     FindFiles { thread: String, since_ms: u64, answer: String },
@@ -611,6 +770,10 @@ impl Bridge {
                     _ => actions.push(Action::Notice("/night add <task> queues a task for Night Shift tonight; /night status shows the queue.".to_string())),
                 }
             }
+            Input::Auto(rest) => match parse_auto_op(&rest) {
+                Ok(op) => actions.push(Action::Auto(op)),
+                Err(help) => actions.push(Action::Notice(help.to_string())),
+            },
             Input::Choice(n) => {
                 // A number answers a pending choice of repository; a pending YES/NO question
                 // takes YES or NO, so the number is asked as a question there.
@@ -2207,5 +2370,55 @@ mod tests {
         assert_eq!(duration(45_000), "45s");
         assert_eq!(duration(130_000), "2m10s");
         assert_eq!(duration(3_900_000), "1h05m");
+    }
+
+    #[test]
+    fn auto_commands_and_formatting_follow_the_spec() {
+        let mut b = connected();
+        assert!(b.on_message(msg("/auto list", 1), 10).contains(&Action::Auto(AutoOp::List)));
+        assert!(b.on_message(msg("/auto show daily-1", 2), 11).contains(&Action::Auto(AutoOp::Show("daily-1".to_string()))));
+        assert!(b.on_message(msg("/auto pause daily-1", 3), 12).contains(&Action::Auto(AutoOp::Pause("daily-1".to_string()))));
+        assert!(b.on_message(msg("/auto resume daily-1", 4), 13).contains(&Action::Auto(AutoOp::Resume("daily-1".to_string()))));
+        assert!(b.on_message(msg("/auto run daily-1", 5), 14).contains(&Action::Auto(AutoOp::Run("daily-1".to_string()))));
+        assert_eq!(notices(&b.on_message(msg("/auto", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto run ../bad", 7), 16)), vec!["Invalid automation id."]);
+        assert_eq!(notices(&b.on_message(msg("/auto show reports", 8), 17)), vec!["Invalid automation id."]);
+
+        assert_eq!(auto_list_text(&json!({ "automations": [] })), "No scheduled automations.");
+        let payload = json!({
+            "automations": [
+                {
+                    "id": "daily-1",
+                    "valid": true,
+                    "foreign": false,
+                    "owner": "box-a",
+                    "file": {
+                        "name": "Daily audit",
+                        "status": "ACTIVE",
+                        "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                        "cwds": ["/w/app"],
+                        "prompt": "Check dependencies."
+                    },
+                    "sidecar": { "notify": "findings" }
+                },
+                { "id": "broken", "valid": false, "validation_error": "invalid RRULE" }
+            ]
+        });
+        let listed = auto_list_text(&payload);
+        assert!(listed.contains("• daily-1 — ACTIVE [app] Daily audit (FREQ=DAILY;BYHOUR=9;BYMINUTE=0)"), "{listed}");
+        assert!(listed.contains("• broken — invalid (invalid RRULE)"), "{listed}");
+        let shown = auto_show_text(&payload, "daily-1");
+        assert!(shown.contains("Daily audit (daily-1)") && shown.contains("Projects: app") && shown.contains("Prompt: Check dependencies."), "{shown}");
+        assert!(auto_show_text(&payload, "missing").contains("No automation \"missing\""));
+
+        let fallback = json!({
+            "run_id": "run-7",
+            "name": "Daily audit",
+            "project": "app",
+            "final_message": "x".repeat(4_000)
+        });
+        let formatted = auto_report_text(&fallback).unwrap();
+        assert_eq!(formatted.chars().count(), AUTO_REPORT_CHARS);
+        assert!(formatted.ends_with("\nragon://automations/run-7"));
     }
 }

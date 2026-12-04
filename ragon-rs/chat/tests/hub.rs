@@ -128,10 +128,38 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                         json!({ "pending": [{ "id": "pair-req-1", "code": "482 913", "user": 7, "created_at": 100 }] })
                     } else if path == "/api/telegram/pending-pairs/approve" || path == "/api/telegram/pending-pairs/decline" {
                         json!({ "ok": true })
+                    } else if path == "/api/automations" {
+                        json!({
+                            "automations": [{
+                                "id": "daily",
+                                "valid": true,
+                                "foreign": false,
+                                "owner": "node-a",
+                                "file": {
+                                    "name": "Daily check",
+                                    "status": "ACTIVE",
+                                    "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                                    "cwds": ["/w/app"],
+                                    "prompt": "Check."
+                                },
+                                "sidecar": { "notify": "findings" }
+                            }]
+                        })
+                    } else if path == "/api/automations/daily/run" {
+                        json!({ "accepted": true, "run_id": "run-42" })
                     } else {
                         json!({})
                     };
                     let _ = reply.send(Ok(answer));
+                }
+                AgentCommand::WebRequest { method, path, body, reply } => {
+                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), json!({ "method": method, "path": path, "body": body })));
+                    let answer = if method == "PATCH" && path == "/api/automations/daily" {
+                        Ok(json!({ "automation": { "id": "daily" } }))
+                    } else {
+                        Err("not found".to_string())
+                    };
+                    let _ = reply.send(answer);
                 }
                 // The agent's files: a thread "th-files" made report.md (and a huge one); bytes on request.
                 AgentCommand::MadeFiles { thread, since_ms: _, reply } => {
@@ -1475,4 +1503,109 @@ async fn matrix_threads_are_not_held_to_the_phone_air_gap() {
     settle().await;
     assert_eq!(rig.log.params("turn/start").len(), 2);
     assert!(airgap_asks(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
+    let mut rig = rig("auto-cmds", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "/auto list")).unwrap();
+    let listed = notice_containing(&mut rig.telegram, "Automations:").await;
+    assert!(listed.contains("• daily — ACTIVE [app] Daily check (FREQ=DAILY;BYHOUR=9;BYMINUTE=0)"), "{listed}");
+
+    rig.inbound.send(text(CHAT, "/auto@RagonBot show daily")).unwrap();
+    let shown = notice_containing(&mut rig.telegram, "Daily check (daily)").await;
+    assert!(shown.contains("Projects: app") && shown.contains("Prompt: Check."), "{shown}");
+
+    rig.inbound.send(text(CHAT, "/auto pause daily")).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Paused daily.").await, "Paused daily.");
+
+    rig.inbound.send(text(CHAT, "/auto resume daily")).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Resumed daily.").await, "Resumed daily.");
+
+    rig.inbound.send(text(CHAT, "/auto run daily")).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Started daily (run-42).").await, "Started daily (run-42).");
+
+    rig.inbound.send(text(CHAT, "/auto")).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "/auto list").await, ragon_chat::hub::AUTO_USAGE);
+
+    rig.inbound.send(text(CHAT, "/auto run ../bad")).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Invalid automation id.").await, "Invalid automation id.");
+
+    let patches = rig.log.params("web_request");
+    assert_eq!(patches.len(), 2, "{patches:?}");
+    assert_eq!(patches[0], json!({ "method": "PATCH", "path": "/api/automations/daily", "body": { "status": "PAUSED" } }));
+    assert_eq!(patches[1], json!({ "method": "PATCH", "path": "/api/automations/daily", "body": { "status": "ACTIVE" } }));
+    let runs: Vec<Value> = rig.log.params("web").into_iter().filter(|w| w["path"] == "/api/automations/daily/run").collect();
+    assert_eq!(runs.len(), 1);
+}
+
+#[tokio::test]
+async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_when_airgapped() {
+    let dir = scratch("auto-reports");
+    let (agent, mut commands) = AgentHandle::channel();
+    tokio::spawn(async move {
+        let script = default_script();
+        while let Some(command) = commands.recv().await {
+            match command {
+                AgentCommand::Request { method, params, reply } => {
+                    let _ = reply.send(script(&method, &params));
+                }
+                AgentCommand::Web { path, reply, .. } => {
+                    let answer = if path == "/api/automations/reports?after=0" {
+                        json!({
+                            "reports": [{ "run_id": "run-old", "stamp_ms": 1_000, "text": "**Old**\nOld\nragon://automations/run-old" }],
+                            "latest": 1_000
+                        })
+                    } else if path == "/api/automations/reports?after=1000" {
+                        json!({
+                            "reports": [{ "run_id": "run-2", "stamp_ms": 2_000, "text": "**Daily check** (app)\nTwo findings\nragon://automations/run-2" }],
+                            "latest": 2_000
+                        })
+                    } else {
+                        json!({ "reports": [], "latest": 2_000 })
+                    };
+                    let _ = reply.send(Ok(answer));
+                }
+                _ => {}
+            }
+        }
+    });
+    let (mx_tx, mut mx_rx) = mpsc::unbounded_channel();
+    let (tg_tx, mut tg_rx) = mpsc::unbounded_channel();
+    let airgapped = Arc::new(Mutex::new(false));
+    let flag = airgapped.clone();
+    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(move || *flag.lock().unwrap()));
+    hub.add_adapter("matrix", mx_tx);
+    hub.add_adapter("telegram", tg_tx);
+    hub.on_inbound(text("matrix:!r:x", "hello")).await;
+    hub.on_inbound(text(CHAT, "hello")).await;
+
+    // First look after a fresh start only notes `latest` (1000); nothing old is sent.
+    hub.push_automation_reports().await;
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "1000");
+
+    // At `/airgapped on` nothing is sent and `automation-report-seen` does not advance past unseen runs.
+    *airgapped.lock().unwrap() = true;
+    hub.on_inbound(text("matrix:!r:x", "/status")).await;
+    hub.push_automation_reports().await;
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "1000");
+
+    // Back at `/airgapped off`: Matrix gets `run-2` once; Telegram does not unless named.
+    *airgapped.lock().unwrap() = false;
+    hub.on_inbound(text("matrix:!r:x", "/status")).await;
+    hub.push_automation_reports().await;
+    hub.push_automation_reports().await;
+    let mut mx_msgs = Vec::new();
+    while let Ok(out) = mx_rx.try_recv() {
+        if let Outbound::Message { markdown, .. } = out
+            && markdown.contains("ragon://automations/")
+        {
+            mx_msgs.push(markdown);
+        }
+    }
+    assert_eq!(mx_msgs, ["**Daily check** (app)\nTwo findings\nragon://automations/run-2"]);
+    while let Ok(out) = tg_rx.try_recv() {
+        assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
+    }
+    assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
 }

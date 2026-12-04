@@ -107,6 +107,9 @@ struct Daemon {
     /// The last Night Shift report sent (§19.7), and whether reports come here at all.
     night_seen: Option<String>,
     night_reports: bool,
+    /// The last scheduled automation report stamp sent (AUTOMATIONS §4.7), and whether they come here.
+    automation_seen: Option<i64>,
+    automation_reports: bool,
     /// The last sync notice passed on (RAGON_SYNC §18.3), and whether they come here at all;
     /// the first look after a start only notes the newest.
     sync_seen: Option<u64>,
@@ -252,6 +255,8 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         held_attachments: HashSet::new(),
         night_seen: conversation.night_seen.clone(),
         night_reports: true,
+        automation_seen: conversation.automation_seen,
+        automation_reports: true,
         sync_seen: None,
         sync_notices: true,
         status: None,
@@ -308,6 +313,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 }
                 if now / 1000 % 300 == 150 {
                     daemon.push_reports().await;
+                    daemon.push_automation_reports().await;
                 }
                 if now / 1000 % 30 == 20 {
                     daemon.push_sync_notices().await;
@@ -349,6 +355,7 @@ impl Daemon {
             self.bridge.new_thread_after_ms = settings.new_thread_after_ms;
             self.bridge.limits = crate::limits::Limits::from_settings(&settings);
             self.night_reports = settings.night_reports;
+            self.automation_reports = settings.automation_reports;
             self.sync_notices = settings.sync_notices;
         }
     }
@@ -372,6 +379,41 @@ impl Daemon {
             let reply = crate::format::reply(&format!("**Night Shift's report** ({})\n\n{text}", name.trim_end_matches(".md")));
             self.carry_out(vec![Action::Reply(reply)]).await;
             self.night_seen = Some(name.to_string());
+            self.save_conversation();
+        }
+    }
+
+    /// Scheduled automation reports since the last stamp sent, into the conversation (AUTOMATIONS
+    /// §4.7); the first look after a fresh start only notes `latest`, so nothing old is repeated.
+    /// Not at `/airgapped on`, and not when `[chat] automation_report_to` leaves Signal out.
+    async fn push_automation_reports(&mut self) {
+        if !self.automation_reports || self.bridge.airgapped() || self.config.owner.is_none() {
+            return;
+        }
+        let after = self.automation_seen.unwrap_or(0);
+        let Ok(value) = agent::web_json(self.config.port, &self.cookie, &format!("/api/automations/reports?after={after}"), None).await else { return };
+        if value.get("airgapped") == Some(&Value::Bool(true)) {
+            return;
+        }
+        let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(after);
+        if self.automation_seen.is_none() {
+            self.automation_seen = Some(latest);
+            self.save_conversation();
+            return;
+        }
+        let mut next_seen = after;
+        for report in value.get("reports").and_then(Value::as_array).cloned().unwrap_or_default() {
+            let Some(text) = crate::bridge::auto_report_text(&report) else { continue };
+            let reply = crate::format::reply(&text);
+            self.carry_out(vec![Action::Reply(reply)]).await;
+            if let Some(stamp) = report.get("stamp_ms").or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
+                next_seen = next_seen.max(stamp);
+                self.automation_seen = Some(next_seen);
+                self.save_conversation();
+            }
+        }
+        if latest > next_seen {
+            self.automation_seen = Some(latest);
             self.save_conversation();
         }
     }
@@ -781,6 +823,39 @@ impl Daemon {
                 };
                 self.send_text(&Styled::plain(&text)).await;
             }
+            Action::Auto(op) => {
+                use crate::bridge::AutoOp;
+                let text = match op {
+                    AutoOp::List => match agent::web_json(self.config.port, &self.cookie, "/api/automations", None).await {
+                        Ok(value) => crate::bridge::auto_list_text(&value),
+                        Err(err) => format!("Scheduled automations could not be read: {err}"),
+                    },
+                    AutoOp::Show(id) => match agent::web_json(self.config.port, &self.cookie, "/api/automations", None).await {
+                        Ok(value) => crate::bridge::auto_show_text(&value, &id),
+                        Err(err) => format!("Scheduled automations could not be read: {err}"),
+                    },
+                    AutoOp::Pause(id) => {
+                        match agent::web_request(self.config.port, &self.cookie, "PATCH", &format!("/api/automations/{id}"), Some(&json!({ "status": "PAUSED" }))).await {
+                            Ok(_) => format!("Paused {id}."),
+                            Err(err) => format!("Could not pause {id}: {err}"),
+                        }
+                    }
+                    AutoOp::Resume(id) => {
+                        match agent::web_request(self.config.port, &self.cookie, "PATCH", &format!("/api/automations/{id}"), Some(&json!({ "status": "ACTIVE" }))).await {
+                            Ok(_) => format!("Resumed {id}."),
+                            Err(err) => format!("Could not resume {id}: {err}"),
+                        }
+                    }
+                    AutoOp::Run(id) => match agent::web_json(self.config.port, &self.cookie, &format!("/api/automations/{id}/run"), Some(&json!({}))).await {
+                        Ok(value) => match value.get("run_id").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                            Some(run) => format!("Started {id} ({run})."),
+                            None => format!("Started {id}."),
+                        },
+                        Err(err) => format!("Could not run {id}: {err}"),
+                    },
+                };
+                self.send_text(&Styled::plain(&text)).await;
+            }
             Action::FindFiles { thread, since_ms, answer } => {
                 if let Ok(files) = agent::made_files(self.config.port, &self.cookie, &thread, since_ms.saturating_sub(1_000)).await
                     && !files.is_empty()
@@ -968,6 +1043,7 @@ impl Daemon {
             identity_refusals: self.gate.identity_refusals,
             last_activity_ms: self.bridge.last_activity_ms,
             night_seen: self.night_seen.clone(),
+            automation_seen: self.automation_seen,
         }
     }
 
@@ -1024,5 +1100,127 @@ mod tests {
         assert_eq!(AIRGAP_EVERY, Duration::from_secs(5), "§11: asked every 5 s");
         assert_eq!(DISAPPEARING_S, 604_800, "§4.2: one week");
         assert_eq!(STATUS_EDITS, 8, "§19.8: at most 8 edits");
+    }
+
+    #[tokio::test]
+    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join("state");
+        std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+        let log = dir.join("sent.log");
+        let cli = dir.join("fake-signal-cli");
+        let script = format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n  [ -n \"$id\" ] && printf '{{\"jsonrpc\":\"2.0\",\"result\":{{}},\"id\":%s}}\\n' \"$id\"\ndone\n",
+            log.display()
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
+                        "latest": 500
+                    })
+                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
+                        "latest": 900
+                    })
+                } else {
+                    json!({ "reports": [], "latest": 900 })
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: cli.clone(),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
+        let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
+        let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
+        let mut bridge = Bridge::new(None, vec![], info);
+        bridge.on_airgap(false, 0);
+        let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
+        let mut daemon = Daemon {
+            state_dir: state.clone(),
+            runtime_dir: None,
+            config: config.clone(),
+            cookie: "ragon_device=test".to_string(),
+            fallback_cookie: None,
+            conversation_out,
+            binding_answered_ms: None,
+            signal,
+            gate: Gate::new(config.owner),
+            bridge,
+            translator: Translator::default(),
+            agent: None,
+            attempts: 0,
+            next_attempt_ms: 0,
+            last_owner_message_ms: None,
+            last_error: None,
+            airgap_known: true,
+            held: Vec::new(),
+            held_attachments: HashSet::new(),
+            night_seen: None,
+            night_reports: true,
+            automation_seen: None,
+            automation_reports: true,
+            sync_seen: None,
+            sync_notices: true,
+            status: None,
+            timing: None,
+        };
+
+        // First look notes `latest` (500) without sending old reports.
+        daemon.push_automation_reports().await;
+        assert_eq!(daemon.automation_seen, Some(500));
+        assert_eq!(Conversation::load(&state).automation_seen, Some(500));
+        assert!(std::fs::read_to_string(&log).unwrap_or_default().is_empty());
+
+        // Nothing leaves at `/airgapped on` or when `[chat] automation_report_to` excludes Signal.
+        daemon.bridge.on_airgap(true, 1);
+        daemon.push_automation_reports().await;
+        assert_eq!(daemon.automation_seen, Some(500));
+        daemon.bridge.on_airgap(false, 2);
+        daemon.automation_reports = false;
+        daemon.push_automation_reports().await;
+        assert_eq!(daemon.automation_seen, Some(500));
+
+        // Re-enabled at `/airgapped off`: sends `run-2` once and persists 900.
+        daemon.automation_reports = true;
+        daemon.push_automation_reports().await;
+        daemon.push_automation_reports().await;
+        assert_eq!(daemon.automation_seen, Some(900));
+        assert_eq!(Conversation::load(&state).automation_seen, Some(900));
+        let sent = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

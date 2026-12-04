@@ -290,6 +290,7 @@ pub fn commands(mini_app: bool) -> Value {
         json!({ "command": "use", "description": "Continue a thread: /use <n>" }),
         json!({ "command": "status", "description": "What Ragon is doing" }),
         json!({ "command": "night", "description": "Night Shift: /night add <task>, /night status" }),
+        json!({ "command": "auto", "description": "Automations: /auto list|show|pause|resume|run <id>" }),
     ];
     if mini_app {
         list.push(json!({ "command": "app", "description": "Open Ragon's app, over your own network" }));
@@ -1116,8 +1117,8 @@ mod tests {
     #[test]
     fn app_is_offered_only_with_a_mini_app() {
         let names = |value: Value| -> Vec<String> { value["commands"].as_array().unwrap().iter().map(|command| command["command"].as_str().unwrap().to_string()).collect() };
-        assert_eq!(names(commands(false)), ["new", "stop", "threads", "use", "status", "night", "help"]);
-        assert_eq!(names(commands(true)), ["new", "stop", "threads", "use", "status", "night", "app", "help"]);
+        assert_eq!(names(commands(false)), ["new", "stop", "threads", "use", "status", "night", "auto", "help"]);
+        assert_eq!(names(commands(true)), ["new", "stop", "threads", "use", "status", "night", "auto", "app", "help"]);
     }
 
     #[test]

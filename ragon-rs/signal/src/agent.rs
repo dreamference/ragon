@@ -357,20 +357,25 @@ pub async fn made_file(port: u16, cookie: &str, thread: &str, name: &str) -> Res
 
 /// A JSON request to one of `ragon web`'s routes (Night Shift's, §19.7): GET, or POST with a body.
 pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    web_request(port, cookie, if body.is_some() { "POST" } else { "GET" }, path, body).await
+}
+
+/// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`): 2xx
+/// answers return their JSON, and any other status returns its `error`.
+pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     let auth = credential_line(cookie);
-    let request = match body {
-        None => format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n"),
-        Some(body) => {
-            let body = body.to_string();
-            format!(
-                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-        }
+    let request = if method == "GET" && body.is_none() {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n")
+    } else {
+        let body = body.map(Value::to_string).unwrap_or_default();
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     };
     let (status, _, raw) = http(port, request.as_bytes()).await?;
     let value: Value = serde_json::from_slice(&raw).map_err(|_| format!("ragon web answered HTTP {status} without JSON"))?;
-    if status == 200 {
+    if (200..300).contains(&status) {
         Ok(value)
     } else {
         Err(value.get("error").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("ragon web refused (HTTP {status})")))
@@ -420,6 +425,8 @@ pub struct ChatSettings {
     pub command_ms: Option<u64>,
     /// Whether Night Shift's morning report comes here (`[chat] night_report_to`; §19.7).
     pub night_reports: bool,
+    /// Whether scheduled automation reports come here (`[chat] automation_report_to`; AUTOMATIONS §4.7).
+    pub automation_reports: bool,
     /// Whether sync's notices come here (`[chat] sync_notices_to`; RAGON_SYNC §18.3).
     pub sync_notices: bool,
 }
@@ -439,6 +446,11 @@ impl ChatSettings {
             Some(seconds) => Some(seconds * 1000),
             None => Some(default_s * 1000),
         };
+        let night_reports = value.get("nightReportTo").and_then(Value::as_array).map_or(true, |to| to.iter().any(|m| m.as_str() == Some("signal")));
+        let automation_reports = value
+            .get("automationReportTo")
+            .and_then(Value::as_array)
+            .map_or(night_reports, |to| to.iter().any(|m| m.as_str() == Some("signal")));
         ChatSettings {
             new_thread_after_ms: millis("newThreadAfterSeconds", crate::bridge::NEW_THREAD_AFTER_MS / 1000),
             answer_ms: millis("answerSeconds", 180),
@@ -448,7 +460,8 @@ impl ChatSettings {
                 Some(n) => Some(n.min(10_000) as u32),
                 None => Some(25),
             },
-            night_reports: value.get("nightReportTo").and_then(Value::as_array).map_or(true, |to| to.iter().any(|m| m.as_str() == Some("signal"))),
+            night_reports,
+            automation_reports,
             sync_notices: value.get("syncNoticesTo").and_then(Value::as_array).map_or(true, |to| to.iter().any(|m| m.as_str() == Some("signal"))),
         }
     }
@@ -659,6 +672,10 @@ mod tests {
     #[test]
     fn sync_notices_come_here_unless_the_settings_leave_signal_out() {
         assert!(ChatSettings::default().sync_notices);
+        assert!(ChatSettings::default().automation_reports);
+        assert!(!ChatSettings::from_json(&json!({ "nightReportTo": ["matrix"] })).automation_reports, "inherits nightReportTo when absent");
+        assert!(ChatSettings::from_json(&json!({ "nightReportTo": ["matrix"], "automationReportTo": ["signal"] })).automation_reports);
+        assert!(!ChatSettings::from_json(&json!({ "automationReportTo": [] })).automation_reports);
         assert!(ChatSettings::from_json(&json!({ "syncNoticesTo": ["signal", "matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": ["matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": [] })).sync_notices);
