@@ -4,6 +4,9 @@ import argparse
 import io
 import json
 import shlex
+import sqlite3
+import time
+from pathlib import Path
 
 import pytest
 
@@ -410,3 +413,118 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
         "matrix.add-user",
     }
     assert printed_secrets <= SECRET_OUTPUT
+
+
+def test_dashboard_summary_metrics_and_tags_from_local_state():
+    from dreamference.node.node_identity import NodeIdentity
+
+    now = int(time.time())
+    home = Path.home()
+    node_id = NodeIdentity.ensure()
+
+    admin_dir = home / ".local/share/dreamference/admin"
+    admin_dir.mkdir(parents=True, exist_ok=True)
+    (admin_dir / "backup-status.json").write_text(
+        json.dumps({"state": "failed", "when": "2026-12-04", "detail": "share full"}),
+        encoding="utf-8",
+    )
+    (admin_dir / "update-status.json").write_text(
+        json.dumps({"state": "failed", "detail": "checksum"}),
+        encoding="utf-8",
+    )
+    (home / ".ragon").mkdir(parents=True, exist_ok=True)
+    (home / ".ragon/chat.toml").write_text("enabled = true\n", encoding="utf-8")
+
+    db_path = home / ".local/share/dreamference/monitor/node/monitor.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE samples(ts INTEGER NOT NULL, item TEXT NOT NULL, "
+            "state TEXT NOT NULL, rank INTEGER NOT NULL, detail TEXT NOT NULL, vals TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE metrics(ts INTEGER PRIMARY KEY, sessions REAL, tokens_per_sec REAL, "
+            "mem_used_bytes INTEGER, mem_total_bytes INTEGER, temp_c REAL, "
+            "disk_used_bytes INTEGER, disk_total_bytes INTEGER, watts REAL)"
+        )
+        conn.executemany(
+            "INSERT INTO samples VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (now, "liveness", "ok", 0, "up", "{}"),
+                (
+                    now,
+                    "server",
+                    "ok",
+                    0,
+                    "ready",
+                    json.dumps({"model": "qwen3.8-27b-nvfp4-dflash2", "sessions": 3}),
+                ),
+                (now, "gpu", "ok", 0, "GB10", json.dumps({"name": "NVIDIA GB10", "in_use": True})),
+                (now, "psi", "degraded", 2, "memory stall", "{}"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (now - 600, 2.0, 41.5, 80 * 10**9, 128 * 10**9, 52.0, 400 * 10**9, 10**12, 74.0),
+                (now - 60, 3.0, 44.0, 86 * 10**9, 128 * 10**9, 55.0, 401 * 10**9, 10**12, 79.0),
+            ],
+        )
+
+    lists = {"node.list": [node_id]}
+    tag_out = AdminRunner.run(
+        {"action": "fleet.tag.set", "inputs": {"node": node_id, "tag": "canary"}},
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert tag_out["ok"] is True and tag_out["fields"]["tags"] == ["canary"]
+
+    summary = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert summary["ok"] is True
+    fields = summary["fields"]
+    assert fields["nodeId"] == node_id
+    assert fields["up"] is True
+    assert fields["serverUp"] is True
+    assert fields["model"] == "qwen3.8-27b-nvfp4-dflash2"
+    assert fields["sessions"] == 3
+    assert fields["gpu"] == {"name": "NVIDIA GB10", "inUse": True}
+    assert fields["temperatureC"] == 55.0
+    assert fields["watts"] == 79.0
+    assert fields["lastBackup"]["state"] == "failed"
+    assert fields["bridges"]["telegram"] is True
+    assert fields["tags"] == ["canary"]
+    assert len(fields["history"]) >= 1
+    problem_kinds = {item["kind"] for item in fields["problems"]}
+    assert {"memory-pressure", "backup-failed", "update-failed"} <= problem_kinds
+
+    hist = AdminRunner.run(
+        {
+            "action": "metrics.history",
+            "inputs": {"node": node_id, "period": "24h", "kinds": ["sessions", "watts"]},
+        },
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert hist["ok"] is True
+    series = hist["fields"]["series"]
+    assert len(series) >= 1
+    assert set(series[-1]) == {"ts", "sessions", "watts"}
+
+    rm_out = AdminRunner.run(
+        {"action": "fleet.tag.remove", "inputs": {"node": node_id, "tag": "canary"}},
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert rm_out["ok"] is True and rm_out["fields"]["tags"] == []
+    rm_missing = AdminRunner.run(
+        {"action": "fleet.tag.remove", "inputs": {"node": node_id, "tag": "canary"}},
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert rm_missing["ok"] is False

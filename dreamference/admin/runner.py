@@ -21,9 +21,12 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
@@ -50,6 +53,9 @@ TEXT: Final[dict[str, str]] = {
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 DASHBOARD: Final[str] = "dashboard.summary"
+METRICS_HISTORY: Final[str] = "metrics.history"
+FLEET_TAG_SET: Final[str] = "fleet.tag.set"
+FLEET_TAG_REMOVE: Final[str] = "fleet.tag.remove"
 LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
 OP_SHOW: Final[str] = "show"
@@ -58,6 +64,33 @@ AIRGAP_OFF: Final[str] = "off"
 ON: Final[str] = "on"
 OFF: Final[str] = "off"
 LOW_DISK_SHARE: Final[float] = 0.1
+LOW_MEMORY_SHARE: Final[float] = 0.08
+KEEP_HISTORY_SECONDS: Final[int] = 30 * 86400
+MINUTE_SECONDS: Final[int] = 60
+CHART_BUCKETS: Final[int] = 24
+HISTORY_BUCKETS: Final[int] = 120
+MONITOR_DB_REL: Final[str] = ".local/share/dreamference/monitor/node/monitor.sqlite"
+THERMAL_ZONE_PATH: Final[str] = "/sys/class/thermal/thermal_zone0/temp"
+ADMIN_STATE_REL: Final[str] = ".local/share/dreamference/admin"
+BACKUP_STATUS_FILE: Final[str] = "backup-status.json"
+UPDATE_STATUS_FILE: Final[str] = "update-status.json"
+TAGS_STATE_FILE: Final[str] = "admin-fleet-tags.json"
+TABLE_SAMPLES: Final[str] = "samples"
+TABLE_METRICS: Final[str] = "metrics"
+STATE_OK: Final[str] = "ok"
+STATE_DOWN: Final[str] = "down"
+STATE_FAILED: Final[str] = "failed"
+BAD_PROBE_STATES: Final[frozenset[str]] = frozenset({"degraded", "down"})
+BACKUP_STATES: Final[frozenset[str]] = frozenset({"ok", "failed", "none"})
+DAY_SECONDS: Final[int] = 86400
+METRIC_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
+    "sessions": ("sessions",),
+    "speed": ("tokens_per_sec",),
+    "memory": ("mem_used_bytes", "mem_total_bytes"),
+    "temperature": ("temp_c",),
+    "disk": ("disk_used_bytes", "disk_total_bytes"),
+    "watts": ("watts",),
+}
 MAX_REQUEST_BYTES: Final[int] = 1_048_576
 MAX_LOG_LINES: Final[int] = 2000
 MAX_LOG_LINE: Final[int] = 2000
@@ -140,6 +173,12 @@ class AdminRunner:
         """The result function of an action that has one of its own."""
         if action == DASHBOARD:
             return cls.dashboard_summary
+        if action == METRICS_HISTORY:
+            return cls.metrics_history
+        if action == FLEET_TAG_SET:
+            return cls.fleet_tag_set
+        if action == FLEET_TAG_REMOVE:
+            return cls.fleet_tag_remove
         return cls.HANDLERS.get(action)
 
     # ---- the result side -------------------------------------------------------------------
@@ -576,6 +615,8 @@ class AdminRunner:
             sink.flush()
             sink.seek(0)
             text = sink.read()
+        if result.get("ok") is False:
+            ok = False
         hidden = [*secrets, *[str(v) for v in bag.values()]]
         log = cls._clean(text, hidden)
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
@@ -640,36 +681,413 @@ class AdminRunner:
 
     # ---- results that read this node ------------------------------------------------------
 
+    @staticmethod
+    def _duration_seconds(period: str) -> int:
+        """Converts a validated catalogue duration (`30m`, `24h`, `7d`) into seconds."""
+        text = period.strip()
+        units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+        factor = units.get(text[-1:], 1)
+        digits = text[:-1] if text[-1:] in units else text
+        try:
+            seconds = int(digits) * factor
+        except ValueError:
+            return 86400
+        return max(MINUTE_SECONDS, min(seconds, KEEP_HISTORY_SECONDS))
+
+    @classmethod
+    def _monitor_db_path(cls) -> Path:
+        return Path.home() / MONITOR_DB_REL
+
+    @classmethod
+    def _query_series(
+        cls,
+        conn: sqlite3.Connection,
+        period_secs: int,
+        buckets: int,
+        kinds: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        now = int(time.time())
+        start = now - period_secs
+        span = max(MINUTE_SECONDS, period_secs // max(1, buckets))
+        rows = conn.execute(
+            "SELECT (ts / ?) * ? AS bucket, AVG(sessions), AVG(tokens_per_sec), "
+            "AVG(mem_used_bytes), MAX(mem_total_bytes), AVG(temp_c), "
+            "AVG(disk_used_bytes), MAX(disk_total_bytes), AVG(watts) "
+            "FROM metrics WHERE ts >= ? AND ts <= ? GROUP BY ts / ? ORDER BY bucket",
+            (span, span, start, now + 1, span),
+        ).fetchall()
+        keep: set[str] | None = None
+        if kinds:
+            keep = {col for kind in kinds for col in METRIC_COLUMNS.get(kind, ())}
+        series: list[dict[str, Any]] = []
+        names = (
+            "sessions",
+            "tokens_per_sec",
+            "mem_used_bytes",
+            "mem_total_bytes",
+            "temp_c",
+            "disk_used_bytes",
+            "disk_total_bytes",
+            "watts",
+        )
+        int_cols = {"mem_used_bytes", "mem_total_bytes", "disk_used_bytes", "disk_total_bytes"}
+        for row in rows:
+            point: dict[str, Any] = {"ts": int(row[0])}
+            for idx, col in enumerate(names, start=1):
+                if keep is not None and col not in keep:
+                    continue
+                val = row[idx]
+                point[col] = (
+                    None
+                    if val is None
+                    else (round(float(val)) if col in int_cols else round(float(val), 2))
+                )
+            series.append(point)
+        return series
+
+    @staticmethod
+    def _parse_json_dict(raw: object) -> dict[str, Any]:
+        if not isinstance(raw, str):
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    @classmethod
+    def _read_samples_table(cls, conn: sqlite3.Connection) -> dict[str, Any]:
+        rows = conn.execute(
+            "SELECT item, state, detail, vals FROM samples WHERE ts = (SELECT MAX(ts) FROM samples)"
+        ).fetchall()
+        return {
+            str(item): {
+                "state": str(state),
+                "detail": str(detail),
+                "vals": cls._parse_json_dict(raw_vals),
+            }
+            for item, state, detail, raw_vals in rows
+        }
+
+    @staticmethod
+    def _read_latest_metrics(conn: sqlite3.Connection) -> dict[str, Any] | None:
+        row = conn.execute(
+            "SELECT ts, sessions, tokens_per_sec, mem_used_bytes, mem_total_bytes, "
+            "temp_c, disk_used_bytes, disk_total_bytes, watts "
+            "FROM metrics ORDER BY ts DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        cols = (
+            "ts",
+            "sessions",
+            "tokens_per_sec",
+            "mem_used_bytes",
+            "mem_total_bytes",
+            "temp_c",
+            "disk_used_bytes",
+            "disk_total_bytes",
+            "watts",
+        )
+        out = dict(zip(cols, row, strict=True))
+        out["ts"] = int(row[0])
+        return out
+
+    @classmethod
+    def _monitor_snapshot(cls) -> dict[str, Any]:
+        """Reads the latest local node-monitor state and 24h chart points when present."""
+        out: dict[str, Any] = {"items": {}, "latest": None, "history": []}
+        db_path = cls._monitor_db_path()
+        if not db_path.is_file():
+            return out
+        try:
+            conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=1.0)
+        except sqlite3.Error:
+            return out
+        with contextlib.closing(conn), contextlib.suppress(sqlite3.Error, OSError):
+            tables = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if TABLE_SAMPLES in tables:
+                out["items"] = cls._read_samples_table(conn)
+            if TABLE_METRICS in tables:
+                out["latest"] = cls._read_latest_metrics(conn)
+                out["history"] = cls._query_series(conn, DAY_SECONDS, CHART_BUCKETS)
+        return out
+
+    @staticmethod
+    def _read_state_json(filename: str) -> dict[str, Any]:
+        path = Path.home() / ADMIN_STATE_REL / filename
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @classmethod
+    def _read_fleet_tags(cls) -> dict[str, list[str]]:
+        with contextlib.suppress(ImportError):
+            from dreamference.admin.fleet import Fleet
+
+            return Fleet.tags()
+        raw = cls._read_state_json(TAGS_STATE_FILE)
+        return {
+            str(node): sorted({tag for tag in tags if isinstance(tag, str)})
+            for node, tags in raw.items()
+            if isinstance(tags, list)
+        }
+
+    @staticmethod
+    def _read_temperature_fallback() -> float | None:
+        path = Path(THERMAL_ZONE_PATH)
+        if not path.is_file():
+            return None
+        with contextlib.suppress(OSError, ValueError):
+            return round(float(path.read_text(encoding="utf-8").strip()) / 1000.0, 1)
+        return None
+
+    @classmethod
+    def _read_backup_summary(cls) -> dict[str, Any]:
+        recorded = cls._read_state_json(BACKUP_STATUS_FILE)
+        state = str(recorded.get("state", ""))
+        if state in BACKUP_STATES:
+            when = recorded.get("when")
+            return {
+                "state": state,
+                "when": str(when) if isinstance(when, str) else None,
+                "detail": str(recorded.get("detail", "")),
+            }
+        backups_dir = Path.home() / ".local/share/dreamference/backups"
+        files: list[Path] = []
+        with contextlib.suppress(OSError):
+            if backups_dir.is_dir():
+                files = [entry for entry in backups_dir.iterdir() if entry.is_file()]
+        if files:
+            with contextlib.suppress(OSError):
+                newest = max(files, key=lambda entry: entry.stat().st_mtime)
+                stamp = time.strftime("%Y-%m-%d", time.gmtime(newest.stat().st_mtime))
+                return {"state": STATE_OK, "when": stamp, "detail": ""}
+        return {"state": "none", "when": None, "detail": ""}
+
+    @staticmethod
+    def _read_bridges() -> dict[str, bool]:
+        home = Path.home()
+        return {
+            "signal": (home / ".local/share/dreamference/signal/enabled").is_file()
+            or (home / ".ragon/signal.toml").is_file(),
+            "telegram": (home / ".ragon/chat.toml").is_file(),
+            "matrix": (home / ".config/dreamference/matrix.json").is_file(),
+        }
+
+    @classmethod
+    def _dashboard_memory(cls, latest: dict[str, Any] | None) -> dict[str, float]:
+        from dreamference.hardware.hardware_manager import HardwareManager
+
+        mem = HardwareManager.get_system_memory()
+        if mem.total_gb <= 0 and latest is not None and latest.get("mem_total_bytes"):
+            total_gb = round(float(latest["mem_total_bytes"]) / 1e9, 2)
+            used_gb = round(float(latest.get("mem_used_bytes") or 0) / 1e9, 2)
+            return {
+                "usedGb": used_gb,
+                "totalGb": total_gb,
+                "availableGb": round(max(0.0, total_gb - used_gb), 2),
+            }
+        return {"usedGb": mem.used_gb, "totalGb": mem.total_gb, "availableGb": mem.available_gb}
+
+    @classmethod
+    def _dashboard_gpu(cls, items: dict[str, Any], sessions: int) -> dict[str, Any]:
+        from dreamference.hardware.hardware_manager import HardwareManager
+
+        gpu_vals = items.get("gpu", {}).get("vals", {})
+        gpu_name = gpu_vals.get("name")
+        if not isinstance(gpu_name, str) or not gpu_name:
+            gpu_name = "NVIDIA GB10" if HardwareManager.gb10_on_pci() else None
+        return {"name": gpu_name, "inUse": bool(gpu_vals.get("in_use")) or sessions > 0}
+
+    @classmethod
+    def _dashboard_problems(
+        cls,
+        *,
+        up: bool,
+        items: dict[str, Any],
+        disk: tuple[bool, int],
+        memory: dict[str, float],
+        last_backup: dict[str, Any],
+        last_update: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        problems: list[dict[str, Any]] = []
+        disk_low, free_gb = disk
+        if not up:
+            detail = str(items.get("liveness", {}).get("detail", ""))
+            problems.append({"kind": "node-down", "detail": detail})
+        if disk_low:
+            problems.append({"kind": "low-disk", "freeGb": free_gb})
+        else:
+            disk_bad = next(
+                (
+                    entry
+                    for name, entry in items.items()
+                    if name.startswith("disk:") and entry.get("state") in BAD_PROBE_STATES
+                ),
+                None,
+            )
+            if disk_bad is not None:
+                problems.append({"kind": "disk-full", "detail": str(disk_bad.get("detail", ""))})
+        psi_bad = next(
+            (
+                items[name]
+                for name in ("psi", "mem_available")
+                if items.get(name, {}).get("state") in BAD_PROBE_STATES
+            ),
+            None,
+        )
+        if psi_bad is not None:
+            problems.append({"kind": "memory-pressure", "detail": str(psi_bad.get("detail", ""))})
+        elif memory["totalGb"] > 0 and memory["availableGb"] / memory["totalGb"] < LOW_MEMORY_SHARE:
+            problems.append({"kind": "memory-pressure", "availableGb": memory["availableGb"]})
+        if last_backup["state"] == STATE_FAILED:
+            problems.append({"kind": "backup-failed", "detail": last_backup["detail"]})
+        if last_update.get("state") == STATE_FAILED or last_update.get("ok") is False:
+            problems.append({"kind": "update-failed", "detail": str(last_update.get("detail", ""))})
+        return problems
+
     @classmethod
     def dashboard_summary(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """`dashboard.summary`: the node's own tiles, read only and cheap (section 2.2).
+        """`dashboard.summary`: the node's own card, tags, sparkline and problems (section 2.2).
 
         Args:
             inputs: None are taken.
 
         Returns:
-            `{"summary", "fields"}` with the node id, version, platform, air-gap level, disk and
-            the problems to put on top.
+            `{"summary", "fields"}` with RQ-11.1 node card fields, tags, 24h chart points and
+            active problems.
         """
+        del inputs
         from dreamference import __version__
         from dreamference.node.node_identity import NodeIdentity
 
+        node_id = NodeIdentity.read()
         usage = shutil.disk_usage("/")
         free_gb = round(usage.free / 1e9)
         level = cls.airgap_level()
-        problems = []
-        if usage.free / usage.total < LOW_DISK_SHARE:
-            problems.append({"kind": "low-disk", "freeGb": free_gb})
+        snap = cls._monitor_snapshot()
+        items: dict[str, Any] = snap["items"]
+        latest: dict[str, Any] | None = snap["latest"]
+
+        up = items.get("liveness", {}).get("state") != STATE_DOWN
+        server_item = items.get("server", {})
+        server_vals = server_item.get("vals", {})
+        raw_model = server_vals.get("model")
+        model = str(raw_model) if isinstance(raw_model, str) and raw_model else None
+        raw_sessions = latest.get("sessions") if latest is not None else server_vals.get("sessions")
+        sessions = (
+            max(0, round(float(raw_sessions))) if isinstance(raw_sessions, int | float) else 0
+        )
+        memory = cls._dashboard_memory(latest)
+        raw_temp = latest.get("temp_c") if latest is not None else None
+        temperature_c = (
+            round(float(raw_temp), 1)
+            if isinstance(raw_temp, int | float)
+            else cls._read_temperature_fallback()
+        )
+        raw_watts = latest.get("watts") if latest is not None else None
+        watts = round(float(raw_watts), 1) if isinstance(raw_watts, int | float) else None
+        last_backup = cls._read_backup_summary()
+        fleet_tags = cls._read_fleet_tags()
+        disk_low = usage.total > 0 and usage.free / usage.total < LOW_DISK_SHARE
+        problems = cls._dashboard_problems(
+            up=up,
+            items=items,
+            disk=(disk_low, free_gb),
+            memory=memory,
+            last_backup=last_backup,
+            last_update=cls._read_state_json(UPDATE_STATUS_FILE),
+        )
         fields = {
-            "nodeId": NodeIdentity.read(),
+            "nodeId": node_id,
+            "up": up,
             "version": __version__,
             "platform": cls.platform_name(),
             "airgapped": level != AIRGAP_OFF,
             "airgapLevel": level,
+            "model": model,
+            "serverUp": server_item.get("state") == STATE_OK,
+            "sessions": sessions,
+            "memory": memory,
+            "gpu": cls._dashboard_gpu(items, sessions),
+            "temperatureC": temperature_c,
+            "watts": watts,
             "disk": {"freeGb": free_gb, "totalGb": round(usage.total / 1e9)},
+            "lastBackup": last_backup,
+            "bridges": cls._read_bridges(),
+            "tags": fleet_tags.get(node_id, []) if node_id else [],
+            "fleetTags": fleet_tags,
+            "history": snap["history"],
             "problems": problems,
         }
         return {"summary": f"{len(problems)} problem(s)", "fields": fields}
+
+    @classmethod
+    def metrics_history(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`metrics.history`: bucketed samples for a node and period (RQ-39.1, RQ-39.2).
+
+        Args:
+            inputs: Validated `node`, `period` and optional `kinds`.
+
+        Returns:
+            `{"summary", "fields"}` carrying `node`, `period` and `series`.
+        """
+        node = str(inputs.get("node", ""))
+        period = str(inputs.get("period", "24h"))
+        raw_kinds = inputs.get("kinds")
+        kinds = (
+            {str(item) for item in raw_kinds if isinstance(item, str)}
+            if isinstance(raw_kinds, list)
+            else None
+        )
+        period_secs = cls._duration_seconds(period)
+        series: list[dict[str, Any]] = []
+        db_path = cls._monitor_db_path()
+        if db_path.is_file():
+            with contextlib.suppress(sqlite3.Error, OSError):
+                uri = f"file:{db_path.as_posix()}?mode=ro"
+                with sqlite3.connect(uri, uri=True, timeout=1.0) as conn:
+                    series = cls._query_series(conn, period_secs, HISTORY_BUCKETS, kinds)
+        return {
+            "summary": f"{len(series)} sample(s)",
+            "fields": {"node": node, "period": period, "series": series},
+        }
+
+    @classmethod
+    def fleet_tag_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`fleet.tag.set`: attaches a tag to a node on the primary (RQ-38.2)."""
+        from dreamference.admin.fleet import Fleet
+
+        node = str(inputs["node"])
+        tag = str(inputs["tag"])
+        answer = Fleet.tag_set(node, tag)
+        return {
+            "ok": bool(answer["ok"]),
+            "summary": str(answer["summary"]),
+            "fields": {"node": node, "tags": list(answer["tags"])},
+        }
+
+    @classmethod
+    def fleet_tag_remove(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`fleet.tag.remove`: removes a tag from a node on the primary (RQ-38.2)."""
+        from dreamference.admin.fleet import Fleet
+
+        node = str(inputs["node"])
+        tag = str(inputs["tag"])
+        answer = Fleet.tag_remove(node, tag)
+        return {
+            "ok": bool(answer["ok"]),
+            "summary": str(answer["summary"]),
+            "fields": {"node": node, "tags": list(answer["tags"])},
+        }
 
     # ---- the command ---------------------------------------------------------------------------
 
