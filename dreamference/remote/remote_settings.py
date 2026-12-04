@@ -116,6 +116,7 @@ TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 
 # The node's own peer name in the overlay: its id, so the name is the node's and nobody else's.
 NODE_PEER_PREFIX: Final[str] = "ragon-"
+NODE_PEER_PREFIXES: Final = (NODE_PEER_PREFIX, "mightling-")
 
 
 class RemoteSettings:
@@ -241,6 +242,21 @@ class RemoteSettings:
             str: The node's full overlay name, `ragon-<id>.netbird.selfhosted`.
         """
         return f"{cls.node_peer_name(node_id)}.{OVERLAY_DOMAIN}"
+
+    @classmethod
+    def held_overlay_name(cls, node_id: str | None, record: dict[str, Any] | None) -> str | None:
+        """Return the exact management-confirmed name of this node, including older peers."""
+        from dreamference.remote.remote_relay_certificate import DNS_LABEL
+
+        if not node_id or not record or record.get("node_peer") is not True:
+            return None
+        name = str(record.get("overlay_name") or "").lower().rstrip(".")
+        domain = str(record.get("overlay_domain") or OVERLAY_DOMAIN).lower().rstrip(".")
+        if not all(DNS_LABEL.fullmatch(label) for label in name.split(".")):
+            return None
+        if name in {f"{prefix}{node_id.lower()}.{domain}" for prefix in NODE_PEER_PREFIXES}:
+            return name
+        return None
 
     @classmethod
     def default_ca_scope(cls, dns_name: str) -> str:

@@ -26,10 +26,9 @@ CA_KEY: Final[str] = "ca.key"
 SERVER_CERT: Final[str] = "server.pem"
 SERVER_KEY: Final[str] = "server.key"
 # The files the gate's container gets: never the CA's key.
-STAGED_FILES: Final[tuple[str, ...]] = (SERVER_CERT, SERVER_KEY, CA_CERT)
+STAGED_FILES: Final[tuple[str, ...]] = (SERVER_KEY, CA_CERT, SERVER_CERT)
 # The directory beside the gate's state that holds them.
 STAGED_DIR: Final[str] = "tls"
-SECRET_FILES: Final[tuple[str, ...]] = (CA_KEY, SERVER_KEY)
 PRIVATE_MODE: Final[int] = 0o600
 PRIVATE_DIR_MODE: Final[int] = 0o700
 CA_DAYS: Final[int] = 3650
@@ -66,9 +65,15 @@ class ModelGateTls:
         Returns:
             list[str]: DNS names, without repeats.
         """
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.remote.remote_settings import RemoteSettings
+
         host = socket.gethostname().strip().lower().rstrip(".")
         short = host.split(".", 1)[0]
         wanted = [f"{short}.local", host, LOOPBACK_NAME] if short else [LOOPBACK_NAME]
+        overlay = RemoteSettings.held_overlay_name(NodeIdentity.read(), RemoteSettings.read())
+        if overlay:
+            wanted.append(overlay)
         return list(dict.fromkeys(wanted))
 
     @classmethod
@@ -196,7 +201,7 @@ class ModelGateTls:
         left = certificate.not_valid_after_utc - datetime.datetime.now(datetime.UTC)
         return (
             certificate.issuer != ca.subject
-            or not set(names) <= set(covered)
+            or set(names) != set(covered)
             or left < datetime.timedelta(days=RENEW_DAYS)
         )
 
@@ -270,10 +275,8 @@ class ModelGateTls:
         Path(target).chmod(PRIVATE_DIR_MODE)
         for name in STAGED_FILES:
             data = (folder / name).read_bytes()
-            if name in SECRET_FILES:
-                cls.write_private(target / name, data)
-            else:
-                (target / name).write_bytes(data)
+            # Publish the certificate last; its new inode tells the listener to reload the pair.
+            cls.write_private(target / name, data)
         return True
 
     @classmethod
@@ -301,16 +304,35 @@ class ModelGateTls:
             ssl.SSLContext | None: The context, or None when the files are missing or unusable.
         """
         certificate, key = Path(folder) / SERVER_CERT, Path(folder) / SERVER_KEY
-        if not certificate.is_file() or not key.is_file():
-            return None
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.set_alpn_protocols(list(ALPN))
-        try:
+
+        def load() -> ssl.SSLContext:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.set_alpn_protocols(list(ALPN))
             context.load_cert_chain(str(certificate), str(key))
-        except (OSError, ssl.SSLError):
+            return context
+
+        try:
+            generation = certificate.stat()
+            current = load()
+        except OSError:
             return None
-        return context
+
+        def select_certificate(
+            connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
+        ) -> None:
+            nonlocal current, generation
+            staged = certificate.stat()
+            if (
+                not os.path.samestat(generation, staged)
+                or generation.st_mtime_ns != staged.st_mtime_ns
+            ):
+                current = load()
+                generation = staged
+            connection.context = current
+
+        current.sni_callback = select_certificate
+        return current
 
     @classmethod
     def wake(cls, ready: "asyncio.Future[None]") -> None:
