@@ -617,11 +617,18 @@ async fn t25_a_later_key_of_the_same_name_does_not_inherit_the_rules() {
 #[tokio::test]
 async fn scoped_key_routes_are_private_to_the_accounts_service() {
     let env = env("a17-internal", true, &[]).await;
+    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
+    let cookie = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap();
+    let cookie: &'static str = Box::leak(cookie.to_string().into_boxed_str());
     let mut mint = Spec::post("run", json!({ "name": "ci", "life": 60 }));
     mint.path = "/internal/admin/keys".into();
+    mint.headers.push(("cookie", cookie));
     assert_eq!(send(&env, &mint).await.0, StatusCode::NOT_FOUND);
     let mut identity = Spec::get("nodes");
     identity.path = "/internal/admin/identity".into();
+    identity.headers.push(("cookie", cookie));
     assert_eq!(send(&env, &identity).await.0, StatusCode::NOT_FOUND);
     assert!(env.accounts_requests.lock().unwrap().is_empty());
 }
