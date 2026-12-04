@@ -241,10 +241,14 @@ impl Snapshots {
             if !is_in_document(node, document) {
                 continue;
             }
+            let role = ax_string(node, "role");
+            let editable = has_editable_value(node);
             let mut child_depth = depth;
-            if let Some(role) = ax_string(node, "role")
-                .filter(|role| node["ignored"] == false && keep_role(role, node))
-            {
+            if let Some(role) = role.filter(|role| {
+                node["ignored"] == false
+                    && !(editable && matches!(*role, "StaticText" | "InlineTextBox"))
+                    && keep_role(role, node)
+            }) {
                 let name = accessible_name(node);
                 let label = Value::String(name.to_owned());
                 let backend_node_id = backend_id(node);
@@ -280,7 +284,9 @@ impl Snapshots {
                     }
                 }
             }
-            if let Some(children) = node["childIds"].as_array() {
+            // Chromium can repeat the value as named AX nodes inside a text control,
+            // including through ignored wrappers. Keep the control and prune its subtree.
+            if !editable && let Some(children) = node["childIds"].as_array() {
                 stack.extend(
                     children
                         .iter()
@@ -331,8 +337,30 @@ fn ax_string<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
     node[field]["value"].as_str()
 }
 
+fn has_editable_value(node: &Value) -> bool {
+    matches!(ax_string(node, "role"), Some("textbox" | "searchbox"))
+        || node["properties"].as_array().is_some_and(|properties| {
+            properties.iter().any(|property| {
+                property["name"] == "editable"
+                    && matches!(ax_string(property, "value"), Some("plaintext" | "richtext"))
+            })
+        })
+}
+
 fn accessible_name(node: &Value) -> &str {
-    // AX value and description can carry field contents. Only read the accessible name.
+    // AX value and description can carry field contents. A computed name from the editor's
+    // own contents or value can do the same, while an explicit label identifies the control.
+    if has_editable_value(node)
+        && node["name"]["sources"].as_array().is_some_and(|sources| {
+            sources.iter().any(|source| {
+                source["superseded"] != true
+                    && source["invalid"] != true
+                    && (source["type"] == "contents" || source["attribute"] == "value")
+            })
+        })
+    {
+        return "";
+    }
     ax_string(node, "name").unwrap_or_default()
 }
 
@@ -471,7 +499,7 @@ mod tests {
     fn prunes_in_tree_order_and_emits_only_complete_refs_and_labels() {
         let mut hidden = node(5, "button", "Hidden", &[]);
         hidden["ignored"] = json!(true);
-        let mut textbox = node(6, "textbox", "Account code", &[]);
+        let mut textbox = node(6, "textbox", "Account code", &["8"]);
         textbox["value"] = json!({"value": "secret-text-value"});
         let mut foreign = node(7, "button", "Another document", &[]);
         foreign["frameId"] = json!("foreign");
@@ -483,6 +511,8 @@ mod tests {
             hidden,
             textbox,
             foreign,
+            node(8, "generic", "", &["9"]),
+            node(9, "StaticText", "secret-text-value", &[]),
         ];
 
         let mut snapshots = Snapshots::default();
@@ -521,6 +551,84 @@ mod tests {
                 .to_string(),
             STALE_REF
         );
+    }
+
+    #[test]
+    fn editable_controls_keep_labels_and_refs_but_hide_value_descendants() {
+        let mut nodes = vec![root(1, "frame", &["2", "6", "10", "14", "18", "20"])];
+        for (id, role, label, value, editable) in [
+            (2, "textbox", "Password", "••••", "plaintext"),
+            (6, "combobox", "City", "private draft city", "plaintext"),
+            (
+                10,
+                "textbox",
+                "Notes",
+                "private multiline draft",
+                "plaintext",
+            ),
+            (14, "generic", "Message", "private rich draft", "richtext"),
+        ] {
+            let editable =
+                json!({"name": "editable", "value": {"type": "token", "value": editable}});
+            let mut field = node(id, role, label, &[&(id + 1).to_string()]);
+            field["value"] = json!({"value": value});
+            field["properties"] = json!([
+                {"name": "focusable", "value": {"value": true}},
+                editable,
+            ]);
+            field["parentId"] = json!("1");
+            let mut wrapper = node(id + 1, "generic", "", &[&(id + 2).to_string()]);
+            wrapper["ignored"] = json!(true);
+            wrapper["parentId"] = json!(id.to_string());
+            let mut text = node(id + 2, "StaticText", value, &[&(id + 3).to_string()]);
+            text["properties"] = json!([editable]);
+            text["parentId"] = json!((id + 1).to_string());
+            let mut line = node(id + 3, "InlineTextBox", value, &[]);
+            line["parentId"] = json!((id + 2).to_string());
+            nodes.extend([field, wrapper, text, line]);
+        }
+        // Select-only comboboxes still expose their options. An editing host whose name
+        // comes from its own contents keeps its role and ref with an empty label.
+        let mut host = node(20, "button", "private host contents", &[]);
+        host["properties"] = json!([{"name": "editable", "value": {"value": "richtext"}}]);
+        host["name"]["sources"] = json!([{"type": "contents"}]);
+        host["parentId"] = json!("1");
+        nodes.extend([
+            node(18, "combobox", "Country", &["19"]),
+            node(19, "option", "Portugal", &[]),
+            host,
+        ]);
+        let mut snapshots = Snapshots::default();
+        let snapshot = snapshots
+            .capture("tab", None, request("tab", "doc", nodes.clone()))
+            .unwrap();
+        assert_eq!(
+            snapshot.text,
+            concat!(
+                "textbox \"Password\" [ref=e1]\n",
+                "combobox \"City\" [ref=e2]\n",
+                "textbox \"Notes\" [ref=e3]\n",
+                "generic \"Message\" [ref=e4]\n",
+                "combobox \"Country\" [ref=e5]\n",
+                "  option \"Portugal\" [ref=e6]\n",
+                "button \"\" [ref=e7]\n",
+            )
+        );
+        for (reference, label, id) in [("e1", "Password", 2), ("e4", "Message", 14), ("e7", "", 20)]
+        {
+            assert_eq!(
+                snapshots
+                    .resolve_click(
+                        "tab",
+                        reference,
+                        label,
+                        request("tab", "doc", nodes.clone())
+                    )
+                    .unwrap(),
+                id
+            );
+        }
+        assert_eq!(snapshots.tabs["tab"].elements.len(), 7);
     }
 
     #[test]

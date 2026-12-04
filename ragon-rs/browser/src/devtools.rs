@@ -123,10 +123,19 @@ impl DevToolsPipe {
         let id = self.send(method, params, Some(session_id), deadline)?;
         loop {
             let mut message = self.receive(deadline)?;
-            if message["id"].as_u64() == Some(id)
-                && message["sessionId"].as_str() == Some(session_id)
-            {
-                if message.get("error").is_some() {
+            if message["id"].as_u64() == Some(id) {
+                let error = message.get("error").is_some();
+                let reply_session = message.get("sessionId");
+                // A detached target can produce a root error with the original command ID.
+                if !(reply_session.and_then(Value::as_str) == Some(session_id)
+                    || (reply_session.is_none() && error))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "DevTools query reply has an unexpected session",
+                    ));
+                }
+                if error {
                     return Err(io::Error::other(format!("{method} failed")));
                 }
                 return message
@@ -306,8 +315,21 @@ mod tests {
     #[test]
     fn snapshot_queries_use_the_target_session_and_keep_events() {
         let (mut client, reader, mut writer) = connection();
+        let other_id = client
+            .send(
+                "Page.getFrameTree",
+                json!({}),
+                Some("other-tab"),
+                deadline(),
+            )
+            .unwrap();
         let peer = std::thread::spawn(move || {
             let mut reader = BufReader::new(reader);
+            let mut earlier_command = Vec::new();
+            reader.read_until(0, &mut earlier_command).unwrap();
+            assert_eq!(earlier_command.pop(), Some(0));
+            let earlier_command: Value = serde_json::from_slice(&earlier_command).unwrap();
+            assert_eq!(earlier_command["id"], other_id);
             let document = json!({"frameTree": {"frame": {"id": "frame", "loaderId": "doc"}}});
             let root = json!({
                 "nodeId": "root", "frameId": "frame", "ignored": false, "childIds": ["button"]
@@ -340,7 +362,7 @@ mod tests {
                 let mut frame = Vec::new();
                 reader.read_until(0, &mut frame).unwrap();
                 assert_eq!(frame.pop(), Some(0));
-                let id = index + 1;
+                let id = other_id + 1 + index as u64;
                 let message: Value = serde_json::from_slice(&frame).unwrap();
                 let (method, params) = query.command();
                 assert_eq!(
@@ -360,7 +382,7 @@ mod tests {
                         writer,
                         "{}\0",
                         json!({
-                            "id": id, "sessionId": "other-tab", "result": {"nodes": []},
+                            "id": other_id, "sessionId": "other-tab", "result": {"frameTree": {}},
                         })
                     )
                     .unwrap();
@@ -400,7 +422,81 @@ mod tests {
         peer.join().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0]["method"], "Page.frameNavigated");
-        assert_eq!(messages[1]["result"]["nodes"], json!([]));
+        assert_eq!(messages[1]["id"], other_id);
+        assert_eq!(messages[1]["result"], json!({"frameTree": {}}));
+    }
+
+    #[test]
+    fn detached_session_reply_fails_capture_without_publishing_partial_refs() {
+        let (mut client, _reader, mut writer) = connection();
+        let document = json!({"frameTree": {"frame": {"id": "frame", "loaderId": "doc"}}});
+        let tree = json!({"nodes": [
+            {"nodeId": "root", "frameId": "frame", "childIds": ["button"]},
+            {"nodeId": "button", "ignored": false, "backendDOMNodeId": 9,
+             "role": {"value": "button"}, "name": {"value": "Next"}}
+        ]});
+        for reply in [
+            json!({"id": 1, "sessionId": "tab", "result": document}),
+            json!({"id": 2, "sessionId": "tab", "result": tree}),
+            json!({"id": 3, "error": {"code": -32001, "message": "Session with given id not found."}}),
+            json!({"id": 4, "sessionId": "other-tab", "result": {}}),
+        ] {
+            write!(writer, "{}\0", reply).unwrap();
+        }
+
+        let mut snapshots = Snapshots::default();
+        let mut messages = Vec::new();
+        let error = snapshots
+            .capture("tab", None, |session, query| {
+                client.snapshot_query(session, query, deadline(), |message| messages.push(message))
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Page.getFrameTree failed");
+        assert!(messages.is_empty());
+        assert_eq!(
+            snapshots
+                .resolve("tab", "e1", |_, _| unreachable!())
+                .unwrap_err()
+                .to_string(),
+            STALE_REF
+        );
+        assert_eq!(
+            client
+                .snapshot_query(
+                    "other-tab",
+                    SnapshotQuery::Document,
+                    deadline(),
+                    |_| unreachable!()
+                )
+                .unwrap(),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn correlated_replies_require_the_expected_session_except_for_root_errors() {
+        for reply in [
+            json!({"id": 1, "sessionId": "other-tab", "result": {}}),
+            json!({"id": 1, "sessionId": "other-tab", "error": {"code": -32001}}),
+            json!({"id": 1, "sessionId": null, "error": {"code": -32001}}),
+            json!({"id": 1, "result": {}}),
+        ] {
+            let (mut client, _reader, mut writer) = connection();
+            write!(writer, "{}\0", reply).unwrap();
+            let error = client
+                .snapshot_query(
+                    "tab",
+                    SnapshotQuery::Document,
+                    deadline(),
+                    |_| unreachable!(),
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                "DevTools query reply has an unexpected session"
+            );
+        }
     }
 
     #[test]
