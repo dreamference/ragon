@@ -111,7 +111,9 @@ impl Network {
         command.args(["status", "--json"]);
         let live = locator::output_within(command, std::time::Duration::from_secs(2))
             .and_then(|s| Self::from_status(&s));
-        Self::remember_at(path, live)
+        Ok(Some(
+            Self::remember_at(path, live)?.context("cannot read the installed VPN's network")?,
+        ))
     }
 
     fn recorded(record: &Value) -> Result<Option<Self>> {
@@ -328,6 +330,16 @@ pub(crate) enum Destination {
 
 static DIRECT: AddressBook = Mutex::new(BTreeMap::new());
 
+/// Snapshot the exact addresses for a dedicated client. An empty binding still prevents DNS.
+pub(crate) fn checked_name(name: &str) -> Option<CheckedRoute> {
+    let addresses = DIRECT
+        .lock()
+        .expect("destination bindings")
+        .get(name)?
+        .clone();
+    Some(CheckedRoute(Some((name.to_owned(), addresses))))
+}
+
 pub(crate) fn reset() {
     // Clients constructed during a new selection must not fall back to DNS for a formerly
     // checked name. A new successful check replaces the empty resolution.
@@ -498,6 +510,9 @@ mod tests {
                     .unwrap_err();
                 assert!(err.to_string().contains(crate::auth::NO_PIN_OVERLAY));
                 assert!(!crate::auth::pin::path(&home, "fixture").exists());
+                if source == "environment" {
+                    check_readiness_uses_the_admitted_server().await;
+                }
             });
             return;
         }
@@ -558,6 +573,54 @@ mod tests {
                 "{source} connected to an unpinned node"
             );
         }
+    }
+
+    // Run in the isolated child. The regular resolver has no answer for the fixture name.
+    async fn check_readiness_uses_the_admitted_server() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let name = "checked-readiness.invalid";
+        let server = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = server.local_addr().unwrap();
+        let host = format!("http://{name}:{}", address.port());
+        let checked = check_addresses(
+            &DIRECT,
+            name,
+            address.port(),
+            |_, _| vec![address],
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert!(matches!(checked, Destination::Direct(_)));
+
+        // No fallback lookup can run after a successful address check.
+        let fallback = std::future::poll_fn(
+            |_| -> std::task::Poll<io::Result<std::vec::IntoIter<SocketAddr>>> {
+                panic!("readiness attempted another DNS lookup")
+            },
+        );
+        crate::resolved_probe_client(name, Duration::ZERO, fallback)
+            .await
+            .unwrap();
+        let reply = tokio::spawn(async move {
+            let (mut client, _) = server.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let n = client.read(&mut request).await.unwrap();
+            assert!(request[..n].starts_with(b"GET /v1/models "));
+            let body = r#"{"data":[{"id":"checked-readiness"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(response.as_bytes()).await.unwrap();
+        });
+        let (model, _) = crate::wait_for_model_within(&host, Duration::ZERO, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(model.id, "checked-readiness");
+        reply.await.unwrap();
     }
 
     #[test]
