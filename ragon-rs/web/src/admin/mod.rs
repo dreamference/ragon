@@ -515,6 +515,16 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             step_up_route(&server, &caller, &headers, rest == "unlock", &bytes).await
         }
+        (&Method::GET, "secondStep") => second_step_status(&server, &caller, &headers).await,
+        (&Method::POST, "secondStep/enrol" | "secondStep/confirm" | "secondStep/remove") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            second_step_change(&server, &caller, &headers, &rest, &bytes).await
+        }
         (&Method::POST, "secondStep") | (&Method::POST, "secondStep/tap") => {
             if !is_json(&headers) {
                 return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
@@ -625,6 +635,65 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
     }
 }
 
+/// `GET admin/secondStep`: whether the caller has an authenticator app, how many recovery codes
+/// are left, and whether a phone tap can reach them.
+async fn second_step_status(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap) -> Response {
+    let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)).filter(|_| !caller.owner && caller.key.is_none()) else { return not_found() };
+    match server.login.as_user("GET", "/ragon/v1/second-step", token, None).await {
+        Ok((200, Value::Object(mut status))) => {
+            status.insert("phone".to_string(), json!(server.admin.second.phone().available(&caller.user_id)));
+            answer(StatusCode::OK, Value::Object(status))
+        }
+        _ => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
+    }
+}
+
+/// `admin/secondStep/enrol` (`{password}`: a new secret and its `otpauth://` link, shown once),
+/// `admin/secondStep/confirm` (`{code}`: the first code makes it count and gives the recovery codes,
+/// shown once) and `admin/secondStep/remove` (`{password}`). Never over the overlay: a stolen
+/// password must not set up the thief's own app there (RQ-36.2). The accounts service checks the
+/// password and the code; nothing typed or shown reaches the audit.
+async fn second_step_change(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, rest: &str, bytes: &[u8]) -> Response {
+    let name = format!("admin/{rest}");
+    let write = |result: &str| server.admin.write(caller, Record { node: "-", action: &name, inputs: json!({}), risk: "read", step_up: false, result: result.to_string(), job: None });
+    let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)).filter(|_| !caller.owner && caller.key.is_none()) else { return not_found() };
+    if caller.reach == Reach::Overlay {
+        write("refused: over the overlay");
+        return failure(StatusCode::FORBIDDEN, text::SECOND_STEP_LAN_ONLY, json!({ "secondStep": "lanOnly" }));
+    }
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
+        write("refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let field = if rest == "secondStep/confirm" { "code" } else { "password" };
+    let Some(typed) = body.get(field).and_then(Value::as_str).filter(|typed| typed.len() <= 1024) else {
+        write("refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let (method, path) = match rest {
+        "secondStep/enrol" => ("POST", "/ragon/v1/second-step/enrol"),
+        "secondStep/confirm" => ("POST", "/ragon/v1/second-step/confirm"),
+        _ => ("DELETE", "/ragon/v1/second-step"),
+    };
+    match server.login.as_user(method, path, token, Some(&json!({ field: typed }))).await {
+        Ok((200, given)) => {
+            write("ok");
+            let mut response = answer(StatusCode::OK, given);
+            response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+            response
+        }
+        Ok((status, given)) if (400..500).contains(&status) => {
+            let code = given.pointer("/error/code").and_then(Value::as_str).unwrap_or("refused").chars().take(40).collect::<String>();
+            write(&format!("refused: {code}"));
+            answer(StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN), given)
+        }
+        _ => {
+            write("refused: accounts unavailable");
+            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+        }
+    }
+}
+
 /// The ways `caller` can pass the second step here: the app's code, the phone tap (greyed while no
 /// phone bridge can reach the caller).
 fn second_step_methods(server: &Server, caller: &Caller) -> Value {
@@ -680,7 +749,7 @@ async fn second_step_route(server: &Arc<Server>, caller: &Caller, headers: &Head
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return not_found() };
-    let checked = server.login.as_user("POST", "/ragon/v1/users/me/second-step/check", token, Some(&json!({ "code": code }))).await;
+    let checked = server.login.as_user("POST", "/ragon/v1/second-step/check", token, Some(&json!({ "code": code }))).await;
     match checked {
         Ok((200, _)) => passed("code"),
         Ok((429, _)) => {

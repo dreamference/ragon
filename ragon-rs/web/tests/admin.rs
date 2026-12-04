@@ -163,7 +163,7 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                     }
                     // The second step's check (`totp.py`): `123456` is right, `000000` locked, the
                     // rest wrong; an account with no app is not enrolled.
-                    Some(profile) if head.starts_with("POST /ragon/v1/users/me/second-step/check ") => {
+                    Some(profile) if head.starts_with("POST /ragon/v1/second-step/check ") => {
                         let typed = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["code"].as_str().map(str::to_string)).unwrap_or_default();
                         match (profile["second_step"].as_bool().unwrap_or(false), typed.as_str()) {
                             (false, _) => ("404 Not Found", json!({ "error": { "code": "second_step_not_enrolled" } }).to_string()),
@@ -172,6 +172,17 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                             _ => ("403 Forbidden", json!({ "error": { "code": "invalid_code" } }).to_string()),
                         }
                     }
+                    // Adding and removing the app: the password `pw`, the first code `123456`.
+                    Some(_) if head.starts_with("POST /ragon/v1/second-step/enrol ") || head.starts_with("DELETE /ragon/v1/second-step ") || head.starts_with("POST /ragon/v1/second-step/confirm ") => {
+                        let sent = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_default();
+                        match (head.split(' ').nth(1).unwrap_or_default(), sent["password"].as_str(), sent["code"].as_str()) {
+                            ("/ragon/v1/second-step/enrol", Some("pw"), _) => ("200 OK", json!({ "secret": "SECRETSECRET", "uri": "otpauth://totp/Ragon:ana?secret=SECRETSECRET" }).to_string()),
+                            ("/ragon/v1/second-step/confirm", _, Some("123456")) => ("200 OK", json!({ "ok": true, "recoveryCodes": ["AAAAA-BBBBB"] }).to_string()),
+                            ("/ragon/v1/second-step", Some("pw"), _) => ("200 OK", json!({ "removed": true }).to_string()),
+                            _ => ("403 Forbidden", json!({ "error": { "code": "invalid_password" } }).to_string()),
+                        }
+                    }
+                    Some(profile) if head.starts_with("GET /ragon/v1/second-step ") => ("200 OK", json!({ "authenticator": profile["second_step"].as_bool().unwrap_or(false), "recoveryLeft": 10 }).to_string()),
                     Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
@@ -1079,16 +1090,38 @@ async fn the_idle_lock_asks_the_second_step_again_over_the_overlay() {
 #[tokio::test]
 async fn the_second_step_is_set_up_and_removed_on_the_lan_only() {
     let env = env("t24-enrol", true, &[]).await;
-    // The Account page's calls carry the browser's device cookie (a signed-in device) and the Bearer.
-    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
-    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
-    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
-    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
-    for (method, path) in [("POST", "/ragon/v1/users/me/second-step/enrol"), ("POST", "/ragon/v1/users/me/second-step/confirm"), ("DELETE", "/ragon/v1/users/me/second-step")] {
-        let spec = Spec { method, path: path.to_string(), token: Some(ANA_S1), body: Some(json!({ "password": "pw" })), headers: vec![("cookie", cookie)], ..Spec::get("x") };
-        let (status, body) = send(&env, &overlay(spec.clone())).await;
-        assert_eq!((status, json_of(&body)["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("second_step_lan_only")), "{path}");
-        let (status, body) = send(&env, &spec.from("192.168.1.9")).await;
-        assert_ne!(json_of(&body)["error"]["code"].as_str(), Some("second_step_lan_only"), "{path} {status}");
+    let change = |path: &str, body: Value| Spec::post(path, body).as_token(ANA_S1).from("192.168.1.9");
+    // Over the overlay, even after the second step: refused, and nothing reaches the service.
+    second_step_passed(&env);
+    env.server.admin.second.pass("u1", "1", env.server.admin.clock.now());
+    for (path, body) in [("secondStep/enrol", json!({ "password": "pw" })), ("secondStep/confirm", json!({ "code": "123456" })), ("secondStep/remove", json!({ "password": "pw" }))] {
+        let (status, answer) = send(&env, &change(path, body).from("100.100.100.100")).await;
+        assert_eq!((status, json_of(&answer)["secondStep"].as_str()), (StatusCode::FORBIDDEN, Some("lanOnly")), "{path}");
+        assert_eq!(last_audit(&env)["result"], "refused: over the overlay");
     }
+    // On the LAN: the secret once, never cached, never in the audit.
+    let (status, answer) = send(&env, &change("secondStep/enrol", json!({ "password": "wrong" }))).await;
+    assert_eq!((status, json_of(&answer)["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("invalid_password")));
+    let (status, answer) = send(&env, &change("secondStep/enrol", json!({ "password": "pw" }))).await;
+    assert_eq!((status, json_of(&answer)["secret"].as_str()), (StatusCode::OK, Some("SECRETSECRET")));
+    let (status, answer) = send(&env, &change("secondStep/confirm", json!({ "code": "123456" }))).await;
+    assert_eq!((status, json_of(&answer)["recoveryCodes"][0].as_str()), (StatusCode::OK, Some("AAAAA-BBBBB")));
+    assert_eq!(send(&env, &change("secondStep/remove", json!({ "password": "pw" }))).await.0, StatusCode::OK);
+    let audit = env.audit.0.lock().unwrap().iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    for secret in ["SECRETSECRET", "AAAAA-BBBBB", "123456", "\"pw\""] {
+        assert!(!audit.contains(secret), "{secret} in the audit");
+    }
+    // The status: the app, the codes left, whether a tap can reach the phone.
+    let (status, answer) = send(&env, &Spec::get("secondStep").as_token(ANA_S1)).await;
+    assert_eq!((status, json_of(&answer)), (StatusCode::OK, json!({ "authenticator": true, "recoveryLeft": 10, "phone": false })));
+}
+
+#[tokio::test]
+async fn the_answer_with_the_secret_is_never_cached() {
+    let env = env("t24-cache", true, &[]).await;
+    let mut request = Request::builder().method("POST").uri("/api/admin/secondStep/enrol").header(header::HOST, HOST).header(header::ORIGIN, "http://127.0.0.1:3100").header(header::AUTHORIZATION, format!("Bearer {ANA_S1}")).header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({ "password": "pw" }).to_string())).unwrap();
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new("127.0.0.1".parse::<IpAddr>().unwrap(), 50000)));
+    let response = server::router(env.server.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers().get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok()), Some("no-store"));
 }

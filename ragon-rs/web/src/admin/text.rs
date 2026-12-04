@@ -23,6 +23,7 @@ pub const SECOND_STEP_WRONG: &str = "admin.secondStepWrong";
 pub const SECOND_STEP_LOCKED: &str = "admin.secondStepLocked";
 pub const SECOND_STEP_NO_PHONE: &str = "admin.secondStepNoPhone";
 pub const SECOND_STEP_TAP_GONE: &str = "admin.secondStepTapGone";
+pub const SECOND_STEP_LAN_ONLY: &str = "admin.secondStepLanOnly";
 
 /// The English text of a key.
 pub fn english(key: &str) -> &'static str {
@@ -49,6 +50,7 @@ pub fn english(key: &str) -> &'static str {
         SECOND_STEP_LOCKED => "Too many wrong codes: try again in ten minutes.",
         SECOND_STEP_NO_PHONE => "No paired phone can be reached: use the code from your authenticator app.",
         SECOND_STEP_TAP_GONE => "That phone tap expired or was used. Ask for a new one.",
+        SECOND_STEP_LAN_ONLY => "Set up or remove the second sign-in step on the local network.",
         _ => "",
     }
 }
