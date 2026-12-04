@@ -696,7 +696,8 @@ class AdminJobs:
         def hook(line: str) -> None:
             text = cls.scrub(str(line).rstrip("\n"), hidden or {})
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            with os.fdopen(cls.private_open(cls.job_dir(job_id) / LOG_FILE, flags), "a") as handle:
+            path = cls.job_dir(job_id) / LOG_FILE
+            with cls.locked(job_id), os.fdopen(cls.private_open(path, flags), "a") as handle:
                 handle.write(text + "\n")
             cls.cap_log(job_id)
 
@@ -750,7 +751,8 @@ class AdminJobs:
     def cap_log(cls, job_id: str, cap: int | None = None) -> bool:
         """Keeps the end of the log when it passes its cap, cut at a line start.
 
-        Rewritten in place, so the unit's appending descriptor keeps writing to the same file.
+        The log hook shares the job lock with this rewrite. Rewriting in place keeps the
+        unit's appending descriptor attached to the same file.
 
         Args:
             job_id: The job's id.
@@ -764,7 +766,9 @@ class AdminJobs:
         try:
             if path.stat().st_size <= cap:
                 return False
-            with path.open("r+b") as handle:
+            with cls.locked(job_id), path.open("r+b") as handle:
+                if handle.seek(0, os.SEEK_END) <= cap:
+                    return False
                 handle.seek(-cap, os.SEEK_END)
                 tail = handle.read()
                 newline = tail.find(b"\n")
