@@ -19,7 +19,12 @@ fn main() {
         accounts.job = name;
     }
     if let Ok(name) = std::env::var("RAGON_STATE_SANDBOX") {
-        accounts.sandbox = vec![name];
+        accounts.sandbox = name
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect();
     }
     let result = match verb.as_str() {
         "apply" => apply(&layout, &accounts).map_err(|error| error.to_string()),
