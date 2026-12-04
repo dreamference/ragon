@@ -16,6 +16,7 @@ The primary keeps an index of every job on every node (`admin-jobs-index.json`),
 page reads; a member's record is read through `admin-job status`.
 """
 
+import codecs
 import json
 import os
 import re
@@ -41,6 +42,8 @@ NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 UNIT_PREFIX: Final[str] = "ragon-admin-job@"
 UNIT_TEMPLATE: Final[str] = "ragon-admin-job@.service"
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
+_LF: Final[str] = "\n"
+_CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
 
@@ -506,6 +509,23 @@ class AdminJobs:
                 shown[name] = SECRET_PLACEHOLDER
         return shown, hidden
 
+    @staticmethod
+    def _secret_needles(hidden: Mapping[str, Any]) -> list[str]:
+        """Non-empty secret strings to redact, longest first, with LF and CRLF variants."""
+        variants: set[str] = set()
+        for secret in hidden.values():
+            if secret is None:
+                continue
+            text = str(secret)
+            if not text:
+                continue
+            variants.add(text)
+            if _CRLF in text:
+                variants.add(text.replace(_CRLF, _LF))
+            elif _LF in text:
+                variants.add(text.replace(_LF, _CRLF))
+        return sorted(variants, key=len, reverse=True)
+
     @classmethod
     def scrub(cls, value: Scrubbed, hidden: Mapping[str, Any]) -> Scrubbed:
         """Replaces every secret input's value inside text with `"<secret>"`.
@@ -521,11 +541,7 @@ class AdminJobs:
         Returns:
             Scrubbed: The value with each secret replaced; other types as they were.
         """
-        needles = sorted(
-            {str(secret) for secret in hidden.values() if secret is not None and str(secret)},
-            key=len,
-            reverse=True,
-        )
+        needles = cls._secret_needles(hidden)
         if not needles:
             return value
         if isinstance(value, str):
@@ -776,7 +792,8 @@ class AdminJobs:
                     return False
                 if percent is not None:
                     record["progress"] = max(0, min(100, int(percent)))
-                line = cls.scrub(" ".join(str(stage).split()), hidden or {})
+                scrubbed = cls.scrub(str(stage), hidden or {})
+                line = cls.scrub(" ".join(scrubbed.split()), hidden or {})
                 record["stage"] = line[:STAGE_MAX]
                 return True
 
@@ -794,7 +811,7 @@ class AdminJobs:
     ) -> None:
         """Appends scrubbed lines to `log.txt` and enforces the cap under one job lock."""
         secrets_map = hidden or {}
-        payload = "".join(cls.scrub(str(line).rstrip("\n"), secrets_map) + "\n" for line in lines)
+        payload = "".join(cls.scrub(str(line), secrets_map).rstrip("\n") + "\n" for line in lines)
         if not payload:
             return
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
@@ -805,19 +822,150 @@ class AdminJobs:
             cls._cap_log_unlocked(path, LOG_CAP_BYTES)
 
     @staticmethod
-    def _take_lines(pending: bytearray, *, flush_all: bool = False) -> list[str]:
-        """Extracts complete lines (or over-cap fragments) from `pending`."""
+    def _prefix_table(needle: str) -> list[int]:
+        """Builds the prefix table for linear-time suffix-to-prefix secret matching."""
+        table = [0] * len(needle)
+        matched = 0
+        for index in range(1, len(needle)):
+            while matched and needle[index] != needle[matched]:
+                matched = table[matched - 1]
+            if needle[index] == needle[matched]:
+                matched += 1
+            table[index] = matched
+        return table
+
+    @classmethod
+    def _compile_needles(cls, hidden: Mapping[str, Any]) -> list[tuple[str, list[int]]]:
+        """Pairs each secret needle (longest first) with its prefix table."""
+        return [(needle, cls._prefix_table(needle)) for needle in cls._secret_needles(hidden)]
+
+    @staticmethod
+    def _partial_secret_suffix(text: str, compiled: Sequence[tuple[str, Sequence[int]]]) -> int:
+        """Length of the longest suffix of `text` that is a proper prefix of any secret."""
+        if not text or not compiled:
+            return 0
+        holdback = 0
+        for needle, table in compiled:
+            limit = len(needle) - 1
+            if limit <= holdback:
+                continue
+            tail = text[-limit:]
+            if needle[0] not in tail:
+                continue
+            matched = 0
+            for char in tail:
+                while matched and char != needle[matched]:
+                    matched = table[matched - 1]
+                if char == needle[matched]:
+                    matched += 1
+            if matched > holdback:
+                holdback = matched
+        return holdback
+
+    @staticmethod
+    def _mark_disjoint_needle(raw: str, needle: str, occupied: bytearray, cut: int) -> int:
+        """Marks non-overlapping `needle` spans in `occupied` and shifts `cut` before any straddle."""
+        step = len(needle)
+        pos = raw.find(needle)
+        while pos >= 0:
+            end = pos + step
+            if any(occupied[pos:end]):
+                pos = raw.find(needle, pos + 1)
+                continue
+            occupied[pos:end] = b"\x01" * step
+            if pos < cut < end:
+                cut = pos
+            pos = raw.find(needle, end)
+        return cut
+
+    @classmethod
+    def _disjoint_cut(
+        cls, raw: str, cut: int, compiled: Sequence[tuple[str, Sequence[int]]]
+    ) -> int:
+        """Aligns `cut` before any greedy longest-first match in `raw` that straddles `cut`."""
+        occupied = bytearray(len(raw))
+        for needle, _ in compiled:
+            cut = cls._mark_disjoint_needle(raw, needle, occupied, cut)
+        return cut
+
+    @staticmethod
+    def _earliest_straddle(
+        window: str, start: int, cut: int, compiled: Sequence[tuple[str, Sequence[int]]]
+    ) -> int:
+        """Returns the earliest match start `< cut` in `window` whose end exceeds `cut`."""
+        shift_to = cut
+        for needle, _ in compiled:
+            pos = window.find(needle)
+            while pos >= 0:
+                abs_start = start + pos
+                if abs_start < cut < abs_start + len(needle) and abs_start < shift_to:
+                    shift_to = abs_start
+                pos = window.find(needle, pos + 1)
+        return shift_to
+
+    @classmethod
+    def _safe_multi_secret_cut(
+        cls, raw: str, hold: int, compiled: Sequence[tuple[str, Sequence[int]]]
+    ) -> int:
+        """Finds a cut point `<= len(raw) - hold` that does not split any complete secret in `raw`."""
+        max_len = len(compiled[0][0])
+        cut = len(raw) - hold
+        floor = max(0, cut - 2 * (max_len - 1))
+        while cut > floor:
+            start = max(0, cut - (max_len - 1))
+            window = raw[start : min(len(raw), cut + (max_len - 1))]
+            shift_to = cls._earliest_straddle(window, start, cut, compiled)
+            if shift_to == cut:
+                return cut
+            cut = shift_to
+        return cut if floor == 0 else cls._disjoint_cut(raw, len(raw) - hold, compiled)
+
+    @classmethod
+    def _advance_scrubbed(
+        cls,
+        scrubbed: str,
+        raw: str,
+        hidden: Mapping[str, Any],
+        compiled: Sequence[tuple[str, Sequence[int]]],
+        *,
+        flush_all: bool = False,
+    ) -> tuple[str, str]:
+        """Moves finalized text from `raw` into `scrubbed`, holding back partial secret prefixes."""
+        if not raw:
+            return scrubbed, ""
+        if flush_all or not compiled:
+            return scrubbed + cls.scrub(raw, hidden), ""
+        if len(compiled) == 1:
+            needle = compiled[0][0]
+            if needle in raw:
+                parts = raw.split(needle)
+                scrubbed += "".join(part + SECRET_PLACEHOLDER for part in parts[:-1])
+                raw = parts[-1]
+            hold = cls._partial_secret_suffix(raw, compiled)
+            cut = len(raw) - hold
+            return scrubbed + raw[:cut], raw[cut:]
+        hold = cls._partial_secret_suffix(raw, compiled)
+        if hold == 0:
+            return scrubbed + cls.scrub(raw, hidden), ""
+        cut = cls._safe_multi_secret_cut(raw, hold, compiled)
+        return scrubbed + cls.scrub(raw[:cut], hidden), raw[cut:]
+
+    @staticmethod
+    def _take_scrubbed_lines(
+        scrubbed: str, raw_bytes: int = 0, *, flush_all: bool = False
+    ) -> tuple[list[str], str]:
+        """Extracts complete lines (or over-cap fragments) from already-scrubbed pending text."""
         lines: list[str] = []
-        while True:
-            newline = pending.find(b"\n")
-            if newline < 0:
-                break
-            lines.append(bytes(pending[:newline]).decode("utf-8", "replace"))
-            del pending[: newline + 1]
-        if (flush_all and pending) or len(pending) >= UNIT_LINE_MAX_BYTES:
-            lines.append(bytes(pending).decode("utf-8", "replace"))
-            pending.clear()
-        return lines
+        if _LF in scrubbed:
+            parts = scrubbed.split(_LF)
+            lines.extend(parts[:-1])
+            scrubbed = parts[-1]
+        if (flush_all and scrubbed) or (
+            scrubbed and len(scrubbed.encode()) + raw_bytes >= UNIT_LINE_MAX_BYTES
+        ):
+            lines.append(scrubbed)
+            scrubbed = ""
+        return lines, scrubbed
 
     @staticmethod
     def _read_pipe_chunk(read_fd: int) -> bytes:
@@ -834,34 +982,53 @@ class AdminJobs:
         key: selectors.SelectorKey,
         job_id: str,
         hidden: Mapping[str, Any],
+        compiled: Sequence[tuple[str, Sequence[int]]],
     ) -> None:
-        """Reads one ready pipe descriptor and appends complete lines under the job lock."""
+        """Reads one ready pipe descriptor and appends scrubbed lines under the job lock."""
         read_fd = int(key.fd)
-        pending: bytearray = key.data
+        state: dict[str, Any] = key.data
+        decoder: codecs.IncrementalDecoder = state["decoder"]
         chunk = cls._read_pipe_chunk(read_fd)
         if not chunk:
             selector.unregister(read_fd)
+            tail = decoder.decode(b"", final=True)
+            scrubbed, _ = cls._advance_scrubbed(
+                state["scrubbed"], state["raw"] + tail, hidden, compiled, flush_all=True
+            )
+            lines, _ = cls._take_scrubbed_lines(scrubbed, flush_all=True)
             with suppress(OSError):
-                cls._append_log(job_id, cls._take_lines(pending, flush_all=True), hidden)
+                cls._append_log(job_id, lines, hidden)
             with suppress(OSError):
                 os.close(read_fd)
             return
-        pending.extend(chunk)
+        decoded = decoder.decode(chunk, final=False)
+        scrubbed, raw = cls._advance_scrubbed(
+            state["scrubbed"], state["raw"] + decoded, hidden, compiled
+        )
+        lines, scrubbed = cls._take_scrubbed_lines(scrubbed, len(raw.encode()))
+        state["scrubbed"] = scrubbed
+        state["raw"] = raw
         with suppress(OSError):
-            cls._append_log(job_id, cls._take_lines(pending), hidden)
+            cls._append_log(job_id, lines, hidden)
 
     @classmethod
     def _drain_unit_output(
         cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
     ) -> None:
         """Drains captured unit stdout and stderr pipes into the serialized job log."""
+        compiled = cls._compile_needles(hidden)
+        incremental_utf8 = codecs.getincrementaldecoder("utf-8")
         selector = selectors.DefaultSelector()
         try:
             for read_fd in read_fds:
-                selector.register(read_fd, selectors.EVENT_READ, bytearray())
+                selector.register(
+                    read_fd,
+                    selectors.EVENT_READ,
+                    {"decoder": incremental_utf8("replace"), "scrubbed": "", "raw": ""},
+                )
             while selector.get_map():
                 for key, _ in selector.select():
-                    cls._drain_ready_key(selector, key, job_id, hidden)
+                    cls._drain_ready_key(selector, key, job_id, hidden, compiled)
         finally:
             for key in list(selector.get_map().values()):
                 with suppress(OSError):
@@ -981,7 +1148,8 @@ class AdminJobs:
         """
 
         def hook(line: str) -> None:
-            cls._append_log(job_id, [str(line).rstrip("\n")], hidden)
+            scrubbed = cls.scrub(str(line), hidden or {})
+            cls._append_log(job_id, [scrubbed.rstrip("\n")], hidden)
 
         return hook
 
