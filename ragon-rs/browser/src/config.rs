@@ -211,18 +211,17 @@ fn canonical_origin(value: &str) -> Option<String> {
     {
         return None;
     }
-    let mut origin = Url::parse(value).ok()?.origin();
-    let Origin::Tuple(origin_scheme, host, _) = &mut origin else {
+    let origin = Url::parse(value).ok()?.origin();
+    let Origin::Tuple(origin_scheme, host, _) = &origin else {
         return None;
     };
     if !scheme.eq_ignore_ascii_case(origin_scheme) {
         return None;
     }
     if let Host::Domain(domain) = host {
-        if domain.ends_with('.') {
-            domain.pop();
-        }
-        if domain.is_empty() || domain.ends_with('.') {
+        // Keep a single final dot in the serialized browser origin.
+        let name = domain.strip_suffix('.').unwrap_or(domain);
+        if name.is_empty() || name.ends_with('.') {
             return None;
         }
     }
@@ -486,7 +485,6 @@ mod tests {
             "https://Example.com",
             "https://example.com/",
             "https://example.com:443",
-            "https://example.com.",
         ];
         for spelling in spellings {
             std::fs::write(
@@ -503,9 +501,52 @@ mod tests {
                 None
             );
             assert_eq!(
-                config.origin_policy("https://example.org").access,
+                config.origin_policy("https://example.org.").access,
                 Some(Access::Allow)
             );
+        }
+    }
+
+    #[test]
+    fn trailing_dot_origins_have_independent_policies_in_either_file() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let user = home.path().join("config.toml");
+        for file in [&user, &requirements] {
+            std::fs::write(
+                file,
+                r#"
+                [browser_use.origins."https://example.com"]
+                access = "allow"
+                downloads = "allow"
+            "#,
+            )
+            .unwrap();
+            let config = BrowserConfig::load(home.path(), &requirements).unwrap();
+            let dotted = config.origin_policy("https://example.com.");
+            assert_eq!(dotted.access, None);
+            assert_eq!(dotted.downloads, None);
+
+            std::fs::write(
+                file,
+                r#"
+                [browser_use.origins."https://example.com"]
+                access = "allow"
+                downloads = "allow"
+                [browser_use.origins."https://Example.com.:443/"]
+                access = "deny"
+                downloads = "deny"
+            "#,
+            )
+            .unwrap();
+            let config = BrowserConfig::load(home.path(), &requirements).unwrap();
+            let plain = config.origin_policy("https://example.com");
+            assert_eq!(plain.access, Some(Access::Allow));
+            assert_eq!(plain.downloads, Some(Access::Allow));
+            let dotted = config.origin_policy("https://example.com.");
+            assert_eq!(dotted.access, Some(Access::Deny));
+            assert_eq!(dotted.downloads, Some(Access::Deny));
+            std::fs::remove_file(file).unwrap();
         }
     }
 
@@ -543,7 +584,7 @@ mod tests {
                 r#"
                 [browser_use.origins."https://example.com"]
                 access = "deny"
-                [browser_use.origins."https://Example.com.:443/"]
+                [browser_use.origins."https://Example.com:443/"]
                 access = "allow"
             "#,
             )
