@@ -837,12 +837,24 @@ def test_matrix_start_is_unchanged_on_single_and_primary_nodes(machine, capsys):
 
 
 def test_matrix_start_refuses_on_secondary_and_writes_nothing(machine, monkeypatch, capsys):
-    """T3 (BRIDGES_ON_PRIMARY §8): exits 2 with exact stderr sentence and writes nothing."""
+    """T3 (BRIDGES_ON_PRIMARY §8): exits 2 with exact stderr sentence and bypasses logging/sandbox."""
+    import dreamference.cli.dreamference_cli_controller as cli_mod
     from dreamference.cli import main
     from dreamference.node import NodeBrowser, NodeSettings
+    from dreamference.vllm_server import SandboxPrerequisite
 
     pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
     NodeSettings.set_pinned_primary(pin)
+    monkeypatch.setattr(
+        cli_mod,
+        "setup_logging",
+        lambda *_a, **_kw: pytest.fail("setup_logging must not run on secondary refusal"),
+    )
+    monkeypatch.setattr(
+        SandboxPrerequisite,
+        "gate",
+        classmethod(lambda cls, *_a: pytest.fail("SandboxPrerequisite.gate must not run")),
+    )
 
     monkeypatch.setattr(
         NodeBrowser,
@@ -863,6 +875,16 @@ def test_matrix_start_refuses_on_secondary_and_writes_nothing(machine, monkeypat
     assert captured.err == (
         "Phone bridges run only on the primary node, primary-box; "
         "run `ragon-admin matrix start --network tailscale` there.\n"
+    )
+
+    with pytest.raises(SystemExit) as eq_exit:
+        main(["matrix", "start", "--network=overlay"])
+    assert eq_exit.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "Phone bridges run only on the primary node, primary-box; "
+        "run `ragon-admin matrix start --network=overlay` there.\n"
     )
 
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))

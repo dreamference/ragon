@@ -4553,6 +4553,27 @@ class DreamferenceCLIController:
             print(BINARIES_MISSING_LINE, file=sys.stderr)
 
     @classmethod
+    def _exit_if_secondary_matrix_start(
+        cls, raw_argv: list[str], args: argparse.Namespace | None
+    ) -> None:
+        """Refuses `ragon-admin matrix start` on a secondary before sandbox checks."""
+        if args is None:
+            match raw_argv:
+                case ["matrix", "start", *_]:
+                    from dreamference.chat.matrix_homeserver import MatrixHomeserver
+
+                    if MatrixHomeserver.refuse_cli_if_secondary(raw_argv):
+                        sys.exit(2)
+        elif (
+            getattr(args, "command", None) == _ARG_MATRIX
+            and getattr(args, "matrix_command", None) == _ARG_START
+        ):
+            from dreamference.chat.matrix_homeserver import MatrixHomeserver
+
+            if MatrixHomeserver._refuse_if_secondary(getattr(args, "network", None)):
+                sys.exit(2)
+
+    @classmethod
     def run_cli(cls, argv: list[str] | None = None, args: argparse.Namespace | None = None) -> None:
         """Main execution entrypoint for CLI command parsing and subcommand dispatching.
 
@@ -4562,6 +4583,7 @@ class DreamferenceCLIController:
         """
         parser = cls.build_parser()
         raw_argv = list(sys.argv[1:] if argv is None else argv)
+        cls._exit_if_secondary_matrix_start(raw_argv, args)
         if _ARG_BENCHMARK_SERVER in raw_argv:
             print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
             sys.exit(2)
@@ -5390,6 +5412,13 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    match raw_argv:
+        case ["matrix", "start", *_]:
+            from dreamference.chat.matrix_homeserver import MatrixHomeserver
+
+            if MatrixHomeserver.refuse_cli_if_secondary(raw_argv):
+                sys.exit(2)
     setup_logging("admin")
     try:
         DreamferenceCLIController.run_cli(argv)
