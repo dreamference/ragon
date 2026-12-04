@@ -15,12 +15,14 @@ import subprocess
 import sys
 import time
 import types
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
-from dreamference.night_shift import NightShiftQueue
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.night_shift import NightShiftQueue, background_quiet_hours
 from dreamference.night_shift.night_shift_task_run import NUDGE
 from dreamference.night_shift.refine_prompt import (
     FIX_RULES,
@@ -1064,6 +1066,25 @@ def run(bench, **arguments):
     arguments.setdefault("name", "r1")
     arguments.setdefault("settings", bench["settings"])
     return SweBenchRunner.run(**arguments)
+
+
+def test_benchmark_rechecks_quiet_hours_after_idle_admission(bench, monkeypatch, capsys):
+    path = ConfigPathResolver.user_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    now = datetime(2026, 12, 4, 21, 59, tzinfo=UTC)
+
+    def admit(*args):
+        nonlocal now
+        now = now.replace(hour=22, minute=0)
+
+    monkeypatch.setattr(
+        background_quiet_hours, "datetime", types.SimpleNamespace(now=lambda tz: now)
+    )
+    monkeypatch.setattr(QuietMachine, "admit", admit)
+    assert run(bench) == 1
+    assert "no benchmark start" in capsys.readouterr().out
+    assert not bench["docker"].containers
 
 
 # -- the prompt and what the container is given ---------------------------------------------------
