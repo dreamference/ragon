@@ -42,10 +42,11 @@ def test_the_binary_names_no_host_but_loopback():
 
 
 def test_the_crates_versions_are_the_codex_workspaces():
+    deps = tomllib.loads((CRATE / "Cargo.toml").read_text())["dependencies"]
+    assert deps.pop("ragon-monitor") == {"path": "../monitor"}
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():  # the submodule is not checked out
         return
-    deps = tomllib.loads((CRATE / "Cargo.toml").read_text())["dependencies"]
     pinned = workspace.read_text()
     for name, spec in deps.items():
         if name == "rusqlite":  # not a Codex crate; the next test ties it to Codex's libsqlite3-sys
