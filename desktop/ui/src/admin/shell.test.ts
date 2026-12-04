@@ -6,10 +6,31 @@ import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
 import { loadEnergy, saveQuietHours } from "./pages/energy/energy";
+import { connectAdmin } from "./production";
 import { canAdmin, mockPrimary, needsStepUp, type Session } from "./transport";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 const noop = () => {};
+
+it.each(["Windows", "macOS"])("T27 exposes the grey reason from a %s member", async platform => {
+  const reason = `This node runs ${platform}; long actions run as jobs, which need Linux for now.`;
+  const transport = await connectAdmin(async ({ type, node }) => {
+    if (type === "admin/nodes") {
+      return { status: 200, body: { primary: "primary", nodes: [
+        { id: "primary", name: "Primary" }, { id: "member", name: platform },
+      ] } };
+    }
+    if (type === "admin/catalogue") {
+      return { status: 200, body: { actions: { "model.download": { risk: "risky" } } } };
+    }
+    expect(type).toBe("admin/run");
+    expect(node).toBe("member");
+    return { status: 200, body: { ok: false, result: { ok: false, greyed: true, reason } } };
+  }, false);
+  expect(await submit(transport, { node: "member", action: "model.download", inputs: {} }))
+    .toEqual({ summary: reason, greyed: true });
+  expect(transport.jobs("member")).toEqual([]);
+});
 
 describe("T15 shared renderer", () => {
   it("keeps Admin out of the switch unless the host attests access", () => {

@@ -92,6 +92,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
   const [once, setOnce] = useState<Record<string, string>>();
   const [summary, setSummary] = useState("");
   const [busy, setBusy] = useState(false);
+  const [greyed, setGreyed] = useState(false);
   const active = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   async function run(request: Request, proof?: string) {
@@ -110,6 +111,10 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       }
       setSummary(result.summary);
       setOnce(result.once);
+      if (result.greyed) {
+        setGreyed(true);
+        return;
+      }
       if (result.job) openJob(result.job);
       setInputs({});
     } catch { if (active.current) setSummary(en.failed); }
@@ -118,6 +123,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
   return <section className="admin-action">
     <form onSubmit={event => {
       event.preventDefault();
+      if (busy || greyed) return;
       const values = { ...inputs };
       for (const [key, field] of Object.entries(action.inputs)) {
         if (field.kind === "bool" && values[key] === undefined) values[key] = false;
@@ -133,7 +139,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
           else next[key] = value;
           return next;
         })} />)}
-      <button disabled={busy}>{action.label}</button>
+      <button disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
       Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : typeof value === "object" ? "<file>" : value])

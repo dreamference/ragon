@@ -114,6 +114,12 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         if (stepUp === "required" && (risk === "risky" || risk === "danger")) return { stepUp, risk };
       }
       const body = successful(reply);
+      if (body.ok === false && body.result != null) {
+        const result = object(body.result);
+        if (result.greyed === true && typeof result.reason === "string" && result.reason.trim()) {
+          return { summary: result.reason, greyed: true };
+        }
+      }
       if (body.ok !== true) throw new Error(en.failed);
       if (typeof body.job === "string") {
         const label = request.action;

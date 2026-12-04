@@ -42,7 +42,7 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
     : actions.length ? actions.map(action =>
-      <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
+      <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;
 }
 
