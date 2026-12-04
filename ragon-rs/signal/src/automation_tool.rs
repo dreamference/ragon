@@ -1,17 +1,19 @@
 //! Parsing, validation and formatting for the `codex_app.automation_update` dynamic tool in
-//! `ragon-signal` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §1.3 rows 31–33, §3.3, §5).
+//! `ragon-signal` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §1.3 rows 31–33, §3.3, §5, §6.3).
 //!
-//! Kept self-contained in `ragon-signal` so `cargo test` in a standalone copy of this crate works
+//! Kept self-contained in `ragon-signal` (functional and unit-test parity with
+//! `ragon-rs/web/src/automation_tool.rs`) so `cargo test` in a standalone copy of this crate works
 //! without compiling `ragon-web-server`.
-
 use serde_json::{Map, Value, json};
 
 pub const TOOL_NAMESPACE: &str = "codex_app";
 pub const TOOL_NAME: &str = "automation_update";
 
 const MAX_ID_LEN: usize = 128;
+const MAX_SLUG_LEN: usize = 121;
 const MAX_STANDALONE_PROMPT_CHARS: usize = 32_000;
 const HEARTBEAT_ENVELOPE_LIMIT: usize = 3_600;
+const HEARTBEAT_SAMPLE_TIME_ISO: &str = "2026-12-31T23:59:59.999999999+00:00";
 const MAX_PROJECTS: usize = 10;
 
 const FORBIDDEN_PERMISSION_KEYS: &[&str] = &[
@@ -30,6 +32,7 @@ const FORBIDDEN_PERMISSION_KEYS: &[&str] = &[
 const KNOWN_ARG_KEYS: &[&str] = &[
     "mode",
     "id",
+    "version",
     "kind",
     "name",
     "prompt",
@@ -45,6 +48,12 @@ const KNOWN_ARG_KEYS: &[&str] = &[
     "targetThreadId",
     "target_thread_id",
     "destination",
+    "createdAt",
+    "created_at",
+    "updatedAt",
+    "updated_at",
+    "extra",
+    "sidecar",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +64,7 @@ pub struct CreateSummary {
     pub rrule: String,
     pub prompt: String,
     pub cwds: Vec<String>,
+    pub run_in: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,10 +81,12 @@ pub enum AutomationOp {
     Delete { id: String },
 }
 
+/// Whether an `item/tool/call` names `codex_app.automation_update`.
 pub fn is_automation_tool(namespace: Option<&str>, tool: &str) -> bool {
     tool == TOOL_NAME && matches!(namespace, None | Some(TOOL_NAMESPACE))
 }
 
+/// Builds a `DynamicToolCallResponse` JSON object (`{success, contentItems}`).
 pub fn tool_reply(success: bool, text: impl Into<String>) -> Value {
     json!({
         "success": success,
@@ -82,6 +94,7 @@ pub fn tool_reply(success: bool, text: impl Into<String>) -> Value {
     })
 }
 
+/// Validates an automation identifier (`[A-Za-z0-9_-]{1,128}`, not a route segment).
 pub fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > MAX_ID_LEN {
         return Err("automation id must be 1 to 128 characters".to_string());
@@ -95,100 +108,277 @@ pub fn validate_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_leap_year(year: u32) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn validate_until_value(val: &str) -> bool {
+    let up = val.to_ascii_uppercase();
+    let parse_ymd = |s: &str| -> Option<()> {
+        if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let year: u32 = s[0..4].parse().ok()?;
+        let month: u32 = s[4..6].parse().ok()?;
+        let day: u32 = s[6..8].parse().ok()?;
+        let dim = days_in_month(year, month);
+        (dim > 0 && (1..=dim).contains(&day)).then_some(())
+    };
+    if up.len() == 8 {
+        return parse_ymd(&up).is_some();
+    }
+    let stripped = up.strip_suffix('Z').unwrap_or(&up);
+    if stripped.len() != 15 || &stripped[8..9] != "T" {
+        return false;
+    }
+    if parse_ymd(&stripped[0..8]).is_none() {
+        return false;
+    }
+    let time_part = &stripped[9..15];
+    if !time_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(hour) = time_part[0..2].parse::<u32>() else { return false };
+    let Ok(minute) = time_part[2..4].parse::<u32>() else { return false };
+    let Ok(second) = time_part[4..6].parse::<u32>() else { return false };
+    hour <= 23 && minute <= 59 && second <= 59
+}
+
+/// Checks RRULE syntax up front so invalid rules (including `BYDAY=MON`, #36225) fail with a clear
+/// message naming the rule before any confirmation card or phone prompt is shown.
 pub fn validate_rrule_syntax(raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("invalid RRULE ``: empty rule".to_string());
     }
-    let lines: Vec<&str> = trimmed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let rule_line = match lines.as_slice() {
-        [single] => *single,
-        [dtstart, rrule] if dtstart.starts_with("DTSTART") => *rrule,
-        _ => return Err(format!("invalid RRULE `{raw}`: expected RRULE or DTSTART followed by RRULE")),
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        return Err(format!("invalid RRULE `{raw}`: multi-line RRULE is not supported"));
+    }
+    let body = if let Some(rest) = trimmed.strip_prefix("RRULE:") {
+        rest.trim()
+    } else if let Some(rest) = trimmed.strip_prefix("rrule:") {
+        rest.trim()
+    } else {
+        trimmed
     };
-    let body = rule_line.strip_prefix("RRULE:").unwrap_or(rule_line);
     if body.is_empty() {
         return Err(format!("invalid RRULE `{raw}`: missing FREQ"));
     }
-    let mut saw_freq = false;
+    let mut freq: Option<&'static str> = None;
+    let mut has_count = false;
+    let mut has_until = false;
+    let mut has_byday_ordinal = false;
+    let mut has_bymonthday = false;
+    let mut seen_keys: Vec<String> = Vec::new();
     for part in body.split(';') {
         if part.is_empty() {
             return Err(format!("invalid RRULE `{raw}`: empty rule part"));
         }
-        let Some((key, val)) = part.split_once('=') else {
+        let Some((raw_key, raw_val)) = part.split_once('=') else {
             return Err(format!("invalid RRULE `{raw}`: malformed part `{part}`"));
         };
+        let key = raw_key.trim().to_ascii_uppercase();
+        let val = raw_val.trim();
+        if key.is_empty() {
+            return Err(format!("invalid RRULE `{raw}`: empty key in `{part}`"));
+        }
         if val.is_empty() {
             return Err(format!("invalid RRULE `{raw}`: empty value for `{key}`"));
         }
-        match key {
+        if seen_keys.contains(&key) {
+            return Err(format!("invalid RRULE `{raw}`: duplicate key `{key}`"));
+        }
+        seen_keys.push(key.clone());
+        match key.as_str() {
             "FREQ" => {
-                if !matches!(val, "MINUTELY" | "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY") {
-                    return Err(format!("invalid RRULE `{raw}`: unsupported FREQ `{val}`"));
-                }
-                saw_freq = true;
+                freq = Some(match val.to_ascii_uppercase().as_str() {
+                    "MINUTELY" => "MINUTELY",
+                    "HOURLY" => "HOURLY",
+                    "DAILY" => "DAILY",
+                    "WEEKLY" => "WEEKLY",
+                    "MONTHLY" => "MONTHLY",
+                    "YEARLY" => "YEARLY",
+                    _ => return Err(format!("invalid RRULE `{raw}`: unsupported FREQ `{val}`")),
+                });
             }
-            "INTERVAL" | "COUNT" => {
+            "INTERVAL" => {
                 let Ok(n) = val.parse::<u32>() else {
-                    return Err(format!("invalid RRULE `{raw}`: invalid {key} `{val}`"));
+                    return Err(format!("invalid RRULE `{raw}`: invalid INTERVAL `{val}`"));
                 };
                 if n == 0 {
-                    return Err(format!("invalid RRULE `{raw}`: {key} must be at least 1"));
+                    return Err(format!("invalid RRULE `{raw}`: INTERVAL must be at least 1"));
                 }
+            }
+            "COUNT" => {
+                let Ok(n) = val.parse::<u32>() else {
+                    return Err(format!("invalid RRULE `{raw}`: invalid COUNT `{val}`"));
+                };
+                if n == 0 {
+                    return Err(format!("invalid RRULE `{raw}`: COUNT must be at least 1"));
+                }
+                has_count = true;
             }
             "UNTIL" => {
-                if val.len() < 8 {
+                if !validate_until_value(val) {
                     return Err(format!("invalid RRULE `{raw}`: invalid UNTIL `{val}`"));
                 }
+                has_until = true;
             }
             "WKST" => {
-                if !matches!(val, "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU") {
+                let up = val.to_ascii_uppercase();
+                if !matches!(up.as_str(), "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU") {
                     return Err(format!("invalid RRULE `{raw}`: WKST `{val}` must be MO,TU,WE,TH,FR,SA,SU"));
                 }
             }
             "BYDAY" => {
-                for item in val.split(',') {
-                    if item.len() < 2 {
-                        return Err(format!("invalid RRULE `{raw}`: BYDAY `{item}` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)"));
+                for raw_item in val.split(',') {
+                    let item = raw_item.trim();
+                    if item.len() < 2 || !item.is_ascii() {
+                        return Err(format!("invalid RRULE `{raw}`: BYDAY `{raw_item}` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)"));
                     }
-                    let (ord, day) = item.split_at(item.len() - 2);
+                    let up = item.to_ascii_uppercase();
+                    let (ord, day) = up.split_at(up.len() - 2);
                     if !matches!(day, "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU") {
-                        return Err(format!("invalid RRULE `{raw}`: BYDAY `{item}` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)"));
+                        return Err(format!("invalid RRULE `{raw}`: BYDAY `{raw_item}` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)"));
                     }
                     if !ord.is_empty() {
                         let Ok(n) = ord.parse::<i8>() else {
-                            return Err(format!("invalid RRULE `{raw}`: BYDAY `{item}` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)"));
+                            return Err(format!("invalid RRULE `{raw}`: BYDAY `{raw_item}` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)"));
                         };
                         if n == 0 || !(-53..=53).contains(&n) {
                             return Err(format!("invalid RRULE `{raw}`: BYDAY ordinal `{ord}` out of range"));
                         }
+                        has_byday_ordinal = true;
                     }
                 }
             }
-            "BYHOUR" | "BYMINUTE" | "BYSECOND" | "BYMONTH" | "BYMONTHDAY" | "BYSETPOS" => {
+            "BYSECOND" => {
                 for item in val.split(',') {
-                    if item.parse::<i16>().is_err() {
-                        return Err(format!("invalid RRULE `{raw}`: invalid `{key}` value `{item}`"));
+                    let Ok(s) = item.parse::<u8>() else {
+                        return Err(format!("invalid RRULE `{raw}`: invalid BYSECOND `{item}`"));
+                    };
+                    if s > 59 {
+                        return Err(format!("invalid RRULE `{raw}`: BYSECOND `{s}` out of range 0..=59"));
+                    }
+                }
+            }
+            "BYMINUTE" => {
+                for item in val.split(',') {
+                    let Ok(m) = item.parse::<u8>() else {
+                        return Err(format!("invalid RRULE `{raw}`: invalid BYMINUTE `{item}`"));
+                    };
+                    if m > 59 {
+                        return Err(format!("invalid RRULE `{raw}`: BYMINUTE `{m}` out of range 0..=59"));
+                    }
+                }
+            }
+            "BYHOUR" => {
+                for item in val.split(',') {
+                    let Ok(h) = item.parse::<u8>() else {
+                        return Err(format!("invalid RRULE `{raw}`: invalid BYHOUR `{item}`"));
+                    };
+                    if h > 23 {
+                        return Err(format!("invalid RRULE `{raw}`: BYHOUR `{h}` out of range 0..=23"));
+                    }
+                }
+            }
+            "BYMONTH" => {
+                for item in val.split(',') {
+                    let Ok(m) = item.parse::<u8>() else {
+                        return Err(format!("invalid RRULE `{raw}`: invalid BYMONTH `{item}`"));
+                    };
+                    if !(1..=12).contains(&m) {
+                        return Err(format!("invalid RRULE `{raw}`: BYMONTH `{m}` out of range 1..=12"));
+                    }
+                }
+            }
+            "BYMONTHDAY" => {
+                for item in val.split(',') {
+                    let Ok(d) = item.parse::<i8>() else {
+                        return Err(format!("invalid RRULE `{raw}`: invalid BYMONTHDAY `{item}`"));
+                    };
+                    if d == 0 || !(-31..=31).contains(&d) {
+                        return Err(format!("invalid RRULE `{raw}`: BYMONTHDAY `{d}` out of range"));
+                    }
+                }
+                has_bymonthday = true;
+            }
+            "BYSETPOS" => {
+                for item in val.split(',') {
+                    let Ok(p) = item.parse::<i16>() else {
+                        return Err(format!("invalid RRULE `{raw}`: invalid BYSETPOS `{item}`"));
+                    };
+                    if p == 0 || !(-366..=366).contains(&p) {
+                        return Err(format!("invalid RRULE `{raw}`: BYSETPOS `{p}` out of range"));
                     }
                 }
             }
             other => return Err(format!("invalid RRULE `{raw}`: unknown part `{other}`")),
         }
     }
-    if !saw_freq {
+    let Some(freq) = freq else {
         return Err(format!("invalid RRULE `{raw}`: missing FREQ"));
+    };
+    if has_count && has_until {
+        return Err(format!("invalid RRULE `{raw}`: COUNT and UNTIL must not both appear"));
+    }
+    if !matches!(freq, "MONTHLY" | "YEARLY") && has_byday_ordinal {
+        return Err(format!("invalid RRULE `{raw}`: BYDAY numeric ordinals are only valid with FREQ=MONTHLY or FREQ=YEARLY"));
+    }
+    if freq == "WEEKLY" && has_bymonthday {
+        return Err(format!("invalid RRULE `{raw}`: BYMONTHDAY is not valid with FREQ=WEEKLY"));
     }
     Ok(())
 }
 
-fn check_heartbeat_fit(id_hint: &str, prompt: &str) -> Result<(), String> {
-    let id_len = if id_hint.is_empty() { 32 } else { id_hint.chars().count() };
-    let overhead = "<heartbeat>\n<automation_id></automation_id>\n<current_time_iso></current_time_iso>\n<instructions>\n\n</instructions>\n</heartbeat>".len()
-        + id_len
-        + 35;
-    let prompt_units = prompt.chars().count() + prompt.lines().count();
-    if overhead + prompt_units > HEARTBEAT_ENVELOPE_LIMIT {
-        return Err(format!("heartbeat prompt exceeds the {HEARTBEAT_ENVELOPE_LIMIT}-character envelope limit"));
+fn generated_id_for_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= MAX_SLUG_LEN {
+            break;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug.push_str("automation");
+    }
+    format!("{slug}-000000")
+}
+
+fn check_heartbeat_fit(automation_id: &str, prompt: &str) -> Result<(), String> {
+    // Matches `Heartbeat::parse` and `ragon_automations::validate_heartbeat_prompt`:
+    // UTF-8 byte length + 6 bytes/line ("user: ") + 64-byte retained-section label <= 3,600.
+    let envelope = format!(
+        "<heartbeat>\n  <automation_id>{automation_id}</automation_id>\n  <current_time_iso>{HEARTBEAT_SAMPLE_TIME_ISO}</current_time_iso>\n  <instructions>\n{prompt}\n  </instructions>\n</heartbeat>\n"
+    );
+    let cost = envelope
+        .len()
+        .saturating_add(envelope.lines().count().saturating_mul(6))
+        .saturating_add(64);
+    if cost > HEARTBEAT_ENVELOPE_LIMIT {
+        return Err(format!(
+            "heartbeat envelope size {cost} exceeds limit {HEARTBEAT_ENVELOPE_LIMIT}"
+        ));
     }
     Ok(())
 }
@@ -250,24 +440,53 @@ fn parse_cwds(object: &Map<String, Value>) -> Result<Option<Vec<String>>, String
     Ok(None)
 }
 
+fn find_forbidden_permission_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if FORBIDDEN_PERMISSION_KEYS.contains(&key.as_str()) {
+                    return Some(key.clone());
+                }
+                if let Some(nested) = find_forbidden_permission_key(child) {
+                    return Some(nested);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(find_forbidden_permission_key),
+        _ => None,
+    }
+}
+
 fn collect_extra(object: &Map<String, Value>) -> Map<String, Value> {
     let mut extra = Map::new();
     for (key, value) in object {
-        if !KNOWN_ARG_KEYS.contains(&key.as_str()) && toml_compatible_json(value) {
+        if !KNOWN_ARG_KEYS.contains(&key.as_str())
+            && !FORBIDDEN_PERMISSION_KEYS.contains(&key.as_str())
+            && toml_compatible_json(value)
+        {
             extra.insert(key.clone(), value.clone());
         }
     }
     extra
 }
 
-pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<AutomationOp, String> {
+/// Parses and validates an `automation_update` call's arguments.
+///
+/// - `current_thread`: the thread the tool was called from (default `target_thread_id` for a new heartbeat).
+/// - `default_cwd`: default project folder for a standalone `cron` create when `cwds` is omitted.
+/// - `run_automation_id`: when `Some(id)`, enforces §5's self-only rule (an automation run may only update `id`).
+pub fn parse_call(
+    args: &Value,
+    current_thread: Option<&str>,
+    default_cwd: Option<&str>,
+    run_automation_id: Option<&str>,
+) -> Result<AutomationOp, String> {
     let Some(object) = args.as_object() else {
         return Err("automation_update arguments must be a JSON object".to_string());
     };
-    for forbidden in FORBIDDEN_PERMISSION_KEYS {
-        if object.contains_key(*forbidden) {
-            return Err(format!("automation_update cannot change sandbox or approval permissions (`{forbidden}`)"));
-        }
+    if let Some(forbidden) = find_forbidden_permission_key(args) {
+        return Err(format!("automation_update cannot change sandbox or approval permissions (`{forbidden}`)"));
     }
     let Some(mode) = object.get("mode").and_then(Value::as_str) else {
         return Err("automation_update requires `mode` (view, create, update, or delete)".to_string());
@@ -286,6 +505,9 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
             Ok(AutomationOp::View { id })
         }
         "create" => {
+            if run_automation_id.is_some() {
+                return Err("an automation run can update only its own automation, never create another".to_string());
+            }
             let custom_id = match object.get("id") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) if !s.trim().is_empty() => {
@@ -345,7 +567,11 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
                 Some(Value::String(s)) => normalize_status(s)?,
                 Some(_) => return Err("status must be ACTIVE or PAUSED".to_string()),
             };
-            let cwds = parse_cwds(object)?.unwrap_or_default();
+            let cwds = match parse_cwds(object)? {
+                Some(list) => list,
+                None if kind == "cron" => default_cwd.filter(|c| !c.trim().is_empty()).map(|c| vec![c.to_string()]).unwrap_or_default(),
+                None => Vec::new(),
+            };
             let model = match object.get("model") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
@@ -358,11 +584,19 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
                 Some(_) => return Err("reasoningEffort must be a string".to_string()),
             };
             let target_thread_id = if kind == "heartbeat" {
+                if let Some(ref dest) = destination
+                    && dest != "thread"
+                {
+                    return Err(format!("heartbeat destination must be 'thread', got `{dest}`"));
+                }
                 let chosen = explicit_target.or_else(|| current_thread.filter(|t| !t.trim().is_empty()).map(str::to_string));
                 let Some(chosen) = chosen else {
                     return Err("heartbeat automation requires `targetThreadId`".to_string());
                 };
-                check_heartbeat_fit(custom_id.as_deref().unwrap_or(""), &prompt)?;
+                let effective_id = custom_id
+                    .clone()
+                    .unwrap_or_else(|| generated_id_for_name(&name));
+                check_heartbeat_fit(&effective_id, &prompt)?;
                 Some(chosen)
             } else {
                 if prompt.chars().count() > MAX_STANDALONE_PROMPT_CHARS {
@@ -400,7 +634,15 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
             }
             Ok(AutomationOp::Create {
                 body,
-                summary: CreateSummary { name, kind: kind.to_string(), status, rrule, prompt, cwds },
+                summary: CreateSummary {
+                    name,
+                    kind: kind.to_string(),
+                    status,
+                    rrule,
+                    prompt,
+                    cwds,
+                    run_in,
+                },
             })
         }
         "update" => {
@@ -412,14 +654,23 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
                 .ok_or_else(|| "update requires `id`".to_string())?
                 .to_string();
             validate_id(&id)?;
+            if let Some(own) = run_automation_id
+                && own != id
+            {
+                return Err(format!("an automation run can update only its own automation (`{own}`), not `{id}`"));
+            }
             let mut patch = Map::new();
             let mut changed = Vec::new();
+            let mut patch_kind: Option<&str> = None;
+            let mut patch_prompt: Option<&str> = None;
+            let mut patch_dest: Option<&str> = None;
             if let Some(kind_val) = object.get("kind")
                 && !kind_val.is_null()
             {
                 let Some(k) = kind_val.as_str().filter(|k| matches!(*k, "cron" | "heartbeat")) else {
                     return Err("kind must be cron or heartbeat".to_string());
                 };
+                patch_kind = Some(k);
                 patch.insert("kind".to_string(), Value::String(k.to_string()));
                 changed.push(format!("kind={k}"));
             }
@@ -441,6 +692,7 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
                 if p.chars().count() > MAX_STANDALONE_PROMPT_CHARS {
                     return Err(format!("prompt exceeds {MAX_STANDALONE_PROMPT_CHARS} characters"));
                 }
+                patch_prompt = Some(p);
                 patch.insert("prompt".to_string(), Value::String(p.to_string()));
                 changed.push("prompt".to_string());
             }
@@ -502,8 +754,20 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
                 let Some(d) = dest_val.as_str().filter(|s| matches!(*s, "thread" | "local")) else {
                     return Err("destination must be thread or local".to_string());
                 };
+                patch_dest = Some(d);
                 patch.insert("destination".to_string(), Value::String(d.to_string()));
                 changed.push(format!("destination={d}"));
+            }
+            if patch_kind == Some("heartbeat")
+                && let Some(dest) = patch_dest
+                && dest != "thread"
+            {
+                return Err(format!("heartbeat destination must be 'thread', got `{dest}`"));
+            }
+            if (patch_kind == Some("heartbeat") || (patch_kind.is_none() && patch_dest == Some("thread")))
+                && let Some(p) = patch_prompt
+            {
+                check_heartbeat_fit(&id, p)?;
             }
             let run_in = match object.get("executionEnvironment").or_else(|| object.get("execution_environment")) {
                 None | Some(Value::Null) => None,
@@ -526,9 +790,12 @@ pub fn parse_call(args: &Value, current_thread: Option<&str>) -> Result<Automati
             if let Some(ref env) = run_in {
                 patch.insert("sidecar".to_string(), json!({ "run_in": env }));
             }
-            Ok(AutomationOp::Update { id: id.clone(), body: Value::Object(patch), summary: UpdateSummary { id, changed } })
+            Ok(AutomationOp::Update { id, body: Value::Object(patch), summary: UpdateSummary { id: object["id"].as_str().unwrap_or_default().trim().to_string(), changed } })
         }
         "delete" => {
+            if run_automation_id.is_some() {
+                return Err("an automation run cannot delete an automation".to_string());
+            }
             let id = object
                 .get("id")
                 .and_then(Value::as_str)
@@ -551,6 +818,7 @@ fn short(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Formats the YES/NO question a phone bridge asks before any create, update or delete (§3.3, §5).
 pub fn phone_question(op: &AutomationOp) -> Option<String> {
     match op {
         AutomationOp::View { .. } => None,
@@ -569,13 +837,18 @@ pub fn phone_question(op: &AutomationOp) -> Option<String> {
             Some(lines.join("\n"))
         }
         AutomationOp::Update { id, summary, .. } => {
-            let fields = if summary.changed.is_empty() { "no fields".to_string() } else { summary.changed.join(", ") };
+            let fields = if summary.changed.is_empty() {
+                "no fields".to_string()
+            } else {
+                summary.changed.join(", ")
+            };
             Some(format!("Update scheduled automation `{id}` ({fields})?\n\nReply YES or NO."))
         }
         AutomationOp::Delete { id } => Some(format!("Delete scheduled automation `{id}`?\n\nReply YES or NO.")),
     }
 }
 
+/// Formats `GET /api/automations`'s response for a `view` call.
 pub fn format_view_response(list_body: &Value, filter_id: Option<&str>) -> Result<String, String> {
     let items = list_body
         .get("automations")
@@ -591,11 +864,279 @@ pub fn format_view_response(list_body: &Value, filter_id: Option<&str>) -> Resul
     serde_json::to_string_pretty(list_body).map_err(|err| err.to_string())
 }
 
+/// The `(method, path, body)` to send to `ragon web` for a confirmed mutation.
 pub fn mutation_request(op: &AutomationOp) -> Option<(&'static str, String, Option<Value>)> {
     match op {
         AutomationOp::View { .. } => None,
         AutomationOp::Create { body, .. } => Some(("POST", "/api/automations".to_string(), Some(body.clone()))),
         AutomationOp::Update { id, body, .. } => Some(("PATCH", format!("/api/automations/{id}"), Some(body.clone()))),
         AutomationOp::Delete { id } => Some(("DELETE", format!("/api/automations/{id}"), None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_create_keeps_paused_custom_model_and_unknown_keys() {
+        let op = parse_call(
+            &json!({
+                "mode": "create",
+                "name": "Morning lint",
+                "prompt": "Run lint checks.",
+                "status": "PAUSED",
+                "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                "model": "custom/qwen-local",
+                "reasoningEffort": "high",
+                "executionEnvironment": "worktree",
+                "future_flag": "keep-me",
+            }),
+            Some("th-1"),
+            Some("/work/repo"),
+            None,
+        )
+        .unwrap();
+        let AutomationOp::Create { body, summary } = &op else { panic!("expected Create") };
+        assert_eq!(body["status"], "PAUSED");
+        assert_eq!(body["model"], "custom/qwen-local");
+        assert_eq!(body["reasoning_effort"], "high");
+        assert_eq!(body["cwds"], json!(["/work/repo"]));
+        assert_eq!(body["extra"]["execution_environment"], "worktree");
+        assert_eq!(body["extra"]["future_flag"], "keep-me");
+        assert_eq!(body["sidecar"]["run_in"], "worktree");
+        assert_eq!(summary.status, "PAUSED");
+        assert!(phone_question(&op).unwrap().contains("Reply YES or NO."));
+    }
+
+    #[test]
+    fn update_omits_unset_keys_so_model_and_status_survive() {
+        let op = parse_call(
+            &json!({
+                "mode": "update",
+                "id": "morning-lint",
+                "prompt": "Updated prompt.",
+            }),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let AutomationOp::Update { id, body, .. } = op else { panic!("expected Update") };
+        assert_eq!(id, "morning-lint");
+        let map = body.as_object().unwrap();
+        assert_eq!(map.get("prompt"), Some(&json!("Updated prompt.")));
+        assert!(!map.contains_key("model"), "omitted model must not be overwritten");
+        assert!(!map.contains_key("status"), "omitted status must not be overwritten");
+    }
+
+    #[test]
+    fn refuses_three_letter_weekday_permission_keys_and_cross_automation_runs() {
+        let bad_day = parse_call(
+            &json!({
+                "mode": "create",
+                "name": "Bad weekday",
+                "prompt": "Check.",
+                "rrule": "RRULE:FREQ=WEEKLY;BYDAY=MON",
+            }),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(bad_day.contains("BYDAY=MON") && bad_day.contains("MO,TU,WE,TH,FR,SA,SU"), "{bad_day}");
+
+        let perm = parse_call(
+            &json!({
+                "mode": "update",
+                "id": "a1",
+                "sandbox": "danger-full-access",
+            }),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(perm.contains("cannot change sandbox or approval permissions"), "{perm}");
+
+        assert!(parse_call(
+            &json!({ "mode": "create", "name": "Other", "prompt": "x", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }),
+            None,
+            None,
+            Some("own-id"),
+        )
+        .is_err());
+        assert!(parse_call(&json!({ "mode": "update", "id": "other-id", "prompt": "x" }), None, None, Some("own-id")).is_err());
+        assert!(parse_call(&json!({ "mode": "delete", "id": "own-id" }), None, None, Some("own-id")).is_err());
+        assert!(parse_call(&json!({ "mode": "update", "id": "own-id", "prompt": "x" }), None, None, Some("own-id")).is_ok());
+    }
+
+    #[test]
+    fn enforces_exact_heartbeat_envelope_bytes_slug_id_and_destination() {
+        // Multi-line heartbeat whose 6-byte per-line cost exceeds 3,600 is refused.
+        let multiline = "a\n".repeat(500);
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": multiline, "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        // Single-line 3,350 ASCII bytes (135 + 9 + 35 + 3350 + 42 + 64 = 3,635 > 3,600) is refused.
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3350), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        // Multi-byte UTF-8 ("€" = 3 bytes; 1,250 chars = 3,750 bytes > 3,600) is refused.
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "kind": "heartbeat", "name": "hb", "prompt": "€".repeat(1250), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        // Long slugged name (121 + 7 = 128 bytes) is accounted for on create when id is omitted:
+        // 135 + 128 + 35 + 3200 + 42 + 64 = 3,604 > 3,600 -> refused!
+        assert!(
+            parse_call(
+                &json!({
+                    "mode": "create",
+                    "kind": "heartbeat",
+                    "name": "n".repeat(130),
+                    "prompt": "a".repeat(3200),
+                    "rrule": "FREQ=MINUTELY;INTERVAL=15",
+                }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        // Exact boundary 3,600 passes (id = "hb", len 2: 135 + 2 + 35 + 3322 + 42 + 64 = 3,600), 3,323 fails.
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "id": "hb", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3322), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "id": "hb", "kind": "heartbeat", "name": "hb", "prompt": "a".repeat(3323), "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        // Heartbeat with destination = "local" is refused on create and update; oversized update is refused.
+        assert!(
+            parse_call(
+                &json!({ "mode": "create", "kind": "heartbeat", "destination": "local", "name": "hb", "prompt": "ok", "rrule": "FREQ=MINUTELY;INTERVAL=15" }),
+                Some("th-1"),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_call(
+                &json!({ "mode": "update", "id": "hb", "kind": "heartbeat", "destination": "local" }),
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_call(
+                &json!({ "mode": "update", "id": "hb", "kind": "heartbeat", "prompt": "a".repeat(3323) }),
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn enforces_rfc5545_ranges_combinations_prefixes_and_nested_extra_safety() {
+        // Lowercase rrule: prefix is accepted.
+        assert!(validate_rrule_syntax("rrule:FREQ=DAILY;BYHOUR=9;BYMINUTE=0").is_ok());
+        assert!(validate_rrule_syntax("RRULE:FREQ=MONTHLY;BYDAY=1MO,-1FR;UNTIL=20271231T235959Z").is_ok());
+        assert!(validate_rrule_syntax("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1;BYSETPOS=-1;UNTIL=20280229").is_ok());
+
+        for bad in [
+            "FREQ=DAILY;BYHOUR=25",
+            "FREQ=DAILY;BYMINUTE=99",
+            "FREQ=DAILY;BYSECOND=60",
+            "FREQ=DAILY;BYSECOND=-1",
+            "FREQ=MONTHLY;BYMONTH=0",
+            "FREQ=MONTHLY;BYMONTH=13",
+            "FREQ=MONTHLY;BYMONTHDAY=0",
+            "FREQ=MONTHLY;BYMONTHDAY=32",
+            "FREQ=MONTHLY;BYMONTHDAY=-32",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+            "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=400",
+            "FREQ=DAILY;FREQ=WEEKLY",
+            "FREQ=DAILY;COUNT=3;UNTIL=20270101T000000Z",
+            "FREQ=DAILY;UNTIL=notadate",
+            "FREQ=DAILY;UNTIL=20270229",
+            "FREQ=DAILY;UNTIL=20270101T250000Z",
+            "FREQ=WEEKLY;BYDAY=1MO",
+            "FREQ=DAILY;BYDAY=-1FR",
+            "FREQ=WEEKLY;BYMONTHDAY=15",
+        ] {
+            assert!(validate_rrule_syntax(bad).is_err(), "expected {bad} to be rejected");
+        }
+
+        // Nested permission keys are rejected; core/sidecar keys are never smuggled into extra.
+        assert!(
+            parse_call(
+                &json!({
+                    "mode": "create",
+                    "name": "Nested perm",
+                    "prompt": "x",
+                    "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                    "extra": { "sandbox": "danger-full-access" },
+                }),
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        let op = parse_call(
+            &json!({
+                "mode": "create",
+                "name": "Clean extra",
+                "prompt": "x",
+                "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                "version": "bad",
+                "created_at": 1,
+                "updated_at": 2,
+                "extra": { "ignored": true },
+                "sidecar": { "kind": "night" },
+                "custom_field": "kept",
+            }),
+            None,
+            Some("/repo"),
+            None,
+        )
+        .unwrap();
+        let AutomationOp::Create { body, .. } = op else { panic!("expected Create") };
+        assert_eq!(body["extra"], json!({ "custom_field": "kept" }));
+        assert!(body.get("sidecar").is_none());
     }
 }
