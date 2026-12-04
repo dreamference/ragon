@@ -28,6 +28,9 @@ OTHER_UUID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b099"
 SECOND_UUID = "9d4b2f10-31c8-4e2a-8b11-5f20a9c3d401"
 FIXTURES = Path(__file__).resolve().parent.parent / "ragon-rs/node-monitor/tests/fixtures/fleet"
 WORKTREE_ROOT = Path(__file__).resolve().parent.parent
+REQUIRES_POSIX = pytest.mark.skipif(
+    os.name == "nt", reason="monitor-status requires descriptor-anchored directory traversal"
+)
 
 
 def _write_status(home: Path | None = None, payload: dict | str = SAMPLE_STATUS) -> Path:
@@ -51,6 +54,36 @@ def _files_under(folder: Path) -> set[str]:
     }
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="checks Linux dir_fd capability detection")
+def test_linux_supports_descriptor_traversal():
+    assert status_module.SUPPORTS_DIR_FD
+
+
+@pytest.mark.parametrize("with_additions", [False, True])
+def test_monitor_status_fails_closed_without_descriptor_traversal(
+    monkeypatch, capsys, with_additions
+):
+    status_file = _write_status()
+    files_before = _files_under(Path.home())
+    encoded = NodeMonitorStatus.encode_argument(
+        {"mount": [{"node": OTHER_UUID, "path": "/mnt/models", "min_free": "50G"}]}
+    )
+    command = f"monitor-status {encoded}" if with_additions else "monitor-status"
+    monkeypatch.setattr(status_module, "SUPPORTS_DIR_FD", False)
+
+    assert NodeServe.serve(command) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "requires descriptor-anchored directory traversal" in out.err
+    with pytest.raises(OSError, match="requires descriptor-anchored directory traversal"):
+        NodeMonitorStatus.read_status_json()
+    with pytest.raises(OSError, match="requires descriptor-anchored directory traversal"):
+        NodeMonitorStatus.write_watched_by()
+    assert _files_under(Path.home()) == files_before
+    assert json.loads(status_file.read_text(encoding="utf-8")) == SAMPLE_STATUS
+
+
+@REQUIRES_POSIX
 def test_monitor_status_prints_status_json_and_writes_only_watched_by(capsys):
     home = Path.home()
     status_file = _write_status()
@@ -74,6 +107,7 @@ def test_monitor_status_prints_status_json_and_writes_only_watched_by(capsys):
     }
 
 
+@REQUIRES_POSIX
 def test_monitor_status_accepts_padded_and_unpadded_per_node_additions(capsys):
     _write_status()
     own_id = NodeIdentity.ensure()
@@ -107,6 +141,7 @@ def test_monitor_status_accepts_padded_and_unpadded_per_node_additions(capsys):
         assert json.loads(out.out) == SAMPLE_STATUS
 
 
+@REQUIRES_POSIX
 def test_shell_characters_in_paths_stay_data_and_run_no_command(monkeypatch, capsys):
     _write_status()
     own_id = NodeIdentity.ensure()
@@ -153,6 +188,7 @@ def test_shell_characters_in_paths_stay_data_and_run_no_command(monkeypatch, cap
         "monitor-status +/==",  # non-urlsafe alphabet
     ],
 )
+@REQUIRES_POSIX
 def test_bad_command_shapes_and_encodings_are_refused_without_writing(command, capsys):
     _write_status()
     assert NodeServe.serve(command) == 2
@@ -161,6 +197,7 @@ def test_bad_command_shapes_and_encodings_are_refused_without_writing(command, c
     assert not NodeMonitorStatus.watched_by_path().exists()
 
 
+@REQUIRES_POSIX
 def test_non_canonical_or_oversized_or_non_utf8_base64_is_refused(capsys):
     _write_status()
     # Non-zero pad bits: "e30=" is "{}", "e31=" decodes to "{}" under sloppy decoders.
@@ -227,6 +264,7 @@ def test_non_canonical_or_oversized_or_non_utf8_base64_is_refused(capsys):
         ),
     ],
 )
+@REQUIRES_POSIX
 def test_every_section_9_refusal_case_is_rejected_by_the_forced_command(raw_json, capsys):
     _write_status()
     _write_node_id(Path.home(), OTHER_UUID + "\n")
@@ -250,6 +288,7 @@ def test_entry_and_container_caps_are_enforced():
         NodeMonitorStatus.check_argument(encoded)
 
 
+@REQUIRES_POSIX
 def test_long_paths_and_status_strings_with_braces_brackets_and_escapes_pass_container_cap(capsys):
     own_id = NodeIdentity.ensure()
     # 567-char mount path with 560 '{'/'[' chars (> MAX_CONTAINERS=512) and >550-char backup path.
@@ -297,6 +336,7 @@ def test_long_paths_and_status_strings_with_braces_brackets_and_escapes_pass_con
         NodeMonitorStatus.check_argument(bad_encoded, local_node_id=own_id)
 
 
+@REQUIRES_POSIX
 def test_node_uuid_in_argument_must_match_this_nodes_identity(capsys):
     _write_status()
     own_id = NodeIdentity.ensure()
@@ -314,6 +354,7 @@ def test_node_uuid_in_argument_must_match_this_nodes_identity(capsys):
     assert NodeMonitorStatus.watched_by_path().is_file()
 
 
+@REQUIRES_POSIX
 def test_missing_or_malformed_local_node_id_refuses_uuid_targeted_input_without_writing(
     tmp_path, capsys
 ):
@@ -357,6 +398,7 @@ def test_missing_or_malformed_local_node_id_refuses_uuid_targeted_input_without_
     assert not NodeMonitorStatus.watched_by_path(peer_home).exists()
 
 
+@REQUIRES_POSIX
 def test_non_uuid_and_non_canonical_node_fields_are_refused_without_writing(capsys):
     _write_status()
     own_id = NodeIdentity.ensure()
@@ -390,6 +432,7 @@ def test_non_uuid_and_non_canonical_node_fields_are_refused_without_writing(caps
     assert not NodeMonitorStatus.watched_by_path().exists()
 
 
+@REQUIRES_POSIX
 def test_missing_or_corrupt_status_json_records_watched_by_and_exits_one(capsys):
     assert NodeMonitorStatus.serve([], now=1700000123) == 1
     out = capsys.readouterr()
@@ -407,6 +450,7 @@ def test_missing_or_corrupt_status_json_records_watched_by_and_exits_one(capsys)
     assert capsys.readouterr().out == ""
 
 
+@REQUIRES_POSIX
 def test_oversized_status_json_is_refused(tmp_path, capsys):
     home = tmp_path / "peer-home"
     state = NodeMonitorStatus.state_dir(home)
@@ -419,7 +463,7 @@ def test_oversized_status_json_is_refused(tmp_path, capsys):
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks require privileges on Windows")
+@REQUIRES_POSIX
 def test_symlinks_in_monitor_state_are_refused(tmp_path, capsys):
     secret = tmp_path / "outside.json"
     secret.write_text('{"secret": true}\n', encoding="utf-8")
@@ -453,10 +497,7 @@ def test_symlinks_in_monitor_state_are_refused(tmp_path, capsys):
     capsys.readouterr()
 
 
-@pytest.mark.skipif(
-    not status_module.SUPPORTS_DIR_FD,
-    reason="Descriptor-anchored traversal requires POSIX dir_fd support",
-)
+@REQUIRES_POSIX
 def test_concurrent_ancestor_swap_cannot_redirect_watched_by_write(tmp_path, monkeypatch, capsys):
     outside = tmp_path / "outside"
     outside_node = outside / "node"
@@ -507,10 +548,7 @@ def test_concurrent_ancestor_swap_cannot_redirect_watched_by_write(tmp_path, mon
     assert (outside_node / "watched-by").read_text(encoding="utf-8") == "keep\n"
 
 
-@pytest.mark.skipif(
-    not status_module.SUPPORTS_DIR_FD,
-    reason="Descriptor-anchored traversal requires POSIX dir_fd support",
-)
+@REQUIRES_POSIX
 def test_concurrent_ancestor_swap_cannot_redirect_status_json_read(tmp_path, monkeypatch):
     outside = tmp_path / "outside"
     outside_node = outside / "node"
@@ -543,6 +581,7 @@ def test_concurrent_ancestor_swap_cannot_redirect_status_json_read(tmp_path, mon
         NodeMonitorStatus.read_status_json(home_read)
 
 
+@REQUIRES_POSIX
 def test_real_cli_serve_job_over_temporary_home_runs_end_to_end(tmp_path):
     peer_home = tmp_path / "peer"
     peer_home.mkdir()

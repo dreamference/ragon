@@ -62,7 +62,7 @@ BASE64_QUANTUM: Final[int] = 4
 INVALID_BASE64_REMAINDER: Final[int] = 1
 TEMP_FILE_ATTEMPTS: Final[int] = 16
 TEMP_NONCE_BYTES: Final[int] = 8
-POSIX_NOT_NT: Final[str] = "nt"
+WINDOWS_OS_NAME: Final[str] = "nt"
 
 SLASH: Final[str] = "/"
 PARENT_SEGMENT: Final[str] = ".."
@@ -91,11 +91,13 @@ ALLOWED_TOP_KEYS: Final[frozenset[str]] = frozenset({BACKUP_KEY, MOUNT_KEY})
 BACKUP_ITEM_KEYS: Final[frozenset[str]] = frozenset({NODE_KEY, PATH_KEY, MOUNT_KEY, EVERY_KEY})
 MOUNT_ITEM_KEYS: Final[frozenset[str]] = frozenset({NODE_KEY, PATH_KEY, MIN_FREE_KEY})
 
+DIR_FD_UNAVAILABLE: Final[str] = "monitor-status requires descriptor-anchored directory traversal"
+# CPython registers renameat support under os.rename, which also covers os.replace.
 SUPPORTS_DIR_FD: Final[bool] = (
-    os.name != POSIX_NOT_NT
+    os.name != WINDOWS_OS_NAME
     and hasattr(os, "O_DIRECTORY")
     and hasattr(os, "O_NOFOLLOW")
-    and {os.open, os.mkdir, os.replace, os.unlink, os.stat} <= os.supports_dir_fd
+    and {os.open, os.mkdir, os.rename, os.unlink, os.stat} <= os.supports_dir_fd
 )
 
 PerNodeEntry = dict[str, str | bool]
@@ -227,8 +229,6 @@ class NodeMonitorStatus:
         target = cls.watched_by_path(base)
         timestamp = int(time.time() if now is None else now)
         payload = f"{timestamp}\n".encode("ascii")
-        if not SUPPORTS_DIR_FD:
-            return cls._write_watched_by_fallback(base, target, payload)
         dir_fd = cls._open_subpath_dir(base, MONITOR_SUBPATH, create=True)
         try:
             cls._replace_watched_by_in_dir(dir_fd, payload)
@@ -271,9 +271,13 @@ class NodeMonitorStatus:
             now: Optional clock override in Unix seconds; defaults to `time.time()`.
 
         Returns:
-            int: 0 when `status.json` was printed, 1 when state could not be read/written,
+            int: 0 when `status.json` was printed, 1 when descriptor traversal is unavailable
+            or state could not be read/written,
             2 when the request or its per-node argument was refused.
         """
+        if not SUPPORTS_DIR_FD:
+            sys.stderr.write(f"ragon-admin node serve-job: {DIR_FD_UNAVAILABLE}.\n")
+            return ERROR_EXIT
         if len(arguments) > 1:
             sys.stderr.write(
                 "ragon-admin node serve-job: monitor-status takes at most one argument.\n"
@@ -369,6 +373,8 @@ class NodeMonitorStatus:
         create: bool,
     ) -> int:
         """Open `base / subpath` step by step via directory descriptors without following symlinks."""
+        if not SUPPORTS_DIR_FD:
+            raise OSError(DIR_FD_UNAVAILABLE)
         current_fd = os.open(base, cls._dir_open_flags())
         try:
             if not stat.S_ISDIR(os.fstat(current_fd).st_mode):
@@ -391,17 +397,11 @@ class NodeMonitorStatus:
     ) -> int:
         """Open `filename` under `base / subpath` without following symlinks."""
         flags = cls._file_read_flags()
-        if SUPPORTS_DIR_FD:
-            dir_fd = cls._open_subpath_dir(base, subpath, create=False)
-            try:
-                return os.open(filename, flags, dir_fd=dir_fd)
-            finally:
-                os.close(dir_fd)
-        cls._reject_symlink_subpath(base, subpath)
-        path = base.joinpath(*subpath, filename)
-        if path.is_symlink():
-            raise OSError(f"{filename} is a symlink")
-        return os.open(path, flags)
+        dir_fd = cls._open_subpath_dir(base, subpath, create=False)
+        try:
+            return os.open(filename, flags, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
 
     @classmethod
     def _read_bounded_regular_file(cls, fd: int, max_bytes: int, label: str) -> bytes:
@@ -475,44 +475,6 @@ class NodeMonitorStatus:
             with contextlib.suppress(OSError):
                 os.unlink(temp_name, dir_fd=dir_fd)
             raise
-
-    @classmethod
-    def _write_watched_by_fallback(cls, base: Path, target: Path, payload: bytes) -> Path:
-        """Fallback pathname write on platforms without `dir_fd` support."""
-        cls._reject_symlink_subpath(base, MONITOR_SUBPATH)
-        folder = target.parent
-        folder.mkdir(mode=STATE_DIR_MODE, parents=True, exist_ok=True)
-        if folder.is_symlink() or not folder.is_dir():
-            raise OSError("monitor state folder is not a plain directory")
-        if target.is_symlink() or (target.exists() and not target.is_file()):
-            raise OSError("watched-by is not a plain file")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        for _ in range(TEMP_FILE_ATTEMPTS):
-            temp_path = folder / f".watched-by-{os.urandom(TEMP_NONCE_BYTES).hex()}"
-            try:
-                fd = os.open(temp_path, flags, WATCHED_BY_MODE)
-            except FileExistsError:
-                continue
-            try:
-                cls._write_all_and_close(fd, payload)
-                temp_path.replace(target)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    temp_path.unlink()
-                raise
-            return target
-        raise OSError("could not allocate temporary watched-by file")
-
-    @classmethod
-    def _reject_symlink_subpath(cls, base: Path, subpath: tuple[str, ...]) -> None:
-        """Refuse if `base` or any segment of `subpath` is a symlink."""
-        if base.is_symlink():
-            raise OSError(f"refusing symlink `{base.name}` in monitor path")
-        current = base
-        for part in subpath:
-            current = current / part
-            if current.is_symlink():
-                raise OSError(f"refusing symlink `{current.name}` in monitor path")
 
     @classmethod
     def _decode_base64(cls, encoded: str) -> bytes:
