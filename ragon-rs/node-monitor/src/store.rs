@@ -22,6 +22,7 @@ pub const HOUR_KEEP_SECS: i64 = 400 * 86400;
 pub const CAP_BYTES: i64 = 256 * 1024 * 1024;
 
 const OUTBOX_KEEP_SECS: i64 = 400 * 86400;
+const OUTBOX_CAP_BYTES: i64 = 16 * 1024 * 1024;
 const OUTBOX_BATCH_SIZE: i64 = 100;
 
 /// One recipient's message and its durable delivery id.
@@ -56,9 +57,65 @@ fn err(e: rusqlite::Error) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+#[cfg(unix)]
+fn protect_database(path: &Path) -> io::Result<()> {
+    use std::fs::{self, OpenOptions, Permissions};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        // SQLite derives new sidecar modes from the main file. Set its mode at creation.
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_file() => {
+                if meta.permissions().mode() & 0o777 != 0o600 {
+                    match fs::set_permissions(&file, Permissions::from_mode(0o600)) {
+                        Err(error)
+                            if error.kind() == io::ErrorKind::NotFound && !suffix.is_empty() => {}
+                        result => result?,
+                    }
+                }
+            }
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "monitor database path is not a regular file",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !suffix.is_empty() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn outbox_bytes(conn: &Connection) -> io::Result<i64> {
+    // The bundled SQLite exposes dbstat. Include overflow pages and the full deduplication index.
+    conn.query_row(
+        "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat('main', 1)
+         WHERE name IN ('notice_outbox', 'sqlite_autoindex_notice_outbox_1')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
+
 impl Store {
     /// Opens (creating) the database at `path`.
     pub fn open(path: &Path) -> io::Result<Store> {
+        #[cfg(unix)]
+        protect_database(path)?;
         let conn = Connection::open(path).map_err(err)?;
         Store::init(conn)
     }
@@ -126,6 +183,8 @@ impl Store {
 
     /// Checkpoint an alert tick and enqueue the messages it produced in one transaction.
     /// Repeating the same tick's commit preserves the messages' original ids.
+    /// Full outboxes reject new work with `StorageFull` and leave the checkpoint available for
+    /// retry. A poll is read-only and does not acknowledge delivery.
     pub fn save_fleet_alerts_with_notices(
         &mut self,
         alerts: &Alerts,
@@ -134,6 +193,7 @@ impl Store {
     ) -> io::Result<()> {
         let tx = self.conn.transaction().map_err(err)?;
         Self::write_fleet_snapshot(&tx, alerts)?;
+        let mut inserted = false;
         {
             let mut insert = tx
                 .prepare(
@@ -149,10 +209,17 @@ impl Store {
                     ));
                 }
                 let events = serde_json::to_string(&notice.events).map_err(io::Error::other)?;
-                insert
+                inserted |= insert
                     .execute(params![ts, notice.recipient, events])
-                    .map_err(err)?;
+                    .map_err(err)?
+                    != 0;
             }
+        }
+        if inserted && outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "monitor notice outbox is full; alert checkpoint was not advanced",
+            ));
         }
         tx.commit().map_err(err)
     }
@@ -210,11 +277,8 @@ impl Store {
                 io::Error::new(io::ErrorKind::InvalidData, "notice has no message lines")
             })?;
             let text = notice.render(&table).join("\n");
-            let severity = if notice
-                .events
-                .iter()
-                .any(|event| event.kind == Kind::Red || event.ring)
-            {
+            let ring = notice.events.iter().any(|event| event.ring);
+            let severity = if ring || notice.events.iter().any(|event| event.kind == Kind::Red) {
                 "critical"
             } else {
                 "notice"
@@ -226,7 +290,7 @@ impl Store {
                 severity,
                 node: first.node.clone(),
                 link: "/status",
-                ring: first.ring,
+                ring,
                 events: notice.events,
                 recipient,
             });
@@ -330,15 +394,21 @@ impl Store {
         cut("rollup_1h", HOUR_KEEP_SECS, &self.conn).map_err(err)?;
         cut("notice_outbox", OUTBOX_KEEP_SECS, &self.conn).map_err(err)?;
         crate::metrics::prune(&self.conn, now)?;
+        // A pre-upgrade backlog can already exceed the outbox budget. Keep it through the normal
+        // alert retention window and keep its excess from consuming the history budget.
+        let legacy_excess = (outbox_bytes(&self.conn)? - OUTBOX_CAP_BYTES).max(0);
         // Over the cap: the oldest raw samples first, then the oldest minute rollups, a tenth of
         // the rows at a time.
-        for table in ["samples", "rollup_1m"] {
-            while self.size_bytes() > self.cap_bytes && self.count(table) > 0 {
+        for (table, key, columns) in [
+            ("samples", "rowid", "rowid"),
+            ("rollup_1m", "(item, ts)", "item, ts"),
+        ] {
+            while self.size_bytes() - legacy_excess > self.cap_bytes && self.count(table) > 0 {
                 let n = (self.count(table) / 10).max(1);
                 self.conn
                     .execute(
                         &format!(
-                            "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} ORDER BY ts LIMIT ?1)"
+                            "DELETE FROM {table} WHERE {key} IN (SELECT {columns} FROM {table} ORDER BY ts LIMIT ?1)"
                         ),
                         params![n],
                     )
@@ -467,6 +537,141 @@ mod tests {
         id: "operator",
         timing: Timing::AtOnce,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn new_and_upgraded_databases_keep_notice_files_owner_only() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let store = Store::open(&db).unwrap();
+        let files = ["monitor.sqlite", "monitor.sqlite-wal", "monitor.sqlite-shm"];
+        let mode = |file: &str| {
+            fs::metadata(dir.path().join(file))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        for file in files {
+            assert_eq!(mode(file), 0o600, "{file}");
+            // Simulate an existing database and live sidecars made before the permission fix.
+            fs::set_permissions(dir.path().join(file), Permissions::from_mode(0o644)).unwrap();
+        }
+        let reopened = Store::open(&db).unwrap();
+        for file in files {
+            assert_eq!(mode(file), 0o600, "{file}");
+        }
+        assert_eq!(reopened.count("notice_outbox"), 0);
+        drop(store);
+    }
+
+    #[test]
+    fn grouped_notice_rings_for_an_unacknowledged_red_after_an_acknowledged_red() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let mut alerts = Alerts::new(Config {
+            enabled: true,
+            ..Config::default()
+        });
+        let admins = [ADMIN];
+        let noon = 12 * 3600;
+        let red = [red_backup()];
+        assert!(alerts.tick(&TestClock(noon), &red, &admins).is_empty());
+        let tick = TestClock(noon + GROUP_SECS);
+        let mut notices = alerts.tick(&tick, &[], &admins);
+        let red = &mut notices[0].events;
+        let mut lower_priority = red[0].clone();
+        lower_priority.component = "registry".into();
+        red[0].acked = true;
+        red[0].ring = false;
+        red.push(lower_priority);
+        store
+            .save_fleet_alerts_with_notices(&alerts, tick.0 as i64, &notices)
+            .unwrap();
+
+        let batch = Store::read_notices(&db, 0).unwrap();
+        let notice = &batch.notices[0];
+        assert!(notice.events[0].acked);
+        assert!(!notice.events[0].ring);
+        assert!(!notice.events[1].acked);
+        assert!(notice.ring);
+    }
+
+    #[test]
+    fn maintenance_protects_history_and_pending_notices_with_an_oversized_legacy_outbox() {
+        let mut store = Store::in_memory()
+            .unwrap()
+            .with_cap(OUTBOX_CAP_BYTES + 1024 * 1024);
+        let now = 12 * 3600;
+        store
+            .record(now - 120, &[item("backup", State::Ok)])
+            .unwrap();
+        let mut alerts = Alerts::new(Config {
+            enabled: true,
+            ..Config::default()
+        });
+        let admins = [ADMIN];
+        assert!(
+            alerts
+                .tick(&TestClock(now as u64), &[red_backup()], &admins)
+                .is_empty()
+        );
+        let tick = TestClock(now as u64 + GROUP_SECS);
+        let notices = alerts.tick(&tick, &[], &admins);
+        store
+            .save_fleet_alerts_with_notices(&alerts, tick.0 as i64, &notices)
+            .unwrap();
+        let checkpoint = serde_json::to_string(&alerts.state).unwrap();
+        // Simulate a pre-upgrade backlog. JSON permits trailing spaces and hence this remains
+        // a readable pending notice. The index stores a copy of the large payload.
+        store
+            .conn()
+            .execute(
+                "UPDATE notice_outbox SET events = events || printf('%*s', ?1, '')",
+                [OUTBOX_CAP_BYTES * 3 / 4],
+            )
+            .unwrap();
+        assert!(outbox_bytes(store.conn()).unwrap() > store.cap_bytes);
+        assert!(store.size_bytes() > store.cap_bytes);
+
+        store.maintain(tick.0 as i64).unwrap();
+        assert_eq!(store.sample_count(), 1);
+        assert_eq!(store.count("rollup_1m"), 1);
+        assert_eq!(store.count("notice_outbox"), 1);
+
+        let morning = TestClock(86_400 + 8 * 3600);
+        let digest = alerts.tick(&morning, &[red_backup()], &admins);
+        assert_eq!(digest.len(), 1);
+        assert_eq!(
+            store
+                .save_fleet_alerts_with_notices(&alerts, morning.0 as i64, &digest)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert_eq!(store.count("notice_outbox"), 1);
+        let persisted = store
+            .load_fleet_alerts(Config {
+                enabled: true,
+                ..Config::default()
+            })
+            .unwrap();
+        assert_eq!(serde_json::to_string(&persisted.state).unwrap(), checkpoint);
+
+        store
+            .maintain(tick.0 as i64 + OUTBOX_KEEP_SECS + 1)
+            .unwrap();
+        assert_eq!(store.count("notice_outbox"), 0);
+        store
+            .save_fleet_alerts_with_notices(&alerts, morning.0 as i64, &digest)
+            .unwrap();
+        assert_eq!(store.count("notice_outbox"), 1);
+    }
 
     #[test]
     fn notice_ids_stay_stable_across_restart() {
