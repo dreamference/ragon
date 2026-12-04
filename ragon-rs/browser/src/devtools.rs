@@ -17,6 +17,7 @@ pub struct DevToolsPipe {
     reader: BufReader<PipeReader>,
     writer: PipeWriter,
     frame: Vec<u8>,
+    discarding_frame: bool,
     next_id: u64,
     failed: bool,
 }
@@ -47,6 +48,7 @@ impl DevToolsPipe {
                 reader: BufReader::new(reader),
                 writer,
                 frame: Vec::new(),
+                discarding_frame: false,
                 next_id: 1,
                 failed: false,
             },
@@ -85,17 +87,22 @@ impl DevToolsPipe {
         Ok(id)
     }
 
-    /// Reads the next response or event in wire order. A timeout preserves any partial frame so
-    /// callers can try again with a new deadline.
+    /// Reads the next response or event in wire order. A timeout preserves the frame's progress.
+    /// An oversized frame fails the current read. The next read skips any remaining bytes
+    /// through the frame's delimiter, then resumes reading messages.
     pub fn receive(&mut self, deadline: Instant) -> io::Result<Value> {
         self.check_connection()?;
-        let result = self.read_frame(deadline);
-        if let Err(error) = &result
-            && error.kind() != io::ErrorKind::TimedOut
-        {
-            self.failed = true;
+        match self.read_frame(deadline) {
+            Ok(Some(message)) => Ok(message),
+            Ok(None) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "DevTools reply exceeds the pipe frame limit",
+            )),
+            Err(error) => {
+                self.failed = error.kind() != io::ErrorKind::TimedOut;
+                Err(error)
+            }
         }
-        result
     }
 
     /// Run a snapshot query on an owned target, forwarding intervening messages in wire order.
@@ -144,7 +151,7 @@ impl DevToolsPipe {
         Ok(())
     }
 
-    fn read_frame(&mut self, deadline: Instant) -> io::Result<Value> {
+    fn read_frame(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
         loop {
             let buffer = loop {
                 remaining(deadline)?;
@@ -164,11 +171,15 @@ impl DevToolsPipe {
             }
             let end = buffer.iter().position(|&byte| byte == 0);
             let len = end.unwrap_or(buffer.len());
-            if self.frame.len() + len > MAX_FRAME {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "DevTools reply exceeds the pipe frame limit",
-                ));
+            let oversized = !self.discarding_frame && self.frame.len() + len > MAX_FRAME;
+            if self.discarding_frame || oversized {
+                self.reader.consume(len + usize::from(end.is_some()));
+                self.discarding_frame = end.is_none();
+                if oversized {
+                    self.frame.clear();
+                    return Ok(None);
+                }
+                continue;
             }
             self.frame.extend_from_slice(&buffer[..len]);
             self.reader.consume(len + usize::from(end.is_some()));
@@ -176,7 +187,7 @@ impl DevToolsPipe {
                 let message = serde_json::from_slice::<Value>(&self.frame);
                 self.frame.clear();
                 return match message {
-                    Ok(value) if value.is_object() => Ok(value),
+                    Ok(value) if value.is_object() => Ok(Some(value)),
                     _ => Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Malformed DevTools message",
@@ -279,6 +290,7 @@ mod tests {
                 reader: BufReader::new(reader),
                 writer,
                 frame: Vec::new(),
+                discarding_frame: false,
                 next_id: 1,
                 failed: false,
             },
@@ -297,9 +309,11 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let mut reader = BufReader::new(reader);
             let document = json!({"frameTree": {"frame": {"id": "frame", "loaderId": "doc"}}});
-            let root = json!({"nodeId": "root", "ignored": false, "childIds": ["button"]});
+            let root = json!({
+                "nodeId": "root", "frameId": "frame", "ignored": false, "childIds": ["button"]
+            });
             let button = json!({
-                "nodeId": "button", "ignored": false, "backendDOMNodeId": 9,
+                "nodeId": "button", "parentId": "root", "ignored": false, "backendDOMNodeId": 9,
                 "role": {"value": "button"}, "name": {"value": "Next"},
             });
             let steps = [
@@ -312,7 +326,7 @@ mod tests {
                 (SnapshotQuery::Document, document.clone()),
                 (
                     SnapshotQuery::Node { backend_node_id: 9 },
-                    json!({"nodes": [button]}),
+                    json!({"nodes": [button, root]}),
                 ),
                 (SnapshotQuery::Document, document.clone()),
                 (SnapshotQuery::Document, document.clone()),
@@ -449,6 +463,89 @@ mod tests {
             client.receive(deadline()).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
+    }
+
+    #[test]
+    fn oversized_snapshot_publishes_no_refs_and_the_pipe_serves_another_tab() {
+        let (mut client, reader, mut writer) = connection();
+        let peer = std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut read_command = || {
+                let mut frame = Vec::new();
+                reader.read_until(0, &mut frame).unwrap();
+                assert_eq!(frame.pop(), Some(0));
+                serde_json::from_slice::<Value>(&frame).unwrap()
+            };
+            let document = json!({"frameTree": {
+                "frame": {"id": "frame", "loaderId": "doc"},
+                "childFrames": [{"frame": {"id": "child", "loaderId": "child-doc"}}]
+            }});
+            let root_tree = json!({"nodes": [
+                {"nodeId": "root", "frameId": "frame", "childIds": ["button"]},
+                {"nodeId": "button", "ignored": false, "backendDOMNodeId": 9,
+                 "role": {"value": "button"}, "name": {"value": "Next"}}
+            ]});
+            for result in [document, root_tree] {
+                let command = read_command();
+                write!(
+                    writer,
+                    "{}\0",
+                    json!({
+                        "id": command["id"], "sessionId": "tab", "result": result,
+                    })
+                )
+                .unwrap();
+            }
+            let command = read_command();
+            assert_eq!(command["params"]["frameId"], "child");
+            write!(
+                writer,
+                r#"{{"id":{},"sessionId":"tab","result":{{"nodes":[{{"name":{{"value":""#,
+                command["id"]
+            )
+            .unwrap();
+            let chunk = [b'x'; 8192];
+            for _ in 0..MAX_FRAME / chunk.len() {
+                writer.write_all(&chunk).unwrap();
+            }
+            // Hold the delimiter until the client reports the oversize error and sends
+            // another command. The rest of the oversized frame must not be parsed.
+            let command = read_command();
+            assert_eq!(command["sessionId"], "other-tab");
+            writer.write_all(b"\"}}]}}\0").unwrap();
+            write!(
+                writer,
+                "{}\0",
+                json!({
+                    "id": command["id"], "sessionId": "other-tab", "result": {},
+                })
+            )
+            .unwrap();
+        });
+        let mut snapshots = Snapshots::default();
+        let error = snapshots
+            .capture("tab", Some(32), |session, query| {
+                client.snapshot_query(session, query, deadline(), |_| {})
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "DevTools reply exceeds the pipe frame limit"
+        );
+        assert_eq!(
+            snapshots
+                .resolve("tab", "e1", |_, _| unreachable!())
+                .unwrap_err()
+                .to_string(),
+            STALE_REF
+        );
+        assert_eq!(
+            client
+                .snapshot_query("other-tab", SnapshotQuery::Document, deadline(), |_| {})
+                .unwrap(),
+            json!({})
+        );
+        peer.join().unwrap();
     }
 
     #[test]

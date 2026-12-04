@@ -24,7 +24,7 @@ impl SnapshotQuery<'_> {
             }
             Self::Node { backend_node_id } => (
                 "Accessibility.getPartialAXTree",
-                json!({"backendNodeId": backend_node_id, "fetchRelatives": false}),
+                json!({"backendNodeId": backend_node_id, "fetchRelatives": true}),
             ),
         }
     }
@@ -45,8 +45,7 @@ struct Document {
 }
 
 impl Document {
-    fn read(value: Value) -> io::Result<Self> {
-        let frame = &value["frameTree"]["frame"];
+    fn read(frame: &Value) -> io::Result<Self> {
         let key = |name: &str| {
             frame[name]
                 .as_str()
@@ -61,15 +60,35 @@ impl Document {
     }
 }
 
+fn read_documents(value: Value) -> io::Result<Vec<Document>> {
+    let mut documents = Vec::new();
+    let mut frames = vec![&value["frameTree"]];
+    while let Some(tree) = frames.pop() {
+        documents.push(Document::read(&tree["frame"])?);
+        if let Some(children) = tree["childFrames"].as_array() {
+            frames.extend(children.iter().rev());
+        }
+    }
+    Ok(documents)
+}
+
 struct Element {
+    document_index: usize,
     backend_node_id: u32,
     role: String,
     name: String,
 }
 
 struct TabSnapshot {
-    document: Document,
+    documents: Vec<Document>,
     elements: HashMap<String, Element>,
+}
+
+impl TabSnapshot {
+    fn contains_document(&self, document_index: usize, current: &[Document]) -> bool {
+        current.first() == self.documents.first()
+            && current.contains(&self.documents[document_index])
+    }
 }
 
 /// One store per browser server session. Keys are the flattened DevTools session IDs of tabs
@@ -81,28 +100,41 @@ pub struct Snapshots {
 }
 
 impl Snapshots {
-    /// Capture the tab's root-document tree. The request function must return the CDP result
-    /// for the supplied session ID. Publishing a snapshot replaces that tab's previous refs.
+    /// Capture the frame documents exposed by the owned tab's DevTools session. The request
+    /// function must return the CDP result for that session. Publishing replaces its refs.
     pub fn capture(
         &mut self,
         session_id: &str,
         max_tokens: Option<usize>,
         mut request: impl FnMut(&str, SnapshotQuery<'_>) -> io::Result<Value>,
     ) -> io::Result<Snapshot> {
-        let document = Document::read(request(session_id, SnapshotQuery::Document)?)?;
-        let tree = request(
-            session_id,
-            SnapshotQuery::Tree {
-                frame_id: &document.frame_id,
-            },
-        )?;
-        if Document::read(request(session_id, SnapshotQuery::Document)?)? != document {
+        let documents = read_documents(request(session_id, SnapshotQuery::Document)?)?;
+        let mut snapshot = Snapshot {
+            text: String::new(),
+            max_tokens: max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            truncated: false,
+        };
+        let mut elements = HashMap::new();
+        for (index, document) in documents.iter().enumerate() {
+            let tree = request(
+                session_id,
+                SnapshotQuery::Tree {
+                    frame_id: &document.frame_id,
+                },
+            )?;
+            self.render(&tree, document, index, &mut snapshot, &mut elements)?;
+        }
+        if read_documents(request(session_id, SnapshotQuery::Document)?)? != documents {
             return Err(stale_ref());
         }
 
-        let (snapshot, elements) = self.render(&tree, &document, max_tokens)?;
-        self.tabs
-            .insert(session_id.to_owned(), TabSnapshot { document, elements });
+        self.tabs.insert(
+            session_id.to_owned(),
+            TabSnapshot {
+                documents,
+                elements,
+            },
+        );
         Ok(snapshot)
     }
 
@@ -149,22 +181,26 @@ impl Snapshots {
             ));
         }
 
-        if Document::read(request(session_id, SnapshotQuery::Document)?)? != tab.document {
+        let current = read_documents(request(session_id, SnapshotQuery::Document)?)?;
+        if !tab.contains_document(element.document_index, &current) {
             return Err(stale_ref());
         }
         let backend_node_id = element.backend_node_id;
         let tree = request(session_id, SnapshotQuery::Node { backend_node_id })
             .map_err(|_| stale_ref())?;
-        let node = tree["nodes"]
-            .as_array()
-            .and_then(|nodes| nodes.first())
-            .ok_or_else(stale_ref)?;
-        if !is_visible(node, &tab.document)
+        let nodes = tree["nodes"].as_array().ok_or_else(stale_ref)?;
+        let node = nodes.first().ok_or_else(stale_ref)?;
+        let document = &tab.documents[element.document_index];
+        if node["ignored"] != false
             || backend_id(node) != Some(backend_node_id)
             || ax_string(node, "role") != Some(element.role.as_str())
             || accessible_name(node) != element.name
-            || Document::read(request(session_id, SnapshotQuery::Document)?)? != tab.document
+            || !has_document_root(node, nodes, document)
         {
+            return Err(stale_ref());
+        }
+        let current = read_documents(request(session_id, SnapshotQuery::Document)?)?;
+        if !tab.contains_document(element.document_index, &current) {
             return Err(stale_ref());
         }
         Ok(backend_node_id)
@@ -174,19 +210,21 @@ impl Snapshots {
         &mut self,
         tree: &Value,
         document: &Document,
-        max_tokens: Option<usize>,
-    ) -> io::Result<(Snapshot, HashMap<String, Element>)> {
-        let mut snapshot = Snapshot {
-            text: String::new(),
-            max_tokens: max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
-            truncated: false,
-        };
+        document_index: usize,
+        snapshot: &mut Snapshot,
+        elements: &mut HashMap<String, Element>,
+    ) -> io::Result<()> {
         let nodes = tree["nodes"]
             .as_array()
             .ok_or_else(|| invalid_tree("missing DevTools accessibility tree"))?;
         let Some(root) = nodes.first() else {
-            return Ok((snapshot, HashMap::new()));
+            return Ok(());
         };
+        if root["frameId"].as_str() != Some(&document.frame_id) {
+            return Err(invalid_tree(
+                "DevTools accessibility root belongs to an unknown document",
+            ));
+        }
         let root_id = root["nodeId"]
             .as_str()
             .ok_or_else(|| invalid_tree("missing DevTools accessibility root"))?;
@@ -194,7 +232,6 @@ impl Snapshots {
             .iter()
             .filter_map(|node| Some((node["nodeId"].as_str()?, node)))
             .collect();
-        let mut elements = HashMap::new();
         let mut stack = vec![(root_id, 0usize)];
         while let Some((id, depth)) = stack.pop() {
             // Removes consumed nodes so malformed links cannot cause repeats or loops.
@@ -206,7 +243,7 @@ impl Snapshots {
             }
             let mut child_depth = depth;
             if let Some(role) = ax_string(node, "role")
-                .filter(|role| is_visible(node, document) && keep_role(role, node))
+                .filter(|role| node["ignored"] == false && keep_role(role, node))
             {
                 let name = accessible_name(node);
                 let label = Value::String(name.to_owned());
@@ -234,6 +271,7 @@ impl Snapshots {
                         elements.insert(
                             reference,
                             Element {
+                                document_index,
                                 backend_node_id,
                                 role: role.to_owned(),
                                 name: name.to_owned(),
@@ -251,12 +289,29 @@ impl Snapshots {
                 );
             }
         }
-        Ok((snapshot, elements))
+        Ok(())
     }
 }
 
-fn is_visible(node: &Value, document: &Document) -> bool {
-    node["ignored"] == false && is_in_document(node, document)
+fn has_document_root<'a>(mut node: &'a Value, nodes: &'a [Value], document: &Document) -> bool {
+    // Chromium sets frameId on AX roots. Follow parent IDs from the matched node so a
+    // sibling, a missing parent, or a root from a different active document cannot validate it.
+    let mut by_id: HashMap<_, _> = nodes
+        .iter()
+        .filter_map(|node| Some((node["nodeId"].as_str()?, node)))
+        .collect();
+    loop {
+        if !is_in_document(node, document) {
+            return false;
+        }
+        let Some(parent) = node.get("parentId") else {
+            return node["frameId"].as_str() == Some(&document.frame_id);
+        };
+        let Some(ancestor) = parent.as_str().and_then(|id| by_id.remove(id)) else {
+            return false;
+        };
+        node = ancestor;
+    }
 }
 
 fn is_in_document(node: &Value, document: &Document) -> bool {
@@ -292,6 +347,7 @@ fn keep_role(role: &str, node: &Value) -> bool {
             | "cell"
             | "checkbox"
             | "columnheader"
+            | "ColorWell"
             | "combobox"
             | "complementary"
             | "contentinfo"
@@ -343,7 +399,7 @@ fn keep_role(role: &str, node: &Value) -> bool {
             | "LabelText"
             | "menuListPopup"
             | "menuListOption"
-    ) || (role == "generic"
+    ) || (role != "RootWebArea"
         && node["properties"].as_array().is_some_and(|properties| {
             properties.iter().any(|property| {
                 property["name"] == "focusable" && property["value"]["value"] == true
@@ -375,6 +431,12 @@ mod tests {
         })
     }
 
+    fn root(id: u32, frame: &str, children: &[&str]) -> Value {
+        let mut root = node(id, "RootWebArea", "Fixture", children);
+        root["frameId"] = json!(frame);
+        root
+    }
+
     fn request(
         expected_session: &str,
         loader: &str,
@@ -390,6 +452,7 @@ mod tests {
                 }
                 SnapshotQuery::Node { backend_node_id } => json!({
                     "nodes": nodes.iter().filter(|node| backend_id(node) == Some(backend_node_id))
+                        .chain(nodes.iter().filter(|node| backend_id(node) != Some(backend_node_id)))
                         .collect::<Vec<_>>(),
                 }),
             })
@@ -397,11 +460,11 @@ mod tests {
     }
 
     fn fixture(button_name: &str) -> Vec<Value> {
-        vec![
-            node(1, "RootWebArea", "Fixture", &["2"]),
-            node(2, "main", "", &["3"]),
-            node(3, "button", button_name, &[]),
-        ]
+        let mut main = node(2, "main", "", &["3"]);
+        main["parentId"] = json!("1");
+        let mut button = node(3, "button", button_name, &[]);
+        button["parentId"] = json!("2");
+        vec![root(1, "frame", &["2"]), main, button]
     }
 
     #[test]
@@ -413,7 +476,7 @@ mod tests {
         let mut foreign = node(7, "button", "Another document", &[]);
         foreign["frameId"] = json!("foreign");
         let fixture = vec![
-            node(1, "RootWebArea", "Fixture", &["2", "6", "7"]),
+            root(1, "frame", &["2", "6", "7"]),
             node(2, "generic", "Layout only", &["3", "4", "5"]),
             node(4, "StaticText", "Café", &[]),
             node(3, "heading", "Hello", &[]),
@@ -595,13 +658,103 @@ mod tests {
                     SnapshotQuery::Document => Ok(document(loader)),
                     SnapshotQuery::Node { backend_node_id: 3 } => {
                         loader = "new";
-                        Ok(json!({"nodes": [nodes[2]]}))
+                        Ok(json!({"nodes": [nodes[2], nodes[1], nodes[0]]}))
                     }
                     _ => unreachable!(),
                 })
                 .unwrap_err()
                 .to_string(),
             STALE_REF,
+        );
+    }
+
+    #[test]
+    fn embedded_controls_bind_to_their_own_frame_and_loader() {
+        let mut frames = document("top-document");
+        frames["frameTree"]["childFrames"] = json!([{
+            "frame": {"id": "child", "parentId": "frame", "loaderId": "child-document"}
+        }]);
+        let color = json!({
+            "nodeId": "5", "backendDOMNodeId": 5, "parentId": "4", "ignored": false,
+            "role": {"type": "internalRole", "value": "ColorWell"},
+            "chromeRole": {"type": "internalRole", "value": 17},
+            "name": {"type": "computedString", "value": "Accent color"},
+            "value": {"type": "string", "value": "#112233"},
+            "childIds": [],
+        });
+        let mut focusable = node(6, "group", "Keyboard target", &[]);
+        focusable["properties"] = json!([
+            {"name": "focusable", "value": {"type": "booleanOrUndefined", "value": true}}
+        ]);
+        let child_root = root(4, "child", &["5", "6"]);
+        let mut snapshots = Snapshots::default();
+        let snapshot = snapshots
+            .capture("tab", None, |session, query| {
+                assert_eq!(session, "tab");
+                Ok(match query {
+                    SnapshotQuery::Document => frames.clone(),
+                    SnapshotQuery::Tree { frame_id: "frame" } => json!({"nodes": fixture("Save")}),
+                    SnapshotQuery::Tree { frame_id: "child" } => {
+                        json!({"nodes": [child_root, color, focusable]})
+                    }
+                    _ => unreachable!(),
+                })
+            })
+            .unwrap();
+        assert!(
+            snapshot
+                .text
+                .contains("ColorWell \"Accent color\" [ref=e3]\n")
+        );
+        assert!(
+            snapshot
+                .text
+                .contains("group \"Keyboard target\" [ref=e4]\n")
+        );
+        assert!(!snapshot.text.contains("#112233"));
+
+        assert_eq!(
+            snapshots
+                .resolve_click("tab", "e3", "Accent color", |_, query| Ok(match query {
+                    SnapshotQuery::Document => frames.clone(),
+                    SnapshotQuery::Node { backend_node_id: 5 } =>
+                        json!({"nodes": [color, child_root]}),
+                    _ => unreachable!(),
+                }))
+                .unwrap(),
+            5
+        );
+
+        // The same element can be adopted by a different active document while both
+        // original loaders remain unchanged. Its own AX node still has no frame ID.
+        for live_nodes in [
+            json!([color, root(4, "frame", &["5"])]),
+            json!([color, root(9, "child", &[])]),
+            json!([color]),
+        ] {
+            assert_eq!(
+                snapshots
+                    .resolve_click("tab", "e3", "Accent color", |_, query| Ok(match query {
+                        SnapshotQuery::Document => frames.clone(),
+                        SnapshotQuery::Node { backend_node_id: 5 } => json!({"nodes": live_nodes}),
+                        _ => unreachable!(),
+                    }))
+                    .unwrap_err()
+                    .to_string(),
+                STALE_REF
+            );
+        }
+
+        frames["frameTree"]["childFrames"][0]["frame"]["loaderId"] = json!("reloaded");
+        assert_eq!(
+            snapshots
+                .resolve("tab", "e3", |_, query| match query {
+                    SnapshotQuery::Document => Ok(frames.clone()),
+                    _ => unreachable!("a navigated frame must be rejected before node lookup"),
+                })
+                .unwrap_err()
+                .to_string(),
+            STALE_REF
         );
     }
 }
