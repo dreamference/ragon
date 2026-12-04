@@ -147,7 +147,7 @@ export function DeskWorkspace(props: DeskWorkspaceProps) {
   };
 
   return <DeskWorkspaceContent {...props} snapshot={snap} openDirs={openDirs} selectFile={selectFile}
-    previewRevision={turns.findLast((turn) => turn.status === "completed")?.id}
+    previewRevision={[...turns].reverse().find((turn) => turn.status === "completed")?.id}
     toggleSubfolder={toggleSubfolder} refresh={() => void session.refresh()} />;
 }
 

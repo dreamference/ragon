@@ -3509,7 +3509,7 @@ export function App() {
             />
           ) : null}
           {selected ? selected.turns.map((turn, index) => (
-            <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={prefs.commandOutput} plain={plainWork}
+            <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={plainWork && detailsOpen ? "running" : prefs.commandOutput} plain={plainWork && !detailsOpen}
               onFork={selected.thread.ephemeral ? null : (where) => void forkFrom(turn, where)}
               onRevert={() => void revertTurn(turn).catch(notice)}
               onEdit={!selected.activeTurnId && index === selected.turns.length - 1 ? () => void editPrevious() : null}
