@@ -238,6 +238,7 @@ class StandIn(BaseHTTPRequestHandler):
         body = json.dumps({"data": [{"id": "stand-in", "max_model_len": 4096}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("X-Ragon-Node-Id", "engine-claim")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -625,6 +626,18 @@ def test_a_gate_whose_engine_is_down_says_so(live):
         post(live["port"])
     assert failed.value.code == 502
     assert "not answering behind its gate" in json.loads(failed.value.read())["error"]["message"]
+
+
+def test_model_probe_identity_comes_from_the_gate_and_never_the_engine(live):
+    port = live["port"]
+    for path in ("/v1/models", "/metrics"):
+        with urllib.request.urlopen(f"http://localhost:{port}{path}", timeout=10) as response:
+            assert response.headers.get_all("X-Ragon-Node-Id") is None
+
+    write(live["state"], "node.json", {"node_id": "node-a"})
+    for path in ("/v1/models", "/metrics"):
+        with urllib.request.urlopen(f"http://localhost:{port}{path}", timeout=10) as response:
+            assert response.headers.get_all("X-Ragon-Node-Id") == ["node-a"]
 
 
 def test_the_probe_answers_from_the_gate_itself(live, monkeypatch):
