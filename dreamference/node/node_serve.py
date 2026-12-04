@@ -22,7 +22,14 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_pairing import KEY_COMMENT, WIPE_TOKEN_PREFIX, NodePairing
+from dreamference.node.node_pairing import (
+    KEY_COMMENT,
+    WINDOWS_EXECUTABLE_SUFFIX,
+    WIPE_TOKEN_PREFIX,
+    NodePairing,
+)
+
+WINDOWS: Final[str] = "win32"
 
 # A paired sender's copy of one signed adapter (RAGON_ADAPTERS §6.4), after the model.
 RECEIVE_OPERATION: Final[str] = "adapter-receive"
@@ -106,11 +113,67 @@ class NodeServe:
             str: The absolute path of this node's `ragon-admin`. sshd runs the forced command
             with a minimal PATH, so the line names the program by path.
         """
-        linked = Path("~/.local/bin/ragon-admin").expanduser()
+        suffix = WINDOWS_EXECUTABLE_SUFFIX if sys.platform == WINDOWS else ""
+        linked = Path(f"~/.local/bin/ragon-admin{suffix}").expanduser()
         if linked.exists():
             return str(linked)
-        candidate = Path(sys.executable).parent / "ragon-admin"
-        return str(candidate if candidate.exists() else Path(sys.argv[0]).resolve())
+        # A Windows install keeps its console scripts in `Scripts`, beside the interpreter.
+        for folder in (Path(sys.executable).parent, Path(sys.executable).parent / "Scripts"):
+            candidate = folder / f"ragon-admin{suffix}"
+            if candidate.exists():
+                return str(candidate)
+        return str(Path(sys.argv[0]).resolve())
+
+    @classmethod
+    def lock_exclusive(cls, handle) -> None:
+        """Takes an exclusive lock on an open file, on Linux, macOS and Windows.
+
+        Args:
+            handle: An open file; the lock lasts until it is closed.
+        """
+        if sys.platform == WINDOWS:
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            return
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX)
+
+    @classmethod
+    def admin_platform_answer(
+        cls, action: str, job: bool = False, platform: str | None = None
+    ) -> dict | None:
+        """The greyed answer when this member's platform cannot carry out `action`, else None.
+
+        Args:
+            action: A catalogue action id.
+            job: True for a start as a job; jobs are user units, which only Linux members have.
+            platform: `linux`, `darwin` or `win32`; this node's when absent.
+
+        Returns:
+            dict | None: The runner's greyed answer (`ok` false, `greyed`, `reason`), never a missing action.
+        """
+        from dreamference.admin.runner import LINUX, PLATFORM_NAMES, AdminRunner
+
+        platform = platform or AdminRunner.platform_name()
+        grey = AdminRunner.platform_answer(action, platform)
+        if grey is None and job and platform != LINUX:
+            reason = (
+                f"This node runs {PLATFORM_NAMES.get(platform, platform)}; "
+                "long actions run as jobs, which need Linux for now."
+            )
+            return {
+                "ok": False,
+                "summary": reason,
+                "fields": {},
+                "log": [],
+                "once": {},
+                "greyed": True,
+                "reason": reason,
+            }
+        return grey
 
     @classmethod
     def key_tag(cls, public_key: str) -> str:
@@ -137,11 +200,22 @@ class NodeServe:
         """
         try:
             tag = cls.key_tag(public_key)
-            line = NodePairing.authorized_line(
-                public_key, f"{cls.admin_executable()} node serve-job --key {tag}"
-            )
-        except (ValueError, IndexError):
+        except IndexError:
             _say("❌ That is not a public key.")
+            return False
+        executable = cls.admin_executable()
+        arguments = f"node serve-job --key {tag}"
+        try:
+            if sys.platform == WINDOWS:
+                line = NodePairing.authorized_line(
+                    public_key, arguments, windows_executable=executable
+                )
+            else:
+                line = NodePairing.authorized_line(
+                    public_key, f"{shlex.quote(executable)} {arguments}"
+                )
+        except ValueError as exc:
+            _say(f"❌ Could not authorise this key: {exc}.")
             return False
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
@@ -150,11 +224,11 @@ class NodeServe:
             return False
         path = cls.authorized_keys()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        existing = path.read_text().splitlines() if path.is_file() else []
+        existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
         kept = [entry for entry in existing if f"--key {tag}" not in entry]
         kept.append(line)
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + "\n")
+        staging.write_text("\n".join(kept) + "\n", encoding="utf-8")
         Path(staging).chmod(0o600)
         Path(staging).replace(path)
         _say(f"✅ Authorised for Ragon node operations only ({path}).")
@@ -253,7 +327,7 @@ class NodeServe:
         path = cls.authorized_keys()
         if not path.is_file() or not re.fullmatch(r"[0-9a-f]{16}", tag or ""):
             return False
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         kept = [
             entry
             for entry in lines
@@ -262,7 +336,7 @@ class NodeServe:
         if len(kept) == len(lines):
             return False
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text("\n".join(kept) + ("\n" if kept else ""))
+        staging.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
         Path(staging).chmod(0o600)
         Path(staging).replace(path)
         return True

@@ -3,7 +3,9 @@
 import base64
 import io
 import json
+import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from dreamference.node.node_admin_hop import NodeAdminHop as Hop
+from dreamference.node.node_pairing import KEY_COMMENT, KEY_RESTRICTIONS, NodePairing
 from dreamference.node.node_serve import NodeServe as Serve
 
 NODE = "member-node"
@@ -454,3 +457,123 @@ def test_t9_production_resolver_uses_paired_node_id_and_strict_ssh(monkeypatch):
     path.unlink()
     assert NodeAdminRuntime.run(io.StringIO(request), io.StringIO()) == 1
     assert calls == [NODE]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_windows_and_mac_members_take_the_hop_and_grey_what_they_cannot_do(
+    platform, member, monkeypatch
+):
+    from dreamference.admin.runner import AdminRunner
+
+    monkeypatch.setitem(
+        sys.modules,
+        "msvcrt",
+        types.SimpleNamespace(LK_LOCK=1, locking=lambda fileno, mode, size: None),
+    )
+    monkeypatch.setattr("sys.platform", platform)
+    envelope = _envelope()
+    assert _answer(_envelope(key=OTHER_KEY))["refused"] == "bad_signature"
+    assert _answer(_envelope(node="other"))["refused"] == "wrong_node"
+    assert _answer({**envelope, "inputs": {"changed": True}})["refused"] == "changed"
+    unknown = _answer(_envelope("new.action"))
+    assert unknown["refused"] == "update_node" and "update it" in unknown["summary"]
+    assert _answer(envelope) == {"ok": True, "summary": "done"}
+    assert _answer(envelope)["refused"] == "used"
+    assert member == ["status"]
+
+    start = _envelope("server.start", nonce="start")
+    assert _answer(_envelope("server.start", key=OTHER_KEY), verb="start")["refused"] == (
+        "bad_signature"
+    )
+    grey = _answer(start, verb="start")
+    assert grey["greyed"] is True and grey["reason"] == grey["summary"] and grey["ok"] is False
+    assert _answer(start, verb="start")["refused"] == "used"
+    job = _answer(_envelope("model.download", nonce="download"), verb="start")
+    assert job["greyed"] is True and "jobs" in job["reason"] and job["ok"] is False
+    assert AdminRunner.platform_answer("model.download", platform) is None
+
+
+def test_windows_nonce_lock_failure_replies_and_never_runs_the_action(monkeypatch, capsys, member):
+    def busy(fileno, mode, size):
+        raise OSError("the file is locked")
+
+    lock = types.SimpleNamespace(LK_LOCK=1, locking=busy)
+    monkeypatch.setitem(sys.modules, "msvcrt", lock)
+    monkeypatch.setattr("sys.platform", "win32")
+    envelope = _envelope()
+    assert Hop.serve("admin-action", [], io.StringIO(json.dumps(envelope))) == 0
+    output = capsys.readouterr()
+    assert not output.err
+    assert json.loads(output.out)["refused"] == "nonce_unavailable"
+    assert member == []
+
+    lock.locking = lambda fileno, mode, size: None
+    assert _answer(envelope)["ok"] is True
+    assert _answer(envelope)["refused"] == "used"
+    assert member == ["status"]
+
+
+def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeypatch, capsys):
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.node.node_settings import NodeSettings
+
+    pin = Hop.primary_key_path()
+    pin.unlink()
+    NodeSettings.set_self_primary()
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "primary"))
+    key = NodeAdminRuntime.pairing_key("ssh-ed25519 synthetic sample", NODE)
+    expected_pin = NodeAdminRuntime.signer().public.public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    NodeSettings.set_pinned_primary("primary")
+    monkeypatch.setattr(NodeIdentity, "ensure", classmethod(lambda cls: NODE))
+    executable = r"C:\Program Files\Ragón\Scripts\ragon-admin.exe"
+    monkeypatch.setattr(Serve, "admin_executable", classmethod(lambda cls: executable))
+    monkeypatch.setattr("sys.platform", "win32")
+    assert Serve.authorize(key)
+    capsys.readouterr()
+    assert pin.read_bytes() == expected_pin
+    tag = Serve.key_tag(key)
+    assert Serve.authorized_keys().read_text(encoding="utf-8").splitlines() == [
+        rf'command="\"{executable}\" node serve-job --key {tag}",{KEY_RESTRICTIONS} '
+        f"ssh-ed25519 synthetic {KEY_COMMENT}"
+    ]
+    assert Serve.unauthorize(tag)
+
+
+@pytest.mark.parametrize(
+    ("executable", "suffix"),
+    [
+        (r"Scripts\ragon-admin.exe", ""),
+        (r"C:\%SYSTEMROOT%\ragon-admin.exe", ""),
+        (r"C:\!DATA!\ragon-admin.exe", ""),
+        ('C:/Ragon"/ragon-admin.exe', ""),
+        ("C:/Ragon\r\n/ragon-admin.exe", ""),
+        (r"C:\Ragon\ragon-admin.exe", " & echo injected"),
+    ],
+)
+def test_windows_forced_command_rejects_unsafe_paths_and_arguments(executable, suffix):
+    with pytest.raises(ValueError, match="forced command"):
+        NodePairing.authorized_line(
+            "ssh-ed25519 synthetic sample",
+            "node serve-job --key 0123456789abcdef" + suffix,
+            windows_executable=executable,
+        )
+
+
+def test_the_member_lock_and_executable_work_without_fcntl(monkeypatch, tmp_path):
+    locked = []
+    fake = types.SimpleNamespace(
+        LK_LOCK=1, locking=lambda fileno, mode, size: locked.append((mode, size))
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr("sys.platform", "win32")
+    with Path(tmp_path / "lock").open("w+") as handle:
+        Serve.lock_exclusive(handle)
+    assert locked == [(1, 1)]
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    (scripts / "ragon-admin.exe").write_text("")
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
+    assert Serve.admin_executable() == str(scripts / "ragon-admin.exe")

@@ -7,7 +7,6 @@ primary's key, is for another node, is expired or used, or whose inputs are not 
 """
 
 import base64
-import fcntl
 import hashlib
 import hmac
 import json
@@ -48,6 +47,7 @@ HOP_TEXT: Final[dict[str, str]] = {
     "hop.wrong_node": "The action envelope is for another node.",
     "hop.expired": "The action envelope has expired.",
     "hop.used": "The action envelope was already used.",
+    "hop.nonce_unavailable": "This node could not record the action envelope. Try again.",
     "hop.changed": "The action's inputs are not the ones that were signed.",
     "hop.no_primary_key": "This node holds no key of its primary; pair it from the primary first.",
     "hop.update_node": "This node runs {version}; update it to use this page.",
@@ -167,7 +167,7 @@ class NodeAdminHop:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         with os.fdopen(descriptor, "r+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            NodeServe.lock_exclusive(handle)
             live: dict[str, float] = {}
             for line in handle.read().splitlines():
                 seen, _, until = line.partition(" ")
@@ -226,9 +226,11 @@ class NodeAdminHop:
             from dreamference import __version__
 
             return cls.hop_refused("update_node", version=__version__)
-        if not cls.hop_nonce_unused(nonce, float(claims["exp"]), now):
-            return cls.hop_refused("used")
-        return None
+        try:
+            fresh = cls.hop_nonce_unused(nonce, float(claims["exp"]), now)
+        except OSError:
+            return cls.hop_refused("nonce_unavailable")
+        return None if fresh else cls.hop_refused("used")
 
     @classmethod
     def hop_check(
@@ -347,6 +349,9 @@ class NodeAdminHop:
         entry = catalogue.load_catalogue()["actions"].get(action)
         if entry is None or not (entry.get("long") or entry.get("cuts")):
             return cls.hop_refused("not_long")
+        grey = NodeServe.admin_platform_answer(action, job=True)
+        if grey is not None:
+            return grey
         admin = cls.hop_admin(envelope)
         record = AdminJobs.start(
             {

@@ -15,7 +15,7 @@ import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.node.node_browser import NodeBrowser
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from dreamference.node.fleet_session import FleetSession
 
 KEY_NAME: Final[str] = "ragon-node_ed25519"
+WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
 
 # What the restricted key may not do, beside running anything but the forced command. `restrict`
 # (OpenSSH 7.2+; every GB10 OS has 9.x) turns off every capability, including ones a future
@@ -89,19 +90,23 @@ class NodePairing:
         return cls.nodes_dir() / "known_hosts"
 
     @classmethod
-    def authorized_line(cls, public_key: str, serve_command: str) -> str:
+    def authorized_line(
+        cls, public_key: str, serve_command: str, *, windows_executable: str | None = None
+    ) -> str:
         """The `authorized_keys` line a node writes for a paired sender.
 
         Args:
             public_key: The sender's public key (`ssh-ed25519 AAAA… comment`).
-            serve_command: The forced command, by absolute path.
+            serve_command: The forced command, by absolute path. With a Windows executable,
+                this is just the fixed serve-job arguments and the key tag.
+            windows_executable: The absolute executable path for the Windows OpenSSH default shell.
 
         Returns:
             str: One line. Whatever the client asks for, sshd runs `serve_command` and passes the
             request in `SSH_ORIGINAL_COMMAND`; no terminal, no forwarding.
 
         Raises:
-            ValueError: If the key is not one public key on one line.
+            ValueError: If the key or forced command cannot be written safely.
         """
         fields = public_key.strip().split()
         if (
@@ -110,8 +115,22 @@ class NodePairing:
             or not fields[0].startswith(("ssh-", "ecdsa-", "sk-"))
         ):
             raise ValueError("not a public key")
-        if any(char in serve_command for char in '"\\\n'):
+        if any(char in serve_command for char in '"\\\r\n\0'):
             raise ValueError("the forced command cannot be quoted")
+        if windows_executable is not None:
+            executable = PureWindowsPath(windows_executable)
+            path = str(executable)
+            if (
+                not executable.is_absolute()
+                or not re.fullmatch(r"[a-zA-Z]:", executable.drive)
+                or executable.suffix.lower() != WINDOWS_EXECUTABLE_SUFFIX
+                or not path.isprintable()
+                or any(char in path[len(executable.drive) :] for char in '":%!^&|<>?*')
+                or not re.fullmatch(r"node serve-job --key [0-9a-f]{16}", serve_command)
+            ):
+                raise ValueError("the forced command cannot be quoted")
+            # OpenSSH decodes escaped quotes in command= and keeps native path separators.
+            serve_command = rf"\"{path}\" {serve_command}"
         return f'command="{serve_command}",{KEY_RESTRICTIONS} {fields[0]} {fields[1]} {KEY_COMMENT}'
 
     @classmethod

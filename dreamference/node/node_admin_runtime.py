@@ -81,13 +81,17 @@ class NodeAdminRuntime:
     def keep_pin(path: Path, pem: bytes) -> bool:
         """Creates the pin once or accepts a repeat pairing with exactly the same RSA key."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent) as staged:
-            staged.write(pem)
-            staged.flush()
+        descriptor, staged = tempfile.mkstemp(dir=path.parent)
+        try:
+            # Close the staging file before linking it on Windows.
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(pem)
             try:
-                os.link(staged.name, path)
+                os.link(staged, path)
             except FileExistsError:
                 return path.read_bytes() == pem
+        finally:
+            Path(staged).unlink()
         return True
 
     @staticmethod
