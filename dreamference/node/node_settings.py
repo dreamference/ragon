@@ -93,16 +93,20 @@ class NodeSettings:
     @classmethod
     def auth_primary(cls) -> bool:
         """Whether this node is the authentication primary (specs/DREAMFERENCE_AUTH.md §7)."""
-        return cls._raw().get("auth") == AUTH_PRIMARY
+        data = cls._read_role_object(warn=False)
+        return data is not None and data.get("auth") == AUTH_PRIMARY
 
     @classmethod
     def pinned_primary(cls) -> str | None:
         """The node id a secondary pins as its primary, or None."""
-        value = cls._raw().get("primary")
+        data = cls._read_role_object(warn=False)
+        if data is None:
+            return None
+        value = data.get("primary")
         return value if isinstance(value, str) and value else None
 
     @classmethod
-    def _read_role_object(cls) -> dict[str, object] | None:
+    def _read_role_object(cls, *, warn: bool = True) -> dict[str, object] | None:
         """Reads `node-advertise.json` strictly, warning on stderr when unreadable or malformed."""
         path = cls.path()
         try:
@@ -110,13 +114,15 @@ class NodeSettings:
         except FileNotFoundError:
             return None
         except OSError as error:
-            sys.stderr.write(
-                f"warning: could not read {path}: {error}; treating this node as single\n"
-            )
+            if warn:
+                sys.stderr.write(
+                    f"warning: could not read {path}: {error}; treating this node as single\n"
+                )
             return None
         data = _parse_role_bytes(raw_bytes)
         if data is None:
-            sys.stderr.write(f"warning: {path} is malformed; treating this node as single\n")
+            if warn:
+                sys.stderr.write(f"warning: {path} is malformed; treating this node as single\n")
             return None
         return data
 
@@ -257,10 +263,42 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(value)
 
 
+def _ignore_json_number(_value: str) -> int:
+    return 0
+
+
+def _check_non_dict_strings(value: object) -> None:
+    if isinstance(value, str):
+        value.encode("utf-8")
+        return
+    if not isinstance(value, list):
+        return
+    stack: list[object] = list(value)
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            item.encode("utf-8")
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _decode_role_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    for key, value in pairs:
+        key.encode("utf-8")
+        _check_non_dict_strings(value)
+    return dict(pairs)
+
+
 def _parse_role_bytes(raw_bytes: bytes) -> dict[str, object] | None:
     try:
         raw_text = raw_bytes.decode("utf-8")
-        data: object = json.loads(raw_text, parse_constant=_reject_json_constant)
+        data: object = json.loads(
+            raw_text,
+            object_pairs_hook=_decode_role_pairs,
+            parse_constant=_reject_json_constant,
+            parse_int=_ignore_json_number,
+            parse_float=_ignore_json_number,
+        )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(data, dict) or _exceeds_json_depth(data):

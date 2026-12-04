@@ -60,6 +60,13 @@ fn rust_role_reader_matches_shared_cases() {
             ),
             expected: NodeRole::Single,
         },
+        Case {
+            name: "unpaired_surrogate",
+            content: Some(
+                "{\n  \"extra\": \"\\ud800\",\n  \"primary\": \"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\"\n}\n",
+            ),
+            expected: NodeRole::Single,
+        },
     ];
     for case in &cases {
         assert!(
@@ -74,6 +81,7 @@ fn rust_role_reader_matches_shared_cases() {
             let escaped: String = content
                 .chars()
                 .flat_map(|c| match c {
+                    '\\' => vec!['\\', '\\'],
                     '"' => vec!['\\', '"'],
                     '\n' => vec!['\\', 'n'],
                     other => vec![other],
