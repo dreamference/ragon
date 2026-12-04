@@ -17,6 +17,12 @@ pub const NO_SUCH_JOB: &str = "admin.noSuchJob";
 pub const JOB_UNREADABLE: &str = "admin.jobUnreadable";
 pub const LOCKED_IDLE: &str = "admin.lockedIdle";
 pub const WRONG_PASSWORD: &str = "admin.wrongPassword";
+pub const SECOND_STEP_REQUIRED: &str = "admin.secondStepRequired";
+pub const SECOND_STEP_SET_UP: &str = "admin.secondStepSetUp";
+pub const SECOND_STEP_WRONG: &str = "admin.secondStepWrong";
+pub const SECOND_STEP_LOCKED: &str = "admin.secondStepLocked";
+pub const SECOND_STEP_NO_PHONE: &str = "admin.secondStepNoPhone";
+pub const SECOND_STEP_TAP_GONE: &str = "admin.secondStepTapGone";
 
 /// The English text of a key.
 pub fn english(key: &str) -> &'static str {
@@ -37,6 +43,12 @@ pub fn english(key: &str) -> &'static str {
         JOB_UNREADABLE => "The job could not be read now: its node may be off the network.",
         LOCKED_IDLE => "Admin mode locked after 30 minutes without activity. Type your password to continue.",
         WRONG_PASSWORD => "The password is wrong.",
+        SECOND_STEP_REQUIRED => "Admin mode over remote access needs your second sign-in step: the code from your authenticator app, or a tap on your phone.",
+        SECOND_STEP_SET_UP => "Admin mode over remote access needs a second sign-in step. Set up an authenticator app on your Account page on the local network first.",
+        SECOND_STEP_WRONG => "That code is not right, or it was used already.",
+        SECOND_STEP_LOCKED => "Too many wrong codes: try again in ten minutes.",
+        SECOND_STEP_NO_PHONE => "No paired phone can be reached: use the code from your authenticator app.",
+        SECOND_STEP_TAP_GONE => "That phone tap expired or was used. Ask for a new one.",
         _ => "",
     }
 }

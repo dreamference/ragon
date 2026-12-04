@@ -270,6 +270,162 @@ impl Login {
     }
 }
 
+/// How long a phone tap waits for the person's tap, in seconds.
+pub const TAP_LIFETIME: u64 = 120;
+/// How long a passed second step holds for one session at most, in seconds (the idle lock ends
+/// it sooner).
+pub const PASS_LIFETIME: u64 = 12 * 60 * 60;
+/// The JWT claim that carries the session id (`accounts_jwt.py` `RAGON_AUTH_CLAIM`).
+const SESSION_CLAIM: &str = "https://ragon.dev/auth";
+
+/// Sends the phone tap's question to the admin's paired phone. The phone bridges run on the
+/// primary (bridges-on-primary spec); until that row wires itself in here, nothing is sent and
+/// the page shows the tap greyed.
+pub trait PhoneTap: Send + Sync {
+    /// Whether a tap can reach `user_id`'s phone at all (the page greys the button when not).
+    fn available(&self, user_id: &str) -> bool;
+    /// Asks the phone to approve `challenge`; false when nothing could be sent.
+    fn send(&self, user_id: &str, username: &str, challenge: &str) -> bool;
+}
+
+/// No phone bridge on this primary.
+pub struct NoPhone;
+
+impl PhoneTap for NoPhone {
+    fn available(&self, _user_id: &str) -> bool {
+        false
+    }
+
+    fn send(&self, _user_id: &str, _username: &str, _challenge: &str) -> bool {
+        false
+    }
+}
+
+/// Where a phone tap stands when the page asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapState {
+    /// Sent, not tapped yet.
+    Waiting,
+    /// Tapped: the second step passed, and the tap is spent.
+    Approved,
+    /// Unknown, expired, already used or another session's.
+    Gone,
+}
+
+struct Tap {
+    user_id: String,
+    session: String,
+    created: u64,
+    approved: bool,
+}
+
+/// The second sign-in step on the primary (ADMIN_UI RQ-36.1, RQ-36.2): which sessions passed it,
+/// and the phone taps waiting. Kept in memory only, so a restart asks again. A pass belongs to one
+/// session (the JWT's `sid`), never to the user: another browser signed in as the same admin asks
+/// again. A tap is bound to the session that asked for it, approved at most once, taken at most
+/// once, and dead after [`TAP_LIFETIME`].
+pub struct SecondStep {
+    passed: Mutex<HashMap<(String, String), u64>>,
+    taps: Mutex<HashMap<String, Tap>>,
+    phone: std::sync::RwLock<std::sync::Arc<dyn PhoneTap>>,
+}
+
+impl Default for SecondStep {
+    fn default() -> SecondStep {
+        SecondStep::new()
+    }
+}
+
+impl SecondStep {
+    pub fn new() -> SecondStep {
+        SecondStep { passed: Mutex::new(HashMap::new()), taps: Mutex::new(HashMap::new()), phone: std::sync::RwLock::new(std::sync::Arc::new(NoPhone)) }
+    }
+
+    /// The phone seam: the bridges' row at start-up, and tests.
+    pub fn set_phone(&self, phone: std::sync::Arc<dyn PhoneTap>) {
+        *self.phone.write().unwrap_or_else(std::sync::PoisonError::into_inner) = phone;
+    }
+
+    /// The phone seam in use.
+    pub fn phone(&self) -> std::sync::Arc<dyn PhoneTap> {
+        self.phone.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Whether `session` of `user_id` passed the second step and the pass still holds at `now`.
+    pub fn passed(&self, user_id: &str, session: &str, now: u64) -> bool {
+        let mut passed = self.passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        passed.retain(|_, when| now.saturating_sub(*when) < PASS_LIFETIME);
+        passed.contains_key(&(user_id.to_string(), session.to_string()))
+    }
+
+    /// Records a passed second step for one session.
+    pub fn pass(&self, user_id: &str, session: &str, now: u64) {
+        self.passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((user_id.to_string(), session.to_string()), now);
+    }
+
+    /// Ends the passes and taps of `user_id` made before `since` (the idle lock began then: the
+    /// next Admin request over the overlay asks the second step again; one passed after it holds).
+    pub fn forget_before(&self, user_id: &str, since: u64) {
+        self.passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(user, _), when| user != user_id || *when >= since);
+        self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, tap| tap.user_id != user_id || tap.created >= since);
+    }
+
+    /// A new tap for `session` of `user_id`, replacing any the same session had: its challenge.
+    pub fn open_tap(&self, user_id: &str, session: &str, now: u64) -> String {
+        let challenge = crate::auth::random_hex(16);
+        let mut taps = self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        taps.retain(|_, tap| now.saturating_sub(tap.created) < TAP_LIFETIME && !(tap.user_id == user_id && tap.session == session));
+        taps.insert(challenge.clone(), Tap { user_id: user_id.to_string(), session: session.to_string(), created: now, approved: false });
+        challenge
+    }
+
+    /// The phone's tap on `challenge`, by the bridge acting for `user_id` (its binding key's user):
+    /// true when it approved a live tap of that same user that no one had approved before.
+    pub fn approve_tap(&self, challenge: &str, user_id: &str, now: u64) -> bool {
+        let mut taps = self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match taps.get_mut(challenge) {
+            Some(tap) if tap.user_id == user_id && !tap.approved && now.saturating_sub(tap.created) < TAP_LIFETIME => {
+                tap.approved = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The page asks about its tap: an approved one is spent here, so it passes exactly once.
+    pub fn take_tap(&self, challenge: &str, user_id: &str, session: &str, now: u64) -> TapState {
+        let mut taps = self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tap) = taps.get(challenge) else { return TapState::Gone };
+        if tap.user_id != user_id || tap.session != session {
+            return TapState::Gone;
+        }
+        if now.saturating_sub(tap.created) >= TAP_LIFETIME {
+            taps.remove(challenge);
+            return TapState::Gone;
+        }
+        if !tap.approved {
+            return TapState::Waiting;
+        }
+        taps.remove(challenge);
+        TapState::Approved
+    }
+}
+
+/// The session id inside a JWT the accounts service already verified (`sid` of the Ragon claim);
+/// empty when there is none, so such a token's pass is the user's single sessionless one.
+pub fn session_of(token: &str) -> String {
+    let claims = token
+        .split('.')
+        .nth(1)
+        .and_then(crate::telegram_app::base64url_decode)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    match claims.as_ref().and_then(|claims| claims.get(SESSION_CLAIM)?.get("sid")) {
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +447,53 @@ mod tests {
     #[test]
     fn form_fields_are_escaped() {
         assert_eq!(form_encode(&[("a", "x y&z"), ("b", "")]), "a=x%20y%26z&b=");
+    }
+
+    #[test]
+    fn a_pass_belongs_to_one_session_and_ends_with_the_idle_lock() {
+        let step = SecondStep::new();
+        step.pass("u1", "7", 100);
+        assert!(step.passed("u1", "7", 101));
+        assert!(!step.passed("u1", "8", 101));
+        assert!(!step.passed("u2", "7", 101));
+        assert!(!step.passed("u1", "7", 100 + PASS_LIFETIME));
+        step.pass("u1", "7", 200);
+        step.pass("u1", "8", 300);
+        step.forget_before("u1", 250);
+        assert!(!step.passed("u1", "7", 301));
+        assert!(step.passed("u1", "8", 301), "a pass after the lock began holds");
+    }
+
+    #[test]
+    fn a_tap_is_approved_once_taken_once_and_expires() {
+        let step = SecondStep::new();
+        let tap = step.open_tap("u1", "7", 1000);
+        assert_eq!(step.take_tap(&tap, "u1", "7", 1001), TapState::Waiting);
+        assert!(!step.approve_tap(&tap, "u2", 1002), "another user's phone cannot approve it");
+        assert!(step.approve_tap(&tap, "u1", 1002));
+        assert!(!step.approve_tap(&tap, "u1", 1003), "a second tap does nothing");
+        assert_eq!(step.take_tap(&tap, "u1", "8", 1003), TapState::Gone, "another session cannot take it");
+        assert_eq!(step.take_tap(&tap, "u1", "7", 1003), TapState::Approved);
+        assert_eq!(step.take_tap(&tap, "u1", "7", 1004), TapState::Gone, "single use");
+
+        let late = step.open_tap("u1", "7", 2000);
+        assert!(!step.approve_tap(&late, "u1", 2000 + TAP_LIFETIME));
+        let approved = step.open_tap("u1", "7", 3000);
+        assert!(step.approve_tap(&approved, "u1", 3001));
+        assert_eq!(step.take_tap(&approved, "u1", "7", 3000 + TAP_LIFETIME), TapState::Gone, "an approved tap expires too");
+        let first = step.open_tap("u1", "7", 4000);
+        let second = step.open_tap("u1", "7", 4001);
+        assert_eq!(step.take_tap(&first, "u1", "7", 4002), TapState::Gone, "a new tap replaces the session's old one");
+        assert_eq!(step.take_tap(&second, "u1", "7", 4002), TapState::Waiting);
+        assert!(!NoPhone.available("u1") && !NoPhone.send("u1", "ann", &second));
+    }
+
+    #[test]
+    fn the_session_is_read_from_the_ragon_claim() {
+        // The payloads `{"https://ragon.dev/auth":{"sid":42}}` and `{"sid":42}`, base64url.
+        assert_eq!(session_of("e30.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6NDJ9fQ.sig"), "42");
+        assert_eq!(session_of("e30.eyJzaWQiOjQyfQ.sig"), "");
+        assert_eq!(session_of("not a jwt"), "");
     }
 }
 

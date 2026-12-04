@@ -79,6 +79,11 @@ impl State {
         self.active.get(user_id).is_some_and(|at| now.saturating_sub(*at) >= IDLE_LOCK)
     }
 
+    /// When the user's idle lock began, if it holds at `now`.
+    pub fn locked_since(&self, user_id: &str, now: u64) -> Option<u64> {
+        self.idle_locked(user_id, now).then(|| self.active.get(user_id).map_or(now, |at| at + IDLE_LOCK))
+    }
+
     /// Notes admin activity (a request a person made, or the unlock), which restarts the 30 minutes.
     pub fn active(&mut self, user_id: &str, now: u64) {
         self.active.insert(user_id.to_string(), now);

@@ -123,6 +123,8 @@ pub struct Admin {
     pub clock: Arc<Clock>,
     /// The job store and the live-log tickets (row A19).
     pub jobs: jobs::Jobs,
+    /// The second sign-in step: passed sessions and phone taps (row A16).
+    pub second: web_login::SecondStep,
     parts: RwLock<Parts>,
     state: Mutex<lock::State>,
 }
@@ -137,6 +139,7 @@ impl Admin {
         let clock = Arc::new(Clock::default());
         Admin {
             jobs: jobs::Jobs::new(),
+            second: web_login::SecondStep::new(),
             parts: RwLock::new(Parts {
                 runner: Arc::new(seams::NoRunner),
                 step_up: Arc::new(crate::auth::StepUps::new(clock.clone())),
@@ -191,6 +194,8 @@ struct Caller {
     reach: Reach,
     /// Accounts are off: the node's own session, confirmed by the node's name.
     owner: bool,
+    /// The account has an authenticator app (the second sign-in step, RQ-36.1).
+    second_step: bool,
 }
 
 impl Caller {
@@ -209,6 +214,8 @@ struct Profile {
     unfit: bool,
     /// False for an account whose password is empty: step-up proves nothing for it.
     has_password: bool,
+    /// The account has an authenticator app.
+    second_step: bool,
 }
 
 fn not_found() -> Response {
@@ -266,6 +273,7 @@ async fn live_profile(server: &Server, token: &str) -> Option<Profile> {
         key_name: profile.get("key_name").and_then(Value::as_str).map(str::to_string),
         unfit,
         has_password: profile.get("has_password").and_then(Value::as_bool).unwrap_or(true),
+        second_step: flag("second_step"),
     })
 }
 
@@ -346,7 +354,7 @@ impl Admin {
 async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
     let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
         if let Some((user_id, username, key)) = caller {
-            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), client: client_kind(headers, key.is_some()), reach, owner: false };
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), client: client_kind(headers, key.is_some()), reach, owner: false, second_step: false };
             server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         }
         not_found()
@@ -363,7 +371,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         // No users and no roles: only someone at the node itself, with the node's own session.
         // The owner token file is no credential: a sandboxed command can read it.
         if reach == Reach::Node && server.owner_session(headers) {
-            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, client: client_kind(headers, false), reach, owner: true });
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, client: client_kind(headers, false), reach, owner: true, second_step: false });
         }
         return Err(refused(None, "accounts off"));
     }
@@ -391,7 +399,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     }
     let key = profile.key_name.is_some();
     server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
-    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, client: client_kind(headers, key), reach, owner: false })
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, client: client_kind(headers, key), reach, owner: false, second_step: profile.second_step })
 }
 
 /// Whether the JWT `token` is addressed to `ragon web` alone: its `aud` claim is `ragon-web` (a
@@ -442,16 +450,32 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     // on the LAN and over the overlay alike, and asks for the password; Ask and Work do not pass here.
     // Reading the lists a page polls is no activity. Keys and the accounts-off owner have no password.
     let by_person = caller.key.is_none() && !caller.owner;
+    let session = web_login::bearer(header_str(&headers, header::AUTHORIZATION)).map(web_login::session_of).unwrap_or_default();
+    let on_second_step = method == Method::POST && (rest == "secondStep" || rest == "secondStep/tap");
+    // The second sign-in step (RQ-36.2): over the overlay a person's Admin mode needs it, after the
+    // password, for this session; an admin with no authenticator app is refused until one is set up
+    // on the LAN. "Over the overlay" is the connection's, never a header's (`arrival.rs`).
+    if by_person && caller.reach == Reach::Overlay && !on_second_step && !server.admin.second.passed(&caller.user_id, &session, now) {
+        let (status, key, why) = if caller.second_step || server.admin.second.phone().available(&caller.user_id) {
+            (StatusCode::PRECONDITION_REQUIRED, text::SECOND_STEP_REQUIRED, "second step required")
+        } else {
+            (StatusCode::FORBIDDEN, text::SECOND_STEP_SET_UP, "second step not set up")
+        };
+        server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
+        return failure(status, key, json!({ "secondStep": if status == StatusCode::FORBIDDEN { "setUp" } else { "required" }, "methods": second_step_methods(&server, &caller) }));
+    }
     if by_person {
         let unlocking = method == Method::POST && rest == "unlock";
         let mut state = server.admin.state();
         state.first_seen(&caller.user_id, now);
-        if state.idle_locked(&caller.user_id, now) && !unlocking {
+        if let Some(since) = state.locked_since(&caller.user_id, now).filter(|_| !unlocking && !on_second_step) {
             drop(state);
+            // The lock ends the second step's passes made before it: over the overlay it is asked again.
+            server.admin.second.forget_before(&caller.user_id, since);
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
-        if !unlocking && (method != Method::GET || rest == "catalogue") {
+        if !unlocking && !on_second_step && (method != Method::GET || rest == "catalogue") {
             state.active(&caller.user_id, now);
         }
     }
@@ -490,6 +514,15 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
             step_up_route(&server, &caller, &headers, rest == "unlock", &bytes).await
+        }
+        (&Method::POST, "secondStep") | (&Method::POST, "secondStep/tap") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            second_step_route(&server, &caller, &headers, &session, rest == "secondStep/tap", &bytes).await
         }
         // Known to the catalogue, built by later rows: answered after every check above.
         (&Method::GET, "audit" | "pick") => {
@@ -589,6 +622,83 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
             answer(StatusCode::OK, json!({ "token": token, "expiresIn": crate::auth::STEP_UP_LIFETIME }))
         }
         None => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+    }
+}
+
+/// The ways `caller` can pass the second step here: the app's code, the phone tap (greyed while no
+/// phone bridge can reach the caller).
+fn second_step_methods(server: &Server, caller: &Caller) -> Value {
+    json!({ "authenticator": caller.second_step, "phone": server.admin.second.phone().available(&caller.user_id) })
+}
+
+/// `admin/secondStep` (`{code}`: the authenticator app's code or a recovery code, checked by the
+/// accounts service; or `{tap}`: the page asks whether its phone tap was approved) and
+/// `admin/secondStep/tap` (sends a tap to the paired phone). A pass holds for this session only.
+async fn second_step_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, session: &str, open_tap: bool, bytes: &[u8]) -> Response {
+    let admin = &server.admin;
+    let name = if open_tap { "admin/secondStep/tap" } else { "admin/secondStep" };
+    let write = |result: &str| admin.write(caller, Record { node: "-", action: name, inputs: json!({}), risk: "read", step_up: false, result: result.to_string(), job: None });
+    if caller.owner || caller.key.is_some() {
+        return not_found();
+    }
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
+        write("refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let now = admin.clock.now();
+    let passed = |how: &str| {
+        admin.second.pass(&caller.user_id, session, now);
+        write(&format!("ok: {how}"));
+        answer(StatusCode::OK, json!({ "ok": true }))
+    };
+    if open_tap {
+        let phone = admin.second.phone();
+        if !phone.available(&caller.user_id) {
+            write("refused: no phone");
+            return failure(StatusCode::SERVICE_UNAVAILABLE, text::SECOND_STEP_NO_PHONE, json!({ "phone": "unavailable" }));
+        }
+        let challenge = admin.second.open_tap(&caller.user_id, session, now);
+        if !phone.send(&caller.user_id, &caller.username, &challenge) {
+            write("refused: phone unreachable");
+            return failure(StatusCode::SERVICE_UNAVAILABLE, text::SECOND_STEP_NO_PHONE, json!({ "phone": "unavailable" }));
+        }
+        write("ok: tap sent");
+        return answer(StatusCode::OK, json!({ "tap": challenge, "expiresIn": web_login::TAP_LIFETIME }));
+    }
+    if let Some(challenge) = body.get("tap").and_then(Value::as_str) {
+        return match admin.second.take_tap(challenge, &caller.user_id, session, now) {
+            web_login::TapState::Approved => passed("phone tap"),
+            web_login::TapState::Waiting => answer(StatusCode::ACCEPTED, json!({ "tap": "waiting" })),
+            web_login::TapState::Gone => {
+                write("refused: tap expired or used");
+                failure(StatusCode::GONE, text::SECOND_STEP_TAP_GONE, json!({ "tap": "gone" }))
+            }
+        };
+    }
+    let Some(code) = body.get("code").and_then(Value::as_str).filter(|code| !code.trim().is_empty() && code.len() <= 64) else {
+        write("refused: bad request");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    };
+    let Some(token) = web_login::bearer(header_str(headers, header::AUTHORIZATION)) else { return not_found() };
+    let checked = server.login.as_user("POST", "/ragon/v1/users/me/second-step/check", token, Some(&json!({ "code": code }))).await;
+    match checked {
+        Ok((200, _)) => passed("code"),
+        Ok((429, _)) => {
+            write("refused: second step locked");
+            failure(StatusCode::TOO_MANY_REQUESTS, text::SECOND_STEP_LOCKED, json!({}))
+        }
+        Ok((404, _)) => {
+            write("refused: second step not set up");
+            failure(StatusCode::FORBIDDEN, text::SECOND_STEP_SET_UP, json!({ "secondStep": "setUp" }))
+        }
+        Ok((403, _)) => {
+            write("refused: wrong code");
+            failure(StatusCode::FORBIDDEN, text::SECOND_STEP_WRONG, json!({}))
+        }
+        _ => {
+            write("refused: accounts unavailable");
+            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+        }
     }
 }
 

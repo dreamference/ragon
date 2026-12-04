@@ -161,6 +161,17 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                             _ => ("403 Forbidden", json!({ "error": { "code": "invalid_password" } }).to_string()),
                         }
                     }
+                    // The second step's check (`totp.py`): `123456` is right, `000000` locked, the
+                    // rest wrong; an account with no app is not enrolled.
+                    Some(profile) if head.starts_with("POST /ragon/v1/users/me/second-step/check ") => {
+                        let typed = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["code"].as_str().map(str::to_string)).unwrap_or_default();
+                        match (profile["second_step"].as_bool().unwrap_or(false), typed.as_str()) {
+                            (false, _) => ("404 Not Found", json!({ "error": { "code": "second_step_not_enrolled" } }).to_string()),
+                            (true, "123456") => ("200 OK", json!({ "ok": true }).to_string()),
+                            (true, "000000") => ("429 Too Many Requests", json!({ "error": { "code": "second_step_locked" } }).to_string()),
+                            _ => ("403 Forbidden", json!({ "error": { "code": "invalid_code" } }).to_string()),
+                        }
+                    }
                     Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
@@ -176,6 +187,10 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
 const ANA: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana";
 const BO: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.bo";
 const CY: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.cy";
+/// Two sessions of `ana`'s with an authenticator app: `aud` = `ragon-web`, `sid` 1 and 2 in the
+/// Ragon claim.
+const ANA_S1: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIiLCJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6MX19.ana1";
+const ANA_S2: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIiLCJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6Mn19.ana2";
 
 fn profile(id: &str, name: &str, role: &str) -> Value {
     json!({ "user_id": id, "username": name, "role": role })
@@ -189,6 +204,10 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
         table.insert(ANA.into(), profile("u1", "ana", "admin"));
         table.insert(BO.into(), profile("u2", "bo", "admin"));
         table.insert(CY.into(), profile("u3", "cy", "user"));
+        let mut with_app = profile("u1", "ana", "admin");
+        with_app["second_step"] = json!(true);
+        table.insert(ANA_S1.into(), with_app.clone());
+        table.insert(ANA_S2.into(), with_app);
     }
     let user_config = (!accounts_on).then(|| {
         let path = dir.0.join("user.toml");
@@ -497,6 +516,11 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
 
 // T7: the overlay is decided from the connection.
 
+/// `ana`'s sessionless test token passed the second step, so the overlay cases see step-up alone.
+fn second_step_passed(env: &Env) {
+    env.server.admin.second.pass("u1", "", env.server.admin.clock.now());
+}
+
 fn pair(nonce: u32) -> Spec {
     Spec::post("run", run_body(N1, "signal.pair-code", json!({ "user": "ana", "ttl": "1h" }), nonce))
 }
@@ -504,6 +528,7 @@ fn pair(nonce: u32) -> Spec {
 #[tokio::test]
 async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
     let env = env("t7-overlay", true, &["100.64.0.1", "192.168.1.2"]).await;
+    second_step_passed(&env);
     // At the node and on the LAN: the dialog alone, so it runs.
     assert_eq!(send(&env, &pair(1)).await.0, StatusCode::OK);
     assert_eq!(send(&env, &pair(2).from("192.168.1.9")).await.0, StatusCode::OK);
@@ -547,6 +572,7 @@ async fn a_risky_action_asks_for_step_up_only_over_the_overlay() {
 #[tokio::test]
 async fn danger_asks_for_step_up_everywhere_and_the_primary_resolves_the_risk() {
     let env = env("t7-danger", true, &[]).await;
+    second_step_passed(&env);
     for peer in ["127.0.0.1", "192.168.1.9", "100.100.100.100"] {
         let (status, body) = send(&env, &Spec::post("run", run_body(N1, "node.disable", json!({}), 1)).from(peer)).await;
         assert_eq!((status, json_of(&body)["risk"].as_str().unwrap_or("")), (StatusCode::PRECONDITION_REQUIRED, "danger"), "{peer}");
@@ -917,4 +943,152 @@ async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_unto
     ask.headers.push(("cookie", cookie));
     assert_eq!(send(&env, &ask).await.0, StatusCode::OK);
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
+}
+
+// T24: the second sign-in step, required for Admin over the overlay only.
+
+fn overlay(spec: Spec) -> Spec {
+    spec.from("100.100.100.100")
+}
+
+/// A phone that is always reachable and remembers the challenges it was sent.
+#[derive(Default)]
+struct Phone(Mutex<Vec<String>>);
+
+impl ragon_web_server::web_login::PhoneTap for Phone {
+    fn available(&self, _user_id: &str) -> bool {
+        true
+    }
+    fn send(&self, _user_id: &str, _username: &str, challenge: &str) -> bool {
+        self.0.lock().unwrap().push(challenge.to_string());
+        true
+    }
+}
+
+#[tokio::test]
+async fn the_second_step_is_required_over_the_overlay_and_not_on_the_lan() {
+    let env = env("t24-required", true, &["100.64.0.1", "192.168.1.2"]).await;
+    // At the node and on the LAN it is optional: nothing asks for it.
+    assert_eq!(send(&env, &Spec::get("nodes").as_token(ANA_S1)).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &Spec::get("nodes").as_token(ANA_S1).from("192.168.1.9")).await.0, StatusCode::OK);
+    // A LAN peer whose Host and Origin name the overlay is still the LAN.
+    let mut spoof = Spec::get("nodes").as_token(ANA_S1).from("192.168.1.9");
+    spoof.host = "100.64.0.1:3100";
+    spoof.origin = Some("http://100.64.0.1:3100");
+    assert_eq!(send(&env, &spoof).await.0, StatusCode::OK);
+    // Over the overlay: refused until the second step, whatever Host and Origin say.
+    let (status, body) = send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(json_of(&body)["secondStep"], "required");
+    assert_eq!(json_of(&body)["methods"], json!({ "authenticator": true, "phone": false }));
+    assert_eq!(last_audit(&env)["result"], "refused: second step required");
+    assert_eq!(last_audit(&env)["from"], "overlay");
+    let mut arriving = Spec::get("nodes").as_token(ANA_S1).from("192.168.1.9");
+    arriving.interface = Some("100.64.0.1");
+    arriving.host = "192.168.1.2:3100";
+    arriving.origin = Some("http://192.168.1.2:3100");
+    assert_eq!(send(&env, &arriving).await.0, StatusCode::PRECONDITION_REQUIRED);
+    let mut proxied = Spec::get("nodes").as_token(ANA_S1);
+    proxied.headers.push(("x-forwarded-for", "192.168.1.9"));
+    assert_eq!(send(&env, &proxied).await.0, StatusCode::PRECONDITION_REQUIRED);
+    // Nothing runs behind it.
+    assert_eq!(send(&env, &overlay(Spec::post("run", run_body(N1, "server.start", json!({}), 1)).as_token(ANA_S1))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(runs(&env), 0);
+    // A wrong code passes nothing; the right one passes this session.
+    let code = |typed: &str, token: &'static str| overlay(Spec::post("secondStep", json!({ "code": typed })).as_token(token));
+    assert_eq!(send(&env, &code("654321", ANA_S1)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(last_audit(&env)["result"], "refused: wrong code");
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(send(&env, &code("123456", ANA_S1)).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["result"], "ok: code");
+    assert!(!last_audit(&env).to_string().contains("123456"), "no code in the audit");
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::OK);
+    // The pass is the session's, not the person's: another session of the same admin asks again.
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S2))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    // The accounts service's lock is passed on.
+    assert_eq!(send(&env, &code("000000", ANA_S2)).await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn an_admin_with_no_second_step_is_refused_over_the_overlay_only() {
+    let env = env("t24-setup", true, &[]).await;
+    assert_eq!(send(&env, &Spec::get("nodes").as_token(BO).from("192.168.1.9")).await.0, StatusCode::OK);
+    let (status, body) = send(&env, &overlay(Spec::get("nodes").as_token(BO))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json_of(&body)["secondStep"], "setUp");
+    assert_eq!(last_audit(&env)["result"], "refused: second step not set up");
+    // No code can pass an account with no app.
+    let (status, body) = send(&env, &overlay(Spec::post("secondStep", json!({ "code": "123456" })).as_token(BO))).await;
+    assert_eq!((status, json_of(&body)["secondStep"].as_str()), (StatusCode::FORBIDDEN, Some("setUp")));
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(BO))).await.0, StatusCode::FORBIDDEN);
+    // An admin API key is not a sign-in: the second step does not apply to it, its own rules do.
+    // Ragon's tools and a user stay at the 404.
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(CY))).await, (StatusCode::NOT_FOUND, NOT_FOUND.to_string()));
+}
+
+#[tokio::test]
+async fn a_phone_tap_is_single_use_bound_to_its_session_and_expires() {
+    let env = env("t24-tap", true, &[]).await;
+    // No phone bridge on the primary: the tap is greyed.
+    let (status, body) = send(&env, &overlay(Spec::post("secondStep/tap", json!({})).as_token(ANA_S1))).await;
+    assert_eq!((status, json_of(&body)["phone"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("unavailable")));
+    let phone = Arc::new(Phone::default());
+    env.server.admin.second.set_phone(phone.clone());
+    let (_, body) = send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await;
+    assert_eq!(json_of(&body)["methods"]["phone"], true);
+    let (status, body) = send(&env, &overlay(Spec::post("secondStep/tap", json!({})).as_token(ANA_S1))).await;
+    assert_eq!(status, StatusCode::OK);
+    let challenge = json_of(&body)["tap"].as_str().unwrap().to_string();
+    assert_eq!(phone.0.lock().unwrap().clone(), vec![challenge.clone()]);
+    let ask = |token: &'static str, tap: &str| overlay(Spec::post("secondStep", json!({ "tap": tap })).as_token(token));
+    assert_eq!(send(&env, &ask(ANA_S1, &challenge)).await.0, StatusCode::ACCEPTED, "not tapped yet");
+    let now = env.server.admin.clock.now();
+    assert!(!env.server.admin.second.approve_tap(&challenge, "u2", now), "another person's phone cannot approve it");
+    assert!(env.server.admin.second.approve_tap(&challenge, "u1", now));
+    // Another session of the same admin cannot take it; its own session takes it once.
+    assert_eq!(send(&env, &ask(ANA_S2, &challenge)).await.0, StatusCode::GONE);
+    assert_eq!(send(&env, &ask(ANA_S1, &challenge)).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["result"], "ok: phone tap");
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &ask(ANA_S1, &challenge)).await.0, StatusCode::GONE, "single use");
+    // A tap left too long is dead, approved or not.
+    let (_, body) = send(&env, &overlay(Spec::post("secondStep/tap", json!({})).as_token(ANA_S2))).await;
+    let late = json_of(&body)["tap"].as_str().unwrap().to_string();
+    assert!(env.server.admin.second.approve_tap(&late, "u1", env.server.admin.clock.now()));
+    env.server.admin.clock.advance(ragon_web_server::web_login::TAP_LIFETIME);
+    assert_eq!(send(&env, &ask(ANA_S2, &late)).await.0, StatusCode::GONE);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S2))).await.0, StatusCode::PRECONDITION_REQUIRED);
+}
+
+#[tokio::test]
+async fn the_idle_lock_asks_the_second_step_again_over_the_overlay() {
+    let env = env("t24-idle", true, &[]).await;
+    let code = overlay(Spec::post("secondStep", json!({ "code": "123456" })).as_token(ANA_S1));
+    assert_eq!(send(&env, &code).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::OK);
+    env.server.admin.clock.advance(30 * 60 + 1);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::LOCKED);
+    // Locked: the second step is asked again, then the password unlocks.
+    assert_eq!(send(&env, &overlay(Spec::post("unlock", json!({ "password": "pw" })).as_token(ANA_S1))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(send(&env, &code).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::LOCKED);
+    assert_eq!(send(&env, &overlay(Spec::post("unlock", json!({ "password": "pw" })).as_token(ANA_S1))).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_second_step_is_set_up_and_removed_on_the_lan_only() {
+    let env = env("t24-enrol", true, &[]).await;
+    // The Account page's calls carry the browser's device cookie (a signed-in device) and the Bearer.
+    let code = auth::issue_login_code(&env.server.config.state_dir).unwrap();
+    let login = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let response = server::router(env.server.clone()).oneshot(login).await.unwrap();
+    let cookie: &'static str = Box::leak(response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string().into_boxed_str());
+    for (method, path) in [("POST", "/ragon/v1/users/me/second-step/enrol"), ("POST", "/ragon/v1/users/me/second-step/confirm"), ("DELETE", "/ragon/v1/users/me/second-step")] {
+        let spec = Spec { method, path: path.to_string(), token: Some(ANA_S1), body: Some(json!({ "password": "pw" })), headers: vec![("cookie", cookie)], ..Spec::get("x") };
+        let (status, body) = send(&env, &overlay(spec.clone())).await;
+        assert_eq!((status, json_of(&body)["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("second_step_lan_only")), "{path}");
+        let (status, body) = send(&env, &spec.from("192.168.1.9")).await;
+        assert_ne!(json_of(&body)["error"]["code"].as_str(), Some("second_step_lan_only"), "{path} {status}");
+    }
 }

@@ -76,12 +76,28 @@ fn failure(status: StatusCode, message: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
 }
 
+/// Whether a path is one of the second sign-in step's (`/ragon/v1/users/me/second-step[/...]`).
+pub fn is_second_step_path(path: &str) -> bool {
+    path.trim_end_matches('/') == "/ragon/v1/users/me/second-step" || path.starts_with("/ragon/v1/users/me/second-step/")
+}
+
 /// Passes `/oauth/token`, `/oauth/revoke` and `/ragon/v1/*` to the accounts service.
 pub async fn proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let Some(authority) = upstream(server.config.accounts_url.as_deref()) else {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "The accounts service address is not a plain http URL.");
     };
     let (parts, body) = request.into_parts();
+    // The second sign-in step is added and removed on the LAN only (RQ-36.2): over the overlay a
+    // stolen password must not be enough to set up the thief's own authenticator app. Where the
+    // request came from is the connection's, as for Admin mode (`admin/arrival.rs`).
+    if parts.method != axum::http::Method::GET && is_second_step_path(parts.uri.path()) {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+        let interface = parts.extensions.get::<crate::admin::Interface>().map(|interface| interface.0);
+        if crate::admin::classify(peer, interface, server.through_proxy(&parts.headers)) == crate::admin::Reach::Overlay {
+            let body = serde_json::json!({ "error": { "code": "second_step_lan_only", "message": "Set up or remove the second sign-in step on the local network." } });
+            return (StatusCode::FORBIDDEN, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response();
+        }
+    }
     let uncached = is_uncached_path(parts.uri.path());
     let disposition = is_export_path(parts.uri.path());
     let Ok(bytes) = axum::body::to_bytes(body, MAX_REQUEST).await else {
