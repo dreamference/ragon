@@ -393,6 +393,8 @@ class AdminJobs:
                 return None
             if change(record):
                 cls.write(record)
+                if record.get("state") in FINAL_STATES:
+                    cls.forget_secrets(job_id)
             return record
 
     @classmethod
@@ -562,11 +564,42 @@ class AdminJobs:
         cls.write(record)
         # Publish the record before persisting secrets so the job can be found for cleanup.
         if hidden:
-            descriptor = cls.private_open(
-                directory / SECRETS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            )
-            with os.fdopen(descriptor, "w") as handle:
+            return cls._persist_secrets(directory, record, hidden)
+        return record
+
+    @classmethod
+    def _write_secrets(cls, path: Path, hidden: Mapping[str, Any]) -> None:
+        try:
+            descriptor = cls.private_open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+            try:
+                handle = os.fdopen(descriptor, "w")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with handle:
                 json.dump(hidden, handle)
+        except BaseException:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+            raise
+
+    @classmethod
+    def _persist_secrets(
+        cls, directory: Path, record: dict[str, Any], hidden: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        job_id = record["id"]
+        if not directory.is_dir():
+            return cls.read(job_id) or record
+        with cls.locked(job_id):
+            current = cls.read(job_id)
+            if current is None or current.get("state") != STATE_QUEUED:
+                cls.forget_secrets(job_id)
+                return current or record
+            cls._write_secrets(directory / SECRETS_FILE, hidden)
+            current = cls.read(job_id)
+            if current is None or current.get("state") != STATE_QUEUED:
+                cls.forget_secrets(job_id)
+                return current or record
         return record
 
     @classmethod
@@ -614,7 +647,12 @@ class AdminJobs:
         # After the new record, so the 200 the history keeps count the new job too.
         try:
             cls.prune()
-            cls.install_unit(admin_bin)
+            if record.get("state") not in FINAL_STATES:
+                cls.install_unit(admin_bin)
+            current = cls.read(record["id"]) or record
+            if current.get("state") in FINAL_STATES:
+                cls.forget_secrets(record["id"])
+                return current
             started = cls.systemctl(["start", "--no-block", cls.unit_name(record["id"])])
         except Exception as error:  # noqa: BLE001 - any failure must not leave secrets behind
             cls.forget_secrets(record["id"])
@@ -905,9 +943,11 @@ class AdminJobs:
         Returns:
             int: 0 when the job is done, 1 otherwise.
         """
-        hidden = cls.forget_secrets(job_id)
+        hidden: dict[str, Any] = {}
 
         def begin(record: dict[str, Any]) -> bool:
+            nonlocal hidden
+            hidden = cls.forget_secrets(job_id)
             if record.get("state") != STATE_QUEUED:
                 return False
             record["state"] = STATE_RUNNING
@@ -1105,8 +1145,8 @@ class AdminJobs:
             raise ValueError(TEXT["no_such_job"])
         if refused:
             raise ValueError(refused[0])
-        cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)])
         cls.forget_secrets(job_id)
+        cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)])
         return record
 
     @staticmethod

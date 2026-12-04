@@ -190,6 +190,240 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     assert "s3cret" not in every_file and "a-token-shown-once" not in every_file
 
 
+class _FailingCloseHandle:
+    def __init__(self, inner, path, closed_check):
+        self._inner = inner
+        self._path = path
+        self._closed_check = closed_check
+
+    def write(self, data):
+        return self._inner.write(data)
+
+    def __enter__(self):
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._inner.flush()
+        self._closed_check.append(int(self._path.is_file()))
+        self._inner.close()
+        raise OSError(28, "No space left on device")
+
+
+def _track_secrets_fds(monkeypatch):
+    real_open = AdminJobs.private_open
+    secrets_fds = {}
+
+    def tracking_open(path, flags):
+        fd = real_open(path, flags)
+        if path.name == ".secrets.json":
+            secrets_fds[fd] = path
+        return fd
+
+    monkeypatch.setattr(AdminJobs, "private_open", staticmethod(tracking_open))
+    return secrets_fds
+
+
+def _install_secrets_write_failure(monkeypatch, failure):
+    closed_check = []
+    if failure == "open":
+        real_open = AdminJobs.private_open
+        monkeypatch.setattr(
+            AdminJobs,
+            "private_open",
+            staticmethod(
+                lambda path, flags: (
+                    (_ for _ in ()).throw(OSError("secrets open failed"))
+                    if path.name == ".secrets.json"
+                    else real_open(path, flags)
+                )
+            ),
+        )
+        return closed_check
+    secrets_fds = _track_secrets_fds(monkeypatch)
+    real_fdopen = os.fdopen
+    if failure == "fdopen":
+
+        def fail_fdopen(fd, *args, **kwargs):
+            if fd in secrets_fds:
+                closed_check.append(fd)
+                raise OSError("secrets fdopen failed")
+            return real_fdopen(fd, *args, **kwargs)
+
+        monkeypatch.setattr(os, "fdopen", fail_fdopen)
+    elif failure == "dump":
+
+        def fail_dump(obj, handle, *args, **kwargs):
+            handle.write('{"hfToken": "' + SECRET[:14])
+            handle.flush()
+            closed_check.append(int(secrets_fds[handle.fileno()].is_file()))
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(jobs_module.json, "dump", fail_dump)
+    else:
+        monkeypatch.setattr(
+            os,
+            "fdopen",
+            lambda fd, *a, **kw: (
+                _FailingCloseHandle(real_fdopen(fd, *a, **kw), secrets_fds[fd], closed_check)
+                if fd in secrets_fds
+                else real_fdopen(fd, *a, **kw)
+            ),
+        )
+    return closed_check
+
+
+@pytest.mark.parametrize("via_start", [False, True])
+@pytest.mark.parametrize("failure", ["open", "fdopen", "dump", "close"])
+def test_a_failed_secrets_write_unlinks_secrets_immediately(
+    monkeypatch, manager, failure, via_start
+):
+    checks = _install_secrets_write_failure(monkeypatch, failure)
+    with pytest.raises(OSError):
+        if via_start:
+            start(inputs={"model": "m1", "hfToken": SECRET})
+        else:
+            AdminJobs.create("node-a", "models.download", {"hfToken": SECRET}, ADMIN)
+    if failure == "fdopen":
+        with pytest.raises(OSError):
+            os.fstat(checks[0])
+    elif failure in ("dump", "close"):
+        assert checks == [1]
+    assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
+    assert SECRET[:14] not in every_text(Path.home())
+    assert not any(call[0] == "start" for call in manager.calls)
+
+
+def test_secrets_are_written_under_the_job_lock(monkeypatch):
+    secrets_fds = _track_secrets_fds(monkeypatch)
+    real_dump = json.dump
+    blocked = []
+
+    def check_locked_dump(obj, handle, *args, **kwargs):
+        lock_path = secrets_fds[handle.fileno()].with_name(".lock")
+        with lock_path.open("a") as probe:
+            try:
+                jobs_module.FileLock.lock(probe, wait=False)
+            except BlockingIOError:
+                blocked.append(True)
+            else:
+                jobs_module.FileLock.unlock(probe)
+        return real_dump(obj, handle, *args, **kwargs)
+
+    monkeypatch.setattr(jobs_module.json, "dump", check_locked_dump)
+    record = AdminJobs.create("node-a", "models.download", {"hfToken": SECRET}, ADMIN)
+    assert blocked == [True]
+    with (AdminJobs.job_dir(record["id"]) / ".lock").open("a") as probe:
+        jobs_module.FileLock.lock(probe, wait=False)
+        jobs_module.FileLock.unlock(probe)
+
+
+def _finalize_job(job_id, final_state, clock):
+    if final_state == "cancelled":
+        AdminJobs.cancel(job_id, OTHER)
+    elif final_state == "failed":
+        AdminJobs.finish(job_id, "failed", note="aborted")
+    elif final_state == "done":
+        AdminJobs.finish(job_id, "done", {"ok": True})
+    else:
+        clock["t"] += timedelta(minutes=6)
+        AdminJobs.interrupt(job_id)
+
+
+@pytest.mark.parametrize("via_start", [False, True])
+@pytest.mark.parametrize("final_state", ["cancelled", "failed", "done", "interrupted"])
+def test_a_job_finalized_before_secrets_creation_leaves_no_secrets(
+    monkeypatch, manager, clock, final_state, via_start
+):
+    real_write = AdminJobs.write.__func__
+    fired = []
+
+    def write_then_finalize(cls, record):
+        real_write(cls, record)
+        if not fired:
+            fired.append(record["id"])
+            _finalize_job(record["id"], final_state, clock)
+
+    monkeypatch.setattr(AdminJobs, "write", classmethod(write_then_finalize))
+    if via_start:
+        created = start(inputs={"model": "m1", "hfToken": SECRET}, cancellable=True)
+    else:
+        created = AdminJobs.create(
+            "node-a", "models.download", {"hfToken": SECRET}, ADMIN, cancellable=True
+        )
+    assert created["state"] == final_state
+    assert AdminJobs.read(created["id"])["state"] == final_state
+    assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
+    assert SECRET not in every_text(Path.home())
+    assert not any(call[0] == "start" for call in manager.calls)
+
+
+@pytest.mark.parametrize("final_state", ["cancelled", "failed"])
+def test_a_job_finalized_during_secrets_creation_leaves_no_secrets(
+    monkeypatch, manager, clock, final_state
+):
+    import threading
+
+    real_open = AdminJobs.private_open
+    real_lock = jobs_module.FileLock.lock.__func__
+    creating_secrets = threading.Event()
+    contending = threading.Event()
+    target_id = []
+    errors = []
+
+    def open_under_contention(path, flags):
+        if path.name == ".secrets.json":
+            target_id.append(path.parent.name)
+            creating_secrets.set()
+            assert contending.wait(timeout=5)
+        return real_open(path, flags)
+
+    def signal_on_second_lock(cls, handle, wait=True):
+        if creating_secrets.is_set() and wait:
+            contending.set()
+        return real_lock(cls, handle, wait=wait)
+
+    def competitor():
+        try:
+            assert creating_secrets.wait(timeout=5)
+            _finalize_job(target_id[0], final_state, clock)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    monkeypatch.setattr(AdminJobs, "private_open", staticmethod(open_under_contention))
+    monkeypatch.setattr(jobs_module.FileLock, "lock", classmethod(signal_on_second_lock))
+    worker = threading.Thread(target=competitor, daemon=True)
+    worker.start()
+    record = AdminJobs.create(
+        "node-a", "models.download", {"hfToken": SECRET}, ADMIN, cancellable=True
+    )
+    worker.join(timeout=5)
+    assert not worker.is_alive() and not errors
+    assert AdminJobs.read(record["id"])["state"] == final_state
+    assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
+    assert SECRET not in every_text(Path.home())
+
+
+def test_a_record_replaced_as_final_during_secrets_write_forgets_secrets(monkeypatch):
+    secrets_fds = _track_secrets_fds(monkeypatch)
+    real_dump = json.dump
+
+    def dump_and_replace_record(obj, handle, *args, **kwargs):
+        real_dump(obj, handle, *args, **kwargs)
+        handle.flush()
+        job_id = secrets_fds[handle.fileno()].parent.name
+        stored = AdminJobs.read(job_id)
+        AdminJobs.write({**stored, "state": "cancelled", "ended": AdminJobs.stamp()})
+
+    monkeypatch.setattr(jobs_module.json, "dump", dump_and_replace_record)
+    record = AdminJobs.create(
+        "node-a", "models.download", {"hfToken": SECRET}, ADMIN, cancellable=True
+    )
+    assert record["state"] == "cancelled"
+    assert not list(AdminJobs.jobs_dir().glob("*/.secrets.json"))
+    assert SECRET not in every_text(Path.home())
+
+
 def test_progress_is_clamped_and_the_stage_is_one_line(manager):
     record = start()
     states = []
