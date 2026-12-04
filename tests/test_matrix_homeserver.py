@@ -859,33 +859,38 @@ def test_matrix_start_refuses_on_secondary_and_writes_nothing(machine, monkeypat
     monkeypatch.setattr(
         NodeBrowser,
         "browse",
-        classmethod(lambda cls, timeout=6: [{"node": pin, "name": "primary-box"}]),
+        classmethod(
+            lambda cls, timeout=6: [
+                {"node": pin, "name": "legacy-instance", "display-name": "Test Primary"}
+            ]
+        ),
     )
     assert MatrixHomeserver.start() == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     assert (
         captured.err
-        == "Phone bridges run only on the primary node, primary-box; run `ragon-admin matrix start` there.\n"
+        == "Phone bridges run only on the primary node, Test Primary; run `ragon-admin matrix start` there.\n"
     )
 
     assert MatrixHomeserver.start("tailscale") == 2
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == (
-        "Phone bridges run only on the primary node, primary-box; "
+        "Phone bridges run only on the primary node, Test Primary; "
         "run `ragon-admin matrix start --network tailscale` there.\n"
     )
 
-    with pytest.raises(SystemExit) as eq_exit:
-        main(["matrix", "start", "--network=overlay"])
-    assert eq_exit.value.code == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err == (
-        "Phone bridges run only on the primary node, primary-box; "
-        "run `ragon-admin matrix start --network=overlay` there.\n"
-    )
+    for option in ("--network=overlay", "--net=overlay"):
+        with pytest.raises(SystemExit) as eq_exit:
+            main(["matrix", "start", option])
+        assert eq_exit.value.code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == (
+            "Phone bridges run only on the primary node, Test Primary; "
+            f"run `ragon-admin matrix start {option}` there.\n"
+        )
 
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
     monkeypatch.setattr("sys.argv", ["ragon-admin", "matrix", "start"])
