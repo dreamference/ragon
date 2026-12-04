@@ -519,7 +519,14 @@ pub mod state {
             match who {
                 Principal::System => vec!["SYSTEM".into()],
                 Principal::Administrators => vec!["Administrators".into()],
-                other => self.grant_names(other),
+                other => self
+                    .grant_names(other)
+                    .into_iter()
+                    .map(|name| match name.rsplit_once('\\') {
+                        Some((_, bare)) => bare.to_string(),
+                        None => name,
+                    })
+                    .collect(),
             }
         }
     }
@@ -685,6 +692,20 @@ pub mod state {
             assert!(!args.iter().any(|arg| arg.contains("(OI)")));
             let dir = icacls_args(&layout, Item::Models, &Accounts::default());
             assert!(dir.contains(&"RagonJob:(OI)(CI)(RX)".to_string()));
+        }
+
+        #[test]
+        fn domain_qualified_service_and_sandbox_accounts_match_the_icacls_listing() {
+            let accounts = Accounts {
+                service: "NT SERVICE\\ragon-node".into(),
+                job: "BOX\\RagonJob".into(),
+                sandbox: vec!["BOX\\CodexSandboxOffline".into()],
+            };
+            let listing = "C:\\ProgramData\\Ragon NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n\
+                BUILTIN\\Administrators:(OI)(CI)(F)\n\
+                NT SERVICE\\ragon-node:(OI)(CI)(M)\n\
+                BOX\\RagonJob:(OI)(CI)(RX)\n\nSuccessfully processed 1 files; Failed processing 0 files\n";
+            assert_eq!(check_listing(Item::Root, listing, &accounts), Ok(()));
         }
     }
 }
