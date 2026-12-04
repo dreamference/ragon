@@ -1,0 +1,87 @@
+//! Limits, environment, requirements and arguments (spec §4.4 steps 3 and 6, §4.9).
+
+use std::path::{Path, PathBuf};
+
+use ragon_automations_runner::cli::{app_server_command, parse_args};
+use ragon_automations_runner::env::run_env;
+use ragon_automations_runner::limits::Limits;
+use ragon_automations_runner::permissions::{Requirements, approval_policy_param, describe_approval, describe_sandbox};
+use serde_json::json;
+
+#[test]
+fn the_scope_has_night_shifts_limits_and_node_jobs_task_limit() {
+    let argv = Limits::new(None, None).scope_prefix("ragon-automation-r1");
+    assert_eq!(&argv[..5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"]);
+    assert!(argv.contains(&"--unit=ragon-automation-r1".to_owned()));
+    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=1920"] {
+        assert!(argv.windows(2).any(|w| w[0] == "-p" && w[1] == prop), "{prop} in {argv:?}");
+    }
+    assert_eq!(argv.last().unwrap(), "--");
+}
+
+#[test]
+fn minutes_are_clamped_and_memory_is_validated() {
+    assert_eq!(Limits::new(Some(0), None).max_minutes, 1);
+    assert_eq!(Limits::new(Some(500), None).max_minutes, 90);
+    assert_eq!(Limits::new(Some(10), None).deadline().as_secs(), 600);
+    assert_eq!(Limits::new(None, Some("12G")).memory_max, "12G");
+    for bad in ["", "G", "0", "8GB", "-1", "8G; rm"] {
+        assert_eq!(Limits::new(None, Some(bad)).memory_max, "8G", "{bad}");
+    }
+}
+
+#[test]
+fn the_command_is_wrapped_only_where_a_scope_exists() {
+    let limits = Limits::new(Some(5), None);
+    let wrapped = app_server_command(&limits, Some("ragon-automation-r"));
+    assert_eq!(wrapped.last().unwrap(), "app-server");
+    assert!(wrapped.contains(&"RuntimeMaxSec=420".to_owned()));
+    let bare = app_server_command(&limits, None);
+    assert_eq!(bare.len(), 2);
+    assert_eq!(bare[1], "app-server");
+}
+
+#[test]
+fn the_environment_names_the_codex_home_and_the_model_server() {
+    let env = run_env(Path::new("/h/.ragon"), "a-1", Some("10.0.0.2:8000"), true);
+    assert!(env.contains(&("CODEX_HOME".to_owned(), "/h/.ragon".to_owned())));
+    assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "10.0.0.2:8000".to_owned())));
+    assert!(env.contains(&("RAGON_AUTOMATION_ID".to_owned(), "a-1".to_owned())));
+    assert!(env.contains(&("DREAMFERENCE_RAGON_AIRGAPPED".to_owned(), "on".to_owned())));
+    let env = run_env(Path::new("/h"), "a", None, false);
+    assert!(env.iter().all(|(k, _)| k != "DREAMFERENCE_RAGON_AIRGAPPED"));
+    assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "127.0.0.1".to_owned())));
+}
+
+#[test]
+fn requirements_decide_only_whether_never_is_sent() {
+    assert_eq!(approval_policy_param(&Requirements::default()), Some("never"));
+    let from = |v| Requirements::from_response(&json!({"requirements": v}));
+    assert_eq!(approval_policy_param(&from(json!({"allowedApprovalPolicies": ["never", "on-request"]}))), Some("never"));
+    assert_eq!(approval_policy_param(&from(json!({"allowedApprovalPolicies": ["on-request"]}))), None);
+    assert_eq!(approval_policy_param(&from(json!({"allowedApprovalPolicies": []}))), None);
+    assert_eq!(approval_policy_param(&Requirements::from_response(&json!({"requirements": null}))), Some("never"));
+    assert!(from(json!({"featureRequirements": {"in_app_local_automation": false}})).automations_disabled());
+    assert!(!from(json!({"featureRequirements": {"in_app_local_automation": true}})).automations_disabled());
+}
+
+#[test]
+fn descriptions_for_the_record() {
+    assert_eq!(describe_sandbox(&json!({"type": "workspaceWrite", "networkAccess": false})), "workspace-write (network off)");
+    assert_eq!(describe_approval(&json!("never")), "never");
+    assert_eq!(describe_approval(&json!({"granular": {}})), "{\"granular\":{}}");
+}
+
+#[test]
+fn run_one_arguments() {
+    let a = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let got = parse_args(&a(&["r1", "--cwd-index", "2"]), Some("/c".to_owned()), None).unwrap();
+    assert_eq!((got.run_id.as_str(), got.cwd_index, got.codex_home), ("r1", 2, PathBuf::from("/c")));
+    let got = parse_args(&a(&["r1", "--automation", "x"]), None, Some(PathBuf::from("/home/u"))).unwrap();
+    assert_eq!(got.codex_home, PathBuf::from("/home/u/.ragon"));
+    assert_eq!(got.automation.as_deref(), Some("x"));
+    assert!(parse_args(&a(&[]), Some("/c".to_owned()), None).is_err());
+    assert!(parse_args(&a(&["r1", "--bogus"]), Some("/c".to_owned()), None).is_err());
+    assert!(parse_args(&a(&["r1", "r2"]), Some("/c".to_owned()), None).is_err());
+    assert!(parse_args(&a(&["r1"]), None, None).is_err());
+}

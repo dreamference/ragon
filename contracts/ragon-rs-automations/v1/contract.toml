@@ -10,3 +10,10 @@ test = "PATH=\"$PATH:$HOME/.cargo/bin\" cargo test --manifest-path contracts/rag
 row = "P2"
 paths = ["ragon-rs/automations-sched/", "ragon-rs/web/src/automations.rs"]
 test = "PATH=\"$PATH:$HOME/.cargo/bin\" cargo test --manifest-path ragon-rs/automations-sched/Cargo.toml"
+
+# The runner over the app-server (phase 3): builds against this crate by path and runs against
+# the stand-in; at the join the same command runs with the real implementation selected.
+[[consumers]]
+row = "P3"
+paths = ["ragon-rs/automations-runner/"]
+test = "sh ragon-rs/automations-runner/test.sh"

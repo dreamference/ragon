@@ -1,0 +1,18 @@
+//! The runner of Ragon scheduled automations (phase 3 of `specs/DREAMFERENCE_RAGON_AUTOMATIONS.md`).
+//!
+//! One run of one standalone (`cron`) automation, over the app-server protocol (§4.4):
+//! - [`worktree`]: the working copy, a managed worktree or the project itself (step 2);
+//! - [`limits`]: the process limits of the `systemd-run` scope (step 3);
+//! - [`appserver`]: the JSON-RPC client over the stdio of `ragon app-server` (step 4);
+//! - [`permissions`]: upstream's unattended permissions, which the runner never computes (step 5);
+//! - [`env`]: the environment of the run (step 6);
+//! - [`run`]: the run itself, its record and its findings (steps 7 and 8);
+//! - [`cli`]: `ragon automations run-one <run id>`.
+
+pub mod appserver;
+pub mod cli;
+pub mod env;
+pub mod limits;
+pub mod permissions;
+pub mod run;
+pub mod worktree;

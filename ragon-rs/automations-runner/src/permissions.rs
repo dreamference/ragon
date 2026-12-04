@@ -1,0 +1,114 @@
+//! Upstream's unattended permissions (A1, §0.2, §4.4 step 5).
+//!
+//! The runner does not compute a policy. It never sends `sandbox` or `sandboxPolicy`: the
+//! app-server resolves the user's default for the run's folder, as for an interactive thread. It
+//! sends `approvalPolicy: "never"` unless `requirements.toml` forbids it, and then sends none. The
+//! only thing Ragon adds is the product-wide refusal of full access at `/airgapped on` (Q12).
+
+use serde_json::Value;
+
+/// Why a run is skipped at `/airgapped on` with full access (Q12).
+pub const SKIP_FULL_ACCESS_AIRGAPPED: &str = "full access is off at /airgapped on";
+/// Why a run is skipped when requirements switch automations off (row 2 of §1).
+pub const SKIP_FEATURE_OFF: &str = "automations are off by requirements";
+
+/// What `configRequirements/read` says that matters to a run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Requirements {
+    /// `allowedApprovalPolicies`: `None` when the requirements do not restrict them.
+    pub allowed_approval_policies: Option<Vec<String>>,
+    /// `allowedSandboxModes`: informational; the config code applies it, the runner never does.
+    pub allowed_sandbox_modes: Option<Vec<String>>,
+    /// `featureRequirements.in_app_local_automation`.
+    pub in_app_local_automation: Option<bool>,
+}
+
+impl Requirements {
+    /// Reads a `configRequirements/read` result (`{"requirements": {...} | null}`).
+    pub fn from_response(result: &Value) -> Requirements {
+        let req = match result.get("requirements") {
+            Some(r) if r.is_object() => r,
+            _ => return Requirements::default(),
+        };
+        let list = |key: &str| {
+            req.get(key).and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            })
+        };
+        Requirements {
+            allowed_approval_policies: list("allowedApprovalPolicies"),
+            allowed_sandbox_modes: list("allowedSandboxModes"),
+            in_app_local_automation: req
+                .get("featureRequirements")
+                .and_then(|f| f.get("in_app_local_automation"))
+                .and_then(Value::as_bool),
+        }
+    }
+
+    /// Whether `approval_policy = "never"` is allowed.
+    pub fn allows_never(&self) -> bool {
+        self.allowed_approval_policies
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|p| p == "never"))
+    }
+
+    /// Whether requirements turn the scheduler off.
+    pub fn automations_disabled(&self) -> bool {
+        self.in_app_local_automation == Some(false)
+    }
+}
+
+/// The approval policy the runner sends in `thread/start`: `never`, or none when forbidden.
+pub fn approval_policy_param(req: &Requirements) -> Option<&'static str> {
+    req.allows_never().then_some("never")
+}
+
+/// A sandbox mode (`config/read`'s `sandbox_mode`, kebab-case) is full access.
+pub fn mode_is_full_access(mode: &str) -> bool {
+    mode == "danger-full-access"
+}
+
+/// The sandbox of a `thread/start` response, as a line for the run record.
+pub fn describe_sandbox(policy: &Value) -> String {
+    let network = |on: Option<bool>| match on {
+        Some(true) => " (network on)",
+        _ => " (network off)",
+    };
+    match policy.get("type").and_then(Value::as_str) {
+        Some("dangerFullAccess") => "danger-full-access".to_owned(),
+        Some("readOnly") => format!(
+            "read-only{}",
+            network(policy.get("networkAccess").and_then(Value::as_bool))
+        ),
+        Some("workspaceWrite") => format!(
+            "workspace-write{}",
+            network(policy.get("networkAccess").and_then(Value::as_bool))
+        ),
+        Some("externalSandbox") => "external-sandbox".to_owned(),
+        _ => policy.to_string(),
+    }
+}
+
+/// A policy value (`"never"` or a structured one) as a line for the run record.
+pub fn describe_approval(policy: &Value) -> String {
+    policy
+        .as_str()
+        .map_or_else(|| policy.to_string(), str::to_owned)
+}
+
+/// Whether a thread's resolved sandbox is full access.
+pub fn policy_is_full_access(policy: &Value) -> bool {
+    policy.get("type").and_then(Value::as_str) == Some("dangerFullAccess")
+}
+
+/// Whether a resolved sandbox is one Ragon can hold without a network at `/airgapped on`:
+/// read-only or workspace-write. Anything else (full access, an external sandbox, a profile the
+/// legacy field cannot express, a missing field) is refused: the rule fails closed.
+pub fn policy_is_contained(policy: &Value) -> bool {
+    matches!(
+        policy.get("type").and_then(Value::as_str),
+        Some("readOnly" | "workspaceWrite")
+    )
+}

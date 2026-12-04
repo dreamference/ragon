@@ -1,0 +1,683 @@
+//! The runner against a stub app-server (spec §6.3 "Protocol", §6.4 "Unattended sandbox").
+//!
+//! The stub is a thread on the other end of a channel transport. It records every message the
+//! runner sends and answers the way the real app-server does for the case under test.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use ragon_automations::{
+    AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore,
+    LoadedAutomation, RunMode, RunState, Sidecar,
+};
+use ragon_automations_runner::appserver::{ChannelTransport, Client};
+use ragon_automations_runner::limits::Limits;
+use ragon_automations_runner::run::{Host, RunInput, run};
+use serde_json::{Value, json};
+
+thread_local! {
+    /// What the last `connect` was told about `/airgapped` (the closure runs on the test's thread).
+    static LAST_AIRGAPPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+struct FakeHost {
+    airgapped: bool,
+}
+
+impl Host for FakeHost {
+    fn airgapped_on(&self, _cwd: &Path) -> bool {
+        self.airgapped
+    }
+    fn now_ms(&self) -> i64 {
+        1_800_000_000_000
+    }
+}
+
+#[derive(Clone)]
+enum Turn {
+    /// Completes with this final message; `touch` writes a file into the thread's folder first.
+    Complete { text: &'static str, touch: bool },
+    /// A failed turn.
+    Fail,
+    /// An approval request nobody answers.
+    Approval,
+    /// A dynamic tool call, then completion.
+    ToolCall,
+    /// The server goes away after turn/start.
+    Close,
+    /// Commits a new file in the thread's folder, then completes.
+    Commit,
+    /// Overwrites `a.txt` in the thread's folder, then completes.
+    Edit(&'static str),
+}
+
+#[derive(Clone)]
+struct Stub {
+    requirements: Value,
+    /// `config/read`'s `sandbox_mode`.
+    default_mode: &'static str,
+    /// The `sandbox` of the `thread/start` answer.
+    thread_sandbox: Value,
+    turn: Turn,
+}
+
+impl Stub {
+    fn new(turn: Turn) -> Stub {
+        Stub {
+            requirements: Value::Null,
+            default_mode: "workspace-write",
+            thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
+            turn,
+        }
+    }
+}
+
+type Log = Arc<Mutex<Vec<Value>>>;
+
+fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
+    let (to_server, from_client) = mpsc::channel::<Value>();
+    let (to_client, from_server) = mpsc::channel::<Value>();
+    let log: Log = Arc::default();
+    let seen = log.clone();
+    thread::spawn(move || {
+        let mut cwd = PathBuf::new();
+        while let Ok(msg) = from_client.recv() {
+            seen.lock().unwrap().push(msg.clone());
+            let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
+                continue;
+            };
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            let reply = |result: Value| {
+                let _ = to_client.send(json!({"id": id, "result": result}));
+            };
+            match method {
+                "initialize" => reply(json!({"userAgent": "stub"})),
+                "configRequirements/read" => reply(json!({"requirements": stub.requirements})),
+                "config/read" => reply(json!({"config": {"sandbox_mode": stub.default_mode}, "origins": {}})),
+                "thread/start" => {
+                    cwd = PathBuf::from(params["cwd"].as_str().unwrap());
+                    let policy = params.get("approvalPolicy").cloned().unwrap_or(json!("on-request"));
+                    reply(json!({"thread": {"id": "thr1"}, "sandbox": stub.thread_sandbox, "approvalPolicy": policy}));
+                }
+                "turn/start" => {
+                    reply(json!({"turn": {"id": "turn1", "status": "inProgress"}}));
+                    let done = |status: &str, error: Option<&str>| {
+                        let mut turn = json!({"id": "turn1", "status": status});
+                        if let Some(e) = error {
+                            turn["error"] = json!({"message": e});
+                        }
+                        let _ = to_client.send(json!({"method": "turn/completed", "params": {"threadId": "thr1", "turn": turn}}));
+                    };
+                    let said = |text: &str| {
+                        let _ = to_client.send(json!({"method": "item/completed", "params": {"threadId": "thr1", "item": {"type": "agentMessage", "text": text}}}));
+                    };
+                    match &stub.turn {
+                        Turn::Complete { text, touch } => {
+                            if *touch {
+                                std::fs::write(cwd.join("found.txt"), "x").unwrap();
+                            }
+                            said(text);
+                            done("completed", None);
+                        }
+                        Turn::Fail => done("failed", Some("model error")),
+                        Turn::Approval => {
+                            let _ = to_client.send(json!({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr1"}}));
+                        }
+                        Turn::ToolCall => {
+                            let _ = to_client.send(json!({"id": 901, "method": "item/tool/call", "params": {"tool": "automation_update"}}));
+                            said("done");
+                            done("completed", None);
+                        }
+                        Turn::Close => return,
+                        Turn::Commit => {
+                            std::fs::write(cwd.join("c.txt"), "c").unwrap();
+                            git(&cwd, &["add", "."]);
+                            git(&cwd, &["commit", "-q", "-m", "run"]);
+                            said("NO_FINDINGS");
+                            done("completed", None);
+                        }
+                        Turn::Edit(text) => {
+                            std::fs::write(cwd.join("a.txt"), text).unwrap();
+                            said("NO_FINDINGS");
+                            done("completed", None);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    (ChannelTransport { tx: to_server, rx: from_server }, log)
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn git_project(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    store: AutomationStore,
+    project: PathBuf,
+    codex_home: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let codex_home = tmp.path().join("home");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let store = AutomationStore::new(&codex_home);
+    Fixture { _tmp: tmp, store, project, codex_home }
+}
+
+fn automation(fx: &Fixture, kind: AutomationKind, prompt: &str, mode: RunMode) -> LoadedAutomation {
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("daily-check".to_owned()),
+            kind,
+            name: "Daily check".to_owned(),
+            prompt: prompt.to_owned(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0".to_owned(),
+            cwds: vec![fx.project.to_string_lossy().into_owned()],
+            model: Some("custom-model".to_owned()),
+            reasoning_effort: Some("high".to_owned()),
+            target_thread_id: (kind == AutomationKind::Heartbeat).then(|| "thr-x".to_owned()),
+            destination: (kind == AutomationKind::Heartbeat).then(|| "thread".to_owned()),
+            extra: Default::default(),
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    let sidecar = Sidecar { run_in: Some(mode), ..Sidecar::default() };
+    fx.store.create(&file, Some(&sidecar)).unwrap()
+}
+
+fn go(fx: &Fixture, auto: &LoadedAutomation, stub: Stub, airgapped: bool, wait: Option<Duration>) -> (ragon_automations::RunRecord, Log, bool) {
+    let (transport, log) = spawn_stub(stub);
+    let connected = Arc::new(Mutex::new(false));
+    let flag = connected.clone();
+    let input = RunInput {
+        store: &fx.store,
+        automation: auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: wait,
+    };
+    let rec = run(&input, &FakeHost { airgapped }, |_cwd, air| {
+        *flag.lock().unwrap() = true;
+        LAST_AIRGAPPED.with(|a| a.set(Some(air)));
+        Ok(Client::new(transport))
+    });
+    let was = *connected.lock().unwrap();
+    (rec, log, was)
+}
+
+fn sent(log: &Log, method: &str) -> Option<Value> {
+    log.lock().unwrap().iter().find(|m| m["method"] == method).map(|m| m["params"].clone())
+}
+
+fn has_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key(key) || map.values().any(|v| has_key(v, key)),
+        Value::Array(items) => items.iter().any(|v| has_key(v, key)),
+        _ => false,
+    }
+}
+
+#[test]
+fn protocol_carries_upstreams_markers_and_no_sandbox() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "Check the build.", RunMode::Local);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "All good", touch: false }), false, None);
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+
+    let thread = sent(&log, "thread/start").unwrap();
+    assert_eq!(thread["threadSource"], "automation");
+    assert_eq!(thread["approvalPolicy"], "never");
+    assert_eq!(thread["model"], "custom-model");
+    let tool = &thread["dynamicTools"][0];
+    assert_eq!(tool["name"], "codex_app");
+    assert_eq!(tool["tools"][0]["name"], "automation_update");
+    assert_eq!(tool["tools"][0]["deferLoading"], true);
+
+    let turn = sent(&log, "turn/start").unwrap();
+    assert_eq!(turn["turnTrigger"], "automation_cron_scheduled");
+    assert_eq!(turn["input"][0]["text"], "Check the build.");
+    assert_eq!(turn["effort"], "high");
+    let info = &turn["additionalContext"]["automation_info"];
+    assert_eq!(info["kind"], "application");
+    let text = info["value"].as_str().unwrap();
+    assert!(text.contains("daily-check") && text.contains("run-1"), "{text}");
+    assert!(text.contains(fx.store.memory_md_path("daily-check").to_str().unwrap()), "{text}");
+
+    // Upstream's permissions: the runner never sends a sandbox, a policy of its own or a root.
+    for message in log.lock().unwrap().iter() {
+        for key in ["sandbox", "sandboxPolicy", "writableRoots", "permissions", "approvalsReviewer"] {
+            assert!(!has_key(message, key), "{key} sent in {message}");
+        }
+    }
+    assert!(fx.store.memory_md_path("daily-check").exists());
+}
+
+#[test]
+fn record_shows_the_resolved_sandbox_and_policy() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.thread_sandbox = json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": []});
+    let (rec, _, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.sandbox.as_deref(), Some("workspace-write (network on)"));
+    assert_eq!(rec.approval_policy.as_deref(), Some("never"));
+    assert_eq!(rec.thread_id.as_deref(), Some("thr1"));
+    assert_eq!(fx.store.load_run("daily-check", "run-1").unwrap(), rec);
+}
+
+#[test]
+fn read_only_and_full_access_are_described() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    for (policy, want) in [
+        (json!({"type": "readOnly", "networkAccess": false}), "read-only (network off)"),
+        (json!({"type": "dangerFullAccess"}), "danger-full-access"),
+    ] {
+        let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+        stub.thread_sandbox = policy;
+        let (rec, _, _) = go(&fx, &auto, stub, false, None);
+        assert_eq!(rec.sandbox.as_deref(), Some(want));
+    }
+}
+
+#[test]
+fn requirements_forbidding_never_send_no_policy_and_the_run_waits() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Approval);
+    stub.requirements = json!({"allowedApprovalPolicies": ["on-request", "untrusted"]});
+    let (rec, log, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(400)));
+    let thread = sent(&log, "thread/start").unwrap();
+    assert!(thread.get("approvalPolicy").is_none(), "{thread}");
+    assert!(thread.get("sandbox").is_none());
+    assert_eq!(rec.approval_policy.as_deref(), Some("on-request"));
+    // Q10: the request is not answered, the run waits and ends at its time limit.
+    assert_eq!(rec.state, RunState::TimedOut);
+    assert!(rec.error.as_deref().unwrap().contains("needs approval"));
+    assert!(log.lock().unwrap().iter().all(|m| m["id"] != 900 || m.get("method").is_some()));
+    assert!(sent(&log, "turn/interrupt").is_some());
+}
+
+#[test]
+fn a_waiting_request_shows_as_needs_approval_in_the_record() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Approval);
+    stub.requirements = json!({"allowedApprovalPolicies": ["on-request"]});
+    let store_path = fx.store.run_record_path("daily-check", "run-1");
+    let watcher = thread::spawn(move || {
+        for _ in 0..80 {
+            if let Ok(raw) = std::fs::read_to_string(&store_path) {
+                if raw.contains("needs_approval") {
+                    return true;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    });
+    let (_, _, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(700)));
+    assert!(watcher.join().unwrap(), "the record never showed needs_approval");
+}
+
+#[test]
+fn under_never_an_approval_that_arrives_anyway_is_refused() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Approval), false, Some(Duration::from_millis(300)));
+    let refused = log.lock().unwrap().iter().any(|m| m["id"] == 900 && m.get("error").is_some());
+    assert!(refused);
+}
+
+#[test]
+fn constraining_sandbox_modes_changes_nothing_the_runner_sends() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.requirements = json!({"allowedSandboxModes": ["read-only"]});
+    stub.thread_sandbox = json!({"type": "readOnly", "networkAccess": false});
+    let (rec, log, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.sandbox.as_deref(), Some("read-only (network off)"));
+    assert!(sent(&log, "thread/start").unwrap().get("sandbox").is_none());
+}
+
+#[test]
+fn feature_requirement_off_skips_the_run() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.requirements = json!({"featureRequirements": {"in_app_local_automation": false}});
+    let (rec, log, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("automations are off by requirements"));
+    assert!(sent(&log, "thread/start").is_none());
+}
+
+#[test]
+fn airgapped_with_full_access_default_skips_before_a_thread_exists() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.default_mode = "danger-full-access";
+    let (rec, log, _) = go(&fx, &auto, stub, true, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("full access is off at /airgapped on"));
+    assert!(rec.archived);
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
+}
+
+#[test]
+fn airgapped_with_full_access_found_at_thread_start_removes_the_worktree() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.thread_sandbox = json!({"type": "dangerFullAccess"});
+    let (rec, log, _) = go(&fx, &auto, stub, true, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("full access is off at /airgapped on"));
+    assert!(sent(&log, "turn/start").is_none());
+    assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
+    assert!(rec.worktree.is_none());
+}
+
+#[test]
+fn full_access_is_kept_when_not_airgapped() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.default_mode = "danger-full-access";
+    stub.thread_sandbox = json!({"type": "dangerFullAccess"});
+    let (rec, _, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.state, RunState::Done);
+    assert_eq!(rec.sandbox.as_deref(), Some("danger-full-access"));
+}
+
+#[test]
+fn a_missing_project_is_skipped_without_starting_the_app_server() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    std::fs::remove_dir_all(&fx.project).unwrap();
+    let (rec, _, connected) = go(&fx, &auto, Stub::new(Turn::Fail), false, None);
+    assert_eq!(rec.skip_reason.as_deref(), Some("project not found"));
+    assert!(!connected);
+}
+
+#[test]
+fn worktree_mode_runs_in_a_managed_worktree_and_finds_changes() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: true }), false, None);
+    let wt = fx.codex_home.join("session-worktrees").join("run-1");
+    assert_eq!(rec.worktree.as_deref(), Some(wt.to_str().unwrap()));
+    assert_eq!(rec.branch.as_deref(), Some("automation/daily-check/run-1"));
+    assert_eq!(sent(&log, "thread/start").unwrap()["cwd"], wt.to_str().unwrap());
+    assert!(wt.join("found.txt").exists());
+    assert!(!fx.project.join("found.txt").exists());
+    // A change is a finding whatever the message says; nothing is committed.
+    assert!(rec.findings && !rec.archived);
+    assert!(rec.diff_stat.as_deref().unwrap().contains("untracked"));
+    let log_out = Command::new("git").args(["log", "--oneline"]).current_dir(&wt).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&log_out.stdout).lines().count(), 1);
+}
+
+#[test]
+fn local_mode_counts_only_what_the_run_changed() {
+    let fx = fixture();
+    git_project(&fx.project);
+    std::fs::write(fx.project.join("dirty.txt"), "already there").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false }), false, None);
+    assert!(rec.worktree.is_none());
+    assert_eq!(sent(&log, "thread/start").unwrap()["cwd"], fx.project.to_str().unwrap());
+    assert!(!rec.findings && rec.archived);
+    let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: true }), false, None);
+    assert!(rec.findings);
+}
+
+#[test]
+fn a_non_git_project_runs_locally_even_in_worktree_mode() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: false }), false, None);
+    assert!(rec.worktree.is_none());
+    assert_eq!(sent(&log, "thread/start").unwrap()["cwd"], fx.project.to_str().unwrap());
+    assert!(rec.findings);
+    assert_eq!(rec.final_message.as_deref(), Some("report"));
+}
+
+#[test]
+fn findings_follow_the_message_rule() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    for (text, findings) in [("", false), ("  \n", false), ("Nothing.\nNO_FINDINGS", false), ("Two issues", true)] {
+        let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Complete { text, touch: false }), false, None);
+        assert_eq!(rec.findings, findings, "{text:?}");
+        assert_eq!(rec.archived, !findings);
+    }
+}
+
+#[test]
+fn a_failed_turn_is_a_failed_run_worth_reading() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Fail), false, None);
+    assert_eq!(rec.state, RunState::Failed);
+    assert_eq!(rec.error.as_deref(), Some("model error"));
+    assert!(rec.findings && rec.ended_at_ms.is_some());
+}
+
+#[test]
+fn a_server_that_exits_mid_run_fails_the_run() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Close), false, None);
+    assert_eq!(rec.state, RunState::Failed);
+    assert_eq!(rec.error.as_deref(), Some("app-server exited"));
+}
+
+#[test]
+fn a_tool_call_from_the_run_is_answered_not_left_hanging() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::ToolCall), false, None);
+    assert_eq!(rec.state, RunState::Done);
+    assert!(log.lock().unwrap().iter().any(|m| m["id"] == 901 && m["result"]["success"] == false));
+}
+
+#[test]
+fn heartbeats_and_oversized_prompts_do_not_start() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "p", RunMode::Local);
+    let (rec, _, connected) = go(&fx, &beat, Stub::new(Turn::Fail), false, None);
+    assert_eq!(rec.state, RunState::Failed);
+    assert!(!connected);
+
+    let fx = fixture();
+    let long = "x".repeat(32_001);
+    let mut auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    auto.file.as_mut().unwrap().prompt = long;
+    let (rec, _, connected) = go(&fx, &auto, Stub::new(Turn::Fail), false, None);
+    assert_eq!(rec.state, RunState::Failed);
+    assert!(!connected);
+}
+
+#[test]
+fn at_airgapped_on_an_unknown_sandbox_is_refused_like_full_access() {
+    for policy in [json!({"type": "externalSandbox", "networkAccess": "enabled"}), Value::Null, json!({"type": "somethingNew"})] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+        let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+        stub.thread_sandbox = policy;
+        let (rec, log, _) = go(&fx, &auto, stub, true, None);
+        assert_eq!(rec.state, RunState::Skipped);
+        assert!(sent(&log, "turn/start").is_none());
+    }
+}
+
+#[test]
+fn at_airgapped_on_the_level_is_fixed_and_plugins_are_off() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), true, None);
+    assert_eq!(rec.state, RunState::Done);
+    assert_eq!(LAST_AIRGAPPED.with(|a| a.get()), Some(true));
+    assert_eq!(sent(&log, "thread/start").unwrap()["config"], json!({"features.plugins": false}));
+    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), false, None);
+    assert_eq!(LAST_AIRGAPPED.with(|a| a.get()), Some(false));
+    assert!(sent(&log, "thread/start").unwrap().get("config").is_none());
+}
+
+#[test]
+fn a_run_id_the_store_would_refuse_never_starts() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (transport, _log) = spawn_stub(Stub::new(Turn::Complete { text: "ok", touch: false }));
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "../x".to_owned(),
+        scheduled_at_ms: 1,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| Ok(Client::new(transport)));
+    assert_eq!(rec.state, RunState::Failed);
+    assert!(rec.error.as_deref().unwrap().contains("invalid run id"));
+    assert!(!fx.codex_home.join("x").exists());
+}
+
+#[test]
+fn a_commit_in_the_worktree_is_a_change() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    // The stub commits inside the thread's folder before it answers.
+    let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Commit), false, None);
+    assert!(rec.findings, "{rec:?}");
+}
+
+#[test]
+fn an_edit_to_an_already_dirty_file_is_a_change() {
+    let fx = fixture();
+    git_project(&fx.project);
+    std::fs::write(fx.project.join("a.txt"), "dirty").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _, _) = go(&fx, &auto, Stub::new(Turn::Edit("dirty again")), false, None);
+    assert!(rec.findings, "{rec:?}");
+}
+
+#[test]
+fn a_project_folder_inside_a_repository_runs_in_the_same_folder_of_the_worktree() {
+    let fx = fixture();
+    git_project(&fx.project);
+    std::fs::create_dir_all(fx.project.join("sub")).unwrap();
+    std::fs::write(fx.project.join("sub/b.txt"), "b").unwrap();
+    git(&fx.project, &["add", "."]);
+    git(&fx.project, &["commit", "-q", "-m", "sub"]);
+    let mut fx = fx;
+    fx.project = fx.project.join("sub");
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), false, None);
+    let wt = fx.codex_home.join("session-worktrees").join("run-1");
+    assert_eq!(sent(&log, "thread/start").unwrap()["cwd"], wt.join("sub").to_str().unwrap());
+    assert_eq!(rec.worktree.as_deref(), Some(wt.to_str().unwrap()));
+}
+
+#[test]
+fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    // A thread/start answer without a thread id.
+    let (to_server, from_client) = mpsc::channel::<Value>();
+    let (to_client, from_server) = mpsc::channel::<Value>();
+    thread::spawn(move || {
+        while let Ok(msg) = from_client.recv() {
+            let (Some(m), Some(id)) = (msg["method"].as_str(), msg.get("id")) else { continue };
+            let result = match m {
+                "config/read" => json!({"config": {}}),
+                "thread/start" => json!({"sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"}),
+                _ => json!({}),
+            };
+            let _ = to_client.send(json!({"id": id, "result": result}));
+        }
+    });
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
+    assert_eq!(rec.state, RunState::Failed);
+    assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
+    let branches = Command::new("git").args(["branch", "--list", "automation/*"]).current_dir(&fx.project).output().unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
+}
+
+#[test]
+fn a_night_kind_automation_is_not_run_through_a_thread() {
+    let fx = fixture();
+    let mut auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    auto.sidecar.kind = Some(ragon_automations::SidecarKind::Night);
+    let (rec, _, connected) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), false, None);
+    assert_eq!(rec.state, RunState::Failed);
+    assert!(rec.error.as_deref().unwrap().contains("Night Shift"));
+    assert!(!connected);
+}
+
+#[test]
+fn a_worktree_that_is_already_there_is_left_alone() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (first, _, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: true }), false, None);
+    let wt = PathBuf::from(first.worktree.unwrap());
+    assert!(wt.join("found.txt").exists());
+    // The same run id again (a double start): it fails and does not remove the first one's work.
+    let (second, _, connected) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), false, None);
+    assert_eq!(second.state, RunState::Failed);
+    assert!(connected);
+    assert!(wt.join("found.txt").exists());
+    let branches = Command::new("git").args(["branch", "--list", "automation/*"]).current_dir(&fx.project).output().unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("automation/daily-check/run-1"));
+}

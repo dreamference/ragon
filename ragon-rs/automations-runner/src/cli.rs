@@ -1,0 +1,164 @@
+//! `ragon automations run-one <run id>`: the process that runs one run (§4.1, §4.4).
+//!
+//! The scheduler (phase 2) starts it for a run it has admitted; `ragon automations run <id>` does
+//! the same for "run now". It prints one line, the run's state, and exits 0 unless the run failed.
+
+use std::path::PathBuf;
+
+use ragon_automations::{AutomationStore, RunState, make_run_id};
+
+use crate::appserver::{ChildTransport, Client};
+use crate::env::run_env;
+use crate::limits::Limits;
+use crate::limits::scope_unit;
+use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
+
+/// Parsed arguments of `run-one`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Args {
+    /// The run id (a run record in the starting state, or a new id for a run now).
+    pub run_id: String,
+    /// The automation, needed only when the run has no record yet.
+    pub automation: Option<String>,
+    /// The Codex home; `CODEX_HOME`, then `~/.ragon`.
+    pub codex_home: PathBuf,
+    /// Which of the automation's `cwds` to run on.
+    pub cwd_index: usize,
+    /// `[automations] task_memory`.
+    pub task_memory: Option<String>,
+}
+
+/// Parses `run-one`'s arguments; every unknown one is refused.
+pub fn parse_args(args: &[String], env_codex_home: Option<String>, home: Option<PathBuf>) -> Result<Args, String> {
+    let mut run_id = None;
+    let mut automation = None;
+    let mut codex_home = env_codex_home.filter(|s| !s.is_empty()).map(PathBuf::from);
+    let mut cwd_index = 0usize;
+    let mut task_memory = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--automation" => automation = Some(value("--automation")?),
+            "--codex-home" => codex_home = Some(PathBuf::from(value("--codex-home")?)),
+            "--cwd-index" => {
+                cwd_index = value("--cwd-index")?.parse().map_err(|_| "--cwd-index needs a number".to_owned())?;
+            }
+            "--task-memory" => task_memory = Some(value("--task-memory")?),
+            other if other.starts_with("--") => return Err(format!("unknown argument {other}")),
+            other if run_id.is_none() => run_id = Some(other.to_owned()),
+            other => return Err(format!("unexpected argument {other}")),
+        }
+    }
+    let codex_home = codex_home
+        .or_else(|| home.map(|h| h.join(".ragon")))
+        .ok_or("no Codex home: set CODEX_HOME or pass --codex-home")?;
+    Ok(Args {
+        run_id: run_id.ok_or("usage: run-one <run id> [--automation ID] [--codex-home DIR] [--cwd-index N]")?,
+        automation,
+        codex_home,
+        cwd_index,
+        task_memory,
+    })
+}
+
+/// The command `ChildTransport` starts: `ragon app-server`, inside a scope on Linux.
+pub fn app_server_command(limits: &Limits, scope_unit: Option<&str>) -> Vec<String> {
+    let inner = vec![ragon_program().to_string_lossy().into_owned(), "app-server".to_owned()];
+    match scope_unit {
+        Some(unit) => limits.wrap(unit, &inner),
+        None => inner,
+    }
+}
+
+/// Runs `run-one`; returns the exit code.
+pub fn main_with(args: &[String]) -> i32 {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let parsed = match parse_args(args, std::env::var("CODEX_HOME").ok(), home) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("run-one: {e}");
+            return 2;
+        }
+    };
+    let store = AutomationStore::new(&parsed.codex_home);
+    let host = SystemHost;
+    let existing = store.find_run(&parsed.run_id).ok();
+    if existing.as_ref().is_some_and(|r| r.state != RunState::Starting) {
+        eprintln!("run-one: run {} already started; refusing to run it twice", parsed.run_id);
+        return 2;
+    }
+    let Some(automation_id) = existing.as_ref().map(|r| r.automation_id.clone()).or(parsed.automation.clone()) else {
+        eprintln!("run-one: no run record for {}; pass --automation", parsed.run_id);
+        return 2;
+    };
+    let loaded = match store.load(&automation_id) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("run-one: {e}");
+            return 2;
+        }
+    };
+    let cwds = loaded.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default();
+    let Some(project) = cwds.get(parsed.cwd_index) else {
+        eprintln!("run-one: the automation has no project number {}", parsed.cwd_index);
+        return 2;
+    };
+    let now = host.now_ms();
+    let limits = Limits::new(loaded.sidecar.max_minutes, parsed.task_memory.as_deref());
+    let input = RunInput {
+        store: &store,
+        automation: &loaded,
+        run_id: if parsed.run_id.is_empty() { make_run_id(now) } else { parsed.run_id.clone() },
+        scheduled_at_ms: existing.map_or(now, |r| r.scheduled_at_ms),
+        project: PathBuf::from(project),
+        machine: loaded.sidecar.node.clone(),
+        limits: limits.clone(),
+        deadline_override: None,
+    };
+    let vllm_host = std::env::var("DREAMFERENCE_VLLM_HOST").ok();
+    let linux = cfg!(target_os = "linux");
+    let unit = scope_unit(&input.run_id);
+    let record = run(&input, &host, |cwd, airgapped| {
+        let env = run_env(&parsed.codex_home, &automation_id, vllm_host.as_deref(), airgapped);
+        // On Linux the memory and time limits are not optional: without a scope no run starts.
+        if linux && !scope_works() {
+            return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
+        }
+        let argv = app_server_command(&limits, linux.then_some(unit.as_str()));
+        ChildTransport::spawn(&argv, &env, cwd).map(Client::new).map_err(|e| e.to_string())
+    });
+    if linux {
+        // The scope outlives the app-server only if the model detached something; stop it all.
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", &format!("{unit}.scope")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    println!("{} {}", record.run_id, state_name(record.state));
+    i32::from(matches!(record.state, RunState::Failed))
+}
+
+/// Whether a user scope can be created: the version check passes without a user manager.
+fn scope_works() -> bool {
+    std::process::Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn state_name(state: RunState) -> &'static str {
+    match state {
+        RunState::Starting => "starting",
+        RunState::Running => "running",
+        RunState::NeedsApproval => "needs_approval",
+        RunState::Done => "done",
+        RunState::Failed => "failed",
+        RunState::TimedOut => "timed_out",
+        RunState::Skipped => "skipped",
+        RunState::Missed => "missed",
+    }
+}

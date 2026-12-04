@@ -1,0 +1,280 @@
+//! A JSON-RPC client over the stdio of `ragon app-server` (§4.4 step 4).
+//!
+//! The wire is one JSON object per line, in both directions. The client is generic over a
+//! [`Transport`] so the protocol is tested against a stub app-server; [`ChildTransport`] is the
+//! real process.
+
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// What a read from the transport gave.
+#[derive(Debug)]
+pub enum Recv {
+    /// One message.
+    Msg(Value),
+    /// Nothing arrived in time.
+    Timeout,
+    /// The other side is gone.
+    Closed,
+}
+
+/// A line-oriented connection to an app-server.
+pub trait Transport {
+    /// Sends one message.
+    fn send(&mut self, msg: &Value) -> std::io::Result<()>;
+    /// Waits up to `timeout` for one message.
+    fn recv(&mut self, timeout: Duration) -> Recv;
+}
+
+/// An in-memory transport: the stub app-server of the tests holds the other ends.
+pub struct ChannelTransport {
+    /// Messages to the server.
+    pub tx: Sender<Value>,
+    /// Messages from the server.
+    pub rx: Receiver<Value>,
+}
+
+impl Transport for ChannelTransport {
+    fn send(&mut self, msg: &Value) -> std::io::Result<()> {
+        self.tx
+            .send(msg.clone())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "server gone"))
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Recv {
+        match self.rx.recv_timeout(timeout) {
+            Ok(v) => Recv::Msg(v),
+            Err(RecvTimeoutError::Timeout) => Recv::Timeout,
+            Err(RecvTimeoutError::Disconnected) => Recv::Closed,
+        }
+    }
+}
+
+/// The real `ragon app-server` child; a reader thread turns its stdout lines into messages.
+pub struct ChildTransport {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+}
+
+impl ChildTransport {
+    /// Starts `argv` with `env` added, in `cwd`, stdin and stdout piped; stderr goes to the caller's.
+    pub fn spawn(
+        argv: &[String],
+        env: &[(String, String)],
+        cwd: &std::path::Path,
+    ) -> std::io::Result<ChildTransport> {
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| std::io::Error::other("empty command"))?;
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .current_dir(cwd)
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = cmd.spawn()?;
+        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if tx.send(v).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(ChildTransport { child, stdin, rx })
+    }
+
+    /// Kills the child (by its own handle) and reaps it.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Transport for ChildTransport {
+    fn send(&mut self, msg: &Value) -> std::io::Result<()> {
+        let mut line = msg.to_string();
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes())?;
+        self.stdin.flush()
+    }
+
+    fn recv(&mut self, timeout: Duration) -> Recv {
+        match self.rx.recv_timeout(timeout) {
+            Ok(v) => Recv::Msg(v),
+            Err(RecvTimeoutError::Timeout) => Recv::Timeout,
+            Err(RecvTimeoutError::Disconnected) => Recv::Closed,
+        }
+    }
+}
+
+impl Drop for ChildTransport {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// A message from the server that is not the answer to a request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    /// A notification: no id.
+    Notification { method: String, params: Value },
+    /// A request the client must answer.
+    Request { id: Value, method: String, params: Value },
+}
+
+/// Why a request did not get its answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RpcError {
+    /// The server answered with an error.
+    Server(String),
+    /// The server closed the connection.
+    Closed,
+    /// No answer before the deadline.
+    Timeout,
+    /// The write failed.
+    Io(String),
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RpcError::Server(m) => write!(f, "app-server error: {m}"),
+            RpcError::Closed => write!(f, "app-server closed the connection"),
+            RpcError::Timeout => write!(f, "app-server did not answer in time"),
+            RpcError::Io(m) => write!(f, "app-server write failed: {m}"),
+        }
+    }
+}
+
+/// The client: numbered requests, and a queue of what arrived meanwhile.
+pub struct Client<T: Transport> {
+    transport: T,
+    next_id: u64,
+    pending: VecDeque<Incoming>,
+}
+
+impl<T: Transport> Client<T> {
+    /// Wraps a transport.
+    pub fn new(transport: T) -> Client<T> {
+        Client {
+            transport,
+            next_id: 1,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// The transport, for the caller that owns the process.
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
+    }
+
+    /// Sends a request and waits for its answer; other messages are queued for [`Client::next`].
+    pub fn request(&mut self, method: &str, params: Value, wait: Duration) -> Result<Value, RpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.transport
+            .send(&json!({"id": id, "method": method, "params": params}))
+            .map_err(|e| RpcError::Io(e.to_string()))?;
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(RpcError::Timeout);
+            }
+            match self.transport.recv(left) {
+                Recv::Closed => return Err(RpcError::Closed),
+                Recv::Timeout => return Err(RpcError::Timeout),
+                Recv::Msg(msg) => {
+                    if msg.get("id") == Some(&json!(id)) && msg.get("method").is_none() {
+                        if let Some(err) = msg.get("error") {
+                            let text = err.get("message").and_then(Value::as_str).unwrap_or("error");
+                            return Err(RpcError::Server(text.to_owned()));
+                        }
+                        return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                    }
+                    self.queue(msg);
+                }
+            }
+        }
+    }
+
+    /// Sends a request and does not wait for the answer (`turn/interrupt`).
+    pub fn fire(&mut self, method: &str, params: Value) -> Result<(), RpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.transport
+            .send(&json!({"id": id, "method": method, "params": params}))
+            .map_err(|e| RpcError::Io(e.to_string()))
+    }
+
+    /// Sends a notification (no answer).
+    pub fn notify(&mut self, method: &str, params: Option<Value>) -> Result<(), RpcError> {
+        let mut msg = json!({"method": method});
+        if let Some(p) = params {
+            msg["params"] = p;
+        }
+        self.transport.send(&msg).map_err(|e| RpcError::Io(e.to_string()))
+    }
+
+    /// Answers a server request.
+    pub fn respond(&mut self, id: &Value, result: Value) -> Result<(), RpcError> {
+        self.transport
+            .send(&json!({"id": id, "result": result}))
+            .map_err(|e| RpcError::Io(e.to_string()))
+    }
+
+    /// Answers a server request with an error.
+    pub fn respond_error(&mut self, id: &Value, code: i64, message: &str) -> Result<(), RpcError> {
+        self.transport
+            .send(&json!({"id": id, "error": {"code": code, "message": message}}))
+            .map_err(|e| RpcError::Io(e.to_string()))
+    }
+
+    /// The next notification or server request, from the queue or the wire.
+    pub fn next(&mut self, wait: Duration) -> Result<Incoming, RpcError> {
+        if let Some(m) = self.pending.pop_front() {
+            return Ok(m);
+        }
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.transport.recv(left) {
+                Recv::Closed => return Err(RpcError::Closed),
+                Recv::Timeout => return Err(RpcError::Timeout),
+                Recv::Msg(msg) => {
+                    self.queue(msg);
+                    if let Some(m) = self.pending.pop_front() {
+                        return Ok(m);
+                    }
+                }
+            }
+        }
+    }
+
+    fn queue(&mut self, msg: Value) {
+        let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        match (method, msg.get("id")) {
+            (Some(method), Some(id)) => self.pending.push_back(Incoming::Request {
+                id: id.clone(),
+                method,
+                params,
+            }),
+            (Some(method), None) => self.pending.push_back(Incoming::Notification { method, params }),
+            _ => {}
+        }
+    }
+}

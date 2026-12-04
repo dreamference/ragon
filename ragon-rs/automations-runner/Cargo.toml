@@ -1,0 +1,30 @@
+# The runner of Ragon scheduled automations (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md phase 3,
+# §4.4): one run of one standalone automation over `ragon app-server`. A leaf crate like `sync`:
+# its tests need no Codex workspace. It builds against the agreed interface
+# `ragon-rs-automations@1` (contracts/ragon-rs-automations/v1); the join build selects the real
+# implementation through that crate's build script.
+[package]
+name = "ragon-automations-runner"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_automations_runner"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-automation-run-one"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.43", default-features = false, features = ["std", "clock"] }
+ragon-automations = { path = "../../contracts/ragon-rs-automations/v1" }
+ragon-safegit = { path = "../safegit" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.23.0"
+
+[workspace]
