@@ -156,6 +156,7 @@
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
+/ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
@@ -167,6 +168,7 @@
 
 # Desktop
 /desktop/                                       @dreamference/desktop
+/desktop/ui/src/admin/production.ts               @dreamference/desktop
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
