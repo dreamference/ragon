@@ -991,6 +991,63 @@ def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
     assert result.stdout.endswith("View each image with `view_image` before answering.\n")
 
 
+@pytest.mark.parametrize("with_ui", [False, True], ids=["checker", "work-summary"])
+def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
+    from reportlab.pdfgen import canvas
+
+    ui = BIN.parents[2] / "desktop" / "ui"
+    node = shutil.which("node")
+    if with_ui and (node is None or not (ui / "node_modules" / "vite").is_dir()):
+        pytest.skip("the Work summary needs Node and the desktop UI dependencies")
+
+    path = desk.root.parent / "report\n99 pages.\nappendix.pdf"
+    pdf = canvas.Canvas(str(path), pagesize=(144, 72))
+    pdf.drawString(12, 24, "88 pages.")
+    pdf.save()
+    result = _check(desk, path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "\nText excerpt\n--- page 1 ---\n88 pages.\n" in result.stdout
+
+    if with_ui:
+        item = {
+            "command": f'ragon desk check "{path.name}"',
+            "status": "completed",
+            "exitCode": result.returncode,
+            "aggregatedOutput": result.stdout,
+        }
+        script = """
+        import { readFileSync } from "node:fs";
+        import { createServer } from "vite";
+        const vite = await createServer({
+          configFile: false,
+          server: { middlewareMode: true, hmr: false, watch: null },
+        });
+        try {
+          const { describeDeskCommand } = await vite.ssrLoadModule("/src/desk.ts");
+          const { item, cwd } = JSON.parse(readFileSync(0, "utf8"));
+          console.log(describeDeskCommand(item, cwd).text);
+        } finally {
+          await vite.close();
+        }
+        """
+        summary = subprocess.run(
+            [os.path.realpath(node), "--input-type=module", "-e", script],
+            cwd=ui,
+            input=json.dumps({"item": item, "cwd": str(path.parent)}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout.strip()
+        assert summary == f"Checked {path.name}: 1 page, no problems"
+        assert ": 99 pages," not in summary
+        assert ": 88 pages," not in summary
+    else:
+        header, count, *_ = result.stdout.splitlines()
+        assert header == r"Opened report\n99 pages.\nappendix.pdf."
+        assert count == "1 page."
+
+
 def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
     import pypdf
     import pypdfium2  # noqa: F401
