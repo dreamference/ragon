@@ -116,10 +116,9 @@ jobs:
           cp install.sh dist/
           # Its Windows counterpart, for the Windows client's assets when the release carries them.
           cp install.ps1 dist/
-          # The fit check (FIT_CARD §10, R5): the release's own table is built from the measurement
-          # files and embedded in the two scripts, which travel beside the installers and are listed
-          # in the signed SHA256SUMS with them.
-          python scripts/fit_table.py build --release "$VERSION"
+          # The fit check (FIT_CARD §10, R5): release/fit-table.json, stamped with this release, is
+          # embedded in the two scripts, which travel beside the installers and are listed in the
+          # signed SHA256SUMS with them.
           python scripts/fit_embed.py --release "$VERSION" --out dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
