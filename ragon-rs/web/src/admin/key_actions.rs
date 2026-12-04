@@ -10,11 +10,37 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::Caller;
+use super::KeyRecord;
 use super::MintError;
 use super::RunAnswer;
 use crate::server::Server;
 use crate::server::header_str;
 use crate::web_login;
+
+const ADMIN_KEYS: &str = "/internal/admin/keys";
+
+async fn live_rules(server: &Server, caller: &Caller, token: &str) -> Option<Vec<KeyRecord>> {
+    let parts = server.admin.parts();
+    // Take the snapshot before the request so another mint's new rules cannot be pruned.
+    let mut keys = parts.keys.list(&caller.user_id);
+    let (200, body) = server.login.as_user("GET", ADMIN_KEYS, token, None).await.ok()? else {
+        return None;
+    };
+    let hashes: Vec<&str> = body.get("hashes")?.as_array()?.iter().map(Value::as_str).collect::<Option<_>>()?;
+    keys.retain(|record| {
+        let live = hashes.contains(&record.key_hash.as_str());
+        if !live {
+            parts.keys.forget_hash(&record.key_hash);
+        }
+        live
+    });
+    Some(keys)
+}
+
+async fn revoke(server: &Server, token: &str, hash: &str) -> bool {
+    let body = json!({ "hash": hash });
+    matches!(server.login.as_user("DELETE", ADMIN_KEYS, token, Some(&body)).await, Ok((200 | 404, _)))
+}
 
 fn failed(reason: &str) -> RunAnswer {
     RunAnswer::Failed { reason: reason.to_string() }
@@ -29,7 +55,10 @@ pub async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, act
     let parts = server.admin.parts();
     match action {
         "admin.key.list" => {
-            let keys: Vec<Value> = parts.keys.list(&caller.user_id).iter().map(|record| record.shown()).collect();
+            let Some(keys) = live_rules(server, caller, token).await else {
+                return failed("The accounts service did not list the admin keys.");
+            };
+            let keys: Vec<Value> = keys.iter().map(KeyRecord::shown).collect();
             RunAnswer::Done { result: json!({ "ok": true, "keys": keys }) }
         }
         "admin.key.mint" => {
@@ -37,38 +66,42 @@ pub async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, act
             let expires = inputs.get("expires").and_then(Value::as_str).unwrap_or_default();
             let actions: Vec<String> = inputs.get("actions").and_then(Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let catalogue = &server.policy.admin_actions;
-            if let Err(error) = parts.keys.check_mint(catalogue, &caller.user_id, name, &actions, expires) {
-                return failed(&mint_error(&error));
+            if live_rules(server, caller, token).await.is_none() {
+                return failed("The accounts service did not list the admin keys.");
             }
-            let body = json!({ "name": name });
-            let key = match server.login.as_user("POST", "/ragon/v1/users/me/keys", token, Some(&body)).await {
+            let life = match parts.keys.check_mint(catalogue, &caller.user_id, name, &actions, expires) {
+                Ok(life) => life,
+                Err(error) => return failed(&mint_error(&error)),
+            };
+            let body = json!({ "name": name, "life": life });
+            let key = match server.login.as_user("POST", ADMIN_KEYS, token, Some(&body)).await {
                 Ok((200, answer)) => match answer.get("key").and_then(Value::as_str) {
                     Some(key) => key.to_string(),
                     None => return failed("The accounts service made no key."),
                 },
-                Ok((409, _)) => return failed("You already have a key of that name."),
                 _ => return failed("The accounts service did not make the key."),
             };
-            match parts.keys.record(catalogue, &caller.user_id, &caller.username, name, &crate::auth::sha256_hex(&key), &actions, expires) {
-                Ok(record) => RunAnswer::Done { result: json!({ "ok": true, "name": record.name, "key": key, "actions": record.actions, "expires": record.expires }) },
+            let hash = crate::auth::sha256_hex(&key);
+            match parts.keys.record(catalogue, &caller.user_id, &caller.username, name, &hash, &actions, expires) {
+                Ok(record) => RunAnswer::Done { result: json!({ "ok": true, "name": record.name, "once": { "key": key }, "actions": record.actions, "expires": record.expires }) },
                 Err(error) => {
                     // No rules, no key: the accounts key goes again.
-                    let _ = server.login.as_user("DELETE", &format!("/ragon/v1/users/me/keys/{name}"), token, None).await;
+                    revoke(server, token, &hash).await;
                     failed(&mint_error(&error))
                 }
             }
         }
         "admin.key.revoke" => {
             let name = inputs.get("key").and_then(Value::as_str).unwrap_or_default();
-            // The rules first: whatever the accounts service says next, the key no longer passes.
-            match parts.keys.revoke(&caller.user_id, name) {
-                Ok(true) => {}
-                Ok(false) => return failed("No admin key of that name."),
-                Err(error) => return failed(&format!("The key's rules could not be removed: {error}")),
+            let Some(record) = parts.keys.list(&caller.user_id).into_iter().find(|record| record.name == name) else {
+                return failed("No admin key of that name.");
+            };
+            if !revoke(server, token, &record.key_hash).await {
+                return failed("The accounts service did not revoke the admin key.");
             }
-            match server.login.as_user("DELETE", &format!("/ragon/v1/users/me/keys/{name}"), token, None).await {
-                Ok((200 | 404, _)) => RunAnswer::Done { result: json!({ "ok": true }) },
-                _ => failed("The accounts service did not revoke the key; its rules are gone."),
+            match parts.keys.revoke(&caller.user_id, name, &record.key_hash) {
+                Ok(_) => RunAnswer::Done { result: json!({ "ok": true }) },
+                Err(error) => failed(&format!("The revoked key's rules could not be removed: {error}")),
             }
         }
         _ => failed("Not an admin key action."),

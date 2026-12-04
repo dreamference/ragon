@@ -185,25 +185,18 @@ impl KeyStore {
     }
 
     /// Takes a key's rules away; whether there were any. A failed write keeps the rules and says so.
-    pub fn revoke(&self, user_id: &str, name: &str) -> Result<bool, String> {
+    pub fn revoke(&self, user_id: &str, name: &str, key_hash: &str) -> Result<bool, String> {
         let mut records = self.lock();
         let key = (user_id.to_string(), name.to_string());
+        if !records.get(&key).is_some_and(|record| crate::auth::same_secret(&record.key_hash, key_hash)) {
+            return Ok(false);
+        }
         let Some(old) = records.remove(&key) else { return Ok(false) };
         if let Err(error) = self.save(&records) {
             records.insert(key, old);
             return Err(error.to_string());
         }
         Ok(true)
-    }
-
-    /// Drops every record of one admin, as when the admin is no longer an active admin.
-    pub fn forget_user(&self, user_id: &str) {
-        self.forget(|record| record.user_id == user_id);
-    }
-
-    /// Drops every record of the admin of that user name.
-    pub fn forget_named(&self, username: &str) {
-        self.forget(|record| record.username == username);
     }
 
     fn forget(&self, matches: impl Fn(&KeyRecord) -> bool) {
@@ -234,10 +227,10 @@ impl Keys for KeyStore {
         ok
     }
 
-    fn check_mint(&self, catalogue: &AdminCatalogue, user_id: &str, name: &str, actions: &[String], expires: &str) -> Result<(), MintError> {
+    fn check_mint(&self, catalogue: &AdminCatalogue, user_id: &str, name: &str, actions: &[String], expires: &str) -> Result<u64, MintError> {
         let now = self.clock.now();
         self.lock().retain(|_, record| now < record.expires);
-        self.check(catalogue, user_id, name, actions, expires).map(|_| ())
+        self.check(catalogue, user_id, name, actions, expires)
     }
 
     fn record(&self, catalogue: &AdminCatalogue, user_id: &str, username: &str, name: &str, key_hash: &str, actions: &[String], expires: &str) -> Result<KeyRecord, MintError> {
@@ -248,16 +241,8 @@ impl Keys for KeyStore {
         KeyStore::list(self, user_id)
     }
 
-    fn revoke(&self, user_id: &str, name: &str) -> Result<bool, String> {
-        KeyStore::revoke(self, user_id, name)
-    }
-
-    fn forget_user(&self, user_id: &str) {
-        KeyStore::forget_user(self, user_id);
-    }
-
-    fn forget_named(&self, username: &str) {
-        KeyStore::forget_named(self, username);
+    fn revoke(&self, user_id: &str, name: &str, key_hash: &str) -> Result<bool, String> {
+        KeyStore::revoke(self, user_id, name, key_hash)
     }
 
     fn forget_hash(&self, key_hash: &str) {
@@ -321,7 +306,7 @@ mod tests {
                 assert_ne!(entry["risk"], "danger", "{name}");
                 assert!(entry.get("when").is_none() && entry.get("inherit").is_none() && entry.get("noKey").is_none(), "{name}");
                 assert!(store.mint(catalogue, "u1", "ana", "probe", "hash", &set(&[name]), "1d").is_ok(), "{name}");
-                assert!(store.revoke("u1", "probe").unwrap());
+                assert!(store.revoke("u1", "probe", "hash").unwrap());
             }
         }
     }
@@ -351,7 +336,7 @@ mod tests {
         assert_eq!(first.mint(catalogue, "u1", "ana", "ci", "hash", &set(&["dashboard.summary"]), "1d"), Err(MintError::Taken));
         let second = KeyStore::new(clock.clone(), Some(path.clone()));
         assert!(second.allows("ci", "u1", "hash", "dashboard.summary"));
-        assert!(second.revoke("u1", "ci").unwrap());
+        assert!(second.revoke("u1", "ci", "hash").unwrap());
         assert!(!KeyStore::new(clock, Some(path)).allows("ci", "u1", "hash", "dashboard.summary"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -366,18 +351,6 @@ mod tests {
         assert!(!store.allows("default", "u1", "hash-a", "dashboard.summary"));
         store.forget_hash("hash-a");
         assert!(!store.allows("ci", "u1", "hash-a", "dashboard.summary"));
-    }
-
-    #[test]
-    fn demoting_an_admin_drops_the_records_for_good() {
-        let (store, _) = store();
-        let catalogue = &Policy::embedded().admin_actions;
-        store.mint(catalogue, "u1", "ana", "ci", "h1", &set(&["dashboard.summary"]), "1d").unwrap();
-        store.mint(catalogue, "u2", "bo", "ci", "h2", &set(&["dashboard.summary"]), "1d").unwrap();
-        store.forget_user("u1");
-        assert!(!store.allows("ci", "u1", "h1", "dashboard.summary"));
-        store.forget_named("bo");
-        assert!(!store.allows("ci", "u2", "h2", "dashboard.summary"));
     }
 
     #[test]
@@ -422,7 +395,7 @@ mod tests {
         store.mint(catalogue, "u1", "ana", "ci", "h", &set(&["dashboard.summary"]), "1d").unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(&path).unwrap();
-        assert!(store.revoke("u1", "ci").is_err());
+        assert!(store.revoke("u1", "ci", "h").is_err());
         assert!(store.allows("ci", "u1", "h", "dashboard.summary"), "the rules stay while the file keeps them");
         let _ = std::fs::remove_dir_all(dir);
     }

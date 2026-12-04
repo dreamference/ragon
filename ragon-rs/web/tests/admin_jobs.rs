@@ -154,7 +154,7 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                     .unwrap_or_default();
                 let found = users.lock().unwrap().get(&token).cloned();
                 let (status, body) = match found {
-                    Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
+                    Some(profile) if head.starts_with("GET /internal/admin/identity ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());

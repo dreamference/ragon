@@ -103,7 +103,7 @@ impl Fleet for SoleNode {
 pub trait Keys: Send + Sync {
     fn allows(&self, key_name: &str, user_id: &str, key_hash: &str, action: &str) -> bool;
     /// Whether a key of this form could be minted now.
-    fn check_mint(&self, _catalogue: &AdminCatalogue, _user_id: &str, _name: &str, _actions: &[String], _expires: &str) -> Result<(), MintError> {
+    fn check_mint(&self, _catalogue: &AdminCatalogue, _user_id: &str, _name: &str, _actions: &[String], _expires: &str) -> Result<u64, MintError> {
         Err(MintError::Full)
     }
     /// Keeps the rules of a key the accounts service just made.
@@ -115,14 +115,10 @@ pub trait Keys: Send + Sync {
     fn list(&self, _user_id: &str) -> Vec<KeyRecord> {
         Vec::new()
     }
-    /// Drops a key's rules; whether there were any.
-    fn revoke(&self, _user_id: &str, _name: &str) -> Result<bool, String> {
+    /// Drops a key's rules when bound to this exact hash.
+    fn revoke(&self, _user_id: &str, _name: &str, _key_hash: &str) -> Result<bool, String> {
         Ok(false)
     }
-    /// Drops every record of an admin who is no longer an active admin.
-    fn forget_user(&self, _user_id: &str) {}
-    /// Drops every record of the admin of that user name.
-    fn forget_named(&self, _username: &str) {}
     /// Drops the record bound to the key whose value hashes to `key_hash`.
     fn forget_hash(&self, _key_hash: &str) {}
 }

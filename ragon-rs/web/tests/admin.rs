@@ -129,46 +129,94 @@ struct Env {
     server: Arc<Server>,
     _dir: Scratch,
     users: Arc<Mutex<HashMap<String, Value>>>,
+    accounts_requests: Arc<Mutex<Vec<String>>>,
     runs: Arc<Mutex<Vec<RunRequest>>>,
     answer: Arc<Mutex<RunAnswer>>,
     audit: Arc<Memory>,
     tokens: Arc<Tokens>,
 }
 
-/// A stand-in accounts service: `GET /ragon/v1/users/me` answers from `users` by Bearer token.
-async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
+/// A stand-in accounts service: identities and scoped keys live in `users` by Bearer token.
+async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>, requests: Arc<Mutex<Vec<String>>>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let users = users.clone();
+            let requests = requests.clone();
             tokio::spawn(async move {
-                let mut buffer = vec![0u8; 8192];
-                let n = stream.read(&mut buffer).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buffer[..n]).to_string();
+                let mut buffer = Vec::new();
+                let mut chunk = [0; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 || buffer.len() > 8192 {
+                        return;
+                    }
+                    buffer.extend_from_slice(&chunk[..n]);
+                    let request = String::from_utf8_lossy(&buffer);
+                    if let Some((headers, body)) = request.split_once("\r\n\r\n") {
+                        let length = headers.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("Content-Length").then(|| value.trim().parse::<usize>().unwrap())
+                        }).unwrap_or(0);
+                        if body.len() >= length {
+                            break;
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&buffer);
                 let token = head
                     .lines()
                     .find_map(|line| line.strip_prefix("Authorization: Bearer ").map(|token| token.trim().to_string()))
                     .unwrap_or_default();
-                let found = users.lock().unwrap().get(&token).cloned();
-                let (status, body) = match found {
-                    Some(_) if head.starts_with("POST /ragon/v1/users/me/step-up ") => {
-                        let typed = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["password"].as_str().map(str::to_string)).unwrap_or_default();
-                        match typed.as_str() {
-                            "pw" => ("200 OK", json!({ "ok": true }).to_string()),
-                            "nopass" => ("403 Forbidden", json!({ "error": { "code": "no_password" } }).to_string()),
-                            "locked" => ("429 Too Many Requests", json!({ "error": { "code": "step_up_locked" } }).to_string()),
-                            _ => ("403 Forbidden", json!({ "error": { "code": "invalid_password" } }).to_string()),
+                requests.lock().unwrap().push(head.lines().next().unwrap_or_default().to_string());
+                let fields = || head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_default();
+                let (status, body) = {
+                    let mut users = users.lock().unwrap();
+                    let found = users.get(&token).cloned();
+                    let admin_key = |profile: &Value| profile["admin_key"] == true;
+                    let hash = ragon_web_server::auth::sha256_hex;
+                    match found {
+                        Some(_) if head.starts_with("POST /ragon/v1/users/me/step-up ") => {
+                            let typed = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["password"].as_str().map(str::to_string)).unwrap_or_default();
+                            match typed.as_str() {
+                                "pw" => ("200 OK", json!({ "ok": true }).to_string()),
+                                "nopass" => ("403 Forbidden", json!({ "error": { "code": "no_password" } }).to_string()),
+                                "locked" => ("429 Too Many Requests", json!({ "error": { "code": "step_up_locked" } }).to_string()),
+                                _ => ("403 Forbidden", json!({ "error": { "code": "invalid_password" } }).to_string()),
+                            }
                         }
+                        Some(profile) if head.starts_with("GET /internal/admin/keys ") => {
+                            let hashes: Vec<String> = users.iter().filter(|(_, key)| admin_key(key) && key["user_id"] == profile["user_id"]).map(|(key, _)| hash(key)).collect();
+                            ("200 OK", json!({ "hashes": hashes }).to_string())
+                        }
+                        Some(mut profile) if head.starts_with("POST /internal/admin/keys ") => {
+                            let fields = fields();
+                            let name = fields["name"].as_str().unwrap();
+                            let life = fields["life"].as_u64().unwrap();
+                            assert!((1..=90 * 86400).contains(&life));
+                            let key = format!("rgn-{name}-secret-{}", requests.lock().unwrap().len());
+                            profile["admin_key"] = json!(true);
+                            profile["key_name"] = json!(name);
+                            users.insert(key.clone(), profile);
+                            ("200 OK", json!({ "key": key }).to_string())
+                        }
+                        Some(profile) if head.starts_with("DELETE /internal/admin/keys ") => {
+                            let fields = fields();
+                            users.retain(|key, candidate| !(admin_key(candidate) && candidate["user_id"] == profile["user_id"] && hash(key) == fields["hash"]));
+                            ("200 OK", json!({ "revoked": 1 }).to_string())
+                        }
+                        Some(profile) if head.starts_with("GET /internal/admin/identity ") => {
+                            if admin_key(&profile) && (profile["role"] != "admin" || profile["disabled"] == true) {
+                                users.remove(&token);
+                                ("401 Unauthorized", "{}".to_string())
+                            } else {
+                                ("200 OK", profile.to_string())
+                            }
+                        }
+                        _ => ("401 Unauthorized", "{}".to_string()),
                     }
-                    Some(_) if head.starts_with("POST /ragon/v1/users/me/keys ") => {
-                        let name = head.split("\r\n\r\n").nth(1).and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|body| body["name"].as_str().map(str::to_string)).unwrap_or_default();
-                        ("200 OK", json!({ "name": name, "key": format!("rgn-{name}-secret") }).to_string())
-                    }
-                    Some(_) if head.starts_with("DELETE /ragon/v1/users/me/keys/") => ("200 OK", json!({ "revoked": 1 }).to_string()),
-                    Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
-                    _ => ("401 Unauthorized", "{}".to_string()),
                 };
                 let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(reply.as_bytes()).await;
@@ -201,8 +249,9 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
         std::fs::write(&path, "[accounts]\nenabled = false\n").unwrap();
         path
     });
+    let accounts_requests = Arc::default();
     let config = Config {
-        accounts_addr: accounts(users.clone()).await,
+        accounts_addr: accounts(users.clone(), Arc::clone(&accounts_requests)).await,
         user_config,
         lan_names: lan_names.iter().map(|name| name.to_string()).collect(),
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
@@ -222,7 +271,7 @@ async fn env(tag: &str, accounts_on: bool, lan_names: &[&str]) -> Env {
             parts.directory = Arc::new(Roles);
         });
     }
-    Env { server, _dir: dir, users, runs, answer, audit, tokens }
+    Env { server, _dir: dir, users, accounts_requests, runs, answer, audit, tokens }
 }
 
 /// One request: by default an admin's from the node itself, with the page's own `Origin`.
@@ -431,7 +480,7 @@ async fn a_token_for_another_audience_is_refused_even_from_a_plain_client() {
 #[tokio::test]
 async fn an_admin_key_passes_only_for_its_actions() {
     let env = env("t5-key", true, &[]).await;
-    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
     let key = Arc::new(KeySet(vec![("ci", "dashboard.summary")]));
     env.server.admin.set_parts(move |parts| parts.keys = key);
     let ok = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)).as_token("tok-key");
@@ -461,7 +510,7 @@ async fn an_admin_key_passes_only_for_its_actions() {
 // T25: the key store.
 
 fn key_user(env: &Env, role: &str, extra: Value) {
-    let mut profile = json!({ "user_id": "u1", "username": "ana", "role": role, "key_name": "ci" });
+    let mut profile = json!({ "user_id": "u1", "username": "ana", "role": role, "key_name": "ci", "admin_key": true });
     for (name, value) in extra.as_object().into_iter().flatten() {
         profile[name] = value.clone();
     }
@@ -536,13 +585,45 @@ async fn t25_a_deleted_admins_key_stays_dead_when_the_account_returns() {
 }
 
 #[tokio::test]
+async fn t25_stray_ordinary_and_service_keys_are_refused_without_revocation() {
+    let env = env("t25-ordinary", true, &[]).await;
+    let store = keyed(&env);
+    {
+        let mut users = env.users.lock().unwrap();
+        users.insert("user-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "user", "key_name": "ci" }));
+        users.insert("service-key".into(), json!({ "user_id": "s1", "username": "ragon-node-1234", "role": "user", "service": true, "key_name": "default" }));
+        users.insert("forwarder-key".into(), json!({ "user_id": "f1", "username": "forwarder", "role": "admin", "forwarder": true, "key_name": "forward" }));
+    }
+    for (nonce, token) in [(1, "user-key"), (2, "service-key"), (3, "forwarder-key")] {
+        let request = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), nonce)).as_token(token);
+        assert_eq!(send(&env, &request).await.0, StatusCode::NOT_FOUND);
+        assert!(env.users.lock().unwrap().contains_key(token));
+    }
+    assert!(env.accounts_requests.lock().unwrap().iter().all(|request| !request.starts_with("DELETE ")));
+    assert_eq!(store.list("u1").len(), 1);
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
 async fn t25_a_later_key_of_the_same_name_does_not_inherit_the_rules() {
     let env = env("t25-name", true, &[]).await;
     keyed(&env);
     // An ordinary key of the same admin and name, another value: no admin API key.
     env.users.lock().unwrap().insert("tok-other".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
     let other = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)).as_token("tok-other");
-    assert_eq!(send(&env, &other).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&env, &other).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn scoped_key_routes_are_private_to_the_accounts_service() {
+    let env = env("a17-internal", true, &[]).await;
+    let mut mint = Spec::post("run", json!({ "name": "ci", "life": 60 }));
+    mint.path = "/internal/admin/keys".into();
+    assert_eq!(send(&env, &mint).await.0, StatusCode::NOT_FOUND);
+    let mut identity = Spec::get("nodes");
+    identity.path = "/internal/admin/identity".into();
+    assert_eq!(send(&env, &identity).await.0, StatusCode::NOT_FOUND);
+    assert!(env.accounts_requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -560,12 +641,22 @@ async fn admin_keys_are_minted_listed_and_revoked_through_the_actions() {
     let (status, body) = send(&env, &call("admin.key.mint", json!({ "name": "ci", "actions": ["dashboard.summary"], "expires": "1d" }), 1)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let answer: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(answer["result"]["key"], "rgn-ci-secret");
-    assert!(!last_audit(&env).to_string().contains("rgn-ci-secret"));
+    let secret = answer["result"]["once"]["key"].as_str().unwrap();
+    assert!(answer["result"].get("key").is_none());
+    assert!(!last_audit(&env).to_string().contains(secret));
+    let mut replay = call("admin.key.mint", json!({ "name": "ci", "actions": ["dashboard.summary"], "expires": "1d" }), 1);
+    replay.body.as_mut().unwrap().as_object_mut().unwrap().remove("stepUp");
+    let (status, repeated) = send(&env, &replay).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut public_result = answer["result"].clone();
+    public_result.as_object_mut().unwrap().remove("once");
+    assert_eq!(json_of(&repeated)["result"], public_result);
+    assert!(!repeated.contains(secret));
+    assert_eq!(env.accounts_requests.lock().unwrap().iter().filter(|request| request.starts_with("POST /internal/admin/keys ")).count(), 1);
     assert_eq!(runs(&env), 0, "the primary handles the key actions itself");
     // The key passes for its set.
-    env.users.lock().unwrap().insert("rgn-ci-secret".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
-    let by_key = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 2)).as_token("rgn-ci-secret");
+    let secret: &'static str = Box::leak(secret.to_string().into_boxed_str());
+    let by_key = Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 2)).as_token(secret);
     assert_eq!(send(&env, &by_key).await.0, StatusCode::OK);
     // A set with a danger action, and a second key of the same name, are refused.
     let (status, _) = send(&env, &call("admin.key.mint", json!({ "name": "bad", "actions": ["node.disable"], "expires": "1d" }), 3)).await;
@@ -577,12 +668,25 @@ async fn admin_keys_are_minted_listed_and_revoked_through_the_actions() {
     let listed: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(listed["result"]["keys"][0]["name"], "ci");
     assert!(listed["result"]["keys"][0]["lastUse"].is_u64());
-    assert!(!body.contains("rgn-ci-secret"));
+    assert!(!body.contains(secret));
     // Revoked: the rules are gone.
     let (status, _) = send(&env, &call("admin.key.revoke", json!({ "key": "ci" }), 6)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 7)).as_token("rgn-ci-secret")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 7)).as_token(secret)).await.0, StatusCode::NOT_FOUND);
     assert!(store.list("u1").is_empty());
+    let mint = |nonce| call("admin.key.mint", json!({ "name": "ci", "actions": ["dashboard.summary"], "expires": "1d" }), nonce);
+    let (status, first) = send(&env, &mint(8)).await;
+    assert_eq!(status, StatusCode::OK);
+    let first = json_of(&first);
+    let replaced = first["result"]["once"]["key"].as_str().unwrap();
+    // The accounts service has invalidated the key. Its rules haven't seen an auth request yet.
+    env.users.lock().unwrap().remove(replaced);
+    assert_eq!(store.list("u1").len(), 1);
+    let (status, second) = send(&env, &mint(9)).await;
+    assert_eq!(status, StatusCode::OK);
+    let second_key = json_of(&second)["result"]["once"]["key"].as_str().unwrap().to_string();
+    assert_ne!(second_key, replaced);
+    assert_eq!(store.list("u1")[0].key_hash, ragon_web_server::auth::sha256_hex(&second_key));
 }
 
 // T6: accounts off.
@@ -732,6 +836,23 @@ async fn a_repeated_nonce_returns_the_first_job() {
     env.server.admin.clock.advance(601);
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 9))).await.0, StatusCode::ACCEPTED);
     assert_eq!(runs(&env), 3);
+}
+
+#[tokio::test]
+async fn t12_once_output_from_the_runner_is_omitted_from_nonce_replies_and_audit() {
+    let env = env("t12-once-replay", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "summary": "done", "once": { "code": "fixture-once-value" } }),
+    };
+    let request = Spec::post("run", run_body(N1, "chat.stop", json!({}), 1));
+    let (status, first) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_of(&first)["result"]["once"]["code"], "fixture-once-value");
+    let (status, replay) = send(&env, &request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_of(&replay)["result"], json!({ "ok": true, "summary": "done" }));
+    assert!(!last_audit(&env).to_string().contains("fixture-once-value"));
+    assert_eq!(runs(&env), 1);
 }
 
 #[tokio::test]
