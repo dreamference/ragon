@@ -38,6 +38,12 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
 
+from dreamference.hardware.gpu_platform import (
+    PLATFORM_STRIX_HALO_LINUX,
+    current_platform,
+    kernel_meets_strix_floor,
+    kfd_has_svm,
+)
 from dreamference.vllm_server.host_root_helper import HELPER_PATH
 from dreamference.vllm_server.vllm_server_manager import (
     EARLYOOM_ARGS,
@@ -117,6 +123,7 @@ class HostSafetySetup:
             cls._swap_step(),
             *cls._sysctl_steps(),
             cls._container_step(),
+            cls._strix_halo_step(),
             cls._sandbox_step(),
             cls._wifi_step(),
             cls._network_retry_step(),
@@ -497,6 +504,14 @@ class HostSafetySetup:
         means adding a vendor's apt repository, so those two are explained, not done. Joining the
         `docker` group is one command, and it is done.
         """
+        strix = current_platform() == PLATFORM_STRIX_HALO_LINUX
+        if strix and shutil.which("docker") is None:
+            return {
+                "name": "install Docker",
+                "why": "the model server runs in a Docker container; the AMD GPU is passed through "
+                "as devices, so no vendor container toolkit is needed",
+                "manual": f"Install Docker Engine ({DOCKER_INSTALL_URL}), then run this again.",
+            }
         if shutil.which("docker") is None:
             return {
                 "name": "install Docker and the NVIDIA Container Toolkit",
@@ -506,7 +521,7 @@ class HostSafetySetup:
                     f"Toolkit ({TOOLKIT_INSTALL_URL}), then run this again."
                 ),
             }
-        if not any(shutil.which(command) for command in TOOLKIT_COMMANDS):
+        if not strix and not any(shutil.which(command) for command in TOOLKIT_COMMANDS):
             return {
                 "name": "install the NVIDIA Container Toolkit",
                 "why": "without it `docker run --gpus all` fails, so no model server can start",
@@ -526,6 +541,31 @@ class HostSafetySetup:
             "commands": [["usermod", "-aG", "docker", user]],
             "helper": [["docker-group"]],
         }
+
+    @classmethod
+    def _strix_halo_step(cls) -> dict[str, Any] | None:
+        """Strix Halo only: the kernel floor and KFD's SVM, explained and never changed.
+
+        Raising the kernel or the boot line is a reboot's worth of change, so this only says what
+        to do; it never writes GRUB and never reboots.
+        """
+        if current_platform() != PLATFORM_STRIX_HALO_LINUX:
+            return None
+        release = os.uname().release
+        if not kernel_meets_strix_floor(release):
+            return {
+                "name": f"update the kernel ({release})",
+                "why": "AMD's two KFD fixes for gfx1151 are in 6.18.4, Ubuntu 24.04's HWE kernel "
+                "6.17.0-19 and its OEM kernel 6.14.0-1018 or later",
+                "manual": "Install a newer kernel with apt and reboot when it suits you.",
+            }
+        if kfd_has_svm() is False:
+            return {
+                "name": "use a kernel with KFD SVM",
+                "why": "KFD does not report the SVM capability (0x08000000): CONFIG_HSA_AMD_SVM is off",
+                "manual": "Install the distribution's generic or HWE kernel, then reboot.",
+            }
+        return None
 
     @classmethod
     def _sandbox_step(cls) -> dict[str, Any] | None:

@@ -21,11 +21,26 @@ from dreamference.config.dreamference_config import (
     DEFAULT_GUIDED_DECODING_BACKEND,
 )
 from dreamference.config.ports import DEFAULT_MODEL_PORT, DEFAULT_VLLM_HOST
+from dreamference.hardware.gpu_platform import (
+    PLATFORM_STRIX_HALO_LINUX,
+    STRIX_MIN_CONTEXT,
+    current_platform,
+    gpu_docker_args,
+    kernel_meets_strix_floor,
+    kfd_has_svm,
+    platform_ragon_plan,
+    read_strix_memory,
+    strix_memory_verdict,
+    strix_stuck_gpu_memory,
+)
 from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS as DEFAULT_MODEL
 from dreamference.hardware.model_matrix_registry import (
     ENGINE_VLLM,
+    QWEN38_RAGON_FLAT_CONTEXT,
+    QWEN38_RAGON_KV_POOL_MB,
     QWEN38_RAGON_SESSIONS,
     ModelMatrixRegistry,
+    require_pinned_image,
 )
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -796,6 +811,8 @@ class VLLMServerManager:
         recipe = get_model_launch_overrides(model, engine)
         if ragon_sessions:
             recipe = self.with_ragon_sessions(recipe, ragon_sessions)
+        if RagonServeLaunchBuilder.is_ragon(recipe):
+            recipe = self.with_platform_plan(recipe) or recipe
 
         def resolved(value: _T | None, key: str, fallback: _T) -> _T:
             """Explicit caller argument wins; otherwise the model recipe; otherwise the module default."""
@@ -1108,6 +1125,10 @@ class VLLMServerManager:
         # the cap is reachable by construction, and hitting it kills the container instead.
         # Still clamped by the host reserve, so a reckless recipe cannot raise it back out of
         # range.
+        #
+        # On strix-halo-linux the cap covers host memory only: the GPU's GTT pages are not charged to
+        # the container's cgroup (what the engine allocates on the device never counts here, as on
+        # the GB10), so the GPU side is bounded by the session fit and the pre-load check instead.
         from dreamference.hardware.hardware_manager import HardwareManager
 
         total_mem_gb = HardwareManager.detect_gb10_hardware().total_unified_memory_gb
@@ -1131,8 +1152,7 @@ class VLLMServerManager:
             "unless-stopped",
             "--name",
             f"dreamference-vllm-{port}",
-            "--gpus",
-            "all",
+            *gpu_docker_args(),
             f"--cpus={cpus_limit:.1f}",
             f"--memory={container_mem_gb:.0f}g",
             f"--memory-swap={container_mem_gb:.0f}g",
@@ -1258,6 +1278,8 @@ class VLLMServerManager:
                     f"     echo '{name}={wanted}' | sudo tee -a /etc/sysctl.d/99-dreamference.conf"
                 )
 
+        problems.extend(cls._strix_halo_problems())
+
         if problems:
             listed = "\n\n".join(f"{i}. {p}" for i, p in enumerate(problems, 1))
             _say(
@@ -1269,6 +1291,41 @@ class VLLMServerManager:
                 f"💡 `ragon-admin host setup` applies these for you (sudo asks for your password).\n"
             )
             sys.exit(1)
+
+    @classmethod
+    def _strix_halo_problems(cls) -> list[str]:
+        """The checks only a Strix Halo node has: kernel floor, KFD SVM, the memory rule, stuck GPU memory.
+
+        Nothing is written: no GRUB, no firmware, no reboot. Empty on every other platform.
+        """
+        if current_platform() != PLATFORM_STRIX_HALO_LINUX:
+            return []
+        problems: list[str] = []
+        release = os.uname().release
+        if not kernel_meets_strix_floor(release):
+            problems.append(
+                f"Kernel {release} is below the floor of a Strix Halo node.\n"
+                "   AMD's two KFD fixes for gfx1151 are in 6.18.4, Ubuntu 24.04's HWE kernel\n"
+                "   6.17.0-19 and its OEM kernel 6.14.0-1018, or later. Install a newer kernel\n"
+                "   and reboot; Ragon does not do either."
+            )
+        if kfd_has_svm() is False:
+            problems.append(
+                "The kernel's KFD does not report SVM (capability bit 0x08000000 is not set).\n"
+                "   The model server needs a kernel built with CONFIG_HSA_AMD_SVM."
+            )
+        memory = read_strix_memory()
+        tier, message = strix_memory_verdict(memory)
+        if tier is None:
+            problems.append(f"GPU memory: {message}")
+        engine_running = cls._process_argv(RAGON_SERVE_PROGRAM) is not None
+        stuck = strix_stuck_gpu_memory(memory, engine_running)
+        if stuck:
+            problems.append(
+                f"{stuck}.\n   A killed engine left its GPU pages allocated; the driver frees them only\n"
+                "   on reboot, and a new start on top of them fails to load."
+            )
+        return problems
 
     @classmethod
     def _oom_handler_problem(cls) -> str | None:
@@ -1799,6 +1856,28 @@ class VLLMServerManager:
         return cleared
 
     @staticmethod
+    def platform_plan_of(recipe: dict[str, Any]) -> tuple[int, int, int] | None:
+        """The (sessions, KV pool MiB, context) the platform's GPU memory allows the recipe, if it cuts."""
+        return platform_ragon_plan(
+            int(recipe.get("sessions") or QWEN38_RAGON_SESSIONS),
+            int(recipe.get("kv_pool_mb") or QWEN38_RAGON_KV_POOL_MB),
+            int(recipe.get("max_model_len") or QWEN38_RAGON_FLAT_CONTEXT),
+        )
+
+    @classmethod
+    def with_platform_plan(cls, recipe: dict[str, Any]) -> dict[str, Any] | None:
+        """Copies a ragon recipe cut to the measured GPU memory; None off strix-halo-linux or at 0 sessions."""
+        plan = cls.platform_plan_of(recipe)
+        if plan is None or plan[0] < 1:
+            return None
+        sessions, pool_mb, context = plan
+        reduced = cls.with_ragon_sessions(recipe, sessions)
+        if recipe.get("kv_pages", True):
+            reduced["kv_pool_mb"] = pool_mb
+        reduced["max_model_len"] = context
+        return reduced
+
+    @staticmethod
     def with_ragon_sessions(recipe: dict[str, Any], sessions: int) -> dict[str, Any]:
         """Copies an `engine: ragon` recipe with `sessions` sessions and a batch no larger than that.
 
@@ -1876,8 +1955,7 @@ class VLLMServerManager:
             "run",
             "--rm",
             *ContainerLogOptions.args("engine"),
-            "--gpus",
-            "all",
+            *gpu_docker_args(),
             "--entrypoint",
             RAGON_SERVE_PROGRAM,
             *ModelDownloader.container_volume_args(),
@@ -1985,6 +2063,11 @@ class VLLMServerManager:
 
         if docker_image is None:
             docker_image = _recipe_for_image(model, engine).get("docker_image", DEFAULT_VLLM_IMAGE)
+
+        try:
+            require_pinned_image(docker_image)
+        except ValueError as e:
+            raise RuntimeError(str(e)) from e
 
         if not self.ensure_docker_image(docker_image):
             raise RuntimeError(
@@ -2132,6 +2215,31 @@ class VLLMServerManager:
         # engine's own plan, once the checkpoint is on disk for the engine to read.
         engine_plans = RagonServeLaunchBuilder.is_ragon(overrides)
         ragon_sessions: int | None = None
+        # On strix-halo-linux the sessions come from the GPU's measured usable memory (the GB10's come
+        # from the engine's plan below): fewer than the recipe's start with what fits and say so,
+        # none that fit refuse. The plan below is then asked about the sessions that start.
+        platform_plan = self.platform_plan_of(overrides) if engine_plans else None
+        platform_sessions: int | None = None
+        if platform_plan is not None:
+            platform_sessions, pool_mb, context = platform_plan
+            if platform_sessions < 1:
+                _abort(
+                    "Not enough GPU memory for one ragon-serve session.",
+                    "   The graphics memory carve-out is too small for the weights, the drafter and\n"
+                    f"   a session of {STRIX_MIN_CONTEXT:,} tokens beside the engine's reserve.\n\n"
+                    "Raise the firmware's graphics memory (UMA Frame Buffer Size / iGPU Memory /\n"
+                    "Variable Graphics Memory: 64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine)\n"
+                    "and start again. Ragon does not borrow system RAM silently or change firmware.",
+                )
+            recipe_sessions = int(overrides.get("sessions") or QWEN38_RAGON_SESSIONS)
+            if platform_sessions < recipe_sessions or context < int(
+                overrides.get("max_model_len") or QWEN38_RAGON_FLAT_CONTEXT
+            ):
+                sys.stdout.write(
+                    f"⚠️  The GPU memory carve-out fits {platform_sessions} of {recipe_sessions} sessions "
+                    f"at {context:,} tokens (KV pool {pool_mb} MiB). Starting with that.\n"
+                )
+            overrides = self.with_platform_plan(overrides) or overrides
         if not engine_plans and actual_free_gb < required_gb:
             # The arena is a fraction of total memory, so the fix is expressed as the fraction
             # that would fit — otherwise the operator is left to work backwards from four numbers.
@@ -2243,6 +2351,9 @@ class VLLMServerManager:
                     f"Free memory on the host (closing the desktop session recovers the most), or give\n"
                     f"ragon-serve fewer sessions or a shorter --max-context.",
                 )
+
+        if platform_sessions and platform_sessions < QWEN38_RAGON_SESSIONS:
+            ragon_sessions = min(ragon_sessions or platform_sessions, platform_sessions)
 
         # The compile cache persists across container lifetimes now, which means it also outlives
         # the recipe that produced it. Reconcile the two before the graph is loaded rather than
