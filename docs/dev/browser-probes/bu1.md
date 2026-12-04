@@ -15,7 +15,7 @@ Probes for specs/DREAMFERENCE_RAGON_BROWSER_USE.md, section 5.2 and checkpoint 1
 | Is a banner shown? | Yes: "Chrome is being controlled by automated test software" while a connection is open. |
 | Cancel | The WebSocket closes at once (`close 1006`); the next connect prompts again. |
 | Snap, flatpak | Not probed: both need root on the box (`sudo -n true` fails; `flatpak` is not installed; `snap` has no `chromium` installed and Ubuntu's `chromium-browser` deb is a snap stub). A script for the owner is at `/tmp/bu1-snap-probe.sh` on the coordinator box. Reasoning, unverified: a snap keeps its profile under `~/snap/chromium/common/` or `~/snap/chromium/current/`, readable by the user, and the loopback listener is not blocked by the client's side of the confinement; the endpoint file location differs from a deb's. |
-| Mac | Chrome `158.0.8127.108` launched from `/tmp` with a seeded preference writes `DevToolsActivePort` (port `9222`) and a connection stalls without a reply for `25 s` exactly as on Linux. The prompt itself could not be photographed or clicked: `screencapture` reports "could not create image from display" and System Events times out (no screen-recording or accessibility grant for an ssh session). |
+| Mac | Chrome `158.0.8127.108` launched from `/tmp` with a seeded preference writes `DevToolsActivePort` (port `9222`) and a connection stalls without a reply for `25 s`, which matches the Linux behaviour while the prompt waits. The Mac prompt is unverified (that it appears, and that it needs a person's click, rests on the stall alone): it could not be photographed or clicked: `screencapture` reports "could not create image from display" and System Events times out (no screen-recording or accessibility grant for an ssh session). |
 | Older versions | Not probed: no arm64 build older than version 158 was at hand. The feature is documented upstream from version 144. |
 
 ## Commands and output
@@ -64,10 +64,14 @@ Rule that follows for section 5.2 and 7: on an attached browser, downloads in ag
 | Question | Result |
 | --- | --- |
 | Is the suggestion list visible over DevTools? | No. While a field with saved addresses was focused, `Target.getTargets` listed only `page` targets and the omnibox popup (`browser_ui`); the list is a native popup, not a target. `Accessibility.getFullAXTree` held `19` nodes and none with a listbox or popup role. The screenshot showed the native popup. |
-| Do CDP key events accept a suggestion? | Not established: the popup that opened held only the developer-tools entries of a test address, and `ArrowDown` then `Enter` through `Input.dispatchKeyEvent` filled nothing. A real saved address or password was not available in a throwaway profile. |
+| Do CDP key events accept a suggestion? | **Unverified (open):** not established: the popup that opened held only the developer-tools entries of a test address, and `ArrowDown` then `Enter` through `Input.dispatchKeyEvent` filled nothing. A real saved address or password was not available in a throwaway profile. |
 | Can autofilled values be read? | Addresses: yes. After `Autofill.setAddresses` and `Autofill.trigger`, the event `Autofill.addressFormFilled` carries every filled field with `value`, `id`, `name`, `autofillType`, `fillingStrategy`, and the page's own `input.value` returned the same text. Passwords and cards: not probed (nothing saved; the throwaway profile's password store reported a login-database error on the Mac and no credential was available on Linux). |
 
 Rule that follows: the state of the suggestion list cannot be read, so the fallback of section 6.1 applies: `browser_press` refuses the arrow and Enter keys on every field of a form that has a secret field. The `Autofill` domain events are usable to mask autofilled values in snapshots.
+
+## Status
+
+Row BU1 is partial: the snap and flatpak confinement, the Mac prompt, versions 144 to 157 and the suggestion keys are unverified. Open owner action: run `scratch/browser-probes/attach/bu1-snap-probe.sh` (needs root) on a GB10 box and report the endpoint file and whether the connection prompts. The probe sources are in `scratch/browser-probes/attach/`.
 
 ## Decision for the checkpoint
 
