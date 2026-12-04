@@ -17,7 +17,8 @@ use serde_json::json;
 const HOUR: u64 = 3600;
 /// The forge backs up nightly (`ragon-forge-backup.timer`).
 const FORGE_EVERY_SECS: u64 = 24 * HOUR;
-/// Entries read per destination: a bound on the work, newest-first is decided from these.
+/// Entries summed inside one snapshot folder: a bound on the work. The newest entry itself is
+/// chosen from every name, so a long listing cannot hide it.
 const MAX_ENTRIES: usize = 5000;
 
 /// Where one backup lives and how often it should be new.
@@ -31,22 +32,35 @@ pub struct Source {
     pub every_secs: u64,
 }
 
-/// The forge's backup folder, when this node has one.
-pub fn forge_source(host: &dyn Host) -> Option<Source> {
-    let home = host.home()?;
-    let path = format!("{home}/.local/share/dreamference/forge/backups");
-    host.stat_path(&path).ok()?;
-    Some(Source {
-        origin: "forge",
-        path,
-        mount: false,
-        every_secs: FORGE_EVERY_SECS,
-    })
+/// The forge's backup folders, when this node has them: the node's own nightly set in `dumps`
+/// (`ForgeBackup.local_dir`) and, if any peer sent one, `backups` (`ForgeBackup.received_dir`).
+pub fn forge_sources(host: &dyn Host) -> Vec<Source> {
+    let Some(home) = host.home() else {
+        return Vec::new();
+    };
+    let base = format!("{home}/.local/share/dreamference/forge");
+    let mut out = Vec::new();
+    for (folder, only_if_filled) in [("dumps", false), ("backups", true)] {
+        let path = format!("{base}/{folder}");
+        if host.stat_path(&path).is_err() {
+            continue;
+        }
+        if only_if_filled && host.list_dir(&path).map(|n| n.is_empty()).unwrap_or(true) {
+            continue;
+        }
+        out.push(Source {
+            origin: "forge",
+            path,
+            mount: false,
+            every_secs: FORGE_EVERY_SECS,
+        });
+    }
+    out
 }
 
 /// Every source of `node`: the forge's, the ones Admin mode reports, then the additions file's.
 pub fn sources(host: &dyn Host, node: &str, admin: &[Source], config: &FleetConfig) -> Vec<Source> {
-    let mut out: Vec<Source> = forge_source(host).into_iter().collect();
+    let mut out: Vec<Source> = forge_sources(host);
     out.extend(admin.iter().cloned());
     out.extend(
         config
@@ -167,7 +181,7 @@ struct Newest {
 /// The newest entry's time and size. A snapshot folder counts its files one level down.
 fn newest(host: &dyn Host, dir: &str, names: &[String]) -> Option<Newest> {
     let mut best: Option<(String, crate::host::PathStat)> = None;
-    for name in names.iter().take(MAX_ENTRIES) {
+    for name in names {
         let path = format!("{}/{name}", dir.trim_end_matches('/'));
         let Ok(st) = host.stat_path(&path) else {
             continue;
@@ -264,8 +278,8 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
         "age_secs": age,
         "newest_bytes": newest.size,
     });
-    if let Ok(fs) = host.statvfs(dest) {
-        if fs.avail < newest.size.saturating_mul(2) {
+    match host.statvfs(dest) {
+        Ok(fs) if fs.avail < newest.size.saturating_mul(2) => {
             return Item::new(
                 &item_name(source),
                 State::Degraded,
@@ -274,6 +288,16 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
                     "room for fewer than two more backups ({} bytes free)",
                     fs.avail
                 ),
+            )
+            .with_values(values);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return Item::new(
+                &item_name(source),
+                State::Unknown,
+                Weight::Item,
+                format!("free space of {dest} cannot be read: {}", e.kind()),
             )
             .with_values(values);
         }
@@ -430,6 +454,60 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_entry_is_found_past_a_long_listing() {
+        let mut h = tree(GIB, 40 * 86400);
+        let mut names: Vec<String> = (0..6000).map(|i| format!("old{i}.tar")).collect();
+        for n in &names {
+            h.stats.insert(
+                format!("/mnt/bk/{n}"),
+                crate::host::PathStat {
+                    is_dir: false,
+                    size: GIB,
+                    mtime: NOW - 40 * 86400,
+                },
+            );
+        }
+        names.push("last.tar".into());
+        h.stats.insert(
+            "/mnt/bk/last.tar".into(),
+            crate::host::PathStat {
+                is_dir: false,
+                size: GIB,
+                mtime: NOW - 60,
+            },
+        );
+        h.dirs.insert("/mnt/bk".into(), names);
+        assert_eq!(probe_source(&h, &src(false, 86400)).state, State::Ok);
+    }
+
+    #[test]
+    fn an_unreadable_free_space_is_unknown_not_ok() {
+        let mut h = tree(GIB, 60);
+        h.fs.clear();
+        assert_eq!(probe_source(&h, &src(false, 3600)).state, State::Unknown);
+    }
+
+    #[test]
+    fn the_forge_sources_follow_the_real_forge_backup_layout() {
+        // ForgeBackup.local_dir is forge/dumps, received_dir is forge/backups.
+        let base = "/h/.local/share/dreamference/forge";
+        let mut h = FakeHost::default()
+            .stat(&format!("{base}/dumps"), true, 0, NOW)
+            .dir(&format!("{base}/dumps"), &["a.tar.gz"]);
+        h.home = Some("/h".into());
+        let got = forge_sources(&h);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].path.ends_with("/forge/dumps"));
+        // An empty received folder adds nothing; a filled one adds a source.
+        h = h
+            .stat(&format!("{base}/backups"), true, 0, NOW)
+            .dir(&format!("{base}/backups"), &[]);
+        assert_eq!(forge_sources(&h).len(), 1);
+        h = h.dir(&format!("{base}/backups"), &["peer"]);
+        assert_eq!(forge_sources(&h).len(), 2);
+    }
+
+    #[test]
     fn a_snapshot_folder_counts_its_files() {
         let mut h = FakeHost::default()
             .stat("/mnt/bk", true, 0, NOW)
@@ -479,7 +557,7 @@ mod tests {
     #[test]
     fn sources_are_the_forge_folder_admin_folders_and_this_nodes_file_entries() {
         let mut h =
-            FakeHost::default().stat("/h/.local/share/dreamference/forge/backups", true, 0, NOW);
+            FakeHost::default().stat("/h/.local/share/dreamference/forge/dumps", true, 0, NOW);
         h.home = Some("/h".into());
         let cfg = FleetConfig {
             backups: vec![
@@ -509,7 +587,7 @@ mod tests {
         assert_eq!(
             paths,
             [
-                "/h/.local/share/dreamference/forge/backups",
+                "/h/.local/share/dreamference/forge/dumps",
                 "/srv/b",
                 "/mnt/mine"
             ]
