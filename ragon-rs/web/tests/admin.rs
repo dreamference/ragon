@@ -1179,3 +1179,34 @@ async fn reading_the_lists_a_page_polls_is_no_activity_and_ask_and_work_are_unto
     assert_eq!(send(&env, &ask).await.0, StatusCode::OK);
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::LOCKED);
 }
+
+#[tokio::test]
+async fn picker_runs_only_the_selected_nodes_read_and_projects_values() {
+    let env = env("picker", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({
+        "ok": true,
+        "fields": { "switches": [{ "name": "sample_switch", "on": false }] },
+        "once": { "secret": "sample-private-value" },
+    }) };
+    let get = Spec::get(&format!("pick?list=labs.list&node={N2}"));
+    let post = Spec::post("pick", json!({ "node": N2, "list": "labs.list" }));
+    for request in [&get, &post] {
+        let (status, body) = send(&env, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json_of(&body), json!({"items": ["sample_switch"]}));
+    }
+    assert!(env.audit.0.lock().unwrap().is_empty());
+    assert_eq!(send(&env, &get.clone().as_token(CY)).await.0, StatusCode::NOT_FOUND);
+    let mut cross_site = post.clone();
+    cross_site.origin = Some("https://example.test");
+    assert_eq!(send(&env, &cross_site).await.0, StatusCode::FORBIDDEN);
+    let ambiguous = Spec::get(&format!("pick?node={N1}&node={N2}&list=labs.list"));
+    assert_eq!(send(&env, &ambiguous).await.0, StatusCode::BAD_REQUEST);
+    let changing = Spec::post("pick", json!({ "node": N2, "list": "labs.set" }));
+    assert_eq!(send(&env, &changing).await.0, StatusCode::BAD_REQUEST);
+    let unknown = Spec::post("pick", json!({ "node": uuid(3), "list": "labs.list" }));
+    assert_eq!(send(&env, &unknown).await.0, StatusCode::NOT_FOUND);
+    let calls = env.runs.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.node == N2 && call.action == "labs.list" && call.risk == "read" && !call.job));
+}

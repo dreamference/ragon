@@ -576,6 +576,7 @@ async fn serve_command(args: &[String], environment: &Environment) -> i32 {
             return 1;
         }
     };
+    crate::admin::runtime::install(&server, &environment.home);
     let listeners = match bind(port, lan).await {
         Ok(listeners) => listeners,
         Err(err) => {

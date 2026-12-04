@@ -25,6 +25,7 @@ pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod placement;
+pub(crate) mod runtime;
 mod seams;
 mod text;
 
@@ -37,6 +38,7 @@ use std::sync::RwLock;
 
 use axum::Router;
 use axum::extract::ConnectInfo;
+use axum::extract::Query;
 use axum::extract::Request;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -476,7 +478,8 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
-        if !unlocking && (method != Method::GET || rest == "catalogue") {
+        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "pick");
+        if !unlocking && !passive_read && (method != Method::GET || rest == "catalogue") {
             state.active(&caller.user_id, now);
         }
     }
@@ -485,8 +488,33 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         return not_found();
     }
     match (&method, rest.as_str()) {
-        (&Method::GET, "catalogue") => answer(StatusCode::OK, json!({ "actions": server.policy.admin_actions.actions(), "messages": server.policy.admin_actions.messages() })),
+        (&Method::GET, "catalogue") => catalogue(&server),
         (&Method::GET, "nodes") => nodes(&server),
+        (&Method::GET, "pick") => {
+            match Query::<Picker>::try_from_uri(&head.uri) {
+                Ok(Query(query)) => pick(&server, &caller, query).await,
+                Err(_) => failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+            }
+        }
+        // Browsers send Origin on a same-origin POST. Keep the same gate for these reads.
+        (&Method::POST, "catalogue" | "nodes" | "pick") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            if rest == "pick" {
+                return match serde_json::from_slice::<Picker>(&bytes) {
+                    Ok(query) => pick(&server, &caller, query).await,
+                    Err(_) => failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+                };
+            }
+            if !serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).is_ok_and(|fields| fields.is_empty()) {
+                return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+            }
+            if rest == "nodes" { nodes(&server) } else { catalogue(&server) }
+        }
         (&Method::POST, "run") => {
             if !is_json(&headers) {
                 return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
@@ -517,7 +545,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             step_up_route(&server, &caller, &headers, rest == "unlock", &bytes).await
         }
         // Known to the catalogue, built by later rows: answered after every check above.
-        (&Method::GET, "audit" | "pick") => {
+        (&Method::GET, "audit") => {
             failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
         }
         _ => not_found(),
@@ -633,6 +661,61 @@ fn nodes(server: &Server) -> Response {
         })
         .collect();
     answer(StatusCode::OK, json!({ "nodes": list, "here": state.here(now) }))
+}
+
+fn catalogue(server: &Server) -> Response {
+    let catalogue = &server.policy.admin_actions;
+    answer(StatusCode::OK, json!({ "actions": catalogue.actions(), "messages": catalogue.messages() }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Picker {
+    node: String,
+    list: String,
+}
+
+/// A picker runs only an explicitly projected read on the requested node. Its result exposes
+/// only picker values, never the action's original fields, log or once-only values.
+async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -> Response {
+    let catalogue = &server.policy.admin_actions;
+    let bad = || failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    let message = json!({ "type": "admin/pick", "node": node, "list": list });
+    if catalogue.vet_message(&message, &AdminLists::new()).is_err() || !catalogue.is_picker(&list) {
+        return bad();
+    }
+    let parts = server.admin.parts();
+    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+        return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+    }
+    let (collection, key) = match list.as_str() {
+        "labs.list" => ("switches", "name"),
+        _ => return failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+    };
+    let inputs = json!({});
+    if catalogue.vet_inputs(&list, &inputs, &AdminLists::new()).is_err() {
+        return bad();
+    }
+    let effective = resolve(server, caller, &list, &inputs);
+    if effective.risk != "read" || effective.long || effective.cuts || effective.root != "none" {
+        return bad();
+    }
+    let request = RunRequest {
+        node, action: list, inputs, risk: effective.risk, job: false,
+        admin_id: caller.user_id.clone(), admin_name: caller.username.clone(),
+    };
+    match parts.runner.run(request).await {
+        RunAnswer::Done { result } if result["ok"] == true => {
+            let items = result["fields"][collection].as_array()
+                .and_then(|values| values.iter().map(|value| value[key].as_str()).collect::<Option<Vec<_>>>());
+            match items {
+                Some(items) => answer(StatusCode::OK, json!({ "items": items })),
+                None => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
+            }
+        }
+        RunAnswer::Unavailable => failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
+        _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
+    }
 }
 
 /// The primary's own rules on top of the catalogue's `when` rules (§3.5): a pair code for an

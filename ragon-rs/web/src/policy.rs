@@ -780,6 +780,11 @@ admin_pattern!(BASE64, r"^[A-Za-z0-9+/]*={0,2}$");
 admin_pattern!(FIELD_NAME, r"^[A-Za-z][A-Za-z0-9]{0,63}$");
 admin_pattern!(DIGITS, r"^[0-9]{1,9}$");
 
+/// A fleet node id accepted by the Admin request catalogue.
+pub(crate) fn admin_node_id(id: &str) -> bool {
+    UUID.is_match(id)
+}
+
 /// The patterned string kinds.
 fn admin_pattern_of(kind: &str) -> Option<&'static std::sync::LazyLock<regex::Regex>> {
     Some(match kind {
@@ -991,6 +996,11 @@ impl AdminCatalogue {
         self.section["messages"].as_object().expect("checked at parse")
     }
 
+    pub(crate) fn is_picker(&self, source: &str) -> bool {
+        self.section["pickLists"].get(source).is_some()
+            || self.actions().get(source).is_some_and(|action| action["risk"] == "read")
+    }
+
     fn check_fields(&self, owner: &str, fields: &Value) -> Result<(), String> {
         let fields = fields.as_object().ok_or_else(|| format!("policy.json: the fields of `{owner}` must be an object"))?;
         for spec in fields.values() {
@@ -1032,8 +1042,7 @@ impl AdminCatalogue {
             }
         }
         if let Some(source) = kind.strip_prefix("pick:") {
-            let read_action = self.actions().get(source).is_some_and(|action| action["risk"] == "read");
-            return if self.section["pickLists"].get(source).is_some() || read_action {
+            return if self.is_picker(source) {
                 Ok(())
             } else {
                 Err(format!("policy.json: `{kind}` names neither a picker list nor a read action"))
