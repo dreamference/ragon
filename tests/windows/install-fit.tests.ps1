@@ -39,7 +39,8 @@ function Set-TestManifest([switch]$WithoutFit) {
     Assert-Equal $LASTEXITCODE 0
 }
 
-function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls, [switch]$Uninstall, [switch]$FromFile) {
+function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
+                            [switch]$Uninstall, [switch]$FromFile, [switch]$Unelevated) {
     $Calls.Clear()
     $Failure = ""
     $Messages = & {
@@ -72,7 +73,7 @@ try {
     $Installer = [regex]::Replace((Get-Content -LiteralPath (Join-Path $Root "install.ps1") -Raw),
         '(?m)^\$ReleaseKeys = [^\r\n]*', { param($Match) '$ReleaseKeys = @(' + "'" + $Public + "')" })
     $Installer = $Installer.Replace('$Build = [Environment]::OSVersion.Version.Build', '$Build = 26100')
-    $Installer = [regex]::Replace($Installer, '(?m)^(\s*\$Elevated = )[^\r\n]+', '${1}$$true')
+    $Installer = [regex]::Replace($Installer, '(?m)^(\s*\$Elevated = )[^\r\n]+', '${1}-not $$Unelevated')
     # Replace function bodies at platform boundaries, leaving the gate and its calls intact.
     $Tokens = $null; $Errors = $null
     $Tree = [Management.Automation.Language.Parser]::ParseInput($Installer, [ref]$Tokens, [ref]$Errors)
@@ -126,6 +127,8 @@ try {
     $env:RAGON_FIT_FIXTURES = Join-Path $Fixtures "amd395-64"
     $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host"))
     Assert-Equal ($Messages[0] -like "*fit: entry node*") $true
+
+    $null = Invoke-TestInstall "needs an elevated PowerShell" $Check -Unelevated
 
     $env:RAGON_FIT_FIXTURES = Join-Path $Temp "short-disk"
     Copy-Item -LiteralPath (Join-Path $Fixtures "amd395-64") -Destination $env:RAGON_FIT_FIXTURES -Recurse

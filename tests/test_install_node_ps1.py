@@ -1,7 +1,8 @@
 """install.ps1 -Role node: what Linux can check about it without running PowerShell.
 
 The logic itself runs in tests/windows/install-node.tests.ps1 (temp prefix, fake sc.exe, icacls
-and ragon), which windows.yml runs under Windows PowerShell 5.1. Here: the script stays ASCII,
+and ragon), which windows.yml runs under Windows PowerShell 5.1. The installer fit entry-point
+tests exercise elevation and uninstall ordering. Here: the script stays ASCII,
 the node's checks come before anything is placed, the state table matches the Rust one, and the
 record install.ps1 writes is the one `ragon update` (ragon-rs/src/node_update.rs) reads.
 """
@@ -33,15 +34,6 @@ def test_the_node_needs_a_signed_release_and_the_engine_zip_is_checked_before_an
     place = INSTALL.index("# -- install ----")
     assert check < zip_check < place
     assert "if ($null -eq $Signed)" in INSTALL[check - 120 : check]
-
-
-def test_the_node_role_stops_before_any_download_unless_elevated() -> None:
-    elevated = INSTALL.index("the node role needs an elevated PowerShell")
-    assert elevated < INSTALL.index("$ReleaseUrl = ")
-
-
-def test_uninstall_runs_before_any_network_use() -> None:
-    assert INSTALL.index("Uninstall-RagonNode $NodePaths") < INSTALL.index("$ReleaseUrl = ")
 
 
 def test_the_service_is_made_by_the_supervisor_from_the_program_files_copy() -> None:
