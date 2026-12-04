@@ -83,6 +83,37 @@ def test_primary_self_and_pin():
     assert NodeSettings.load()["advertise"] is False  # the switches are untouched
 
 
+def test_explicit_primary_change_replaces_admin_pairing_and_repeating_it_keeps_the_key(
+    monkeypatch, capsys
+):
+    from dreamference.node.node_admin_hop import NodeAdminHop
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.node.node_serve import NodeServe
+
+    member = "member"
+    access = "ssh-ed25519 synthetic sample"
+    NodeSettings.set_self_primary()
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: PRIMARY_ID))
+    pairing = NodeAdminRuntime.pairing_key(access, member)
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: member))
+    monkeypatch.setattr(NodeIdentity, "ensure", classmethod(lambda cls: member))
+    member_pin = NodeAdminHop.primary_key_path()
+    with NodeAdminRuntime.pin_lock():
+        NodeSettings.set_pinned_primary(OTHER_ID)
+        assert NodeAdminRuntime.keep_pin(member_pin, OTHER_ID, b"old public key")
+    assert AccountsMigrate.run_primary(_args(primary_id=PRIMARY_ID), _browse(), _fetch()) == 0
+    assert "Admin pairing from the old primary is cleared" in capsys.readouterr().out
+    assert not member_pin.exists()
+    assert NodeServe.authorize(pairing)
+    new_pin = member_pin.read_bytes()
+    assert NodeAdminRuntime.read_pin(member_pin)[0] == PRIMARY_ID
+    assert AccountsMigrate.run_primary(_args(primary_id=PRIMARY_ID), _browse(), _fetch()) == 0
+    assert member_pin.read_bytes() == new_pin
+    assert AccountsMigrate.run_primary(_args(primary_self=True)) == 0
+    assert not member_pin.exists() and NodeSettings.auth_primary()
+
+
 def test_choose_secondary_lists_advertised_primaries():
     browse = lambda: [  # noqa: E731
         {"node": PRIMARY_ID, "name": "alpha", "auth": "primary", "address": "192.0.2.7"},
