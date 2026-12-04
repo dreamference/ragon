@@ -219,6 +219,8 @@
 /scripts/mac_node_gate.sh                       @dreamference/nodes
 /scripts/mac_node_gate_client.sh                @dreamference/nodes
 /tests/test_mac_node_gate.py                    @dreamference/nodes
+/scripts/amd_linux_node_gate.sh                 @dreamference/nodes @dreamference/quality
+/tests/test_amd_linux_node_gate.py              @dreamference/nodes @dreamference/quality
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
