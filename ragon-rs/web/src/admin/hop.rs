@@ -44,7 +44,7 @@ pub fn text(key: &str, name: &str) -> String {
 /// The primary's account service signing an action token (RS256, the sign-in key).
 pub trait Signer: Send + Sync {
     /// Signs `claims`; `None` when the key cannot be used.
-    fn sign(&self, claims: &Value) -> Option<String>;
+    fn sign(&self, claims: Value) -> Boxed<Option<String>>;
 }
 
 /// The time source (epoch seconds) and the pause between lookups.
@@ -105,6 +105,7 @@ fn canonical(value: &Value) -> String {
 /// Reads the member's one answer line.
 pub fn reply(line: &str) -> Option<Reply> {
     let value: Value = serde_json::from_str(line.trim()).ok()?;
+    value["ok"].as_bool()?;
     let summary = value["summary"].as_str().unwrap_or("").to_string();
     match value["refused"].as_str() {
         Some("update_node") => Some(Reply::Update { summary }),
@@ -115,13 +116,7 @@ pub fn reply(line: &str) -> Option<Reply> {
 
 /// A random single-use nonce.
 fn fresh_nonce() -> String {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_err() {
-        let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
-        bytes.copy_from_slice(&Sha256::digest(seed.as_bytes())[..16]);
-    }
-    hex(&bytes)
+    hex(&rand::random::<[u8; 16]>())
 }
 
 /// The runner that carries an action to a member.
@@ -138,7 +133,7 @@ pub struct Hop {
 
 impl Hop {
     /// The envelope for one request: the signed token and everything the token binds.
-    pub fn envelope(&self, request: &RunRequest, nonce: &str) -> Option<String> {
+    pub async fn envelope(&self, request: &RunRequest, nonce: &str) -> Option<String> {
         let now = self.clock.now();
         let ticket = self.ticket.clone().unwrap_or_default();
         let claims = json!({
@@ -152,7 +147,7 @@ impl Hop {
             "iat": now,
             "exp": now + ENVELOPE_LIFE,
         });
-        let token = self.signer.sign(&claims)?;
+        let token = self.signer.sign(claims).await?;
         Some(
             json!({
                 "token": token,
@@ -181,12 +176,12 @@ impl Hop {
 
     async fn carry(&self, request: RunRequest) -> RunAnswer {
         let name = (self.names)(&request.node);
-        let address = match self.find(&request.node).await {
-            Ok(Some(address)) => address,
-            Ok(None) => return RunAnswer::Failed { reason: text("hop.unreachable", &name) },
-            Err(()) => return RunAnswer::Failed { reason: text("hop.no_pairing", &name) },
+        let address = match tokio::time::timeout(RESOLVE_FOR, self.find(&request.node)).await {
+            Ok(Ok(Some(address))) => address,
+            Ok(Ok(None)) | Err(_) => return RunAnswer::Failed { reason: text("hop.unreachable", &name) },
+            Ok(Err(())) => return RunAnswer::Failed { reason: text("hop.no_pairing", &name) },
         };
-        let Some(envelope) = self.envelope(&request, &fresh_nonce()) else {
+        let Some(envelope) = self.envelope(&request, &fresh_nonce()).await else {
             return RunAnswer::Failed { reason: text("hop.sign", &name) };
         };
         let operation = if request.job { "admin-job start" } else { "admin-action" };
@@ -260,8 +255,8 @@ mod tests {
     }
     struct Sign;
     impl Signer for Sign {
-        fn sign(&self, claims: &Value) -> Option<String> {
-            Some(format!("signed:{}", claims["nonce"]))
+        fn sign(&self, claims: Value) -> Boxed<Option<String>> {
+            Box::pin(async move { Some(format!("signed:{}", claims["nonce"])) })
         }
     }
 
@@ -328,11 +323,11 @@ mod tests {
         assert!(matches!(hop2.run(request(false)).await, RunAnswer::Failed { ref reason } if reason.contains("update it")));
     }
 
-    #[test]
-    fn the_ticket_travels_in_the_envelope_and_its_hash_is_signed() {
+    #[tokio::test]
+    async fn the_ticket_travels_in_the_envelope_and_its_hash_is_signed() {
         let (mut h, _, _) = hop(Arc::new(Here), "{}");
         h.ticket = Some("ticket text".into());
-        let sent: Value = serde_json::from_str(&h.envelope(&request(false), "n").unwrap()).unwrap();
+        let sent: Value = serde_json::from_str(&h.envelope(&request(false), "n").await.unwrap()).unwrap();
         assert_eq!(sent["ticket"], "ticket text");
         assert_eq!(sent["token"], "signed:\"n\"");
     }

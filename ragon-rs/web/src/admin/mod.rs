@@ -649,10 +649,8 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
 fn nodes(server: &Server) -> Response {
     let now = server.admin.clock.now();
     let state = server.admin.state();
-    let list: Vec<Value> = server
-        .admin
-        .parts()
-        .fleet
+    let fleet = server.admin.parts().fleet;
+    let list: Vec<Value> = fleet
         .nodes()
         .into_iter()
         .map(|node| {
@@ -660,7 +658,7 @@ fn nodes(server: &Server) -> Response {
             json!({ "id": node.id, "name": node.name, "lock": lock })
         })
         .collect();
-    answer(StatusCode::OK, json!({ "nodes": list, "here": state.here(now) }))
+    answer(StatusCode::OK, json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) }))
 }
 
 fn catalogue(server: &Server) -> Response {

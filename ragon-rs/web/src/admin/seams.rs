@@ -87,6 +87,10 @@ pub struct NodeInfo {
 /// The nodes the primary may carry an action to.
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
+
+    fn primary(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A primary that knows only itself.
