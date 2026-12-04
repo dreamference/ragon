@@ -13,3 +13,8 @@ path = "src/lib.rs"
 
 [dependencies]
 serde_json = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+codex-utils-home-dir = { workspace = true }
+libc = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }

@@ -23,8 +23,20 @@ pub fn serve() -> i32 {
 pub fn run_cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("serve") => serve(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("clear") if args.len() == 1 => {
+            let result = codex_utils_home_dir::find_codex_home()
+                .and_then(|home| crate::clean::clear_profile(home.as_path()));
+            match result {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("ragon browser clear: {error}");
+                    1
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: ragon browser serve");
+            eprintln!("usage: ragon browser <serve|clear>");
             2
         }
     }
