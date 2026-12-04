@@ -871,8 +871,13 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
     };
     match outcome {
-        RunAnswer::Started { job } => {
-            admin.state().bind_group(&locked, &job);
+        RunAnswer::Started { job, member } => {
+            // Without a member job board, no completion read can release a bound lock.
+            if member && !admin.jobs.board().tracks_member_jobs() {
+                release();
+            } else {
+                admin.state().bind_group(&locked, &job);
+            }
             write("ok", Some(&job));
             let first = json!({ "ok": true, "job": job, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());

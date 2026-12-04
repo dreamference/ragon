@@ -32,7 +32,7 @@ pub struct RunRequest {
 #[derive(Clone, Debug)]
 pub enum RunAnswer {
     /// A job started: its id. The node's change lock stays until [`super::Admin::finished`].
-    Started { job: String },
+    Started { job: String, member: bool },
     /// The action ran: its result envelope (ADMIN_UI §4.3).
     Done { result: Value },
     /// The action failed: a line for people, with no input values.

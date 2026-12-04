@@ -77,6 +77,9 @@ pub struct LogChunk {
 
 /// The primary's view of jobs on every node.
 pub trait JobBoard: Send + Sync {
+    /// Whether this board can observe a member job finishing and release its change lock.
+    fn tracks_member_jobs(&self) -> bool { true }
+
     /// The index entries (id, node, action, admin, started, ended, state), optionally of one node.
     fn list(&self, node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>>;
     /// One job's record: secrets already replaced.
@@ -91,6 +94,8 @@ pub trait JobBoard: Send + Sync {
 pub struct NoBoard;
 
 impl JobBoard for NoBoard {
+    fn tracks_member_jobs(&self) -> bool { false }
+
     fn list(&self, _node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>> {
         Box::pin(async { Err(JobError::Unavailable) })
     }
@@ -146,7 +151,7 @@ impl Jobs {
         *self.life.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn board(&self) -> Arc<dyn JobBoard> {
+    pub(super) fn board(&self) -> Arc<dyn JobBoard> {
         self.board.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 

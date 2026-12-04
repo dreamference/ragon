@@ -439,7 +439,7 @@ async fn job_routes_sit_behind_the_admin_checks_and_a_key_reaches_none_of_them()
 #[tokio::test]
 async fn cancel_stops_the_job_lets_go_of_the_lock_and_a_repeated_nonce_gets_the_first_answer() {
     let (env, board) = with_board("cancel").await;
-    *env.answer.lock().unwrap() = RunAnswer::Started { job: JOB2.into() };
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: JOB2.into(), member: true };
     let run = send(&env, &Spec::post("run", run_body(N1, "node.add", json!({}), 10))).await;
     assert_eq!(run.0, StatusCode::ACCEPTED, "{}", run.1);
     assert_eq!(held(&env).await["action"], "node.add", "the running job holds its node's lock");

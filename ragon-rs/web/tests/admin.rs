@@ -825,7 +825,7 @@ async fn an_account_with_no_password_cannot_use_what_needs_step_up() {
 #[tokio::test]
 async fn a_repeated_nonce_returns_the_first_job() {
     let env = env("t8-nonce", true, &[]).await;
-    *env.answer.lock().unwrap() = RunAnswer::Started { job: "0123456789abcdef".into() };
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "0123456789abcdef".into(), member: false };
     let first = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 9))).await;
     assert_eq!(first.0, StatusCode::ACCEPTED);
     assert_eq!(json_of(&first.1)["job"], "0123456789abcdef");
@@ -921,7 +921,7 @@ async fn a_request_the_catalogue_refuses_runs_nothing_and_logs_no_input() {
 #[tokio::test]
 async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     let env = env("t22", true, &[]).await;
-    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into() };
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into(), member: false };
     let ana = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1))).await;
     assert_eq!(ana.0, StatusCode::ACCEPTED);
     // The same node, another admin: refused, naming the holder and the action.
@@ -935,7 +935,7 @@ async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     // Reads always answer, during a change too, and never take the lock.
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 3)).as_token(BO)).await.0, StatusCode::OK);
-    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into() };
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into(), member: false };
     // Another node has its own lock.
     assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.start", json!({}), 4)).as_token(BO)).await.0, StatusCode::ACCEPTED);
     // The refused request's nonce is free again: when the job ends, the same request runs.
@@ -954,6 +954,21 @@ async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     env.server.admin.finished(N2, "aaaaaaaaaaaaaaaa");
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
     assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.stop", json!({}), 5))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_member_job_without_a_board_releases_its_change_lock() {
+    let env = env("member-no-board", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into(), member: true };
+    let start = Spec::post("run", run_body(N2, "chat.start", json!({}), 1));
+    let (status, body) = send(&env, &start).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(json_of(&body)["job"], "aaaaaaaaaaaaaaaa");
+    assert_eq!(send(&env, &start).await.1, body);
+    assert_eq!(runs(&env), 1);
+
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
+    assert_eq!(send(&env, &Spec::post("run", run_body(N2, "chat.stop", json!({}), 2))).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

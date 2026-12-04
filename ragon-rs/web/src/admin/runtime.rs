@@ -447,7 +447,7 @@ esac
             assert!(matches!(parts.runner.run(old).await, RunAnswer::Failed { reason } if reason.contains("update it")));
 
             let job = RunRequest { action: "server.stop".into(), job: true, ..request.clone() };
-            assert!(matches!(parts.runner.run(job).await, RunAnswer::Started { job } if job == "0123456789abcdef"));
+            assert!(matches!(parts.runner.run(job).await, RunAnswer::Started { job, member: true } if job == "0123456789abcdef"));
 
             let missing = RunRequest { node: unpaired.into(), ..request.clone() };
             assert!(matches!(parts.runner.run(missing).await, RunAnswer::Failed { reason } if reason.contains("Pair ")));
