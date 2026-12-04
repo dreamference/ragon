@@ -43,6 +43,7 @@ from dreamference.remote import (
     remote_settings,
 )
 from dreamference.remote.remote_settings import CLIENT_ARCHIVES
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
 BOX = "relay.example.org"
@@ -1531,7 +1532,12 @@ def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):
         "setup_key",
         classmethod(lambda cls, d, t, n, ephemeral=False: f"KEY for {n}"),
     )
+    tls = ModelGateTls.directory()
+    tls.mkdir(parents=True, exist_ok=True)
+    (tls / CA_CERT).write_text("gate certificate")
+    (tls / "web-ca.pem").write_text("web certificate")
     bundle = RemoteAccess.bundle(RemoteSettings.read(), "tok", NODE_ID, "laptop")
+    assert (bundle["gate_ca"], bundle["web_ca"]) == ("gate certificate", "web certificate")
     assert bundle["setup_key"] == "KEY for client laptop" and bundle["node"] == NODE_ID
     assert bundle["management_url"] == "https://relay.example.org:443"
     assert bundle["relay"] == "rels://relay.example.org:33080"
