@@ -388,6 +388,7 @@ async fn codexs_own_client_reaches_the_overlay_name_under_the_pin_alone() {
     let (real, _) = node(&gate, &[OVERLAY], NODE, Info::Answer).await;
     let home = home("codex", Some((NODE, &gate)));
     let proven = auth::prove_overlay(&resolves_to(real), OVERLAY, real.port(), &home, NODE).await.expect("proven");
+    assert_eq!(proven.binding.node_id, NODE);
     let pin = proven.binding.ca_path.clone();
     proxy::bind_overlay(Some(proven.binding));
     let url = format!("https://{OVERLAY}:{}/v1/models", real.port());
@@ -399,7 +400,7 @@ async fn codexs_own_client_reaches_the_overlay_name_under_the_pin_alone() {
     let (squatter, _) = node(&other, &[OVERLAY], NODE, Info::Answer).await;
     let roots = home.join("os-roots.pem");
     std::fs::write(&roots, other.cert.pem()).unwrap();
-    proxy::bind_overlay(Some(auth::ProvenOverlay { node_name: String::new(), binding: proxy::OverlayBinding { name: OVERLAY.into(), addresses: vec![squatter], ca_pem: gate.cert.pem().into_bytes(), ca_path: pin.clone() } }.binding));
+    proxy::bind_overlay(Some(proxy::OverlayBinding { node_id: NODE.into(), name: OVERLAY.into(), addresses: vec![squatter], ca_pem: gate.cert.pem().into_bytes(), ca_path: pin.clone() }));
     let url = format!("https://{OVERLAY}:{}/v1/models", squatter.port());
     assert!(codex_client(&pin, Some(&roots)).get(&url).send().await.is_err(), "the pin is the only root");
 

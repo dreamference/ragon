@@ -107,6 +107,8 @@ pub fn is_overlay_host(url: &str) -> bool {
 /// "proven" never outlives the session that proved it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayBinding {
+    /// The node id confirmed by the overlay proof under this CA.
+    pub node_id: String,
     pub name: String,
     pub addresses: Vec<std::net::SocketAddr>,
     pub ca_pem: Vec<u8>,
