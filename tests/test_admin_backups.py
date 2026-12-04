@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from dreamference.admin import catalogue
-from dreamference.admin.backups import AdminBackups, BackupError
+from dreamference.admin.backup_error import BackupError
+from dreamference.admin.backups import AdminBackups
 from dreamference.admin.runner import AdminRunner
 
 PASS = "correct horse battery"

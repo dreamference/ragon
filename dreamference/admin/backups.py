@@ -28,6 +28,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.admin.backup_error import BackupError
+
 FORMAT: Final[str] = "ragon-backup"
 VERSION: Final[int] = 1
 SALT_BYTES: Final[int] = 16
@@ -66,10 +68,6 @@ MESSAGES: Final[dict[str, str]] = {
 }
 
 Applier = Callable[[bytes], None]
-
-
-class BackupError(ValueError):
-    """A refusal with a sentence the admin can read; it never names a secret."""
 
 
 class AdminBackups:

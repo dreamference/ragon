@@ -325,4 +325,5 @@
 /dreamference/admin/fleet_file.py                 @dreamference/security @dreamference/web
 /tests/test_admin_fleet_file.py                   @dreamference/security @dreamference/web
 /dreamference/admin/backups.py                    @dreamference/security @dreamference/web
+/dreamference/admin/backup_error.py                @dreamference/security @dreamference/web
 /tests/test_admin_backups.py                      @dreamference/security @dreamference/web
