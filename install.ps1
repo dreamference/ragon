@@ -28,7 +28,8 @@ app included: the script records the app it installed (desktop-app, beside the b
 
 Before preparing an install, the script checks the release manifest's signature and runs the fit
 check it lists. A node install stops if that check fails or classifies the machine as client only.
-An uninstall does not need the fit check or a release download.
+If disk space is short, free the reported space or pass -NoModel to provision the node now
+and obtain the weights later. An uninstall does not need the fit check or a release download.
 
 PREVIEW. Windows builds are not signed yet. Smart App Control, which is on in new Windows 11
 installs, blocks unsigned programs outright: it must be off to run Ragon (Windows Security,
@@ -52,7 +53,8 @@ param(
     [switch]$RemoveData,
     [switch]$NoSshd,
     [int]$Port = 8000,
-    [string[]]$EngineArgs = @()
+    [string[]]$EngineArgs = @(),
+    [switch]$NoModel
 )
 
 $ErrorActionPreference = "Stop"
@@ -744,7 +746,12 @@ function Show-Fit($Fit) {
         Fail "this machine cannot be a Ragon node: $(Get-FitReason $Fit) Nothing was installed. Install the client here (-Role client) and use a node on your network."
     }
     $Warning = Get-FitDiskWarning $Fit
-    if ($Warning) { Say "  WARNING: $Warning" }
+    if ($Warning) {
+        Say "  WARNING: $Warning"
+        if ($Role -eq "node" -and -not $NoModel) {
+            Fail "free more disk space before installing a Ragon node, or pass -NoModel to provision it without weights. Nothing was installed."
+        }
+    }
 }
 
 function Show-FitUnavailable([string]$Reason, [bool]$RequiredFit) {
