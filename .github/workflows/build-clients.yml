@@ -262,6 +262,14 @@ jobs:
       # limit, cancel, fetched, the Command Line Tools refusal) and the per-job Seatbelt profile on
       # the real thing, in a copy outside /Users: the profile hides every home, so a stand-in built
       # under one could not start unless copied out.
+      # A disposable runner has no node install. Give the Seatbelt probe a real, readable
+      # state directory so an absent path cannot turn its runtime denial into a text-only check.
+      - name: Prepare the node state directory for the Seatbelt test
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        run: |
+          state="/Library/Application Support/Ragon"
+          sudo mkdir -p "$state"
+          ls "$state" > /dev/null
       - name: Node job runner and its Seatbelt profile
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
