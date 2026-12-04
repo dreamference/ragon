@@ -171,7 +171,13 @@ class RemoteNodePeer:
 
     @classmethod
     def enrol(
-        cls, ca_certificate: Path, management_url: str, setup_key: str, node_id: str, yes: bool
+        cls,
+        ca_certificate: Path,
+        management_url: str,
+        setup_key: str,
+        node_id: str,
+        yes: bool,
+        peer_name: str | None = None,
     ) -> bool:
         """Installs the client and the CA if needed, and brings the node up as a peer.
 
@@ -181,6 +187,7 @@ class RemoteNodePeer:
             setup_key: A one-time setup key, spent here.
             node_id: The node's id.
             yes: Never wait for input.
+            peer_name: The previously enrolled label when recovering a missing peer.
 
         Returns:
             bool: True when `netbird up` succeeded.
@@ -196,7 +203,7 @@ class RemoteNodePeer:
                 ca_certificate,
                 management_url,
                 key_file,
-                RemoteSettings.node_peer_name(node_id),
+                peer_name or RemoteSettings.node_peer_name(node_id),
             ),
         )
         try:
