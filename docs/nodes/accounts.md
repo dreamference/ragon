@@ -149,6 +149,15 @@ ragon-admin node primary <node id>     # a secondary changes its primary
 ragon-admin node primary --self        # this node becomes the primary
 ```
 
+### Changing a node’s primary
+
+On the receiving node, run `ragon-admin node primary <new primary id>`. A former
+primary stops using its own accounts. Export them first with `ragon-admin node user export`
+if you need to keep them. Then run `ragon-admin node add <receiving node>` on the new
+primary to install its Admin signing key. Changing primary (including `--self`) clears
+the previous Admin pairing. Selecting the same primary again keeps it. For an older
+pairing, repeat `node add` from the current primary to bind its ID to its key.
+
 ## Admin commands
 
 On the primary, `ragon-admin node user` manages accounts (the full list is in

@@ -669,6 +669,9 @@ Import an export.
 
 #### `ragon-admin node primary`
 
+For the demotion and Admin pairing sequence, see
+[Changing a node’s primary](../nodes/accounts.md#changing-a-nodes-primary).
+
 Show, pin (<node id>) or take (--self) the authentication primary.
 
 | Option | Description |
