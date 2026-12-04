@@ -1,10 +1,11 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { IdeContext } from "./context";
-import { ContextSocket, FrameDecoder, encodeFrame, handleMessage, unsafeDirectoryReason } from "./ipc";
+import { ContextSocket, FrameDecoder, MAX_FRAME_BYTES, encodeFrame, handleMessage, unsafeDirectoryReason } from "./ipc";
 
 const pos = (line: number, character: number) => ({ line, character });
 const context: IdeContext = {
@@ -96,6 +97,83 @@ describe("socket", () => {
       client.write(encodeFrame(request("ide-context")));
     });
     expect(reply).toMatchObject({ resultType: "success", requestId: "r1" });
+  });
+
+  const ask = (file: string, chunks: Buffer[]) =>
+    new Promise<unknown>((resolve, reject) => {
+      const client = net.createConnection(file);
+      const decoder = new FrameDecoder();
+      client.on("data", (c) => {
+        const [first] = decoder.push(c);
+        if (first) { client.end(); resolve(first); }
+      });
+      client.on("error", reject);
+      client.on("connect", async () => {
+        for (const c of chunks) { client.write(c); await new Promise((r) => setTimeout(r, 20)); }
+      });
+    });
+
+  it("answers a frame split across several writes", async () => {
+    const file = path.join(tmp(), "ipc", "ipc.sock");
+    socket = new ContextSocket(file, () => context);
+    await socket.start();
+    const frame = encodeFrame(request("ide-context"));
+    const reply = await ask(file, [frame.subarray(0, 2), frame.subarray(2, 10), frame.subarray(10)]);
+    expect(reply).toMatchObject({ resultType: "success", requestId: "r1" });
+  });
+
+  it("drops a connection that announces an oversized frame", async () => {
+    const file = path.join(tmp(), "ipc", "ipc.sock");
+    socket = new ContextSocket(file, () => context);
+    await socket.start();
+    const bad = Buffer.alloc(4);
+    bad.writeUInt32LE(MAX_FRAME_BYTES + 1, 0);
+    await new Promise<void>((resolve, reject) => {
+      const client = net.createConnection(file, () => client.write(bad));
+      client.on("close", () => resolve());
+      client.on("error", () => resolve());
+      setTimeout(() => reject(new Error("not dropped")), 2000);
+    });
+  });
+
+  it("does not take over a live socket, and the first keeps serving", async () => {
+    const file = path.join(tmp(), "ipc", "ipc.sock");
+    socket = new ContextSocket(file, () => context);
+    await socket.start();
+    const second = new ContextSocket(file, () => context);
+    await expect(second.start()).rejects.toThrow(/already served/);
+    second.dispose();
+    expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
+  });
+
+  it("replaces a stale socket file left by a dead process", async () => {
+    const file = path.join(tmp(), "ipc", "ipc.sock");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // A socket file nobody listens on, as a killed editor leaves it: bind in a child that is killed.
+    const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, "SIGKILL"))`]);
+    await new Promise((r) => child.on("exit", r));
+    expect(fs.existsSync(file)).toBe(true);
+    socket = new ContextSocket(file, () => context);
+    await socket.start();
+    expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
+  });
+
+  it("dispose leaves a socket another instance re-created at the path", async () => {
+    const file = path.join(tmp(), "ipc", "ipc.sock");
+    const older = new ContextSocket(file, () => context);
+    await older.start();
+    fs.rmSync(file); // the newer window takes the path over after the older one's file went
+    socket = new ContextSocket(file, () => context);
+    await socket.start();
+    older.dispose();
+    expect(fs.existsSync(file)).toBe(true);
+    expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
+  });
+
+  it("refuses to listen in a directory owned by another user", () => {
+    const stat = fs.statSync(os.tmpdir());
+    const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
+    expect(unsafeDirectoryReason({ uid: uid + 1, mode: 0o700, isDirectory: true }, uid)).toMatch(/another user/);
   });
 
   it("refuses to listen in a directory others can write to", async () => {

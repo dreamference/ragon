@@ -18,8 +18,8 @@ import type { IdeContext, Range } from "./context";
 export const IPC_VERSION = 0;
 export const IDE_CONTEXT_METHOD = "ide-context";
 export const NO_HANDLER_ERROR = "no-handler-for-request";
-/** A frame longer than this is a protocol violation; the connection is dropped. */
-export const MAX_FRAME_BYTES = 256 * 1024 * 1024;
+/** A frame longer than this is a protocol violation; the connection is dropped. The only request is a small JSON. */
+export const MAX_FRAME_BYTES = 1024 * 1024;
 
 export interface IpcRequest {
   type: "request";
@@ -120,6 +120,8 @@ export function defaultSocketPath(codexHome?: string): string {
 /** The socket server. Start it with the provider that reads the editor; `dispose` closes it and removes the file. */
 export class ContextSocket {
   private server: net.Server | null = null;
+  /** Inode of the socket file this instance created, so `dispose` never removes another instance's file. */
+  private ino: number | null = null;
 
   constructor(
     private readonly socketPath: string,
@@ -133,7 +135,7 @@ export class ContextSocket {
     const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
     const reason = unsafeDirectoryReason({ uid: stat.uid, mode: stat.mode, isDirectory: stat.isDirectory() }, uid);
     if (reason !== null) throw new Error(`refusing to listen in ${dir}: ${reason}`);
-    fs.rmSync(this.socketPath, { force: true });
+    await this.clearStaleSocket();
     const server = net.createServer((socket) => {
       const decoder = new FrameDecoder();
       socket.on("data", (chunk) => {
@@ -152,15 +154,48 @@ export class ContextSocket {
       server.once("error", reject);
       server.listen(this.socketPath, () => {
         fs.chmodSync(this.socketPath, 0o600);
+        this.ino = fs.statSync(this.socketPath).ino;
         resolve();
       });
     });
     this.server = server;
   }
 
+  /** Removes a leftover socket file; throws when a live listener (another window or product) owns the path. */
+  private async clearStaleSocket(): Promise<void> {
+    if (!fs.existsSync(this.socketPath)) return;
+    const outcome = await new Promise<string>((resolve) => {
+      const probe = net.createConnection(this.socketPath);
+      probe.once("connect", () => { probe.destroy(); resolve("live"); });
+      probe.once("error", (e: NodeJS.ErrnoException) => resolve(e.code ?? "error"));
+    });
+    if (outcome === "live") throw new Error(`${this.socketPath} is already served by another editor`);
+    if (outcome === "ECONNREFUSED" || outcome === "ENOENT") fs.rmSync(this.socketPath, { force: true });
+  }
+
+  /** Closes the listener. Node unlinks the listening path on close, so a file that is no longer ours is moved aside meanwhile. */
   dispose(): void {
+    const ino = this.ino;
+    this.ino = null;
+    let aside: string | null = null;
+    if (ino !== null) {
+      try {
+        if (fs.statSync(this.socketPath).ino !== ino) {
+          aside = `${this.socketPath}.${process.pid}.keep`;
+          fs.renameSync(this.socketPath, aside);
+        }
+      } catch {
+        aside = null; // already gone
+      }
+    }
     this.server?.close();
     this.server = null;
-    fs.rmSync(this.socketPath, { force: true });
+    if (aside !== null) {
+      try {
+        fs.renameSync(aside, this.socketPath);
+      } catch {
+        // nothing to restore
+      }
+    }
   }
 }
