@@ -3955,7 +3955,25 @@ def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(cap
         else:
             assert err == "", case["name"]
 
-    # Unreadable file (directory at the file path fails read_text with OSError even as root).
+    # Invalid UTF-8 bytes and deep nesting (>32 levels, or Python RecursionError depth) warn and return single.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xfe{}")
+    capsys.readouterr()
+    assert NodeSettings.role() == ROLE_SINGLE
+    assert "malformed" in capsys.readouterr().err
+
+    path.write_text('{"a": ' + ("[" * 32) + ("]" * 32) + "}", encoding="utf-8")
+    capsys.readouterr()
+    assert NodeSettings.role() == ROLE_SINGLE
+    assert capsys.readouterr().err == ""
+
+    for deep in (33, 2000):
+        path.write_text('{"a": ' + ("[" * deep) + ("]" * deep) + "}", encoding="utf-8")
+        capsys.readouterr()
+        assert NodeSettings.role() == ROLE_SINGLE
+        assert "malformed" in capsys.readouterr().err
+
+    # Unreadable file (directory at the file path fails read_bytes with OSError even as root).
     if path.exists():
         path.unlink()
     path.mkdir(parents=True, exist_ok=True)
@@ -3964,13 +3982,40 @@ def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(cap
     assert "could not read" in capsys.readouterr().err
     path.rmdir()
 
-    # Primary display name: browse match within 2 s wins; otherwise short id (`node-` + 8 hex).
+    # Primary display name: clamped <=2 s browse match wins; host/address values fall back to `node-<8 hex>`.
     pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
     NodeSettings.set_pinned_primary(pin)
-    assert NodeSettings.primary_name() == "node-7c1e0c7a"
+    seen_timeouts: list[int] = []
     monkeypatch.setattr(
         NodeBrowser,
         "browse",
-        classmethod(lambda cls, timeout=6: [{"node": pin, "name": "primary-box"}]),
+        classmethod(lambda cls, timeout=6: seen_timeouts.append(timeout) or []),
+    )
+    assert NodeSettings.primary_name(timeout=10) == "node-7c1e0c7a"
+    assert seen_timeouts == [2]
+    assert NodeSettings.short_id("host.local") == "node-unknown"
+    assert NodeSettings.short_id("short") == "node-unknown"
+
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(
+            lambda cls, timeout=6: [
+                {
+                    "node": pin,
+                    "name": "primary-box",
+                    "host": "primary-box.local",
+                    "address": "192.0.2.10",
+                }
+            ]
+        ),
     )
     assert NodeSettings.primary_name() == "primary-box"
+
+    for bad_name in ("primary-box.local", "192.0.2.10", "fe80::1"):
+        monkeypatch.setattr(
+            NodeBrowser,
+            "browse",
+            classmethod(lambda cls, timeout=6, n=bad_name: [{"node": pin, "name": n}]),
+        )
+        assert NodeSettings.primary_name() == "node-7c1e0c7a"
