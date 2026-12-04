@@ -44,6 +44,7 @@ from dreamference.remote.remote_settings import (
     CODE_MINUTES,
     ENROL_PORT,
     NETBIRD_VERSION,
+    NODE_PEER_PREFIXES,
     OVERLAY_DOMAIN,
     RELAY_PORT,
     SETUP_KEY_MAX_MINUTES,
@@ -414,6 +415,29 @@ class RemoteAccess:
         return True
 
     @classmethod
+    def _refresh_gate_leaf(cls) -> bool:
+        """Issue and stage the gate leaf under the existing CA for the next TLS handshake."""
+        from dreamference.vllm_server.model_gate import GATE_DIR
+        from dreamference.vllm_server.model_gate_tls import (
+            CA_CERT,
+            CA_KEY,
+            STAGED_DIR,
+            ModelGateTls,
+        )
+
+        folder = ModelGateTls.directory()
+        try:
+            staged_ca = GATE_DIR / STAGED_DIR / CA_CERT
+            if staged_ca.exists() and staged_ca.read_bytes() != (folder / CA_CERT).read_bytes():
+                raise ValueError("the gate and the stored node CA differ; restore the node CA")
+            if (folder / CA_CERT).exists() != (folder / CA_KEY).exists():
+                raise ValueError("the node CA is incomplete; restore it before running setup")
+            return ModelGateTls.stage(ModelGateTls.ensure(folder), GATE_DIR)
+        except (ImportError, OSError, ValueError) as exc:
+            print(f"❌ Could not update the gate certificate: {exc}")
+            return False
+
+    @classmethod
     def _stage_node_peer(cls, run: dict[str, Any]) -> bool:
         """Enrols the node as a peer (once), checks its name and writes `remote.json`.
 
@@ -442,19 +466,28 @@ class RemoteAccess:
                 f"Run ragon-admin remote setup {dns_name} again."
             )
             return False
-        label = cls.node_label(dns_name, token, RemoteSettings.node_peer_name(run["node_id"]))
-        if label != overlay_name:
+        held = RemoteSettings.held_overlay_name(run["node_id"], run["existing"])
+        expected = held or overlay_name
+        label = cls.node_label(dns_name, token, expected.split(".", 1)[0])
+        if label != expected:
             RemoteSettings.write(record)
+            if held:
+                cls._refresh_gate_leaf()
+                cls._advertise(None)
             print(
-                f"❌ Management names this node {label or 'nothing'}, not {overlay_name}; clients find the node "
+                f"❌ Management names this node {label or 'nothing'}, not {expected}; clients find the node "
                 "only by the latter. `ragon-admin remote peers` shows the peers; remove a stale one with "
                 f"`remote revoke`, then run ragon-admin remote setup {dns_name} again."
             )
             return False
+        record["overlay_name"] = label
+        record["overlay_domain"] = expected.split(".", 1)[1]
         record["node_peer"] = True
         RemoteSettings.write(record)
-        cls._advertise(overlay_name)
-        print(f"✅ Remote access is up. This node is {overlay_name} in the overlay.")
+        if not cls._refresh_gate_leaf():
+            return False
+        cls._advertise(label)
+        print(f"✅ Remote access is up. This node is {label} in the overlay.")
         print("   To enrol a laptop: on the node's LAN, run `ragon-admin remote code` here,")
         print("   then `ragon node remote join --code <the 8 digits>` on the laptop.")
         return True
@@ -619,12 +652,12 @@ class RemoteAccess:
         while True:
             peers = RemoteControlPlane.peers(dns_name, token) or []
             labels = [
-                str(peer.get("dns_label", "")).lower()
+                str(peer.get("dns_label", "")).lower().rstrip(DOT)
                 for peer in peers
                 if str(peer.get("name", "")).lower() == peer_name
             ]
             if labels:
-                return labels[0]
+                return labels[0] if len(labels) == 1 else None
             if time.monotonic() >= deadline:
                 return None
             time.sleep(2)
@@ -1016,9 +1049,7 @@ class RemoteAccess:
             else ""
         )
         domain = str(record.get("overlay_domain") or OVERLAY_DOMAIN).strip().lower().strip(DOT)
-        labels = {
-            f"{prefix}{node_id.strip().lower()}.{domain}" for prefix in ("ragon-", "mightling-")
-        }
+        labels = {f"{prefix}{node_id.strip().lower()}.{domain}" for prefix in NODE_PEER_PREFIXES}
         claimants = []
         own_seen = False
         for peer in peers:
@@ -1365,6 +1396,8 @@ class RemoteAccess:
 
             shutil.rmtree(RemoteSettings.folder(), ignore_errors=True)
             cls._advertise(None)
+            if (record or {}).get("node_peer") and not cls._refresh_gate_leaf():
+                left.append("the overlay name on the gate certificate")
             if left:
                 print(f"❌ Not removed: {', '.join(left)}.")
                 status = 1
