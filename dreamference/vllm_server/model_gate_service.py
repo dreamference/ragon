@@ -93,6 +93,7 @@ GateCompat = gate_compat.ModelGateCompat
 
 # Answered by the gate itself, never forwarded: what the gate is doing, as JSON.
 PROBE_PATH: Final[str] = "/ragon-gate"
+METRICS_PATH: Final[str] = "/metrics"
 
 # Methods, framings and status values the code compares against.
 METHOD_GET: Final[str] = "GET"
@@ -156,7 +157,7 @@ STALE_S: Final[float] = 180.0
 READ_ONLY_PATHS: Final[tuple[str, ...]] = (
     "/health",
     "/v1/models",
-    "/metrics",
+    METRICS_PATH,
     "/get_model_info",
     "/get_server_info",
     "/server_info",
@@ -180,10 +181,12 @@ REFUSAL_CODE: Final[str] = "benchmark_running"
 # backoff. Never a real delay: an hour here would hang a turn for a day.
 RETRY_AFTER: Final[str] = "0"
 
-DROPPED_REQUEST_HEADERS: Final[tuple[bytes, ...]] = (
+NODE_ID_HEADER: Final[str] = "X-Ragon-Node-Id"
+DROPPED_HEADERS: Final[tuple[bytes, ...]] = (
     b"connection",
     b"keep-alive",
     b"proxy-connection",
+    NODE_ID_HEADER.lower().encode("ascii"),
 )
 # Replaced when the gate sends a body of its own, or the engine's key.
 FRAMING_HEADERS: Final[tuple[bytes, ...]] = (b"content-length", b"transfer-encoding")
@@ -538,7 +541,7 @@ class ModelGateService:
             bytes: The head to send to the engine.
         """
         dropped = (
-            DROPPED_REQUEST_HEADERS
+            DROPPED_HEADERS
             + (FRAMING_HEADERS if length is not None else ())
             + ((AUTHORIZATION,) if key else ())
         )
@@ -1542,11 +1545,22 @@ class ModelGateService:
     def answer_headers(
         self, method: str, path: str, headers: list[tuple[bytes, bytes]]
     ) -> list[tuple[str, str]]:
-        """The headers the gate adds to an engine answer: CORS, and the limit headers on `/v1/responses`."""
+        """Add CORS, response limits, and this gate's identity on model probes."""
         extra = self.origin_headers(headers)
-        if method == POST and path.split("?", 1)[0] == RESPONSES_PATH:
+        route = path.split("?", 1)[0]
+        if method == POST and route == RESPONSES_PATH:
             extra += GateCompat.limit_headers()
+        if method in READ_METHODS and route == METRICS_PATH:
+            extra += self.model_identity_header()
         return extra
+
+    def model_identity_header(self) -> list[tuple[str, str]]:
+        """The responding gate's stable node ID, from the gate's own state."""
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        node_id = node.get("node_id")
+        if isinstance(node_id, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", node_id):
+            return [(NODE_ID_HEADER, node_id)]
+        return []
 
     async def respond_preflight(self, writer: asyncio.StreamWriter, head: bytes) -> None:
         """Answers an `OPTIONS` request: 204, with CORS headers only for an allowed origin."""
@@ -1797,6 +1811,7 @@ class ModelGateService:
             HTTP_OK_FLOOR,
             "OK",
             GateCompat.models(record, path),
+            self.model_identity_header(),
             head_only=method == METHOD_HEAD,
         )
 

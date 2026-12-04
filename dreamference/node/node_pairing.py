@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
+from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.node_browser import NodeBrowser
 
 if TYPE_CHECKING:
@@ -272,11 +273,10 @@ class NodePairing:
         attempts = 0
         while True:
             attempts += 1
-            for node in NodeBrowser.browse():
-                if node.get("node") == node_id:
-                    address = node["address"]
-                    cls._refresh_name(record, node.get("name"))
-                    break
+            node = cls._advertised(node_id)
+            if node is not None:
+                address = node["address"]
+                cls._refresh_name(record, node.get("name"))
             if address is not None or time.monotonic() >= deadline:
                 break
             if attempts == 1:
@@ -291,6 +291,52 @@ class NodePairing:
             "until": time.monotonic() + cls.resolve_reuse_s,
         }
         return address
+
+    @classmethod
+    def _advertised(cls, node_id: str) -> dict[str, str] | None:
+        return next((node for node in NodeBrowser.browse() if node.get("node") == node_id), None)
+
+    @classmethod
+    def model_probe_address(cls, node_id: str) -> str | None:
+        """Resolve the model socket for a watched pairing without updating pairing files.
+
+        Args:
+            node_id: The stable node ID from the pairing.
+
+        Returns:
+            The numeric model socket, including any IPv6 scope, or None.
+        """
+        record = next((record for record in cls.paired() if record["node"] == node_id), None)
+        if record is None:
+            return None
+        address = (
+            record.get("address") if record.get("address_fixed") else record.get("overlay_name")
+        )
+        if address:
+            endpoint = cls._model_socket(address, DEFAULT_MODEL_PORT)
+            if endpoint or record.get("address_fixed"):
+                return endpoint
+        advertised = cls._advertised(node_id)
+        if advertised is None:
+            return None
+        return cls._model_socket(advertised["address"], advertised.get("port", DEFAULT_MODEL_PORT))
+
+    @classmethod
+    def _model_socket(cls, address: str, port: str | int) -> str | None:
+        try:
+            addresses = socket.getaddrinfo(address, port, type=socket.SOCK_STREAM)
+        except (OSError, UnicodeError):
+            return None
+        if not addresses:
+            return None
+        _, _, _, _, sock = min(addresses, key=lambda answer: answer[0] != socket.AF_INET)
+        match sock:
+            case (str(host), port):
+                return f"{host}:{port}"
+            case (str(host), port, _, scope_id):
+                scope = f"%{scope_id}" if scope_id else ""
+                return f"[{host}{scope}]:{port}"
+        return None
 
     @classmethod
     def _drop_stored_address(cls, record: dict[str, Any]) -> None:

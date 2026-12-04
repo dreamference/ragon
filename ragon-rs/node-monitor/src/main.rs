@@ -1,7 +1,15 @@
 use ragon_node_monitor::{
-    Config, collect, host::RealHost, metrics, sampler::Sampler, status_json, status_text,
+    Config, collect,
+    fleet::{Fleet, FleetHost, RealFleetHost},
+    host::RealHost,
+    metrics,
+    sampler::Sampler,
+    status_json, status_text,
     store::Store,
 };
+use std::ffi::OsStr;
+use std::io;
+use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 
 const USAGE: &str =
@@ -137,6 +145,22 @@ fn usage() -> i32 {
     2
 }
 
+fn connect_notifier(name: &OsStr) -> io::Result<UnixDatagram> {
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+        if let Some(abstract_name) = name.as_encoded_bytes().strip_prefix(b"@") {
+            socket.connect_addr(&SocketAddr::from_abstract_name(abstract_name)?)?;
+            return Ok(socket);
+        }
+    }
+    socket.connect(name)?;
+    Ok(socket)
+}
+
 /// `run`: samples at the intervals of section 3 into the store until killed.
 fn run_sampler(args: Vec<String>) -> i32 {
     let mut config = Config::default();
@@ -188,9 +212,37 @@ fn run_sampler(args: Vec<String>) -> i32 {
     };
     let host = RealHost { root };
     let mut sampler = Sampler::new(now());
+    let fleet_host = RealFleetHost::new(&host);
+    let mut fleet = Fleet::default();
+    let notifier = match std::env::var_os("NOTIFY_SOCKET")
+        .as_deref()
+        .map(connect_notifier)
+        .transpose()
+    {
+        Ok(notifier) => notifier,
+        Err(e) => {
+            eprintln!("cannot open systemd notification socket: {e}");
+            return 1;
+        }
+    };
+    if let Some(socket) = &notifier {
+        if let Err(e) = socket.send(b"READY=1") {
+            eprintln!("cannot notify systemd that the monitor is ready: {e}");
+            return 1;
+        }
+    }
     loop {
         if let Err(e) = sampler.tick(now(), &host, &config, &mut store) {
             eprintln!("sample not stored: {e}");
+        }
+        let time = fleet_host.now();
+        if fleet.due(time) {
+            let watched = fleet_host.watched_pairings();
+            let paired: Vec<_> = watched.iter().map(String::as_str).collect();
+            fleet.tick(time, &paired, &fleet_host);
+        }
+        if let Some(socket) = &notifier {
+            let _ = socket.send(b"WATCHDOG=1");
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
@@ -275,7 +327,22 @@ fn default_db() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_window;
+    use super::{UnixDatagram, connect_notifier, parse_window};
+
+    #[test]
+    fn connects_to_the_service_manager_notification_socket() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("notify");
+        let listener = UnixDatagram::bind(&path).unwrap();
+        listener
+            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+            .unwrap();
+        let socket = connect_notifier(path.as_os_str()).unwrap();
+        socket.send(b"READY=1").unwrap();
+        let mut bytes = [0; 32];
+        let length = listener.recv(&mut bytes).unwrap();
+        assert_eq!(&bytes[..length], b"READY=1");
+    }
 
     #[test]
     fn windows_parse_with_units() {

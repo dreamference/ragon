@@ -15,6 +15,12 @@ pub struct HttpResponse {
     pub elapsed: Duration,
 }
 
+/// A model-port answer with the identity asserted by the responding gate.
+pub struct ModelResponse {
+    pub node_id: Option<String>,
+    pub response: HttpResponse,
+}
+
 /// What a command printed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CmdOutput {
@@ -110,6 +116,33 @@ fn request(
     parse_http_response(&raw, start.elapsed())
 }
 
+fn time_left(deadline: Instant) -> io::Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(remaining)
+}
+
+fn model_response(raw: &[u8], elapsed: Duration) -> io::Result<ModelResponse> {
+    let response = parse_http_response(raw, elapsed)?;
+    let head = String::from_utf8_lossy(raw);
+    let mut ids = head
+        .split("\r\n")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("x-ragon-node-id")
+                .then(|| value.trim())
+        });
+    let node_id = ids
+        .next()
+        .filter(|_| ids.next().is_none())
+        .map(str::to_owned);
+    Ok(ModelResponse { node_id, response })
+}
+
 /// Splits a raw HTTP/1.0 answer into its status and body.
 pub fn parse_http_response(raw: &[u8], elapsed: Duration) -> io::Result<HttpResponse> {
     let text = String::from_utf8_lossy(raw);
@@ -132,6 +165,46 @@ pub fn parse_http_response(raw: &[u8], elapsed: Duration) -> io::Result<HttpResp
 /// The real machine. `root` is prefixed to every file read, so `--proc-root` can point at a copy.
 pub struct RealHost {
     pub root: PathBuf,
+}
+
+impl RealHost {
+    pub(crate) fn model_get(
+        &self,
+        address: SocketAddr,
+        path: &str,
+        timeout: Duration,
+    ) -> io::Result<ModelResponse> {
+        let start = Instant::now();
+        let deadline = start + timeout;
+        let mut stream = TcpStream::connect_timeout(&address, time_left(deadline)?)?;
+        let request =
+            format!("GET {path} HTTP/1.0\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+        let mut pending = request.as_bytes();
+        while !pending.is_empty() {
+            stream.set_write_timeout(Some(time_left(deadline)?))?;
+            let written = stream.write(pending)?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            pending = &pending[written..];
+        }
+
+        // Recompute the timeout on each read so a trickling response cannot extend the budget.
+        let mut raw = Vec::new();
+        let mut buffer = [0; 8192];
+        loop {
+            stream.set_read_timeout(Some(time_left(deadline)?))?;
+            let read = stream.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            if raw.len() + read > 4 << 20 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            raw.extend_from_slice(&buffer[..read]);
+        }
+        model_response(&raw, start.elapsed())
+    }
 }
 
 impl Host for RealHost {
@@ -278,6 +351,24 @@ impl Host for RealHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_identity_only_comes_from_one_response_header() {
+        for (raw, expected) in [
+            (
+                "HTTP/1.1 200 OK\r\nx-rAgon-Node-ID: node-a\r\n\r\n{}",
+                Some("node-a"),
+            ),
+            ("HTTP/1.1 200 OK\r\n\r\nx-ragon-node-id: node-a", None),
+            (
+                "HTTP/1.1 200 OK\r\nx-ragon-node-id: node-a\r\nx-ragon-node-id: node-b\r\n\r\n{}",
+                None,
+            ),
+        ] {
+            let model = model_response(raw.as_bytes(), Duration::ZERO).unwrap();
+            assert_eq!(model.node_id.as_deref(), expected);
+        }
+    }
 
     #[test]
     fn splits_status_and_body() {

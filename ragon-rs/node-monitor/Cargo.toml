@@ -2,7 +2,8 @@
 # `status --json` runs each probe of section 3 once and prints the item states and the node state.
 # No history, no actions, no messages, no service. The host is reached only through the `Host` trait
 # (src/host.rs), so the tests feed recorded bodies and a stubbed /proc, statvfs and systemctl. It
-# opens connections to loopback only. A crate of its own so `cargo test` alongside its sibling crates
+# probes local services over loopback and paired nodes on their resolved model ports. A crate of
+# its own so `cargo test` alongside its sibling crates
 # needs no Codex workspace; versions are the Codex workspace's, so building inside it adds no
 # second copy of any crate. It is not a dependency of the launcher and ships through the release
 # installer in a later phase, so codex_branded_builder.py's build list is unchanged.
