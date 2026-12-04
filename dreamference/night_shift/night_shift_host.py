@@ -78,6 +78,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "tcp-tunnel",
         "audit",
         "docs",
+        "desk",
         "chat",
         "signal",
         "ledger",
