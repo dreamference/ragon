@@ -45,11 +45,16 @@ const CARRY_OVER_DB_PREFIXES: &[&str] =
 /// Points Codex at `~/.ragon`, creating it and carrying over session history on first run.
 ///
 /// An explicit `CODEX_HOME` is respected, so tests and users can still choose a folder.
-pub fn use_ragon_home() {
-    // On a secondary node, refuse `ragon chat start|serve|<adapter> setup` before creating
-    // `~/.ragon`, migrating `~/.codex`, or letting `arg0` write helper directories (§2.2, §8 T3).
-    #[cfg(unix)]
-    crate::chat::exit_if_secondary_bridge_argv(std::env::args_os());
+pub fn use_ragon_home(_command: clap::Command) {
+    use_ragon_home_with_guard(|| {
+        #[cfg(unix)]
+        crate::chat::exit_if_secondary_bridge_argv(_command, std::env::args_os());
+    });
+}
+
+pub(crate) fn use_ragon_home_with_guard(guard: impl FnOnce()) {
+    // Refuse secondary bridges before home creation, migration, or helper setup.
+    guard();
     // Refine mode's `--refine`/`--no-refine` become its variable here, for the same reason.
     crate::refine::export_flag();
     // The compatibility mode's `--compat` becomes its variable here too (compat.rs).
