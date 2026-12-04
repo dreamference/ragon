@@ -29,6 +29,14 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_service_file import NodeServiceFile
 
 
+@pytest.fixture(autouse=True)
+def _this_machine_is_a_node():
+    """The forge runs on a node: its id exists (the backup and the tick never make one)."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    NodeIdentity.ensure()
+
+
 def test_systemctl_that_cannot_run_reads_as_a_failure_with_the_reason(monkeypatch):
     def broken(*_, **__):
         raise subprocess.TimeoutExpired(["systemctl"], 120)
@@ -294,7 +302,7 @@ def test_a_tick_that_restarted_for_the_source_does_no_more_work(tick, monkeypatc
 def oauth_step(monkeypatch):
     seen = {"restarts": 0, "ensure": []}
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
-    monkeypatch.setattr(NodeIdentity, "ensure", classmethod(lambda cls: "n-1"))
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "n-1"))
 
     def restart(cls):
         seen["restarts"] += 1

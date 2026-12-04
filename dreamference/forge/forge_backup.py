@@ -192,14 +192,28 @@ class ForgeBackup:
 
     @classmethod
     def node_id(cls) -> str:
-        """Return this node's id, made when it has none.
+        """Return this node's id, never making one.
+
+        The hourly backup and the forge's tick call this unattended. A node id that is missing
+        there means something removed it, and a fresh one would silently move the node away from
+        the id every secondary pins as its primary (and re-key the forge's sign-in client), so the
+        caller fails loudly instead. The id is made only by the commands that set a node up.
 
         Returns:
             str: This node's id.
+
+        Raises:
+            RuntimeError: This machine has no node id.
         """
         from dreamference.node.node_identity import NodeIdentity
 
-        return NodeIdentity.ensure()
+        node_id = NodeIdentity.read()
+        if node_id is None:
+            raise RuntimeError(
+                "this machine has no node id (~/.config/dreamference/node-id); not making a new "
+                "one here, because every secondary pins the old one. Restore the file from a backup."
+            )
+        return node_id
 
     @classmethod
     def send(cls, folder: Path, record: dict[str, Any]) -> bool:

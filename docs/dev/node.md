@@ -6,7 +6,7 @@ Ragon is a client and a node, and `ragon` finds the node.
 
 ## Node or client
 
-- A **node** is a machine with `~/.config/dreamference/node-id` (written by `server start`, `codex build`, every `desktop` command, `node enable` and `node id`): its `ragon` uses loopback and never browses.
+- A **node** is a machine with `~/.config/dreamference/node-id` (written by `server start`, `codex build`, every `desktop` command, `node enable` and `node id`): its `ragon` uses loopback and never browses. The id is made only by those commands: the forge's hourly tick and backup (`ForgeBackup.node_id`) read it and fail loudly when it is missing, because a fresh id moves the node away from the primary every secondary pins (and re-keys the forge's sign-in client).
 - Anything else is a **client**: the launcher (`ragon-rs/src/node.rs`) resolves the model server through tiers:
   1. `DREAMFERENCE_VLLM_HOST`/`vllm_host`;
   2. `RAGON_NODE`;

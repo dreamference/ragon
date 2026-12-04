@@ -24,6 +24,14 @@ def never(*_, **__):
     pytest.fail("called")
 
 
+@pytest.fixture(autouse=True)
+def _this_machine_is_a_node():
+    """The forge runs on a node: its id exists (the backup and the tick never make one)."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    NodeIdentity.ensure()
+
+
 def test_a_record_that_cannot_list_its_repositories_gives_no_plan(monkeypatch):
     def unreadable(cls, token=None):
         raise RuntimeError("the forge did not list /repos/search (HTTP 500)")

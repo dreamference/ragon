@@ -27,6 +27,14 @@ BECOME_MIRROR = ForgeMove.__dict__["become_mirror"]
 
 
 @pytest.fixture(autouse=True)
+def _this_machine_is_a_node():
+    """The forge runs on a node: its id exists (the backup and the tick never make one)."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    NodeIdentity.ensure()
+
+
+@pytest.fixture(autouse=True)
 def _no_systemd(monkeypatch):
     calls = []
     monkeypatch.setattr(

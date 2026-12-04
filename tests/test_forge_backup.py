@@ -363,3 +363,14 @@ def test_forge_backup_host_name_is_the_short_name_without_the_domain(monkeypatch
 def test_forge_backup_unistr_passes_none_through_and_decodes_escapes():
     assert ForgeBackup.unistr(None) is None
     assert ForgeBackup.unistr("a\\0041\\u0042\\+000043\\U00000044\\\\") == "aABCD\\"
+
+
+def test_the_backup_and_the_tick_never_make_a_node_id(tmp_path):
+    from dreamference.node.node_identity import NodeIdentity
+
+    assert NodeIdentity.read() is None
+    with pytest.raises(RuntimeError, match="no node id"):
+        ForgeBackup.node_id()
+    assert NodeIdentity.read() is None
+    made = NodeIdentity.ensure()
+    assert ForgeBackup.node_id() == made
