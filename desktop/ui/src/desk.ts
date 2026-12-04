@@ -5,6 +5,7 @@
 // helpers plus an RpcClient session so scripted-server tests run in Node without a browser.
 
 import { joinPath, parentOf, resolvedPath, treeEntries } from "./files";
+import type { CommandExecResponse } from "./protocol/v2/CommandExecResponse";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { RpcClient } from "./rpc";
@@ -121,7 +122,7 @@ export async function ensureDeskFolder(client: RpcClient, home: string): Promise
     // The creation command also reports permission errors.
   }
   const windows = /^[A-Za-z]:[\\/]/.test(home) || home.startsWith("\\\\");
-  const result = await client.request("command/exec", {
+  const result = (await client.request("command/exec", {
     command: windows ? ["cmd.exe", "/d", "/c", "mkdir", "Documents\\Ragon"] : ["mkdir", "-p", "Documents/Ragon"],
     cwd: home,
     sandboxPolicy: {
@@ -131,7 +132,7 @@ export async function ensureDeskFolder(client: RpcClient, home: string): Promise
       excludeTmpdirEnvVar: true,
       excludeSlashTmp: true,
     },
-  });
+  })) as CommandExecResponse;
   // Another window may have created the directory while this request was running.
   try {
     await client.request("fs/readDirectory", { path: target });
@@ -156,8 +157,6 @@ export const DESK_FILE_EXTENSIONS = new Set([
   // Text
   "txt", "log", "json", "yaml", "yml", "xml", "eml",
 ]);
-
-const HIDDEN_DESK_DIRS = new Set([".git", "tmp", "node_modules", "__pycache__"]);
 
 /** Whether a file belongs in the plain Files list (§6.2). */
 export function isDeskFile(pathOrName: string): boolean {
@@ -577,13 +576,13 @@ export async function probeDeskFolder(client: RpcClient, cwd: string): Promise<b
   ).map((entry) => entry.fileName);
   if (!isDeskFolder(entries)) return false;
 
-  const git = await client.request("command/exec", {
+  const git = await (client.request("command/exec", {
     command: ["git", "rev-parse", "--git-dir"],
     cwd,
     timeoutMs: 2000,
     outputBytesCap: 1024,
     sandboxPolicy: { type: "readOnly", networkAccess: false },
-  }).catch(() => null);
+  }) as Promise<CommandExecResponse>).catch(() => null);
   return isDeskFolder(entries, git?.exitCode === 0);
 }
 
