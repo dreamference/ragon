@@ -159,6 +159,7 @@
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
+/ragon-rs/browser/src/policy.rs                  @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /scripts/search_eval.py                           @dreamference/web

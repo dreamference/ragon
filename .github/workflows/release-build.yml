@@ -374,6 +374,36 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard
+      # The browser server's unit tests and its Linux workspace-sandbox integration check
+      # (specs/DREAMFERENCE_RAGON_BROWSER_USE.md §7.4, §12.2), against the `ragon` binary built above.
+      - name: Test the browser server
+        run: |
+          ragon_bin="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          if [[ ! -x "$ragon_bin" ]]; then
+            echo "::error::built ragon binary missing at $ragon_bin"
+            exit 1
+          fi
+          command -v bwrap >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap)
+          python - <<'PYTHON'
+          import subprocess
+          from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
+
+          for argv in SandboxPrerequisite.fix_commands() or []:
+              subprocess.run(["sudo", *argv], check=True)
+          PYTHON
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-browser
+          output="$(
+            RAGON_SANDBOX_BINARY="$ragon_bin" \
+            CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+            CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+              ~/.cargo/bin/cargo test --release -p ragon-browser --lib \
+                policy::tests::workspace_sandbox_cannot_write_policy_or_saved_sites -- --exact --ignored 2>&1
+          )" || { printf '%s\n' "$output"; exit 1; }
+          printf '%s\n' "$output"
+          grep -q "1 passed; 0 failed; 0 ignored" <<<"$output"
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
