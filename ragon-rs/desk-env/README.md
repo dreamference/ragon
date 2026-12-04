@@ -34,12 +34,15 @@ Run `python3 --memory-cap 512M script.py` to set the limit for one invocation.
 On Linux nodes the default and maximum are 4 GiB. Elsewhere Python is uncapped
 unless a size is configured or passed. Native and fallback converters share
 `.conversion.lock` in the bundle root. Setup must create this file ahead
-of time, and the desk sandbox should give conversions write access to this
-file while mounting the bundle directory and runtimes read-only. Keep the
-same lock file across concurrent conversions. Each conversion gets 1 GiB
-and 60 seconds once it holds the lock. Linux uses a user scope when available and POSIX falls back to an
-address-space limit. Windows uses a Job Object. LibreOffice gets a fresh
-profile for each invocation.
+of time; conversions open it read-only so the bundle directory and runtimes
+can be mounted read-only. Keep the same lock file across concurrent
+conversions. Each conversion gets 1 GiB and 60 seconds once it holds the
+lock, supervised so killing the caller's process group tears down the
+conversion and cleans up before releasing the lock. Linux uses a user scope
+(`MemoryMax=1G`, `RuntimeMaxSec=60s`) when available and falls back to an
+address-space limit; macOS skips `RLIMIT_AS` and enforces the lock and
+60-second supervisor limit. Windows uses a Job Object. LibreOffice gets a
+fresh profile for each invocation.
 
 The shims do not fetch dependencies. Python, Node and native document tools
 run inside the desk thread's sandbox, which governs network access for code

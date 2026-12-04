@@ -22,6 +22,7 @@ sys.path.extend(map(str, SITES))
 EXTRA = ROOT / "extra"
 
 from desk_limits import (  # noqa: E402
+    CONVERSION_SECONDS,
     GIB,
     apply_address_limit,
     conversion_lock,
@@ -221,10 +222,12 @@ def convert(name: str, args: list[str]) -> int:
     else:
         native = native_command(name)
 
-    with handle_termination(), conversion_lock(ROOT / ".conversion.lock"):
-        scope = scope_for(GIB)
+    with handle_termination(), conversion_lock(ROOT / ".conversion.lock") as lock_fd:
+        scope = scope_for(GIB, CONVERSION_SECONDS)
         if name == "soffice":
-            with tempfile.TemporaryDirectory(prefix="ragon-office-") as directory:
+            with tempfile.TemporaryDirectory(
+                prefix="ragon-office-", ignore_cleanup_errors=True
+            ) as directory:
                 profile = Path(directory) / "profile"
                 user = profile / "user"
                 user.mkdir(parents=True)
@@ -237,13 +240,18 @@ def convert(name: str, args: list[str]) -> int:
                     *office_args,
                 ]
                 bounded = [*scope, *command] if scope else _worker("_exec", str(GIB), *command)
-                return run_conversion(bounded, {**os.environ, "TMPDIR": directory})
+                return run_conversion(
+                    bounded,
+                    {**os.environ, "TMPDIR": directory},
+                    lock_fd=lock_fd,
+                    cleanup_dir=Path(directory),
+                )
         if native is not None:
             command = [str(native), *args]
             bounded = [*scope, *command] if scope else _worker("_exec", str(GIB), *command)
         else:
             bounded = [*scope, *_worker("_pdf", "0" if scope else str(GIB), name, *args)]
-        return run_conversion(bounded)
+        return run_conversion(bounded, lock_fd=lock_fd)
 
 
 def install_check(name: str, args: list[str]) -> int:
