@@ -57,6 +57,7 @@ fn config(dir: &std::path::Path) -> Config {
         forge_url: None,
         phone_admin: None,
         monitor: None,
+        monitor_store: None,
         accounts_url: None,
         state_dir,
         port: 3100,

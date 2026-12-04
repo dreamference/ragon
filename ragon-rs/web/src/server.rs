@@ -98,6 +98,8 @@ pub struct Config {
     pub phone_admin: Option<PathBuf>,
     /// `ragon-node-monitor`, for `/status` and `/api/monitor/status` (monitor_status.rs); none: the routes answer 404.
     pub monitor: Option<PathBuf>,
+    /// The node monitor's SQLite outbox. None when there is no configured store.
+    pub monitor_store: Option<PathBuf>,
     /// The primary's accounts service for the Account page (`http://127.0.0.1:8000` when `None`), overridden by tests.
     pub accounts_url: Option<String>,
 }
@@ -151,6 +153,7 @@ impl Config {
             public_names: Vec::new(),
             phone_admin: None,
             monitor: None,
+            monitor_store: None,
             accounts_url: None,
         }
     }
@@ -488,6 +491,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/telegram/pending-pairs/approve", post(telegram_pending_pairs_approve))
         .route("/api/telegram/pending-pairs/decline", post(telegram_pending_pairs_decline))
         .route("/api/monitor/status", get(monitor_json))
+        .route(&server.policy.monitor_notices.path, get(monitor_notices))
         .route("/status", get(monitor_page))
         .route("/api/forge", get(forge_status))
         .route("/forge", any(forge_proxy))
@@ -554,6 +558,9 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         return secured(text(StatusCode::FORBIDDEN, "Requests from other sites are refused.\n"));
     }
     let path = request.uri().path();
+    if path == server.policy.monitor_notices.path {
+        return secured(next.run(request).await);
+    }
     // A signed-in user's JWT opens the socket and the voice upload as a Bearer (AUTH §5.9, §14.4),
     // beside the cookies; it is checked with the accounts service.
     // A phone bridge's binding key is a Bearer too (§14.1): the socket, uploads and the files an
@@ -701,6 +708,45 @@ async fn monitor_json(State(server): State<Arc<Server>>) -> Response {
     match server.monitor.status(program).await {
         Ok(value) => json_response(StatusCode::OK, value),
         Err(reason) => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": reason })),
+    }
+}
+
+/// The bound admin's outbox after an exclusive delivery id, independent of sync.
+async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
+    let identity = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
+        Some(token) if !same_owner_token(&server, token) => server.verify_served(token).await,
+        _ => None,
+    };
+    let Some(identity) = identity.filter(|identity| server.policy.monitor_notices.permits(identity)) else {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "an admin phone bridge's binding key is needed" }));
+    };
+    let Ok(Query(query)) = Query::<Vec<(String, String)>>::try_from_uri(&uri) else {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid query" }));
+    };
+    let after = match query.as_slice() {
+        [] => Some(0),
+        [(key, value)] if key == "after" && value.is_empty() => Some(0),
+        [(key, value)] if key == "after" && value.bytes().all(|byte| byte.is_ascii_digit()) => value.parse::<i64>().ok(),
+        _ => None,
+    };
+    let Some(after) = after else {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "error": "after must be a non-negative delivery id" }));
+    };
+    let Some(path) = server.config.monitor_store.clone() else {
+        return json_response(StatusCode::NOT_FOUND, json!({ "error": "no node monitor store" }));
+    };
+    // A stalled SQLite read must leave room for the rest of the web server.
+    static READ_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = READ_SLOT.try_acquire() else {
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the monitor outbox is busy" }));
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        ragon_node_monitor::store::Store::read_recipient_notices(&path, after, &identity.user_id)
+    });
+    match read.await {
+        Ok(Ok(batch)) => json_response(StatusCode::OK, json!(batch)),
+        _ => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the monitor outbox is unavailable" })),
     }
 }
 
@@ -1841,6 +1887,7 @@ mod tests {
             forge_url: None,
             phone_admin: None,
             monitor: None,
+            monitor_store: None,
             accounts_url: None,
         })
         .unwrap();
@@ -1904,6 +1951,7 @@ mod tests {
             forge_url: None,
             phone_admin: None,
             monitor: None,
+            monitor_store: None,
             accounts_url: None,
         })
         .unwrap();
@@ -1989,6 +2037,7 @@ mod tests {
             forge_url: None,
             phone_admin: None,
             monitor: None,
+            monitor_store: None,
             accounts_url: None,
         })
         .unwrap()

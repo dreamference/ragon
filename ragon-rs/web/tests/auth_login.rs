@@ -77,6 +77,10 @@ async fn accounts() -> String {
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
                     // A phone bridge's binding key for ann (AUTH §14.1): the service names the key.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "bridge-0123456789abcdef" }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk-user") {
+                    (200, json!({ "username": "fixture-user", "user_id": 7, "role": "user", "key_name": "bridge-0123456789abcdef" }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk-other") {
+                    (200, json!({ "username": "fixture-admin", "user_id": 8, "role": "admin", "key_name": "bridge-fedcba9876543210" }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-own") {
                     // ann's own API key: not a binding.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "laptop" }))
@@ -234,6 +238,87 @@ async fn a_token_the_service_does_not_know_is_not_handed_over() {
     assert!(!server.login.has_session());
     let login = Login::new("127.0.0.1:9");
     assert!(login.verify("at1").await.is_none(), "an unreachable service opens nothing");
+}
+
+#[tokio::test]
+async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_outbox() {
+    use ragon_node_monitor::fleet_alerts::{Alerts, Event, Kind, Notice};
+    use ragon_node_monitor::store::Store;
+
+    let (mut server, dir) = server_for("monitor-notices").await;
+    let db = dir.0.join("fixture.sqlite");
+    let missing_store = req("GET", "/api/monitor/notices")
+        .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&server, missing_store).await.0, StatusCode::NOT_FOUND);
+    Arc::get_mut(&mut server).unwrap().config.monitor_store = Some(db.clone());
+    let (_, device_token) = ragon_web_server::auth::add_device(&server.config.state_dir, "fixture").unwrap();
+    let device_cookie = format!("{}={device_token}", ragon_web_server::auth::DEVICE_COOKIE);
+    let response = |method: &str, path: &str, credential: &str| {
+        let request = match credential {
+            "none" => req(method, path),
+            "device" => req(method, path).header(header::COOKIE, &device_cookie),
+            token => req(method, path).header(header::AUTHORIZATION, format!("Bearer {token}")),
+        };
+        request.body(Body::empty()).unwrap()
+    };
+
+    let (status, body) = call(&server, response("GET", "/api/monitor/notices", "sk-ragon-bk1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "notices": [], "latest": null }));
+    assert!(!db.exists(), "a poll does not create the outbox");
+
+    let event = Event {
+        kind: Kind::Red,
+        node: "fixture-node".into(),
+        component: "backup".into(),
+        day: 1,
+        reason: String::new(),
+        more: 0,
+        children: 0,
+        ring: true,
+        acked: false,
+        fresh: false,
+        red_secs: 0,
+    };
+    let mut store = Store::open(&db).unwrap();
+    let alerts = Alerts::new(Default::default());
+    for (time, recipient) in [(100, "7"), (200, "8"), (300, "7"), (400, "8")] {
+        store.save_fleet_alerts_with_notices(&alerts, time, &[Notice { recipient, events: vec![event.clone()] }]).unwrap();
+    }
+    drop(store);
+
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/monitor-notices.json")).unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let request = response(
+            case["method"].as_str().unwrap(),
+            case["uri"].as_str().unwrap(),
+            case["credential"].as_str().unwrap(),
+        );
+        let (status, body) = call(&server, request).await;
+        assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{}", case["name"]);
+        if let Some(ids) = case.get("ids") {
+            let value: Value = serde_json::from_str(&body).unwrap();
+            let notices = value["notices"].as_array().unwrap();
+            assert_eq!(value["latest"], 3);
+            let delivered: Vec<&Value> = notices.iter().map(|notice| &notice["id"]).collect();
+            assert_eq!(json!(delivered), *ids);
+            for notice in notices {
+                assert_eq!(notice["recipient"], "7");
+                assert_eq!(notice["node"], "fixture-node");
+                assert_eq!(notice["severity"], "critical");
+                assert_eq!(notice["link"], "/status");
+                assert_eq!(notice["ring"], true);
+                assert!(notice["text"].as_str().unwrap().contains("backup"));
+            }
+        }
+    }
+
+    std::fs::write(&db, "not a database").unwrap();
+    let (status, body) = call(&server, response("GET", "/api/monitor/notices", "sk-ragon-bk1")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!body.contains("fixture.sqlite"));
 }
 
 #[tokio::test]

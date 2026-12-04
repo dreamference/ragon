@@ -536,6 +536,7 @@ mod tests {
             forge_url: None,
             phone_admin: None,
             monitor: None,
+            monitor_store: None,
             accounts_url: None,
         })
         .unwrap();
