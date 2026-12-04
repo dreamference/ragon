@@ -910,6 +910,267 @@ fn find_program(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+// -- the node's role (specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md §2.1) -------------------------
+
+/// The file under `~/.config/dreamference` holding advertise switches and the node's role.
+pub const NODE_ADVERTISE_FILE: &str = "node-advertise.json";
+
+/// Maximum nesting depth accepted when scanning `node-advertise.json`.
+const MAX_ROLE_JSON_DEPTH: usize = 32;
+
+/// This node's role in a Ragon network (`~/.config/dreamference/node-advertise.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeRole {
+    /// A lone install (no file, or neither `primary` nor `auth = "primary"`): treated as primary.
+    Single,
+    /// The network's primary node (`"auth": "primary"`).
+    Primary,
+    /// A secondary node pinning another node's id (`"primary": "<node id>"`).
+    Secondary { primary_id: String },
+}
+
+/// Reads this node's role from `<home>/.config/dreamference/node-advertise.json`.
+///
+/// A missing file is [`NodeRole::Single`]. An unreadable or malformed file prints one warning on
+/// stderr and returns [`NodeRole::Single`], never refusing a lone user's bridges. When both
+/// `"primary"` and `"auth": "primary"` are present, `"primary"` wins ([`NodeRole::Secondary`]).
+pub fn node_role(home: &Path) -> NodeRole {
+    let path = home
+        .join(".config")
+        .join("dreamference")
+        .join(NODE_ADVERTISE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return NodeRole::Single,
+        Err(err) => {
+            eprintln!(
+                "warning: could not read {}: {err}; treating this node as single",
+                path.display()
+            );
+            return NodeRole::Single;
+        }
+    };
+    match parse_node_role(&text) {
+        Some(role) => role,
+        None => {
+            eprintln!(
+                "warning: {} is malformed; treating this node as single",
+                path.display()
+            );
+            NodeRole::Single
+        }
+    }
+}
+
+/// Short display form of a node id (`node-` + up to 8 characters) when no browse answers.
+/// Never echoes a host name or IP address.
+pub fn short_node_id(node_id: &str) -> String {
+    let trimmed = node_id.trim();
+    let bare = trimmed.strip_prefix("node-").unwrap_or(trimmed);
+    let prefix: String = bare
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if prefix.is_empty() {
+        "node-unknown".to_string()
+    } else {
+        format!("node-{prefix}")
+    }
+}
+
+/// Parses the JSON object of `node-advertise.json` into a [`NodeRole`], or `None` when malformed.
+pub fn parse_node_role(text: &str) -> Option<NodeRole> {
+    let mut chars = text.chars().peekable();
+    skip_json_space(&mut chars);
+    let (primary, auth) = role_object(&mut chars, 0)?;
+    skip_json_space(&mut chars);
+    if chars.next().is_some() {
+        return None;
+    }
+    if let Some(primary_id) = primary {
+        Some(NodeRole::Secondary { primary_id })
+    } else if auth.as_deref() == Some("primary") {
+        Some(NodeRole::Primary)
+    } else {
+        Some(NodeRole::Single)
+    }
+}
+
+fn skip_json_space(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while chars.peek().is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+        chars.next();
+    }
+}
+
+fn role_object(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    depth: usize,
+) -> Option<(Option<String>, Option<String>)> {
+    if depth > MAX_ROLE_JSON_DEPTH || chars.next()? != '{' {
+        return None;
+    }
+    skip_json_space(chars);
+    let mut primary: Option<String> = None;
+    let mut auth: Option<String> = None;
+    if chars.peek() == Some(&'}') {
+        chars.next();
+        return Some((primary, auth));
+    }
+    loop {
+        let key = json_string_strict(chars)?;
+        skip_json_space(chars);
+        if chars.next()? != ':' {
+            return None;
+        }
+        skip_json_space(chars);
+        let val = json_value_strict(chars, depth + 1)?;
+        if depth == 0 {
+            if key == "primary" {
+                primary = val.filter(|s| !s.is_empty());
+            } else if key == "auth" {
+                auth = val;
+            }
+        }
+        skip_json_space(chars);
+        match chars.next()? {
+            '}' => return Some((primary, auth)),
+            ',' => skip_json_space(chars),
+            _ => return None,
+        }
+    }
+}
+
+fn json_string_strict(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<String> {
+    if chars.next()? != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    loop {
+        match chars.next()? {
+            '"' => return Some(out),
+            c if (c as u32) < 0x20 => return None,
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let high = hex4(chars)?;
+                    let code = if (0xd800..0xdc00).contains(&high) {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let low = hex4(chars)?;
+                        if !(0xdc00..0xe000).contains(&low) {
+                            return None;
+                        }
+                        0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00)
+                    } else {
+                        high
+                    };
+                    out.push(char::from_u32(code)?);
+                }
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+}
+
+fn json_value_strict(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    depth: usize,
+) -> Option<Option<String>> {
+    if depth > MAX_ROLE_JSON_DEPTH {
+        return None;
+    }
+    match *chars.peek()? {
+        '"' => json_string_strict(chars).map(Some),
+        '{' => role_object(chars, depth).map(|_| None),
+        '[' => {
+            chars.next();
+            skip_json_space(chars);
+            if chars.peek() == Some(&']') {
+                chars.next();
+                return Some(None);
+            }
+            loop {
+                json_value_strict(chars, depth + 1)?;
+                skip_json_space(chars);
+                match chars.next()? {
+                    ']' => return Some(None),
+                    ',' => skip_json_space(chars),
+                    _ => return None,
+                }
+            }
+        }
+        't' => expect_literal(chars, "true").map(|()| None),
+        'f' => expect_literal(chars, "false").map(|()| None),
+        'n' => expect_literal(chars, "null").map(|()| None),
+        '-' | '0'..='9' => json_number_strict(chars).map(|()| None),
+        _ => None,
+    }
+}
+
+fn expect_literal(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    expected: &str,
+) -> Option<()> {
+    for target in expected.chars() {
+        if chars.next()? != target {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn json_number_strict(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<()> {
+    if chars.peek() == Some(&'-') {
+        chars.next();
+    }
+    match chars.next()? {
+        '0' => {
+            if chars.peek().is_some_and(char::is_ascii_digit) {
+                return None;
+            }
+        }
+        '1'..='9' => {
+            while chars.peek().is_some_and(char::is_ascii_digit) {
+                chars.next();
+            }
+        }
+        _ => return None,
+    }
+    if chars.peek() == Some(&'.') {
+        chars.next();
+        if !chars.peek().is_some_and(char::is_ascii_digit) {
+            return None;
+        }
+        while chars.peek().is_some_and(char::is_ascii_digit) {
+            chars.next();
+        }
+    }
+    if matches!(chars.peek(), Some('e' | 'E')) {
+        chars.next();
+        if matches!(chars.peek(), Some('+' | '-')) {
+            chars.next();
+        }
+        if !chars.peek().is_some_and(char::is_ascii_digit) {
+            return None;
+        }
+        while chars.peek().is_some_and(char::is_ascii_digit) {
+            chars.next();
+        }
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,5 +1963,58 @@ mod tests {
         let _ = std::fs::write(&path, "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\n");
         assert!(is_node_at(&path));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn node_role_reads_every_role_shape_and_pin_wins() {
+        let home = std::env::temp_dir().join(format!("ragon-node-role-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(node_role(&home), NodeRole::Single);
+
+        let file = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+        std::fs::write(&file, "{\"advertise\": true, \"web\": true}\n").unwrap();
+        assert_eq!(node_role(&home), NodeRole::Single);
+
+        std::fs::write(&file, "{\"advertise\": true, \"auth\": \"primary\"}\n").unwrap();
+        assert_eq!(node_role(&home), NodeRole::Primary);
+
+        let pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+        std::fs::write(&file, format!("{{\"primary\": \"{pin}\"}}\n")).unwrap();
+        assert_eq!(
+            node_role(&home),
+            NodeRole::Secondary {
+                primary_id: pin.to_string()
+            }
+        );
+
+        std::fs::write(
+            &file,
+            format!("{{\"auth\": \"primary\", \"primary\": \"{pin}\"}}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            node_role(&home),
+            NodeRole::Secondary {
+                primary_id: pin.to_string()
+            }
+        );
+
+        for broken in ["{broken", "[true]", "\"primary\"", "{\"auth\": \"primary\",}"] {
+            assert_eq!(parse_node_role(broken), None, "{broken}");
+            std::fs::write(&file, broken).unwrap();
+            assert_eq!(node_role(&home), NodeRole::Single, "{broken}");
+        }
+
+        // Replacing the file with a directory forces an unreadable io::Error even when run as root.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(node_role(&home), NodeRole::Single);
+
+        assert_eq!(short_node_id(pin), "node-7c1e0c7a");
+        assert_eq!(short_node_id("node-7c1e0c7a"), "node-7c1e0c7a");
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

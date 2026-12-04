@@ -7,12 +7,18 @@ depend on the folder a command happened to be run from.
 
 import json
 import os
+import sys
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 LOOPBACK: Final[str] = "127.0.0.1"
 EVERY_INTERFACE: Final[str] = "0.0.0.0"
 AUTH_PRIMARY: Final[str] = "primary"
+ROLE_SINGLE: Final[str] = "single"
+ROLE_PRIMARY: Final[str] = "primary"
+ROLE_SECONDARY: Final[str] = "secondary"
+PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
+SHORT_ID_CHARS: Final[int] = 8
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
 # launcher asks for a sign-in; 0.9.8 shipped it off.
 DEFAULT_ACCOUNTS_ENABLED: Final[bool] = True
@@ -90,6 +96,88 @@ class NodeSettings:
         return value if isinstance(value, str) and value else None
 
     @classmethod
+    def _read_role_object(cls) -> dict[str, object] | None:
+        """Reads `node-advertise.json` strictly, warning on stderr when unreadable or malformed."""
+        path = cls.path()
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            sys.stderr.write(
+                f"warning: could not read {path}: {error}; treating this node as single\n"
+            )
+            return None
+        try:
+            data: object = json.loads(raw_text, parse_constant=_reject_json_constant)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            sys.stderr.write(f"warning: {path} is malformed; treating this node as single\n")
+            return None
+        return data
+
+    @classmethod
+    def role(cls) -> str:
+        """Returns this node's role: `single`, `primary` or `secondary`.
+
+        Reads `~/.config/dreamference/node-advertise.json`. A missing file is `single`; an
+        unreadable or malformed file prints one warning on stderr and returns `single` so a broken
+        file never refuses a lone install's bridges. When both `primary` and `auth=primary` are
+        present, the `primary` pin wins (`secondary`).
+        """
+        data = cls._read_role_object()
+        if data is None:
+            return ROLE_SINGLE
+        pinned = data.get("primary")
+        if isinstance(pinned, str) and pinned:
+            return ROLE_SECONDARY
+        if data.get("auth") == AUTH_PRIMARY:
+            return ROLE_PRIMARY
+        return ROLE_SINGLE
+
+    @classmethod
+    def short_id(cls, node_id: str) -> str:
+        """Returns the short display form (`node-` + up to 8 characters) for a node id.
+
+        Args:
+            node_id: The full node identifier.
+
+        Returns:
+            str: `node-<8 alnum>` (never a host name or IP address).
+        """
+        trimmed = node_id.strip()
+        bare = trimmed.removeprefix("node-")
+        prefix: list[str] = []
+        for char in bare:
+            if not char.isascii() or not char.isalnum() or len(prefix) >= SHORT_ID_CHARS:
+                break
+            prefix.append(char.lower())
+        return f"node-{''.join(prefix)}" if prefix else "node-unknown"
+
+    @classmethod
+    def primary_name(cls, timeout: int = PRIMARY_BROWSE_TIMEOUT_S) -> str:
+        """Returns the pinned primary's advertised node name from a browse, else its short id.
+
+        Args:
+            timeout: Maximum seconds for the mDNS browse (default 2 s per spec §2.2).
+
+        Returns:
+            str: The primary's advertised name, or `node-<8 hex>` when no browse answers.
+        """
+        pinned = cls.pinned_primary() or ""
+        from dreamference.node.node_browser import NodeBrowser
+
+        for entry in NodeBrowser.browse(timeout=timeout):
+            if entry.get("node") == pinned:
+                cleaned = "".join(
+                    char for char in entry.get("name", "").strip() if char.isprintable()
+                )
+                if cleaned:
+                    return cleaned
+        return cls.short_id(pinned)
+
+    @classmethod
     def set_self_primary(cls) -> None:
         """Makes this node the primary: `auth=primary` is advertised, no other id is pinned."""
         cls._write({"auth": AUTH_PRIMARY, "primary": None})
@@ -148,3 +236,7 @@ class NodeSettings:
         Every interface on an advertised node that shares its web UI, loopback otherwise.
         """
         return EVERY_INTERFACE if cls.load()["web"] else LOOPBACK
+
+
+def _reject_json_constant(value: str) -> NoReturn:
+    raise ValueError(value)
