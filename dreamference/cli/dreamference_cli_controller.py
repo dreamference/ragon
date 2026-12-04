@@ -188,6 +188,7 @@ _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
+_ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
 _ARG_SWE_BENCH_CMD: Final[str] = "swe-bench"
@@ -2781,6 +2782,7 @@ class DreamferenceCLIController:
                 "input, for node operations only"
             ),
         )
+        node_subparsers.add_parser(_ARG_ADMIN_HOP, help=argparse.SUPPRESS)
         node_serve_parser = node_subparsers.add_parser(
             "serve-job",
             help="(Run by sshd as a paired key's forced command) carry out one node operation",
@@ -4604,6 +4606,10 @@ class DreamferenceCLIController:
             from dreamference.admin.runner import AdminRunner
 
             sys.exit(AdminRunner.main())
+        if args.command == _ARG_NODE and args.node_command == _ARG_ADMIN_HOP:
+            from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+            sys.exit(NodeAdminRuntime.run(sys.stdin, sys.stdout))
 
         # Loopback and the model server never go through a proxy a shell left set, for every request
         # made here and every process started from here (specs/DREAMFERENCE_RAGON_EGRESS.md §11).
