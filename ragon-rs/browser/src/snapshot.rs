@@ -1,7 +1,7 @@
 //! Accessibility snapshots and references scoped to an agent-owned DevTools tab.
 
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 pub const DEFAULT_MAX_TOKENS: usize = 4_000;
@@ -194,10 +194,37 @@ impl Snapshots {
         if node["ignored"] != false
             || backend_id(node) != Some(backend_node_id)
             || ax_string(node, "role") != Some(element.role.as_str())
-            || accessible_name(node) != element.name
             || !has_document_root(node, nodes, document)
         {
             return Err(stale_ref());
+        }
+        // A partial AX tree can omit the label or an embedded control. Use the same
+        // frame evidence as capture when the partial result omits part of the tree.
+        let names = NameTree::new(nodes);
+        if literal_or_value_name(node).is_some() || names.complete_for(node) {
+            if names.accessible_name(node) != element.name {
+                return Err(stale_ref());
+            }
+        } else {
+            let frame = request(
+                session_id,
+                SnapshotQuery::Tree {
+                    frame_id: &document.frame_id,
+                },
+            )
+            .map_err(|_| stale_ref())?;
+            let nodes = frame["nodes"].as_array().ok_or_else(stale_ref)?;
+            let node = nodes
+                .iter()
+                .find(|node| backend_id(node) == Some(backend_node_id))
+                .ok_or_else(stale_ref)?;
+            if node["ignored"] != false
+                || ax_string(node, "role") != Some(element.role.as_str())
+                || !has_document_root(node, nodes, document)
+                || NameTree::new(nodes).accessible_name(node) != element.name
+            {
+                return Err(stale_ref());
+            }
         }
         let current = read_documents(request(session_id, SnapshotQuery::Document)?)?;
         if !tab.contains_document(element.document_index, &current) {
@@ -228,17 +255,14 @@ impl Snapshots {
         let root_id = root["nodeId"]
             .as_str()
             .ok_or_else(|| invalid_tree("missing DevTools accessibility root"))?;
-        let mut by_id: HashMap<_, _> = nodes
-            .iter()
-            .filter_map(|node| Some((node["nodeId"].as_str()?, node)))
-            .collect();
+        let names = NameTree::new(nodes);
+        let mut seen = HashSet::new();
         let mut stack = vec![(root_id, 0usize)];
         while let Some((id, depth)) = stack.pop() {
-            // Removes consumed nodes so malformed links cannot cause repeats or loops.
-            let Some(node) = by_id.remove(id) else {
+            let Some(&node) = names.by_id.get(id) else {
                 continue;
             };
-            if !is_in_document(node, document) {
+            if !seen.insert(id) || !is_in_document(node, document) {
                 continue;
             }
             let role = ax_string(node, "role");
@@ -249,7 +273,7 @@ impl Snapshots {
                     && !(editable && matches!(*role, "StaticText" | "InlineTextBox"))
                     && keep_role(role, node)
             }) {
-                let name = accessible_name(node);
+                let name = names.accessible_name(node);
                 let label = Value::String(name.to_owned());
                 let backend_node_id = backend_id(node);
                 let next_ref = self
@@ -347,21 +371,164 @@ fn has_editable_value(node: &Value) -> bool {
         })
 }
 
-fn accessible_name(node: &Value) -> &str {
-    // AX value and description can carry field contents. A computed name from the editor's
-    // own contents or value can do the same, while an explicit label identifies the control.
-    if has_editable_value(node)
-        && node["name"]["sources"].as_array().is_some_and(|sources| {
-            sources.iter().any(|source| {
-                source["superseded"] != true
-                    && source["invalid"] != true
-                    && (source["type"] == "contents" || source["attribute"] == "value")
-            })
-        })
-    {
-        return "";
+// CDP can flatten a label containing a text field into the name of a different
+// control. With editors present, accept literal labels and text that can be traced
+// to ordinary StaticText nodes outside every editable subtree.
+struct NameTree<'a> {
+    by_id: HashMap<&'a str, &'a Value>,
+    by_backend: HashMap<u32, &'a Value>,
+    editable: HashSet<&'a str>,
+}
+
+impl<'a> NameTree<'a> {
+    fn new(nodes: &'a [Value]) -> Self {
+        let by_id: HashMap<_, _> = nodes
+            .iter()
+            .filter_map(|node| Some((node["nodeId"].as_str()?, node)))
+            .collect();
+        let by_backend = nodes
+            .iter()
+            .filter_map(|node| Some((backend_id(node)?, node)))
+            .collect();
+        let mut editable = HashSet::new();
+        let mut pending: Vec<_> = nodes
+            .iter()
+            .filter(|node| has_editable_value(node))
+            .collect();
+        while let Some(node) = pending.pop() {
+            if let Some(id) = node["nodeId"].as_str()
+                && editable.insert(id)
+            {
+                pending.extend(child_ids(node).filter_map(|id| by_id.get(id).copied()));
+            }
+        }
+        Self {
+            by_id,
+            by_backend,
+            editable,
+        }
     }
-    ax_string(node, "name").unwrap_or_default()
+
+    fn complete_for(&self, node: &Value) -> bool {
+        self.by_id
+            .values()
+            .all(|n| child_ids(n).all(|id| self.by_id.contains_key(id)))
+            && name_sources(node)
+                .flat_map(related_labels)
+                .flatten()
+                .all(|label| backend_id(label).is_some_and(|id| self.by_backend.contains_key(&id)))
+    }
+
+    fn accessible_name(&self, node: &'a Value) -> &'a str {
+        let name = ax_string(node, "name").unwrap_or_default();
+        if let Some(label) = literal_or_value_name(node) {
+            return label;
+        }
+        let mut from_label = false;
+        for source in name_sources(node) {
+            let mut labels = related_labels(source).peekable();
+            if source["type"] == "relatedElement"
+                && source.get("value").is_some()
+                && labels.peek().is_none()
+            {
+                return "";
+            }
+            for related in labels {
+                let roots: Option<Vec<_>> = related
+                    .iter()
+                    .map(|r| self.by_backend.get(&backend_id(r)?).copied())
+                    .collect();
+                if !roots.is_some_and(|roots| self.plain_text_matches(roots, name)) {
+                    return "";
+                }
+                from_label = true;
+            }
+        }
+        if name.is_empty()
+            || from_label
+            || self.editable.is_empty()
+            || self.plain_text_matches(vec![node], name)
+        {
+            name
+        } else {
+            ""
+        }
+    }
+
+    fn plain_text_matches(&self, mut pending: Vec<&'a Value>, name: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut text = Vec::new();
+        pending.reverse();
+        while let Some(node) = pending.pop() {
+            let Some(id) = node["nodeId"].as_str() else {
+                return false;
+            };
+            if self.editable.contains(id) || !seen.insert(id) {
+                return false;
+            }
+            if let Some(label) = literal_or_value_name(node) {
+                if label.is_empty() {
+                    return false;
+                }
+                text.push(label);
+            } else if ax_string(node, "role") == Some("StaticText") {
+                text.push(ax_string(node, "name").unwrap_or_default());
+            } else {
+                for child in child_ids(node).rev() {
+                    let Some(child) = self.by_id.get(child) else {
+                        return false;
+                    };
+                    pending.push(child);
+                }
+            }
+        }
+        text.iter()
+            .flat_map(|part| part.split_whitespace())
+            .eq(name.split_whitespace())
+    }
+}
+
+// These sources identify the name without consulting the rest of the AX tree.
+fn literal_or_value_name(node: &Value) -> Option<&str> {
+    let name = ax_string(node, "name")?;
+    let mut literal = None;
+    for source in name_sources(node) {
+        if source["attribute"] == "value" {
+            return Some("");
+        }
+        if matches!(source["type"].as_str(), Some("attribute" | "placeholder"))
+            && matches!(
+                source["attribute"].as_str(),
+                Some("aria-label" | "title" | "placeholder" | "aria-placeholder")
+            )
+            && ax_string(source, "value") == Some(name)
+        {
+            literal = Some(name);
+        }
+    }
+    literal
+}
+
+fn name_sources(node: &Value) -> impl Iterator<Item = &Value> {
+    node["name"]["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["superseded"] != true && s["invalid"] != true)
+}
+
+fn related_labels(source: &Value) -> impl Iterator<Item = &Vec<Value>> {
+    ["value", "attributeValue", "nativeSourceValue"]
+        .into_iter()
+        .filter_map(|field| source[field]["relatedNodes"].as_array())
+}
+
+fn child_ids(node: &Value) -> impl DoubleEndedIterator<Item = &str> {
+    node["childIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 fn keep_role(role: &str, node: &Value) -> bool {
@@ -459,6 +626,13 @@ mod tests {
         })
     }
 
+    fn labeled_node(id: u32, role: &str, name: &str, children: &[&str]) -> Value {
+        let mut n = node(id, role, name, children);
+        n["name"]["sources"] = json!([{"type": "attribute", "attribute": "aria-label",
+            "value": {"type": "computedString", "value": name}}]);
+        n
+    }
+
     fn root(id: u32, frame: &str, children: &[&str]) -> Value {
         let mut root = node(id, "RootWebArea", "Fixture", children);
         root["frameId"] = json!(frame);
@@ -499,7 +673,7 @@ mod tests {
     fn prunes_in_tree_order_and_emits_only_complete_refs_and_labels() {
         let mut hidden = node(5, "button", "Hidden", &[]);
         hidden["ignored"] = json!(true);
-        let mut textbox = node(6, "textbox", "Account code", &["8"]);
+        let mut textbox = labeled_node(6, "textbox", "Account code", &["8"]);
         textbox["value"] = json!({"value": "secret-text-value"});
         let mut foreign = node(7, "button", "Another document", &[]);
         foreign["frameId"] = json!("foreign");
@@ -507,7 +681,7 @@ mod tests {
             root(1, "frame", &["2", "6", "7"]),
             node(2, "generic", "Layout only", &["3", "4", "5"]),
             node(4, "StaticText", "Café", &[]),
-            node(3, "heading", "Hello", &[]),
+            labeled_node(3, "heading", "Hello", &[]),
             hidden,
             textbox,
             foreign,
@@ -570,7 +744,7 @@ mod tests {
         ] {
             let editable =
                 json!({"name": "editable", "value": {"type": "token", "value": editable}});
-            let mut field = node(id, role, label, &[&(id + 1).to_string()]);
+            let mut field = labeled_node(id, role, label, &[&(id + 1).to_string()]);
             field["value"] = json!({"value": value});
             field["properties"] = json!([
                 {"name": "focusable", "value": {"value": true}},
@@ -594,8 +768,8 @@ mod tests {
         host["name"]["sources"] = json!([{"type": "contents"}]);
         host["parentId"] = json!("1");
         nodes.extend([
-            node(18, "combobox", "Country", &["19"]),
-            node(19, "option", "Portugal", &[]),
+            labeled_node(18, "combobox", "Country", &["19"]),
+            labeled_node(19, "option", "Portugal", &[]),
             host,
         ]);
         let mut snapshots = Snapshots::default();
@@ -629,6 +803,85 @@ mod tests {
             );
         }
         assert_eq!(snapshots.tabs["tab"].elements.len(), 7);
+    }
+
+    #[test]
+    fn embedded_labels_keep_receiving_controls_and_resolve_with_safe_names() {
+        let root = root(1, "frame", &["2", "4", "5", "7", "8"]);
+        let contents = |text: &str| json!({"type": "contents", "value": {"value": text}});
+        let related = |id, text: &str| {
+            json!({
+                "type": "relatedElement", "attribute": "aria-labelledby",
+                "attributeValue": {"type": "idrefList", "relatedNodes": [{"backendDOMNodeId": id}]},
+                "value": {"type": "computedString", "value": text}
+            })
+        };
+        let mut nodes = vec![
+            root,
+            node(2, "button", "Use sample", &["9", "3"]),
+            labeled_node(3, "textbox", "Term", &[]),
+            node(4, "button", "Use sample", &[]),
+            node(5, "button", "Continue", &["6"]),
+            node(6, "StaticText", "Continue", &[]),
+            node(7, "button", "Continue", &[]),
+            labeled_node(8, "button", "Done", &[]),
+            node(9, "StaticText", "Use", &[]),
+        ];
+        for (node, parent) in nodes[1..]
+            .iter_mut()
+            .zip(["1", "2", "1", "1", "5", "1", "1", "2"])
+        {
+            node["parentId"] = json!(parent);
+        }
+        nodes[1]["name"]["sources"] = json!([contents("Use sample")]);
+        nodes[2]["value"] = json!({"type": "string", "value": "sample"});
+        nodes[3]["name"]["sources"] = json!([related(2, "Use sample")]);
+        nodes[4]["name"]["sources"] = json!([contents("Continue")]);
+        nodes[6]["name"]["sources"] = json!([related(6, "Continue")]);
+        let mut snapshots = Snapshots::default();
+        let snapshot = snapshots
+            .capture("tab", None, request("tab", "doc", nodes.clone()))
+            .unwrap();
+        assert_eq!(
+            snapshot.text,
+            concat!(
+                "button \"\" [ref=e1]\n",
+                "  StaticText \"Use\" [ref=e2]\n",
+                "  textbox \"Term\" [ref=e3]\n",
+                "button \"\" [ref=e4]\n",
+                "button \"Continue\" [ref=e5]\n",
+                "  StaticText \"Continue\" [ref=e6]\n",
+                "button \"Continue\" [ref=e7]\n",
+                "button \"Done\" [ref=e8]\n",
+            )
+        );
+        nodes[1]["name"]["value"] = json!("Use example");
+        nodes[1]["name"]["sources"] = json!([contents("Use example")]);
+        nodes[2]["value"]["value"] = json!("example");
+        nodes[3]["name"]["value"] = json!("Use example");
+        nodes[3]["name"]["sources"] = json!([related(2, "Use example")]);
+        for (reference, label, id) in [
+            ("e1", "", 2),
+            ("e4", "", 4),
+            ("e5", "Continue", 5),
+            ("e7", "Continue", 7),
+            ("e8", "Done", 8),
+        ] {
+            let resolved = snapshots
+                .resolve_click("tab", reference, label, |_, query| {
+                    Ok(match query {
+                        SnapshotQuery::Document => document("doc"),
+                        SnapshotQuery::Node { backend_node_id } => {
+                            assert_eq!(backend_node_id, id);
+                            json!({"nodes": [nodes[(id - 1) as usize], nodes[0]]})
+                        }
+                        SnapshotQuery::Tree { frame_id: "frame" } => json!({"nodes": nodes}),
+                        _ => unreachable!(),
+                    })
+                })
+                .unwrap();
+            assert_eq!(resolved, id);
+        }
     }
 
     #[test]
@@ -827,6 +1080,8 @@ mod tests {
                     SnapshotQuery::Document => frames.clone(),
                     SnapshotQuery::Node { backend_node_id: 5 } =>
                         json!({"nodes": [color, child_root]}),
+                    SnapshotQuery::Tree { frame_id: "child" } =>
+                        json!({"nodes": [child_root, color, focusable]}),
                     _ => unreachable!(),
                 }))
                 .unwrap(),
