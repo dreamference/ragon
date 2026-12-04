@@ -78,6 +78,6 @@ def test_an_attachment_comes_the_same_way_and_a_bad_number_is_a_json_error(servi
 def test_an_error_answer_has_no_file_headers(service):
     port, answers = service
     answers["drive"] = {"error": "File not found."}
-    status, headers, body = raw_get(port, "/drive/save/zzz")
+    _status, headers, body = raw_get(port, "/drive/save/zzz")
     assert "x-ragon-file-type" not in headers and "x-ragon-file-name" not in headers
     assert json.loads(body) == {"error": "File not found."}
