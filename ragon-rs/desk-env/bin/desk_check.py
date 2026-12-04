@@ -172,7 +172,7 @@ def check(args: list[str], *, root: Path, worker_command, docs_command: Path | N
         print("Could not open the file. Desk check supports DOCX, XLSX, PPTX and PDF files.")
         return 2
     if len(args) > 1:
-        docs_command = Path(args[1])
+        docs_command = Path(args[1]).absolute()
     with tempfile.TemporaryDirectory(prefix="ragon-desk-check-") as directory:
         scratch = Path(directory)
         try:

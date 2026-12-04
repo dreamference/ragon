@@ -167,7 +167,7 @@ def docs_command() -> Path | None:
             else None
         )
     return (
-        candidate
+        candidate.absolute()
         if candidate is not None and candidate.is_file() and os.access(candidate, os.X_OK)
         else None
     )

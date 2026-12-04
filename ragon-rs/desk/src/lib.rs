@@ -75,6 +75,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
         }
         None => home?.join(".local/share/dreamference/ragon/bin").join(name),
     };
+    let path = std::path::absolute(path).ok()?;
     path.is_file().then_some(path)
 }
 
@@ -115,6 +116,10 @@ mod tests {
         assert_eq!(
             docs_binary_from(Some(custom.clone().into_os_string()), Some(&scratch)),
             Some(custom)
+        );
+        assert_eq!(
+            docs_binary_from(Some("Cargo.toml".into()), Some(&scratch)),
+            Some(std::env::current_dir().unwrap().join("Cargo.toml"))
         );
         assert_eq!(docs_binary_from(Some(OsString::new()), Some(&scratch)), None);
         assert_eq!(

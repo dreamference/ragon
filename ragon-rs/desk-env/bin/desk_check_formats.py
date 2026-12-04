@@ -3,14 +3,19 @@
 import json
 import re
 import unicodedata
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from openpyxl.formula.tokenizer import Token
 
 TEXT_LIMIT: Final = 4000
 PREVIEW_LIMIT: Final = 8
 FINDING_LIMIT: Final = 20
+BODY_OUTLINE_LEVEL: Final = 9
 ERRORS: Final = {"#REF!", "#DIV/0!", "#NAME?", "#VALUE!"}
 NUMBER: Final = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?", re.I)
 LEADING_ZERO: Final = re.compile(r"0[0-9]+")
@@ -99,8 +104,8 @@ def _outline_level(properties) -> int | None:
     outline = properties.find(qn("w:outlineLvl"))
     if outline is None:
         return None
-    value = int(outline.get(qn("w:val"), "9"))
-    return value + 1 if 0 <= value < 9 else None
+    value = int(outline.get(qn("w:val"), str(BODY_OUTLINE_LEVEL)))
+    return value if 0 <= value <= BODY_OUTLINE_LEVEL else None
 
 
 def _heading_level(paragraph, document) -> int | None:
@@ -109,7 +114,7 @@ def _heading_level(paragraph, document) -> int | None:
     if paragraph.pPr is None:
         return None
     if (direct := _outline_level(paragraph.pPr)) is not None:
-        return direct
+        return None if direct == BODY_OUTLINE_LEVEL else direct + 1
     seen: set[object] = set()
     style = document.styles.get_by_id(paragraph.pPr.style, WD_STYLE_TYPE.PARAGRAPH)
     while style is not None:
@@ -118,9 +123,31 @@ def _heading_level(paragraph, document) -> int | None:
             break
         seen.add(key)
         if (level := _outline_level(style.element.pPr)) is not None:
-            return level
+            return None if level == BODY_OUTLINE_LEVEL else level + 1
         style = style.base_style
     return None
+
+
+def _formula_tokens(tokens: list["Token"]) -> Iterator["Token"]:
+    from openpyxl.formula.tokenizer import Token
+
+    for token in tokens:
+        # The tokenizer folds colons into names at the edges of reference expressions.
+        # Colons inside an ordinary range or a quoted sheet name can stay in the token.
+        if token.subtype == Token.RANGE or (token.type == Token.FUNC and token.subtype == Token.OPEN):
+            value = token.value
+            if value.startswith(":"):
+                yield Token(":", Token.OP_IN)
+                value = value[1:]
+            if value.endswith(":"):
+                if value[:-1]:
+                    yield Token(value[:-1], token.type, token.subtype)
+                yield Token(":", Token.OP_IN)
+                continue
+            if not value:
+                continue
+            token = Token(value, token.type, token.subtype)
+        yield token
 
 
 def _formula_syntax(formula: str) -> bool:
@@ -128,27 +155,62 @@ def _formula_syntax(formula: str) -> bool:
 
     expression = formula if formula.startswith("=") else f"={formula}"
     try:
-        tokens = [token for token in Tokenizer(expression).items if token.type != Token.WSPACE]
+        tokens = Tokenizer(expression).items
     except (TokenizerError, IndexError):
         return False
-    operators = {Token.OP_IN, Token.OP_PRE}
-    if not tokens or tokens[-1].type in operators | {Token.SEP}:
-        return False
-    depth = 0
+
+    groups: list[str] = []
+    expect_operand = True
     previous = None
-    for token in tokens:
-        if token.subtype == Token.OPEN:
-            depth += 1
-        elif token.subtype == Token.CLOSE:
-            depth -= 1
-            if depth < 0 or previous in operators:
+    space = False
+    for token in _formula_tokens(tokens):
+        if token.type == Token.WSPACE:
+            space = True
+            continue
+        if token.type == Token.OPERAND or token.subtype == Token.OPEN:
+            if not expect_operand:
+                # A space between references is Excel's intersection operator.
+                if not (
+                    space
+                    and previous is not None
+                    and (
+                        previous.subtype == Token.RANGE
+                        or (previous.subtype == Token.CLOSE and previous.type != Token.ARRAY)
+                    )
+                    and (
+                        token.subtype == Token.RANGE
+                        or (token.subtype == Token.OPEN and token.type != Token.ARRAY)
+                    )
+                ):
+                    return False
+            expect_operand = token.subtype == Token.OPEN
+            if expect_operand:
+                groups.append(token.type)
+        elif token.subtype == Token.CLOSE or token.type == Token.SEP:
+            if not groups:
                 return False
-        if token.type == Token.OP_IN and previous in operators | {None, Token.SEP, Token.OPEN}:
+            # Excel permits empty function calls and omitted function arguments.
+            if expect_operand and not (
+                groups[-1] == Token.FUNC
+                and previous is not None
+                and (previous.subtype == Token.OPEN or previous.type == Token.SEP)
+            ):
+                return False
+            if token.subtype == Token.CLOSE and groups.pop() != token.type:
+                return False
+            expect_operand = token.type == Token.SEP
+        elif token.type == Token.OP_PRE:
+            if not expect_operand:
+                return False
+        elif token.type in {Token.OP_IN, Token.OP_POST}:
+            if expect_operand:
+                return False
+            expect_operand = token.type == Token.OP_IN
+        else:
             return False
-        if token.type == Token.SEP and previous in operators:
-            return False
-        previous = Token.OPEN if token.subtype == Token.OPEN else token.type
-    return depth == 0
+        previous = token
+        space = False
+    return not groups and not expect_operand
 
 
 def _is_header_row(row_index: int, row) -> bool:
@@ -217,12 +279,13 @@ def _sheet(path: Path, result: Inspection, *, recalculated: bool) -> None:
 
 
 def _has_slide_title(slide, slide_height: int) -> bool:
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+
     title = slide.shapes.title
     if title is not None and title.text.strip():
         return True
     return any(
-        (title is None or not shape.is_placeholder)
-        and shape.has_text_frame
+        shape.shape_type == MSO_SHAPE_TYPE.TEXT_BOX
         and shape.text.strip()
         and (shape.top or 0) <= slide_height // 2
         for shape in slide.shapes
