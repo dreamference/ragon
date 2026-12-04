@@ -7,6 +7,7 @@ drift) and that nothing in it can tag, sign with the release key or publish.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any, Final
@@ -23,6 +24,7 @@ BUILD_JOBS: Final = {
     "windows",
     "ragon-clients",
     "desktop-mac",
+    "ide-extension",
 }
 PUBLISHING: Final = (
     "gh release",
@@ -56,7 +58,7 @@ def granted(data: dict[Any, Any]) -> list[dict[str, str]]:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert set(jobs) == {"validate", "build", "release"}
+    assert set(jobs) == {"validate", "build", "release", "open-vsx"}
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
     assert jobs["release"]["needs"] == ["validate", "build"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
@@ -65,6 +67,38 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
     passed = jobs["build"]["with"]
     for name in set(inputs) - {"prerelease", "draft", "generated_notes", "allow_fewer_assets"}:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
+
+
+def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None:
+    # Row I11 of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md: the upload runs after `release`, never
+    # for a draft or a pre-release, and from the run's own .vsix; the shared build never asks for it.
+    jobs = workflow("release.yml")["jobs"]
+    upload = jobs["open-vsx"]
+    assert upload["needs"] == ["release"]
+    assert upload["uses"] == "./.github/workflows/ide-extension.yml"
+    assert upload["with"]["publish"] is True
+    for condition in ("needs.release.result == 'success'", "!inputs.draft", "!inputs.prerelease"):
+        assert condition in upload["if"], condition
+    assert upload["secrets"] == {"OVSX_PAT": "${{ secrets.OVSX_PAT }}"}
+    build = workflow("release-build.yml")["jobs"]["ide-extension"]
+    assert build["uses"] == "./.github/workflows/ide-extension.yml"
+    assert "publish" not in build["with"] and "secrets" not in build
+    extension = workflow("ide-extension.yml")["jobs"]
+    assert extension["vsix"]["if"] == "${{ !inputs.publish }}"
+    assert extension["open-vsx"]["if"] == "${{ inputs.publish }}"
+    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text()
+    # One asset name in the script that packs it, the workflow that uploads it and the command that
+    # downloads it (`ragon ide install`), and one extension id in the manifest and that command.
+    root = WORKFLOWS.parent.parent
+    assert (
+        'out="ragon-vscode-$version.vsix"'
+        in (root / "ide" / "vscode" / "scripts" / "package.sh").read_text()
+    )
+    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text()
+    installer = (root / "ragon-rs" / "src" / "ide_install.rs").read_text()
+    assert 'format!("ragon-vscode-{}.vsix"' in installer
+    manifest = json.loads((root / "ide" / "vscode" / "package.json").read_text())
+    assert f'EXTENSION_ID: &str = "{manifest["publisher"]}.{manifest["name"]}";' in installer
 
 
 def test_only_the_release_job_can_write_and_only_a_dispatch_starts_it() -> None:
