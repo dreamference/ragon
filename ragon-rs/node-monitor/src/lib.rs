@@ -5,6 +5,7 @@
 
 pub mod alerts;
 pub mod disk;
+pub mod fleet_alerts;
 pub mod fleet_config;
 pub mod gate;
 pub mod gpu;
