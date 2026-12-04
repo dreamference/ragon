@@ -124,26 +124,16 @@ where
     ragon_chat::check_primary_role(&words[index + 1..], home, browse).err()
 }
 
-/// Refuses `ragon chat start|serve|<adapter> setup` on a secondary at the very start of `main()`,
-/// before `~/.ragon` creation, `.codex` migration, `arg0`, or `CODEX_HOME` validation.
-pub fn exit_if_secondary_bridge_argv<I, S>(command: clap::Command, argv: I)
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    exit_if_secondary_bridge_argv_with_browse(command, argv, &|id| {
-        crate::node::browse_name_by_id(id, std::time::Duration::from_secs(2))
-    });
+pub(crate) fn browse_primary_name(id: &str) -> Option<String> {
+    crate::node::browse_name_by_id(id, std::time::Duration::from_secs(2))
 }
 
-fn exit_if_secondary_bridge_argv_with_browse<I, S>(
+/// Refuses bridge starts before home creation, migration, and helper setup.
+pub(crate) fn exit_if_secondary_bridge_argv(
     command: clap::Command,
-    argv: I,
+    argv: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
-) where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
+) {
     let Some(home) = ragon_node_locator::home_dir() else {
         return;
     };
@@ -162,9 +152,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("HOME is not set.");
         return 1;
     };
-    if let Err(refusal) = ragon_chat::check_primary_role(args, &home, &|id| {
-        crate::node::browse_name_by_id(id, std::time::Duration::from_secs(2))
-    }) {
+    if let Err(refusal) = ragon_chat::check_primary_role(args, &home, &browse_primary_name) {
         eprintln!("{refusal}");
         return 2;
     }
@@ -346,17 +334,12 @@ mod tests {
     #[test]
     fn real_use_ragon_home_exits_2_on_secondary_chat_without_touching_disk_or_codex_home() {
         const CHILD_ENV: &str = "RAGON_HOME_STARTUP_REFUSAL_CHILD";
-        if let Ok(home_str) = std::env::var(CHILD_ENV) {
-            // Point HOME at the scratch secondary home and CODEX_HOME at a relative path that
-            // `find_codex_home()` would reject if reached.
-            assert!(!home_str.is_empty());
-            crate::home::use_ragon_home_with_guard(|| {
-                exit_if_secondary_bridge_argv_with_browse(
-                    startup_command(),
-                    ["ragon", "chat", "start"],
-                    &|_| Some("Test Primary".to_string()),
-                )
-            });
+        if std::env::var_os(CHILD_ENV).is_some() {
+            crate::home::use_ragon_home_for_argv(
+                startup_command(),
+                ["ragon", "chat", "start"],
+                &|_| Some("Test Primary".to_string()),
+            );
             std::process::exit(0);
         }
 
@@ -369,21 +352,27 @@ mod tests {
         std::fs::create_dir_all(advert.parent().unwrap()).unwrap();
         std::fs::write(&advert, "{\"primary\": \"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\"}\n").unwrap();
 
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("chat::tests::real_use_ragon_home_exits_2_on_secondary_chat_without_touching_disk_or_codex_home")
-            .arg("--nocapture")
-            .env(CHILD_ENV, &home)
-            .env("HOME", &home)
-            .env("CODEX_HOME", "relative-invalid-codex-home")
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2));
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            "Phone bridges run only on the primary node, Test Primary; run `ragon chat start` there.\n"
-        );
-        assert!(!home.join(".ragon").exists());
+        for codex_home in [None, Some("relative-invalid-codex-home")] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .arg("--exact")
+                .arg("chat::tests::real_use_ragon_home_exits_2_on_secondary_chat_without_touching_disk_or_codex_home")
+                .arg("--nocapture")
+                .env(CHILD_ENV, "1")
+                .env("HOME", &home);
+            if let Some(value) = codex_home {
+                child.env("CODEX_HOME", value);
+            } else {
+                child.env_remove("CODEX_HOME");
+            }
+            let out = child.output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{codex_home:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                "Phone bridges run only on the primary node, Test Primary; run `ragon chat start` there.\n"
+            );
+            assert!(!home.join(".ragon").exists());
+        }
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
