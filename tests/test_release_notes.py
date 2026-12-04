@@ -6,9 +6,15 @@ every newline as a line break.
 """
 
 import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = str(Path(__file__).resolve().parent.parent)
 
@@ -174,39 +180,100 @@ def test_the_notes_of_the_first_release_render(notes):
     assert "release_notes.py" not in text
 
 
-ENGLISH = (
-    "# Release {version}\n\nAdmin now shows the notes in your language.\n\n"
-    "- Update {count} nodes with one click.\n- Run `ragon update` to apply it.\n"
-)
+def _test_release() -> dict[str, str]:
+    fixture = Path(ROOT, "docs", "releases", "test-release", "notes.json")
+    return json.loads(fixture.read_text(encoding="utf-8"))
 
 
-def _bundle(tmp_path: Path, notes) -> Path:
+def _bundle(tmp_path: Path) -> Path:
     folder = tmp_path / "docs" / "releases" / "9.9.9"
     folder.mkdir(parents=True)
-    for code in notes.LANGUAGES:
-        body = ENGLISH
-        if code != "en":
-            for old, new in (
-                ("Release", "Version"),
-                ("Admin now shows the notes in your language", "Admin zeigt"),
-                ("Update", "Aktualisiere"),
-                ("Run", "Starte"),
-                ("to apply it", "zum Anwenden"),
-            ):
-                body = body.replace(old, f"[{code}] {new}" if old != "to apply it" else new)
+    for code, body in _test_release().items():
         (folder / f"{code}.md").write_text(body, encoding="utf-8")
     return folder
 
 
-def test_a_complete_bundle_of_20_languages_passes(notes, tmp_path):
-    assert len(notes.LANGUAGES) == 20
-    assert notes.check_bundle(_bundle(tmp_path, notes)) == []
+def _workflow(name: str):
+    return yaml.safe_load(Path(ROOT, ".github", "workflows", name).read_text(encoding="utf-8"))
+
+
+def _release_build_jobs():
+    return _workflow("release-build.yml")["jobs"]
+
+
+def test_a3_language_registry_matches_release_notes_languages(notes):
+    source = Path(ROOT, "desktop", "ui", "src", "i18n", "index.ts").read_text(encoding="utf-8")
+    registry = re.search(r"adminLocales\s*=\s*\[([^]]+)\]", source)
+    assert registry
+    codes = re.findall(r'"([a-z]+)"', registry.group(1))
+    assert len(codes) == len(set(codes)) == 20
+    assert set(notes.LANGUAGES) == set(codes) == _test_release().keys()
+    assert _release_build_jobs()["release-note-row"]["strategy"]["matrix"]["locale"] == codes
+
+
+def _run_release_step(job, name, cwd, **env):
+    step = next(step for step in job["steps"] if step.get("name") == name)
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=cwd,
+        env={**os.environ, "VERSION": "9.9.9", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_test_release_runs_the_row_and_bundle_gates(tmp_path):
+    jobs = _release_build_jobs()
+    dry_run = _workflow("release-dry-run.yml")
+    publish = _workflow("release.yml")
+    assert dry_run["jobs"]["build"]["with"]["test_release_notes"] is True
+    assert "test_release_notes" not in publish["jobs"]["build"]["with"]
+    download = next(
+        step
+        for step in publish["jobs"]["release"]["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert download["with"]["pattern"] == "!release-note-row-*"
+    assert download["with"]["merge-multiple"] is True
+    assert "release-note-row" in jobs["python-dist"]["needs"]
+    assert any(
+        step.get("with", {}).get("name") == "python-dist" for step in jobs["python-dist"]["steps"]
+    )
+    fixture = Path(ROOT, "docs", "releases", "test-release", "notes.json")
+    folder = tmp_path / "docs" / "releases" / "9.9.9"
+    folder.parent.mkdir(parents=True)
+    fixture_dir = folder.parent / "test-release"
+    fixture_dir.mkdir()
+    shutil.copy(fixture, fixture_dir)
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(Path(ROOT, "scripts", "release_notes.py"), tmp_path / "scripts")
+    row_job = jobs["release-note-row"]
+    gate_job = jobs["python-dist"]
+    gate = "Check the 20-language release notes"
+
+    missing = _run_release_step(gate_job, gate, tmp_path)
+    assert missing.returncode == 1 and "does not exist" in missing.stderr
+    asset = tmp_path / "dist" / "ragon-9.9.9-release-notes.json"
+    assert not asset.exists()
+
+    folder.mkdir()
+    for locale in row_job["strategy"]["matrix"]["locale"]:
+        result = _run_release_step(row_job, "Load the test release row", tmp_path, LOCALE=locale)
+        assert result.returncode == 0, result.stderr
+        result = _run_release_step(row_job, "Check the release notes row", tmp_path, LOCALE=locale)
+        assert result.returncode == 0, result.stderr
+        (tmp_path / f"{locale}.md").rename(folder / f"{locale}.md")
+
+    result = _run_release_step(gate_job, gate, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(asset.read_text(encoding="utf-8")) == _test_release()
 
 
 def test_the_command_line_checks_a_bundle_and_fails_on_a_missing_language(
     notes, tmp_path, monkeypatch
 ):
-    folder = _bundle(tmp_path, notes)
+    folder = _bundle(tmp_path)
     monkeypatch.setattr(notes, "ROOT", tmp_path)
     assert notes.main(["--check-bundle", "9.9.9"]) == 0
     (folder / "ja.md").unlink()
@@ -219,13 +286,25 @@ def test_the_command_line_checks_a_bundle_and_fails_on_a_missing_language(
         (lambda text: text.replace("{count}", ""), "placeholders differ"),
         (lambda text: text.replace("{count}", "{cnt}"), "placeholders differ"),
         (lambda text: text + "\nextra line\n", "lines, English has"),
-        (lambda text: ENGLISH, "untranslated"),
+        (lambda text: _test_release()["en"], "untranslated"),
+        (lambda text: text.replace("### Fehlerbehebung", " ###  Fix "), "untranslated"),
+        (
+            lambda text: text.replace(
+                "Die Admin-Oberfläche zeigt Versionshinweise in Ihrer Sprache an.",
+                "Admin  shows release notes in your language. ",
+            ),
+            "untranslated",
+        ),
+        (
+            lambda text: text.replace("(Ein Neustart ist erforderlich.)", "(Restart is required.)"),
+            "untranslated",
+        ),
         (lambda text: "", "is empty"),
-        (lambda text: text.replace("Aktualisiere", "x" * 700), "longer than"),
+        (lambda text: text.replace("Aktualisieren", "x" * 700), "longer than"),
     ],
 )
 def test_a_planted_fault_in_one_language_fails(notes, tmp_path, edit, expected):
-    folder = _bundle(tmp_path, notes)
+    folder = _bundle(tmp_path)
     target = folder / "de.md"
     target.write_text(edit(target.read_text(encoding="utf-8")), encoding="utf-8")
     problems = notes.check_bundle(folder)
@@ -234,7 +313,7 @@ def test_a_planted_fault_in_one_language_fails(notes, tmp_path, edit, expected):
 
 
 def test_a_stray_file_and_a_missing_english_file_fail(notes, tmp_path):
-    folder = _bundle(tmp_path, notes)
+    folder = _bundle(tmp_path)
     (folder / "xx.md").write_text("x", encoding="utf-8")
     (folder / "en.md").unlink()
     problems = notes.check_bundle(folder)
@@ -245,3 +324,19 @@ def test_a_stray_file_and_a_missing_english_file_fail(notes, tmp_path):
 def test_a_command_line_may_stay_identical_in_every_language(notes, tmp_path):
     assert not notes._has_prose("`ragon update`")
     assert notes._has_prose("Admin now shows the notes")
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ("x" * 601, "longer than"),
+        ("{bad-name}", "malformed placeholders"),
+    ],
+)
+def test_a_planted_fault_in_english_fails(notes, tmp_path, extra, expected):
+    folder = _bundle(tmp_path)
+    source = folder / "en.md"
+    body = source.read_text(encoding="utf-8")
+    source.write_text(body.replace("### Fix", f"### Fix {extra}"), encoding="utf-8")
+    problems = notes.check_bundle(folder)
+    assert any("en.md line 2" in problem and expected in problem for problem in problems)

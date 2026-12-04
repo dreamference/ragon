@@ -1,0 +1,22 @@
+{
+  "en": "## Ragon 9.9.9\n\n### Fix\n\nAdmin shows release notes in your language.\n\n- Update {count} nodes.\n- Run `ragon update` to install this release.\n\n(Restart is required.)\n",
+  "zh": "## Ragon 9.9.9\n\n### 修复\n\n管理界面以您使用的语言显示发布说明。\n\n- 更新 {count} 个节点。\n- 运行 `ragon update` 安装此版本。\n\n（需要重启。）\n",
+  "hi": "## Ragon 9.9.9\n\n### सुधार\n\nप्रशासन पटल रिलीज़ की जानकारी आपकी भाषा में दिखाता है।\n\n- {count} नोड अपडेट करें।\n- इस रिलीज़ को स्थापित करने के लिए `ragon update` चलाएँ।\n\n(पुनः आरंभ करना आवश्यक है।)\n",
+  "es": "## Ragon 9.9.9\n\n### Corrección\n\nLa consola de administración muestra las notas de la versión en tu idioma.\n\n- Actualiza {count} nodos.\n- Ejecuta `ragon update` para instalar esta versión.\n\n(Es necesario reiniciar.)\n",
+  "ar": "## Ragon 9.9.9\n\n### إصلاح\n\nتعرض لوحة الإدارة ملاحظات الإصدار بلغتك.\n\n- حدّث {count} من العقد.\n- شغّل `ragon update` لتثبيت هذا الإصدار.\n\n(تجب إعادة التشغيل.)\n",
+  "fr": "## Ragon 9.9.9\n\n### Correctif\n\nLa console d’administration affiche les notes de version dans votre langue.\n\n- Mettez à jour {count} nœuds.\n- Exécutez `ragon update` pour installer cette version.\n\n(Un redémarrage est nécessaire.)\n",
+  "bn": "## Ragon 9.9.9\n\n### সংশোধন\n\nঅ্যাডমিন প্যানেলে আপনার ভাষায় রিলিজের বিবরণ দেখা যায়।\n\n- {count}টি নোড আপডেট করুন।\n- এই সংস্করণ ইনস্টল করতে `ragon update` চালান।\n\n(পুনরায় চালু করতে হবে।)\n",
+  "pt": "## Ragon 9.9.9\n\n### Correção\n\nA consola de administração apresenta as notas da versão no seu idioma.\n\n- Atualize {count} nós.\n- Execute `ragon update` para instalar esta versão.\n\n(É necessário reiniciar.)\n",
+  "id": "## Ragon 9.9.9\n\n### Perbaikan\n\nPanel admin menampilkan catatan rilis dalam bahasa Anda.\n\n- Perbarui {count} node.\n- Jalankan `ragon update` untuk memasang rilis ini.\n\n(Mulai ulang diperlukan.)\n",
+  "ur": "## Ragon 9.9.9\n\n### اصلاح\n\nانتظامی پینل ریلیز کی تفصیلات آپ کی زبان میں دکھاتا ہے۔\n\n- {count} نوڈ اپ ڈیٹ کریں۔\n- یہ ورژن نصب کرنے کے لیے `ragon update` چلائیں۔\n\n(دوبارہ شروع کرنا ضروری ہے۔)\n",
+  "ru": "## Ragon 9.9.9\n\n### Исправление\n\nПанель администратора показывает примечания к выпуску на вашем языке.\n\n- Обновите {count} узлов.\n- Выполните `ragon update`, чтобы установить этот выпуск.\n\n(Требуется перезапуск.)\n",
+  "de": "## Ragon 9.9.9\n\n### Fehlerbehebung\n\nDie Admin-Oberfläche zeigt Versionshinweise in Ihrer Sprache an.\n\n- Aktualisieren Sie {count} Knoten.\n- Führen Sie `ragon update` aus, um diese Version zu installieren.\n\n(Ein Neustart ist erforderlich.)\n",
+  "ja": "## Ragon 9.9.9\n\n### 修正\n\n管理画面にお使いの言語でリリースノートが表示されます。\n\n- {count} 台のノードを更新します。\n- このリリースをインストールするには `ragon update` を実行してください。\n\n（再起動が必要です。）\n",
+  "pcm": "## Ragon 9.9.9\n\n### Wetin we fix\n\nAdmin page dey show wetin change for your own language.\n\n- Make {count} nodes use di new version.\n- Run `ragon update` to put dis new version for your machine.\n\n(You need start am again.)\n",
+  "mr": "## Ragon 9.9.9\n\n### दुरुस्ती\n\nप्रशासन फलक आवृत्तीच्या नोंदी तुमच्या भाषेत दाखवतो.\n\n- {count} नोड अद्ययावत करा.\n- ही आवृत्ती बसवण्यासाठी `ragon update` चालवा.\n\n(पुन्हा सुरू करणे आवश्यक आहे.)\n",
+  "vi": "## Ragon 9.9.9\n\n### Bản sửa lỗi\n\nBảng quản trị hiển thị ghi chú phát hành bằng ngôn ngữ của bạn.\n\n- Cập nhật {count} nút.\n- Chạy `ragon update` để cài đặt bản phát hành này.\n\n(Cần khởi động lại.)\n",
+  "te": "## Ragon 9.9.9\n\n### పరిష్కారం\n\nనిర్వాహక ప్యానెల్ విడుదల వివరాలను మీ భాషలో చూపుతుంది.\n\n- {count} నోడ్‌లను నవీకరించండి.\n- ఈ విడుదలను ఇన్‌స్టాల్ చేయడానికి `ragon update` అమలు చేయండి.\n\n(పునఃప్రారంభం అవసరం.)\n",
+  "sw": "## Ragon 9.9.9\n\n### Marekebisho\n\nPaneli ya usimamizi inaonyesha maelezo ya toleo katika lugha yako.\n\n- Sasisha nodi {count}.\n- Endesha `ragon update` ili kusakinisha toleo hili.\n\n(Lazima uanzishe upya.)\n",
+  "ha": "## Ragon 9.9.9\n\n### Gyara\n\nShafin gudanarwa yana nuna bayanan sabon sigar a harshenka.\n\n- Sabunta na'urori {count}.\n- Yi amfani da `ragon update` don shigar da wannan sigar.\n\n(Sai an sake farawa.)\n",
+  "tr": "## Ragon 9.9.9\n\n### Düzeltme\n\nYönetim paneli sürüm notlarını kendi dilinizde gösterir.\n\n- {count} düğümü güncelleyin.\n- Bu sürümü kurmak için `ragon update` komutunu çalıştırın.\n\n(Yeniden başlatma gerekiyor.)\n"
+}

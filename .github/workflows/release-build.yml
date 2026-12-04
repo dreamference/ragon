@@ -16,6 +16,10 @@ on:
         description: "Version stamped into setup.py, the desktop apps and the ragon binaries"
         required: true
         type: string
+      test_release_notes:
+        description: "Use the translated test-release notes for a dry run"
+        type: boolean
+        default: false
       run_tests:
         description: "Gate the builds on the test suite"
         type: boolean
@@ -95,8 +99,70 @@ jobs:
       - name: Test
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
+  release-note-row:
+    # Production translations need a runner connected to a Ragon model server.
+    runs-on: ${{ (!inputs.test_release_notes && matrix.locale != 'en') && 'ragon-release-notes' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        locale: [en, zh, hi, es, ar, fr, bn, pt, id, ur, ru, de, ja, pcm, mr, vi, te, sw, ha, tr]
+    env:
+      LOCALE: ${{ matrix.locale }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Read English release notes
+        if: ${{ !inputs.test_release_notes }}
+        run: python3 scripts/release_notes.py --version "$VERSION" --out english.md
+      - name: Translate one release notes row
+        if: ${{ !inputs.test_release_notes }}
+        run: |
+          if [[ "$LOCALE" == en ]]; then
+            cp english.md en.md
+          else
+            : "${DREAMFERENCE_VLLM_HOST:?Configure a model endpoint on the translation runner}"
+            scratch="$(mktemp -d)"
+            trap 'rm -rf "$scratch"' EXIT
+            mkdir "$scratch/home"
+            {
+              printf 'Translate the English Markdown below into the language with BCP 47 code %s.\n' "$LOCALE"
+              printf '%s\n' 'Return only translated Markdown. Keep the same nonblank line count and structure, all {placeholders}, URLs, inline code and the Ragon version heading. Translate all prose, including headings and parentheticals. Keep each line under 600 characters.'
+              cat english.md
+            } > "$scratch/prompt"
+            (
+              cd "$scratch"
+              HOME="$scratch/home" CODEX_HOME="$scratch/home/.ragon" DREAMFERENCE_RAGON_DOCS=0 \
+                ragon exec --ephemeral --sandbox read-only --skip-git-repo-check \
+                --output-last-message "$scratch/result.md" - < prompt > run.log 2>&1
+            )
+            cp "$scratch/result.md" "$LOCALE.md"
+          fi
+      - name: Load the test release row
+        if: ${{ inputs.test_release_notes }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          bundle = json.loads(Path("docs/releases/test-release/notes.json").read_text(encoding="utf-8"))
+          locale = os.environ["LOCALE"]
+          Path("english.md").write_text(bundle["en"], encoding="utf-8")
+          Path(f"{locale}.md").write_text(bundle[locale], encoding="utf-8")
+          PYTHON
+      - name: Check the release notes row
+        run: python3 scripts/release_notes.py --check-row "$LOCALE" english.md "$LOCALE.md"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-note-row-${{ matrix.locale }}
+          path: ${{ matrix.locale }}.md
+          if-no-files-found: error
+
   python-dist:
-    needs: [test]
+    needs: [test, release-note-row]
     # `test` is skipped when run_tests is off; skipped still counts as clear to proceed.
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
@@ -105,11 +171,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-note-row-*
+          path: docs/releases/${{ inputs.version }}
+          merge-multiple: true
       - name: Check the 20-language release notes
         run: |
-          # Admin shows these in the admin's language; a bundle that is incomplete, has a dropped
-          # placeholder or an untranslated line stops the release. No folder: no bundle yet.
-          if [ -d "docs/releases/$VERSION" ]; then python scripts/release_notes.py --check-bundle "$VERSION"; fi
+          mkdir -p dist
+          python scripts/release_notes.py --check-bundle "$VERSION" --out "dist/ragon-$VERSION-release-notes.json"
       - name: Stamp version
         run: sed -i -E "s/version=\"[^\"]+\"/version=\"$VERSION\"/" setup.py && grep -n 'version=' setup.py
       - name: Build sdist and wheel

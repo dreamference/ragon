@@ -25,6 +25,7 @@ own ``python3``, before anything is installed.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -246,7 +247,7 @@ def check_bundle(folder: Path) -> List[str]:
     English file's non-blank line count; its placeholders (``{name}``) match line by line; no line
     is longer than the limit; the whole is at most four times the English length; and a language
     other than English does not carry an English line unchanged unless the line has no letters
-    outside placeholders, code spans and links (a command, a version, a URL).
+    outside placeholders, code spans and link targets, or is the product/version heading.
 
     Args:
         folder: ``docs/releases/<version>``.
@@ -257,9 +258,11 @@ def check_bundle(folder: Path) -> List[str]:
     problems: List[str] = []
     if not folder.is_dir():
         return [f"{folder} does not exist"]
-    present = {path.stem for path in folder.glob("*.md")}
+    present = {path.stem for path in folder.glob("*.md") if path.is_file()}
     others = sorted(
-        path.name for path in folder.iterdir() if path.suffix != ".md" or path.stem not in LANGUAGES
+        path.name
+        for path in folder.iterdir()
+        if path.suffix != ".md" or path.stem not in LANGUAGES or not path.is_file()
     )
     problems += [f"{code}.md is missing" for code in LANGUAGES if code not in present]
     problems += [f"{name} is not one of the 20 languages' files" for name in others]
@@ -268,33 +271,46 @@ def check_bundle(folder: Path) -> List[str]:
     english = _text_lines((folder / "en.md").read_text(encoding="utf-8"))
     if not english:
         return problems + ["en.md is empty"]
-    english_total = sum(len(line) for line in english)
+    problems.extend(_check_row("en", english, english))
     for code in LANGUAGES[1:]:
-        if code not in present:
+        if code in present:
+            lines = _text_lines((folder / f"{code}.md").read_text(encoding="utf-8"))
+            problems.extend(_check_row(code, lines, english))
+    return problems
+
+
+def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
+    """Apply the row checks, including source-side checks for English."""
+    if not lines:
+        return [f"{code}.md is empty"]
+    problems: list[str] = []
+    if len(lines) != len(english):
+        problems.append(f"{code}.md has {len(lines)} lines, English has {len(english)}")
+    if len(lines) == len(english) and sum(map(len, lines)) > MAX_GROWTH * sum(map(len, english)):
+        problems.append(f"{code}.md is more than {MAX_GROWTH} times as long as English")
+    for number, line in enumerate(lines, start=1):
+        prefix = f"{code}.md line {number}"
+        if len(line) > MAX_LINE_CHARS:
+            problems.append(f"{prefix}: longer than {MAX_LINE_CHARS} characters")
+        if re.search(r"[{}]", PLACEHOLDER.sub("", line)):
+            problems.append(f"{prefix}: malformed placeholders")
+        if code == "en" or number > len(english):
             continue
-        lines = _text_lines((folder / f"{code}.md").read_text(encoding="utf-8"))
-        if not lines:
-            problems.append(f"{code}.md is empty")
-            continue
-        if len(lines) != len(english):
-            problems.append(f"{code}.md has {len(lines)} lines, English has {len(english)}")
-            continue
-        if sum(len(line) for line in lines) > MAX_GROWTH * english_total:
-            problems.append(f"{code}.md is more than {MAX_GROWTH} times as long as English")
-        for number, (line, source) in enumerate(zip(lines, english), start=1):
-            if _names(line) != _names(source) or re.search(r"[{}]", PLACEHOLDER.sub("", line)):
-                problems.append(f"{code}.md line {number}: placeholders differ from English")
-            if len(line) > MAX_LINE_CHARS:
-                problems.append(f"{code}.md line {number}: longer than {MAX_LINE_CHARS} characters")
-            if line == source and _has_prose(source):
-                problems.append(f"{code}.md line {number}: untranslated")
+        source = english[number - 1]
+        if _names(line) != _names(source):
+            problems.append(f"{prefix}: placeholders differ from English")
+        if line.split() == source.split() and _has_prose(source):
+            problems.append(f"{prefix}: untranslated")
     return problems
 
 
 def _has_prose(line: str) -> bool:
-    """Whether a line has letters outside placeholders, code spans and links' targets."""
-    stripped = re.sub(r"`[^`]*`|\([^)]*\)|https?://\S+", "", PLACEHOLDER.sub("", line))
-    return bool(re.search(r"[^\W\d_]{3,}", stripped))
+    """Identify prose outside code spans, link targets, and the product/version heading."""
+    if re.fullmatch(r"#{1,6}\s+Ragon \d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?", line.strip()):
+        return False
+    stripped = PLACEHOLDER.sub("", line)
+    stripped = re.sub(r"`[^`]*`|(?<=\])\([^)]*\)|https?://\S+", "", stripped)
+    return any(character.isalpha() for character in stripped)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -317,12 +333,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="VERSION",
         help="check docs/releases/<version>/ (the 20 languages' notes) instead of rendering",
     )
+    source.add_argument("--check-row", nargs=3, metavar=("LOCALE", "ENGLISH", "ROW"))
     parser.add_argument(
         "--out", type=Path, help="write the description here instead of standard output"
     )
     args = parser.parse_args(argv)
-    if args.check_bundle:
-        problems = check_bundle(bundle_dir(args.check_bundle))
+    if args.check_bundle or args.check_row:
+        if args.check_bundle:
+            folder = bundle_dir(args.check_bundle)
+            problems = check_bundle(folder)
+            if not problems and args.out:
+                bundle = {
+                    code: (folder / f"{code}.md").read_text(encoding="utf-8") for code in LANGUAGES
+                }
+                args.out.write_text(json.dumps(bundle, ensure_ascii=False) + "\n", encoding="utf-8")
+        else:
+            code, english_path, row_path = args.check_row
+            if code not in LANGUAGES:
+                parser.error(f"unknown locale {code}")
+            english = _text_lines(Path(english_path).read_text(encoding="utf-8"))
+            row = _text_lines(Path(row_path).read_text(encoding="utf-8"))
+            problems = _check_row(code, row, english)
+            if code != "en":
+                problems = _check_row("en", english, english) + problems
         for problem in problems:
             print(f"release notes: {problem}", file=sys.stderr)
         return 1 if problems else 0
