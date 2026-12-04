@@ -503,6 +503,32 @@ def test_pruning_continues_after_concurrent_job_removal(manager, clock, monkeypa
     assert not directory.exists()
 
 
+def test_pruning_retries_after_final_directory_removal_fails(manager, clock, monkeypatch):
+    job_id = finished_job(clock)["id"]
+    record = AdminJobs.read(job_id)
+    assert record is not None
+    directory = AdminJobs.job_dir(job_id)
+    stray = directory / "stray"
+    original_rmdir = Path.rmdir
+
+    def rmdir(path):
+        if path == directory:
+            stray.touch()
+        original_rmdir(path)
+
+    clock["t"] += timedelta(days=91)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", rmdir)
+        assert AdminJobs.prune() == []
+
+    assert stray.is_file()
+    assert AdminJobs.records() == [record]
+    stray.unlink()
+
+    assert AdminJobs.prune() == [job_id]
+    assert not directory.exists()
+
+
 def test_the_log_keeps_its_end_under_the_cap(manager):
     record = start()
     path = AdminJobs.job_dir(record["id"]) / "log.txt"

@@ -320,6 +320,11 @@ class AdminJobs:
             record: The job's record.
         """
         directory = cls.private_dir(cls.job_dir(record["id"]))
+        cls._write_record(directory, record)
+
+    @classmethod
+    def _write_record(cls, directory: Path, record: Mapping[str, Any]) -> None:
+        """Atomically writes the record in an existing job directory."""
         staging = directory / f".{RECORD_FILE}.{os.getpid()}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         with os.fdopen(cls.private_open(staging, flags), "w") as handle:
@@ -873,7 +878,12 @@ class AdminJobs:
                     child.unlink(missing_ok=True)
                 # Keep the record readable so a later prune can retry a partial cleanup.
                 (directory / RECORD_FILE).unlink(missing_ok=True)
-                directory.rmdir()
+                try:
+                    directory.rmdir()
+                except OSError:
+                    # Restore the record without recreating a directory removed concurrently.
+                    cls._write_record(directory, record)
+                    continue
             except OSError:
                 # A stray directory or concurrent cleanup can prevent removal.
                 continue
