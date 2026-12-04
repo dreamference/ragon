@@ -26,7 +26,7 @@ from collections.abc import Callable
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
-from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.accounts_store import KEY_STORE_UNAVAILABLE, AccountsStore
 
 KEEP_SECONDS: Final[int] = 30 * 24 * 3600
 EXPORT_SECONDS: Final[int] = 24 * 3600
@@ -360,11 +360,7 @@ class AccountLifecycle:
                 )
             for session_id in ids:
                 self.store.revoke_sessions(uid, session_id)
-        notice = self.text(f"lifecycle.stopped_{kind}", target=target)
-        self.store.db.execute(
-            "INSERT INTO lifecycle_notices (user_id, text, created) VALUES (?, ?, ?)",
-            (uid, notice, self.clock()),
-        )
+        self._stop_notice(uid, kind, target)
         self.store.db.commit()
         self._audit(f"stop-{kind}", user["username"], admin)
         return {
@@ -372,6 +368,41 @@ class AccountLifecycle:
                 "lifecycle.admin_stopped", name=user["username"], kind=kind, target=target
             )
         }
+
+    def stop_regular_key(self, user_id: str, key_ref: str, admin: str) -> dict[str, Any]:
+        """Revokes one selected regular key and records its A13 notice.
+
+        The Admin caller must have authorized this action on the authoritative primary and
+        resolved the acting admin before calling this method.
+
+        Args:
+            user_id: The selected account's stable id.
+            key_ref: The opaque reference from the primary inventory.
+            admin: The authenticated admin's username.
+
+        Returns:
+            dict[str, Any]: The revoked key's display name and last use.
+
+        Raises:
+            AccountsError: When the selection is stale, mismatched or unavailable.
+        """
+        try:
+            # Serialize selection and revocation against other Accounts connections.
+            self.store.db.execute("BEGIN IMMEDIATE")
+            with self.store.db:
+                key = self.store._revoke_regular_key(user_id, key_ref)
+                self._stop_notice(key["user_id"], KIND_KEY, key["name"])
+        except sqlite3.Error:
+            raise AccountsError(KEY_STORE_UNAVAILABLE) from None
+        self._audit("revoke", key["username"], admin)
+        self._audit("stop-key", key["username"], admin)
+        return {"name": key["name"], "last_use": key["last_use"]}
+
+    def _stop_notice(self, user_id: str, kind: str, target: str) -> None:
+        self.store.db.execute(
+            "INSERT INTO lifecycle_notices (user_id, text, created) VALUES (?, ?, ?)",
+            (user_id, self.text(f"lifecycle.stopped_{kind}", target=target), self.clock()),
+        )
 
     def notices(self, user_id: str) -> list[str]:
         """Returns the person's unseen notices once, oldest first, and marks them seen."""

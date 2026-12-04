@@ -1,5 +1,7 @@
 """The accounts store: rules, hashing, roles, tokens, keys and the audit lines."""
 
+import hashlib
+import json
 import sqlite3
 import stat
 
@@ -135,6 +137,66 @@ def test_accounts_store_keys_are_hashed_and_revocable_by_name(store):
         store.mint_key("u", "ci")
     store.revoke_key("u", "ci")
     assert store.verify_key(key) is None
+
+
+def test_regular_key_inventory_has_only_live_regular_key_metadata(store):
+    root = store.create_user("root", "")
+    member = store.create_user("member", "")
+    store.create_user("removed", "")
+    root_key = store.mint_key("root", "work")
+    member_key = store.mint_key("member", "work")
+    store.mint_key("member", "old")
+    store.revoke_key("member", "old")
+    store.mint_key("removed", "work")
+    store.remove_user("removed")
+    store.issue_refresh_token("root", "web", "browser")
+    session_id = store.sessions(root["user_id"])[0]["id"]
+    scoped_key = store.mint_admin_key(root["user_id"], session_id, "admin", 3600)
+    assert store.verify_key(root_key)["user_id"] == root["user_id"]
+    assert store.verify_key(scoped_key, allow_admin=True)["admin_key"]
+
+    inventory = store.regular_key_inventory()
+    assert [row["user_id"] for row in inventory] == [member["user_id"], root["user_id"]]
+    assert [row["username"] for row in inventory] == ["member", "root"]
+    assert all(
+        row.keys() == {"user_id", "username", "key_ref", "name", "last_use"} for row in inventory
+    )
+    assert [row["name"] for row in inventory] == ["work", "work"]
+    assert inventory[0]["last_use"] is None
+    own_root_key = store.keys(root["user_id"])[0]
+    assert own_root_key.keys() == {"name", "created", "last_use"}
+    assert inventory[1]["last_use"] == own_root_key["last_use"] > 0
+    assert inventory[0]["key_ref"] != inventory[1]["key_ref"]
+    payload = json.dumps(inventory)
+    for key in (root_key, member_key, scoped_key):
+        assert key not in payload
+        assert hashlib.sha256(key.encode()).hexdigest() not in payload
+
+
+def test_regular_key_inventory_backfills_legacy_rows_with_stable_references(store):
+    store.create_user("member", "")
+    key = store.mint_key("member", "legacy")
+    store.db.executescript(
+        "DROP TRIGGER assign_key_reference;"
+        "DROP TRIGGER delete_key_reference;"
+        "DROP TABLE key_references;"
+    )
+    store.db.close()
+
+    reopened = AccountsStore(store.path, audit_sink=store.audit_sink)
+    assert reopened.verify_key(key)["username"] == "member"
+    [original] = reopened.regular_key_inventory()
+    reopened.db.close()
+    again = AccountsStore(store.path, audit_sink=store.audit_sink)
+    assert again.regular_key_inventory() == [original]
+    again.db.close()
+
+
+def test_regular_key_inventory_distinguishes_empty_from_unavailable(store):
+    assert store.regular_key_inventory() == []
+    store.db.close()
+    with pytest.raises(AccountsError, match=r"The primary API key store is unavailable\."):
+        store.regular_key_inventory()
 
 
 def test_accounts_store_usage_and_export_import(store, tmp_path):

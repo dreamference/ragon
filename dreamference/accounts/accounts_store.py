@@ -38,6 +38,12 @@ USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MAX_PASSWORD_LENGTH: Final[int] = 256
 MAX_ADMIN_KEY_LIFE: Final[int] = 90 * 86400
 KEY_PREFIX: Final[str] = "sk-ragon-"
+KEY_REFERENCE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
+KEY_SECRET_IN_LABEL: Final[re.Pattern[str]] = re.compile(
+    rf"{re.escape(KEY_PREFIX)}[A-Za-z0-9_-]{{43}}|[0-9a-fA-F]{{64}}"
+)
+KEY_UNAVAILABLE: Final[str] = "This account's API key is no longer available."
+KEY_STORE_UNAVAILABLE: Final[str] = "The primary API key store is unavailable."
 SERVICE_PREFIX: Final[str] = "ragon-node-"
 AUDIT_TAG: Final[str] = "ragon-accounts-audit"
 STORE_MODE: Final[int] = 0o600
@@ -64,6 +70,24 @@ CREATE TABLE IF NOT EXISTS keys (
     created REAL NOT NULL, last_use REAL, revoked REAL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS keys_name ON keys(user_id, key_name) WHERE revoked IS NULL;
+CREATE TABLE IF NOT EXISTS key_references (
+    key_hash TEXT PRIMARY KEY NOT NULL, key_ref TEXT UNIQUE NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS assign_key_reference
+AFTER INSERT ON keys
+BEGIN
+    INSERT INTO key_references (key_hash, key_ref)
+        VALUES (NEW.key_hash, lower(hex(randomblob(16))));
+END;
+CREATE TRIGGER IF NOT EXISTS delete_key_reference
+AFTER DELETE ON keys
+BEGIN
+    DELETE FROM key_references WHERE key_hash = OLD.key_hash;
+END;
+INSERT INTO key_references (key_hash, key_ref)
+    SELECT key_hash, lower(hex(randomblob(16))) FROM keys
+    WHERE revoked IS NULL
+    AND key_hash NOT IN (SELECT key_hash FROM key_references);
 CREATE TABLE IF NOT EXISTS admin_key_expiry (
     key_hash TEXT PRIMARY KEY, expires REAL NOT NULL
 );
@@ -117,6 +141,13 @@ CREATE TABLE IF NOT EXISTS forgejo_clients (
     redirect_uris TEXT NOT NULL, updated REAL NOT NULL
 );
 """
+
+REGULAR_KEY_METADATA: Final[str] = (
+    "SELECT u.user_id, u.username, r.key_ref, k.key_name AS name, k.last_use"
+    " FROM keys k JOIN users u USING (user_id) JOIN key_references r USING (key_hash)"
+    " WHERE k.revoked IS NULL AND u.removed IS NULL"
+    " AND k.key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)"
+)
 
 
 class AccountsStore:
@@ -522,6 +553,51 @@ class AccountsStore:
             (user_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+    def regular_key_inventory(self) -> list[dict[str, Any]]:
+        """Returns live regular-key metadata across the authoritative primary's accounts.
+
+        The Admin caller must authorize the request and resolve the authoritative primary before
+        opening this store. The opaque key reference is a selector.
+
+        Returns:
+            list[dict[str, Any]]: Account id, username, key reference, name and last use.
+
+        Raises:
+            AccountsError: When the store cannot be read.
+        """
+        try:
+            rows = self.db.execute(
+                REGULAR_KEY_METADATA + " ORDER BY u.username_lower, k.created, r.key_ref"
+            ).fetchall()
+        except sqlite3.Error:
+            raise AccountsError(KEY_STORE_UNAVAILABLE) from None
+        return [self._regular_key_metadata(row) for row in rows]
+
+    @staticmethod
+    def _regular_key_metadata(row: sqlite3.Row) -> dict[str, Any]:
+        metadata = dict(row)
+        # A caller can use a credential or hash as a display name.
+        metadata["name"] = KEY_SECRET_IN_LABEL.sub("[redacted]", metadata["name"])
+        return metadata
+
+    def _revoke_regular_key(self, user_id: str, key_ref: str) -> dict[str, Any]:
+        # The lifecycle holds a write transaction through the revoke and notice.
+        if not isinstance(key_ref, str) or not KEY_REFERENCE.fullmatch(key_ref):
+            raise AccountsError(KEY_UNAVAILABLE)
+        row = self.db.execute(
+            REGULAR_KEY_METADATA + " AND u.user_id = ? AND r.key_ref = ?", (user_id, key_ref)
+        ).fetchone()
+        if row is None:
+            raise AccountsError(KEY_UNAVAILABLE)
+        cursor = self.db.execute(
+            "UPDATE keys SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
+            " AND key_hash = (SELECT key_hash FROM key_references WHERE key_ref = ?)",
+            (time.time(), user_id, key_ref),
+        )
+        if cursor.rowcount != 1:
+            raise AccountsError(KEY_UNAVAILABLE)
+        return self._regular_key_metadata(row)
 
     def revoke_refresh_token(self, token: str) -> bool:
         """Revokes the session of a refresh token.

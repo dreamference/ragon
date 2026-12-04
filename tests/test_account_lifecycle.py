@@ -1,5 +1,7 @@
 """T31: delete user, 30-day keep, restore, export link only to the person, purge, stop (A13)."""
 
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -159,6 +161,115 @@ def test_stop_refuses_unknown_targets(fx: Fixture) -> None:
         fx.life.stop("ana", "root", "device", "nothing")
     with pytest.raises(AccountsError):
         fx.life.stop("ana", "root", "tea", "x")
+
+
+def test_stop_regular_key_binds_one_account_and_excludes_secrets(fx: Fixture) -> None:
+    store = fx.store
+    other = store.create_user("other", "")
+    key = store.mint_key("ana", "shared")
+    other_key = store.mint_key("other", "shared")
+    store.verify_key(key)
+    picked = next(
+        row
+        for row in store.regular_key_inventory()
+        if row["user_id"] == fx.uid and row["name"] == "shared"
+    )
+    key_ref = picked["key_ref"]
+    key_hash = hashlib.sha256(key.encode()).hexdigest()
+    before = len(fx.lines)
+    errors = []
+    for user_id, target in ((other["user_id"], key_ref), (fx.uid, key), (fx.uid, key_hash)):
+        with pytest.raises(AccountsError, match="no longer available") as error:
+            fx.life.stop_regular_key(user_id, target, "root")
+        errors.append(str(error.value))
+    with pytest.raises(AccountsError, match="no longer available"):
+        fx.life.stop_regular_key(fx.uid, f"{key_ref},{key_ref}", "root")
+    assert len(fx.lines) == before
+    assert fx.life.notices(fx.uid) == []
+
+    result = fx.life.stop_regular_key(fx.uid, key_ref, "root")
+    assert result == {"name": "shared", "last_use": picked["last_use"]}
+    assert store.verify_key(key) is None
+    assert store.verify_key(other_key)["user_id"] == other["user_id"]
+    assert fx.life.notices(other["user_id"]) == []
+    notes = fx.life.notices(fx.uid)
+    assert notes == ["An admin revoked the key shared."]
+    assert fx.lines[before:] == [
+        "user=ana event=revoke client=admin:root result=ok",
+        "user=ana event=stop-key client=admin:root result=ok",
+    ]
+    with pytest.raises(AccountsError, match="no longer available") as replay:
+        fx.life.stop_regular_key(fx.uid, key_ref, "root")
+    assert fx.life.notices(fx.uid) == []
+    assert len(fx.lines) == before + 2
+    public = json.dumps([result, notes, errors, str(replay.value), fx.lines[before:]])
+    assert all(secret not in public for secret in (key, key_hash, other_key, key_ref))
+
+
+def test_stop_regular_key_rejects_replacement_from_another_connection(fx: Fixture) -> None:
+    [picked] = fx.store.regular_key_inventory()
+    other = AccountsStore(fx.store.path, audit_sink=fx.lines.append)
+    other.revoke_key("ana", "laptop")
+    replacement = other.mint_key("ana", "laptop")
+    other.db.close()
+
+    before = len(fx.lines)
+    with pytest.raises(AccountsError, match="no longer available"):
+        fx.life.stop_regular_key(fx.uid, picked["key_ref"], "root")
+    [current] = fx.store.regular_key_inventory()
+    assert current["name"] == picked["name"]
+    assert current["key_ref"] != picked["key_ref"]
+    assert fx.store.verify_key(replacement)["user_id"] == fx.uid
+    assert len(fx.lines) == before
+    assert fx.life.notices(fx.uid) == []
+
+
+def test_stop_regular_key_refuses_scoped_keys(fx: Fixture) -> None:
+    store = fx.store
+    root = store.user_by_name("root")
+    store.issue_refresh_token("root", "web", "browser")
+    session_id = store.sessions(root["user_id"])[0]["id"]
+    key = store.mint_admin_key(root["user_id"], session_id, "admin", 3600)
+    [key_ref] = store.db.execute(
+        "SELECT key_ref FROM key_references WHERE key_hash = ?",
+        (hashlib.sha256(key.encode()).hexdigest(),),
+    ).fetchone()
+    with pytest.raises(AccountsError, match="no longer available"):
+        fx.life.stop_regular_key(root["user_id"], key_ref, "root")
+    assert store.verify_key(key, allow_admin=True)["admin_key"]
+    assert fx.life.notices(root["user_id"]) == []
+
+
+def test_regular_key_display_name_cannot_expose_a_key_or_hash(fx: Fixture) -> None:
+    secret = fx.store.mint_key("ana", "source")
+    key_hash = hashlib.sha256(secret.encode()).hexdigest()
+    for label in (secret, key_hash):
+        fx.store.mint_key("ana", label)
+    inventory = fx.store.regular_key_inventory()
+    redacted = [row for row in inventory if row["name"] == "[redacted]"]
+    assert len(redacted) == 2
+    results = [fx.life.stop_regular_key(fx.uid, row["key_ref"], "root") for row in redacted]
+    notes = fx.life.notices(fx.uid)
+    assert notes == ["An admin revoked the key [redacted]."] * 2
+    public = json.dumps([inventory, results, notes, fx.lines])
+    assert secret not in public and key_hash not in public
+    assert fx.store.verify_key(secret)["user_id"] == fx.uid
+
+
+def test_stop_regular_key_rolls_back_if_notice_cannot_be_committed(fx: Fixture) -> None:
+    key = fx.store.mint_key("ana", "affected")
+    picked = next(row for row in fx.store.regular_key_inventory() if row["name"] == "affected")
+    fx.store.db.executescript(
+        "CREATE TRIGGER reject_notice BEFORE INSERT ON lifecycle_notices "
+        "BEGIN SELECT RAISE(ABORT, 'fixture database error'); END;"
+    )
+    before = len(fx.lines)
+    with pytest.raises(AccountsError, match=r"The primary API key store is unavailable\.") as error:
+        fx.life.stop_regular_key(fx.uid, picked["key_ref"], "root")
+    assert "fixture database error" not in str(error.value)
+    assert fx.store.verify_key(key)["user_id"] == fx.uid
+    assert len(fx.lines) == before
+    assert fx.life.notices(fx.uid) == []
 
 
 def test_two_kept_accounts_with_one_name_are_never_guessed(fx: Fixture) -> None:
