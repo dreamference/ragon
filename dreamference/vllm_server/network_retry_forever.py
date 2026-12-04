@@ -41,7 +41,7 @@ SERVICE_PATH: Final[str] = "/etc/systemd/system/ragon-net-watchdog.service"
 TIMER_PATH: Final[str] = "/etc/systemd/system/ragon-net-watchdog.timer"
 TIMER_NAME: Final[str] = "ragon-net-watchdog.timer"
 SCRIPT_TEXT: Final[str] = """#!/bin/sh
-# Installed by `ragon-admin host setup`: reconnect Wi-Fi that NetworkManager gave up on.
+# Installed by the node setup: reconnect Wi-Fi that NetworkManager gave up on.
 nmcli -t -f TYPE,STATE dev | grep -q "^ethernet:connected" && exit 0
 for d in $(nmcli -t -f DEVICE,TYPE,STATE dev | awk -F: '$2=="wifi" && $3=="disconnected" {print $1}'); do
   logger -t ragon-net-watchdog "$d disconnected: asking NetworkManager to reconnect"
