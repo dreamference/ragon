@@ -422,29 +422,40 @@ def test_history_drops_jobs_older_than_90_days_but_never_an_open_one(manager, cl
     assert AdminJobs.read(recent["id"])["state"] == "done"
 
 
-@pytest.mark.parametrize("obstacle", ["subdirectory", "removed"])
+@pytest.mark.parametrize("obstacle", ["subdirectory", "unlink_failure"])
 @pytest.mark.parametrize("via_start", [False, True])
 def test_pruning_continues_after_a_job_directory_error(
     manager, clock, monkeypatch, obstacle, via_start
 ):
     older = finished_job(clock)
     clock["t"] += timedelta(seconds=1)
-    obstructed = finished_job(clock)
-    directory = AdminJobs.job_dir(obstructed["id"])
+    job_id = finished_job(clock)["id"]
+    record = AdminJobs.read(job_id)
+    assert record is not None
+    directory = AdminJobs.job_dir(job_id)
+    original_iterdir = Path.iterdir
+
+    def iterdir(path):
+        children = original_iterdir(path)
+        if path == directory:
+            return iter(sorted(children, key=lambda child: child.name))
+        return children
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    stray = directory / "stray"
     if obstacle == "subdirectory":
-        stray = directory / "stray"
         stray.mkdir()
         (stray / "keep").touch()
     else:
-        original_rmdir = Path.rmdir
+        stray.touch()
+        original_unlink = Path.unlink
 
-        def rmdir(path):
-            if path == directory:
-                original_rmdir(path)
-            original_rmdir(path)
+        def unlink(path, *, missing_ok=False):
+            if path == stray:
+                raise PermissionError("test obstruction")
+            original_unlink(path, missing_ok=missing_ok)
 
-        monkeypatch.setattr(Path, "rmdir", rmdir)
-
+        monkeypatch.setattr(Path, "unlink", unlink)
     clock["t"] += timedelta(days=91)
     if via_start:
         newest = start()
@@ -454,10 +465,42 @@ def test_pruning_continues_after_a_job_directory_error(
         assert AdminJobs.prune() == [older["id"]]
 
     assert not AdminJobs.job_dir(older["id"]).exists()
+    assert AdminJobs.read(job_id) == record
     if obstacle == "subdirectory":
         assert (stray / "keep").is_file()
+        (stray / "keep").unlink()
+        stray.rmdir()
     else:
-        assert not directory.exists()
+        assert stray.is_file()
+        monkeypatch.setattr(Path, "unlink", original_unlink)
+
+    assert AdminJobs.prune() == [job_id]
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize("via_start", [False, True])
+def test_pruning_continues_after_concurrent_job_removal(manager, clock, monkeypatch, via_start):
+    older = finished_job(clock)
+    clock["t"] += timedelta(seconds=1)
+    directory = AdminJobs.job_dir(finished_job(clock)["id"])
+    original_rmdir = Path.rmdir
+
+    def rmdir(path):
+        if path == directory:
+            original_rmdir(path)
+        original_rmdir(path)
+
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    clock["t"] += timedelta(days=91)
+    if via_start:
+        newest = start()
+        assert newest["state"] == "queued"
+        assert AdminJobs.unit_name(newest["id"]) in manager.active
+    else:
+        assert AdminJobs.prune() == [older["id"]]
+
+    assert not AdminJobs.job_dir(older["id"]).exists()
+    assert not directory.exists()
 
 
 def test_the_log_keeps_its_end_under_the_cap(manager):

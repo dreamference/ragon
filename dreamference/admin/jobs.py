@@ -868,8 +868,11 @@ class AdminJobs:
         for record in cls.expired(cls.records(), cls.now()):
             directory = cls.job_dir(record["id"])
             try:
-                for child in directory.iterdir():
+                children = (child for child in directory.iterdir() if child.name != RECORD_FILE)
+                for child in children:
                     child.unlink(missing_ok=True)
+                # Keep the record readable so a later prune can retry a partial cleanup.
+                (directory / RECORD_FILE).unlink(missing_ok=True)
                 directory.rmdir()
             except OSError:
                 # A stray directory or concurrent cleanup can prevent removal.
