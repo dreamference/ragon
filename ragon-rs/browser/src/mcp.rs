@@ -98,7 +98,10 @@ fn handle_with_feature(message: &Value, enabled: &impl Fn() -> io::Result<bool>)
         Ok(true)
     };
     let result: Result<Value, Value> = match (method, feature) {
-        (_, Err(_)) => Err(json!({"code": -32603, "message": "could not read browser configuration"})),
+        (_, Err(error)) => Err(json!({
+            "code": -32603,
+            "message": format!("could not read browser configuration: {error}"),
+        })),
         ("tools/list", Ok(false)) => Ok(json!({"tools": []})),
         ("tools/call", Ok(false)) => Err(json!({"code": -32602, "message": "browser use is disabled"})),
         ("initialize", Ok(true)) => Ok(json!({
@@ -186,6 +189,43 @@ mod tests {
         assert_eq!(replies[1]["result"]["tools"], json!([]));
         assert_eq!(replies[2]["error"]["message"], "browser use is disabled");
         assert_eq!(replies[3]["error"]["code"], -32603);
+        assert!(
+            replies[3]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("unreadable")
+        );
+    }
+
+    #[test]
+    fn damaged_sites_file_error_names_the_path_without_quoting_contents() {
+        let home = tempfile::tempdir().unwrap();
+        let browser_dir = home.path().join("browser");
+        std::fs::create_dir_all(&browser_dir).unwrap();
+        let sites = browser_dir.join("sites.toml");
+        std::fs::write(&sites, "secret_value = [").unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let input = format!(
+            "{}\n{}\n",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}}),
+        );
+        let mut output = Vec::new();
+        run_with_feature(input.as_bytes(), &mut output, || {
+            BrowserConfig::load(home.path(), &requirements).map(|config| config.enabled())
+        })
+        .unwrap();
+        let replies: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for reply in replies {
+            assert_eq!(reply["error"]["code"], -32603);
+            let message = reply["error"]["message"].as_str().unwrap();
+            assert!(message.contains(&*sites.to_string_lossy()));
+            assert!(!message.contains("secret_value"));
+        }
     }
 
     #[test]

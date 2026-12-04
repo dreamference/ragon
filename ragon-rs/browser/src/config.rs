@@ -189,14 +189,13 @@ impl BrowserConfig {
                     .or(managed.default_origin_policy.persistent_approval)
                     != Some(false),
         };
-        if policy.persistent_approval_permitted {
-            if let Some(site) = origin
+        if policy.persistent_approval_permitted
+            && let Some(site) = origin
                 .as_ref()
                 .and_then(|origin| self.sites.origins.get(origin))
-            {
-                policy.access = policy.access.or(site.access);
-                policy.downloads = policy.downloads.or(site.downloads);
-            }
+        {
+            policy.access = policy.access.or(site.access);
+            policy.downloads = policy.downloads.or(site.downloads);
         }
         if self.policy.gate(Category::Download) == Gate::Deny {
             policy.downloads = Some(Access::Deny);
@@ -254,11 +253,20 @@ fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Res
     let source = match std::fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("could not read {}: {error}", path.display()),
+            ));
+        }
     };
     // TOML diagnostics can quote arbitrary settings elsewhere in the source file.
-    toml::from_str(&source)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
+    toml::from_str(&source).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid browser configuration in {}", path.display()),
+        )
+    })
 }
 
 pub(crate) fn system_requirements_file() -> PathBuf {
