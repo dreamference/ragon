@@ -632,6 +632,13 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _conversion_lock_available(path: Path) -> bool:
+    with path.open("rb") as lock_handle, contextlib.suppress(BlockingIOError):
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    return False
+
+
 def test_killed_caller_group_terminates_conversion_cleans_profile_and_frees_lock(desk, tmp_path):
     ready = tmp_path / "ready.json"
     desk.host_tool(
@@ -679,17 +686,22 @@ def test_killed_caller_group_terminates_conversion_cleans_profile_and_frees_lock
         os.killpg(caller.pid, signal.SIGKILL)
         caller.wait(timeout=5)
 
+        # Profile cleanup precedes the supervisor exiting and closing its inherited lock.
         cleanup_deadline = time.monotonic() + 3
+        lock_released = False
         while time.monotonic() < cleanup_deadline:
-            if not any(_pid_alive(pid) for pid in recorded_pids) and not profile_dir.exists():
+            if (
+                not any(_pid_alive(pid) for pid in recorded_pids)
+                and not profile_dir.exists()
+                and _conversion_lock_available(desk.root / ".conversion.lock")
+            ):
+                lock_released = True
                 break
             time.sleep(0.02)
 
         assert not any(_pid_alive(pid) for pid in recorded_pids), recorded_pids
         assert not profile_dir.exists()
-        with (desk.root / ".conversion.lock").open("rb") as lock_handle:
-            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(lock_handle, fcntl.LOCK_UN)
+        assert lock_released, "Desk conversion lock remained held after supervisor cleanup"
     finally:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(caller.pid, signal.SIGKILL)
