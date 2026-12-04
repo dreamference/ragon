@@ -66,7 +66,8 @@ function prepareSignIn(home: string, url: string, pem: string): void {
   pinNode(codexHome, pem);
   fs.writeFileSync(path.join(codexHome, "config.toml"), "chatgpt_base_url = " + JSON.stringify(url + "/backend-api/"));
   fs.writeFileSync(path.join(home, "account-sign-in.json"), JSON.stringify({
-    version: 2, active: NODE, entries: { [NODE]: { tokens: { access_token: grant("ragon") } } },
+    issuer: url, nodeId: NODE,
+    auth: { version: 2, active: NODE, entries: { [NODE]: { tokens: { access_token: grant("ragon") } } } },
   }));
 }
 

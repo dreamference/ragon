@@ -6,11 +6,11 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AdminRefusal } from "../../shared/policy";
 import { AdminSession, pinnedCaFrom, pinnedCaPath } from "./admin-connection";
-import { AdminForwarder, pinnedHttps, type AdminRequest, type AdminTarget } from "./admin-forward";
+import { AdminForwarder, pinnedHttps, type AdminRequest, type AdminTarget, type AdminTransport } from "./admin-forward";
 
 const NODE = "223e4567-e89b-42d3-a456-426614174111";
 const TARGET: AdminTarget = { url: "https://primary.example:3100", nodeId: NODE, token: "TOKEN.SECRET.PART" };
@@ -90,12 +90,13 @@ describe("the forwarder checks in the main process", () => {
 
 describe("the session and the trust root", () => {
   const username = "fixture-admin";
-  const jwt = (aud: string) => `fixture.${Buffer.from(JSON.stringify({
+  const jwt = (aud: string, org = NODE) => `fixture.${Buffer.from(JSON.stringify({
     aud, sub: "fixture-user", preferred_username: username,
-    "https://ragon.dev/auth": { org: NODE, sid: 1 },
+    "https://ragon.dev/auth": { org, sid: 1 },
     "https://api.openai.com/auth": { chatgpt_plan_type: "admin" },
   })).toString("base64url")}.fixture`;
-  const server = { request: async () => ({ result: { type: "ragon", username, role: "admin" } }) };
+  const identity = { type: "ragon", username, role: "admin", issuer: "https://primary.example:8000", nodeId: NODE };
+  const server = { request: async () => ({ result: identity }) };
 
   function accountFixture() {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-conn-"));
@@ -139,6 +140,49 @@ describe("the session and the trust root", () => {
     }
   });
 
+  it("sends no password when config, active account and pin all name another node", async () => {
+    const { home } = accountFixture();
+    try {
+      const other = "other-primary";
+      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://other.example:8000/backend-api/"');
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({
+        version: 2, active: other, entries: { [other]: { tokens: { access_token: jwt("ragon", other) } } },
+      }));
+      fs.mkdirSync(path.dirname(pinnedCaPath(home, other)), { recursive: true });
+      fs.writeFileSync(pinnedCaPath(home, other), CA);
+
+      const transport = vi.fn<AdminTransport>();
+      const session = new AdminSession(() => home, home, transport);
+      expect(await session.signIn(server, "signIn", username, "fixture-password")).toMatchObject({ ok: true });
+      expect(transport).not.toHaveBeenCalled();
+      expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["legacy sign-in", { issuer: undefined, nodeId: undefined }, NODE],
+    ["missing verified node id", { nodeId: null }, NODE],
+    ["issuer mismatch", { issuer: "https://other.example:8000" }, NODE],
+    ["node id mismatch", { nodeId: "other-primary" }, NODE],
+    ["token org mismatch", {}, "other-primary"],
+  ] as const)("keeps ordinary sign-in and withholds the Admin grant for %s", async (_case, fields, org) => {
+    const { home, auth } = accountFixture();
+    try {
+      auth.entries[NODE].tokens.access_token = jwt("ragon", org);
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+      const transport = vi.fn<AdminTransport>();
+      const session = new AdminSession(() => home, home, transport);
+      const request = async () => ({ result: { ...identity, ...fields } });
+      expect(await session.signIn({ request }, "signIn", username, "fixture-password")).toMatchObject({ ok: true, username });
+      expect(transport).not.toHaveBeenCalled();
+      expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("does not grant a non-admin account, and uses the local CA for a loopback gate", async () => {
     const { home } = accountFixture();
     try {
@@ -147,7 +191,7 @@ describe("the session and the trust root", () => {
         seen.push(request);
         return { status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }) };
       });
-      const member = { request: async () => ({ result: { type: "ragon", username, role: "user" } }) };
+      const member = { request: async () => ({ result: { ...identity, role: "user" } }) };
       await session.signIn(member, "signIn", username, "fixture-password");
       expect(seen).toEqual([]);
 
@@ -159,7 +203,8 @@ describe("the session and the trust root", () => {
       expect(seen).toEqual([]);
 
       fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "http://localhost:8000/backend-api/"');
-      await session.signIn(server, "signIn", username, "fixture-password");
+      const local = { request: async () => ({ result: { ...identity, issuer: "http://localhost:8000" } }) };
+      await session.signIn(local, "signIn", username, "fixture-password");
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({ url: "https://localhost:3100/api/auth/login", ca: CA });
     } finally {

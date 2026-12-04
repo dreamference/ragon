@@ -210,8 +210,9 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
     case "account/ragon/signIn": {
       const fixture = ${JSON.stringify(path.join(home, "account-sign-in.json"))};
       if (!fs.existsSync(fixture)) return say({ id: m.id, error: { code: -32001, message: "No fixture account" } });
-      fs.copyFileSync(fixture, ${JSON.stringify(path.join(home, ".ragon", "auth.json"))});
-      return answer({ type: "ragon", username: p.username, role: "admin", mustChangePassword: false });
+      const { auth, issuer, nodeId } = JSON.parse(fs.readFileSync(fixture, "utf8"));
+      fs.writeFileSync(${JSON.stringify(path.join(home, ".ragon", "auth.json"))}, JSON.stringify(auth));
+      return answer({ type: "ragon", username: p.username, role: "admin", mustChangePassword: false, issuer, nodeId });
     }
     case "account/logout": {
       fs.rmSync(${JSON.stringify(path.join(home, ".ragon", "auth.json"))}, { force: true });

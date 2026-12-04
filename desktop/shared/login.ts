@@ -19,7 +19,7 @@ export type SignInMode = "signIn" | "create";
 
 /** What the page learns of a sign-in: who the user is now, or what to say. */
 export type SignInResult =
-  | { ok: true; username: string; role: string; mustChangePassword: boolean }
+  | { ok: true; username: string; role: string; mustChangePassword: boolean; issuer?: string; nodeId?: string }
   | { ok: false; code: number | null; message: string };
 
 /** The server's error codes (signin_rpc.rs); the window puts them in the user's language. */
@@ -41,7 +41,14 @@ export function readSignIn(answer: unknown): SignInResult {
   }
   const result = value.result;
   if (result && result.type === "ragon" && typeof result.username === "string") {
-    return { ok: true, username: result.username, role: String(result.role ?? ""), mustChangePassword: result.mustChangePassword === true };
+    return {
+      ok: true,
+      username: result.username,
+      role: String(result.role ?? ""),
+      mustChangePassword: result.mustChangePassword === true,
+      ...(typeof result.issuer === "string" ? { issuer: result.issuer } : {}),
+      ...(typeof result.nodeId === "string" ? { nodeId: result.nodeId } : {}),
+    };
   }
   return { ok: false, code: null, message: "The server's answer was not understood." };
 }

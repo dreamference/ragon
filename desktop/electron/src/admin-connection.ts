@@ -1,5 +1,5 @@
 // The desktop's Admin grant lives only in Electron main. The launcher owns the ordinary account
-// and records its selected gate and active primary. Reuse that selection and its existing CA.
+// and reports the gate and verified node id used for sign-in. Reuse that binding and its pin.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -29,17 +29,31 @@ function claims(token: unknown): Claims | null {
   }
 }
 
-/** The backend URL the launcher wrote for the running app-server. */
-function adminGate(home: string | null): URL | null {
+/** Read the configured gate only to check it against the app-server's issuer. */
+function configuredGate(home: string | null): string | null {
   if (!home) return null;
   try {
     const backend = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).chatgpt_base_url;
     if (typeof backend !== "string") return null;
     const url = new URL(backend);
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) return null;
     if (!["/backend-api", "/backend-api/"].includes(url.pathname) || url.username || url.password || url.search || url.hash) return null;
-    return new URL(url.origin);
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopback(gate: URL): boolean {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(gate.hostname);
+}
+
+function issuerGate(issuer: string | undefined): URL | null {
+  if (!issuer) return null;
+  try {
+    const url = new URL(issuer);
+    if (url.protocol !== "https:" && !(isLoopback(url) && url.protocol === "http:")) return null;
+    if (url.pathname !== "/" || url.username || url.password || url.search || url.hash) return null;
+    return url;
   } catch {
     return null;
   }
@@ -55,12 +69,10 @@ interface Primary {
   accountSession: number;
 }
 
-function readPrimary(home: string | null, localHome: string, gate: URL | null): Primary | null {
-  if (!home || !gate) return null;
+function readPrimary(home: string, localHome: string, gate: URL, nodeId: string): Primary | null {
   try {
     const auth = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
-    const nodeId = auth.active;
-    if (auth.version !== 2 || typeof nodeId !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(nodeId)) return null;
+    if (auth.version !== 2 || auth.active !== nodeId) return null;
     const identity = claims(auth.entries?.[nodeId]?.tokens?.access_token);
     const account = identity?.[RAGON_CLAIM];
     if (account?.org !== nodeId || typeof account.sid !== "number" || typeof identity?.sub !== "string" ||
@@ -68,9 +80,8 @@ function readPrimary(home: string | null, localHome: string, gate: URL | null): 
 
     // The local launcher can use loopback HTTP. The web action still needs TLS and uses the
     // machine's own CA, the same fallback the launcher uses for a local node.
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(gate.hostname);
     const ca = pinnedCaFrom(home, nodeId) ??
-      (local ? readCa(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem")) : null);
+      (isLoopback(gate) ? readCa(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem")) : null);
     if (!ca) return null;
     const web = new URL(gate);
     web.protocol = "https:";
@@ -106,13 +117,17 @@ export class AdminSession {
   async signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult> {
     const generation = ++this.generation;
     const home = this.home();
-    const gate = adminGate(home);
-    const result = await signIn(server, mode, username, password);
-    if (!result.ok || generation !== this.generation) return result;
+    const configured = configuredGate(home);
+    const signedIn = await signIn(server, mode, username, password);
+    if (!signedIn.ok) return signedIn;
+    const { issuer, nodeId, ...result } = signedIn;
+    if (generation !== this.generation) return result;
     this.current = null;
-    if (result.role !== "admin" || result.mustChangePassword ||
-        home !== this.home() || gate?.href !== adminGate(home)?.href) return result;
-    const primary = readPrimary(home, this.localHome, gate);
+    const gate = issuerGate(issuer);
+    if (result.role !== "admin" || result.mustChangePassword || !home || !gate ||
+        !nodeId || !/^[a-z0-9][a-z0-9_-]*$/i.test(nodeId) ||
+        home !== this.home() || configured !== gate.origin || configuredGate(home) !== gate.origin) return result;
+    const primary = readPrimary(home, this.localHome, gate, nodeId);
     if (!primary || primary.user !== result.username) return result;
 
     try {
@@ -126,7 +141,7 @@ export class AdminSession {
         body,
       });
       if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
-          !samePrimary(primary, this.readPrimary())) return result;
+          !samePrimary(primary, this.readPrimary(primary))) return result;
       const token = JSON.parse(reply.body)?.access_token;
       const grant = claims(token);
       if (grant?.aud === "ragon-web" && grant.sub === primary.subject &&
@@ -139,13 +154,14 @@ export class AdminSession {
     return result;
   }
 
-  private readPrimary(): Primary | null {
+  private readPrimary(primary: Primary): Primary | null {
     const home = this.home();
-    return readPrimary(home, this.localHome, adminGate(home));
+    if (!home || configuredGate(home) !== primary.gate) return null;
+    return readPrimary(home, this.localHome, new URL(primary.gate), primary.nodeId);
   }
 
   async target(): Promise<AdminTarget | null> {
-    if (this.current && !samePrimary(this.current.primary, this.readPrimary())) this.clear();
+    if (this.current && !samePrimary(this.current.primary, this.readPrimary(this.current.primary))) this.clear();
     return this.current?.target ?? null;
   }
 
