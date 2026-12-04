@@ -162,13 +162,13 @@ pub struct Policy {
 
 #[derive(Clone, Debug)]
 pub struct MonitorNotices {
-    pub path: String,
+    path: String,
     role: String,
 }
 
 impl MonitorNotices {
-    pub fn permits(&self, identity: &crate::web_login::Identity) -> bool {
-        identity.is_binding() && identity.role == self.role
+    pub fn permits(&self, path: &str, identity: &crate::web_login::Identity) -> bool {
+        path == self.path && identity.is_binding() && identity.role == self.role
     }
 }
 

@@ -491,7 +491,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/telegram/pending-pairs/approve", post(telegram_pending_pairs_approve))
         .route("/api/telegram/pending-pairs/decline", post(telegram_pending_pairs_decline))
         .route("/api/monitor/status", get(monitor_json))
-        .route(&server.policy.monitor_notices.path, get(monitor_notices))
+        .route("/api/monitor/notices", get(monitor_notices))
         .route("/status", get(monitor_page))
         .route("/api/forge", get(forge_status))
         .route("/forge", any(forge_proxy))
@@ -558,7 +558,7 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
         return secured(text(StatusCode::FORBIDDEN, "Requests from other sites are refused.\n"));
     }
     let path = request.uri().path();
-    if path == server.policy.monitor_notices.path {
+    if path == "/api/monitor/notices" {
         return secured(next.run(request).await);
     }
     // A signed-in user's JWT opens the socket and the voice upload as a Bearer (AUTH §5.9, §14.4),
@@ -717,7 +717,7 @@ async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, 
         Some(token) if !same_owner_token(&server, token) => server.verify_served(token).await,
         _ => None,
     };
-    let Some(identity) = identity.filter(|identity| server.policy.monitor_notices.permits(identity)) else {
+    let Some(identity) = identity.filter(|identity| server.policy.monitor_notices.permits(uri.path(), identity)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "an admin phone bridge's binding key is needed" }));
     };
     let Ok(Query(query)) = Query::<Vec<(String, String)>>::try_from_uri(&uri) else {
