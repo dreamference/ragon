@@ -358,3 +358,19 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+
+  # The editor extension on Open VSX (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11, Q4): the
+  # .vsix this release now carries, uploaded from this run's artifact once the release is published.
+  # Never for a draft or a pre-release: a version on the registry cannot be replaced. Without the
+  # OVSX_PAT secret it warns and uploads nothing; the .vsix is on the release either way.
+  open-vsx:
+    needs: [release]
+    if: ${{ !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ide-extension.yml
+    with:
+      version: ${{ inputs.version }}
+      publish: true
+    secrets:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}

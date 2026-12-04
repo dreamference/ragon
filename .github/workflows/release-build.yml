@@ -1,7 +1,8 @@
 # The release pipeline's builds and tests, for every platform: the test suite, the wheel and sdist,
 # `ragon` for the GB10 (arm64 Linux) with its tools and their tests, the Linux desktop app, the Windows
 # client and desktop installer (windows.yml), the Intel/AMD Linux and macOS clients
-# (build-clients.yml) and the Mac dmgs (mac-preview.yml).
+# (build-clients.yml), the Mac dmgs (mac-preview.yml) and the editor extension's .vsix
+# (ide-extension.yml).
 #
 # Called by release.yml, which then signs and publishes what this uploads, and by
 # release-dry-run.yml, which runs the same jobs nightly on main and publishes nothing. One file for
@@ -284,6 +285,16 @@ jobs:
           name: ragon-binaries
           path: dist/*
           if-no-files-found: error
+
+  # The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
+  # .vsix with this release's version, built and gated by the same workflow CI runs on the
+  # extension's changes; its artifact is ragon-vscode.
+  ide-extension:
+    needs: [test]
+    if: ${{ !failure() && !cancelled() }}
+    uses: ./.github/workflows/ide-extension.yml
+    with:
+      version: ${{ inputs.version }}
 
   # The Windows client (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md, Phase 1): the same workflow that
   # runs on pushes to windows/** branches, with this release's version compiled in.
