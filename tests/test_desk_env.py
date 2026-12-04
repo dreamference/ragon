@@ -1,13 +1,17 @@
 """Exercise the desk commands in a temporary bundle with a fake host PATH."""
 
+import contextlib
+import fcntl
 import json
 import os
 import runpy
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,12 +75,23 @@ def desk(tmp_path) -> Desk:
     ]
     # The fixture delegates execution to pytest's Python while substituting the bundle's metadata.
     bootstrap = textwrap.dedent(f"""\
-        import runpy, sys, sysconfig
+        import os, runpy, sys, sysconfig
         from pathlib import Path
         is_file = Path.is_file
         Path.is_file = lambda path: (
             is_file(path) and not path.is_relative_to("/Applications")
         )
+        if platform := os.environ.get("DESK_TEST_PLATFORM"):
+            sys.platform = platform
+        if rlimit_error := os.environ.get("DESK_TEST_RLIMIT_ERROR"):
+            import resource
+
+            def _fail_rlimit(*_args):
+                if rlimit_error == "unexpected":
+                    raise AssertionError("setrlimit called unexpectedly")
+                raise ValueError(rlimit_error)
+
+            resource.setrlimit = _fail_rlimit
         sys.argv = sys.argv[1:]
         sysconfig.get_path = lambda *a, **k: {str(site)!r}
         sys.path.extend({dependency_paths!r})
@@ -288,7 +303,6 @@ def test_soffice_missing_exit_and_message(desk):
     )
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="asserts Linux process limits")
 def test_soffice_uses_private_profile_and_forwards_status(desk):
     desk.host_tool(
         "soffice",
@@ -307,7 +321,8 @@ def test_soffice_uses_private_profile_and_forwards_status(desk):
         directory, cap, profile, *argv = json.loads(result.stdout)
         assert profile == f"-env:UserInstallation={(Path(directory) / 'profile').as_uri()}"
         assert argv == ["--headless", "--convert-to", "pdf"]
-        assert cap == 1024**3
+        if sys.platform == "linux":
+            assert cap == 1024**3
         assert not Path(directory).exists()
         profiles.add(profile)
     assert len(profiles) == 2
@@ -492,7 +507,6 @@ def test_pdf_fallback_protects_input_when_output_is_the_same_file(desk, sample_p
     assert sample_pdf.read_bytes() == original
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="exercises POSIX conversion cancellation")
 def test_conversion_timeout_kills_worker_and_returns_124(desk, monkeypatch, capsys):
     convert = runpy.run_path(str(BIN / "desk_limits.py"))["run_conversion"]
     monkeypatch.setitem(convert.__globals__, "CONVERSION_SECONDS", 1)
@@ -565,3 +579,156 @@ def test_python_installer_modules_are_refused_and_script_arguments_pass_through(
     desk.env.pop("DESK_TEST_NO_RAW_PIP")
     result = desk.run("python3", "-c", "import sys; print(sys.argv[1:])", "-m", "pip")
     assert result.stdout == b"['-m', 'pip']\n"
+
+
+@pytest.mark.parametrize(
+    ("platform", "rlimit_error"),
+    [
+        (None, "current limit exceeds maximum limit"),
+        ("darwin", "current limit exceeds maximum limit"),
+        ("darwin", "unexpected"),
+    ],
+)
+def test_rlimit_value_error_and_darwin_skip_keep_tools_working(desk, platform, rlimit_error):
+    for tool in ("soffice", "pdfinfo", "pdftotext", "pdftoppm", "pdftocairo"):
+        desk.host_tool(tool, f"print({tool!r})")
+    if platform is not None:
+        desk.env["DESK_TEST_PLATFORM"] = platform
+    desk.env["DESK_TEST_RLIMIT_ERROR"] = rlimit_error
+    for tool in ("soffice", "pdfinfo", "pdftotext", "pdftoppm", "pdftocairo"):
+        result = desk.run(tool, "--version")
+        assert result.returncode == 0, (tool, result.stderr)
+        assert result.stdout.decode().strip() == tool
+    capped = desk.run("python3", "--memory-cap", "1G", "-c", "print('capped-ok')")
+    assert (capped.returncode, capped.stdout) == (0, b"capped-ok\n"), capped.stderr
+    (desk.root / "memory-cap").write_text("512M\n", encoding="ascii")
+    configured = desk.run("python3", "-c", "print('configured-ok')")
+    assert (configured.returncode, configured.stdout) == (0, b"configured-ok\n"), configured.stderr
+
+
+def test_conversion_lock_opens_read_only_bundle_lock_file(desk):
+    desk.host_tool("soffice", "print('office-ok')")
+    desk.host_tool("pdfinfo", "print('pdf-ok')")
+    lock_path = desk.root / ".conversion.lock"
+    lock_path.chmod(0o444)
+    desk.root.chmod(0o555)
+    try:
+        office = desk.run("soffice", "--version")
+        pdf = desk.run("pdfinfo", "doc.pdf")
+    finally:
+        desk.root.chmod(0o755)
+        lock_path.chmod(0o644)
+    assert (office.returncode, office.stdout) == (0, b"office-ok\n"), office.stderr
+    assert (pdf.returncode, pdf.stdout) == (0, b"pdf-ok\n"), pdf.stderr
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_killed_caller_group_terminates_conversion_cleans_profile_and_frees_lock(desk, tmp_path):
+    ready = tmp_path / "ready.json"
+    desk.host_tool(
+        "soffice",
+        f"""\
+        import json, os, pathlib, subprocess, sys, time
+        helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        payload = {{
+            "pid": os.getpid(),
+            "helper_pid": helper.pid,
+            "tmpdir": os.environ["TMPDIR"],
+        }}
+        staging = pathlib.Path({str(ready.with_suffix(".tmp"))!r})
+        staging.write_text(json.dumps(payload), encoding="utf-8")
+        staging.replace({str(ready)!r})
+        time.sleep(60)
+        """,
+    )
+    caller = subprocess.Popen(
+        [str(desk.root / "bin" / "soffice"), "--version"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=desk.env,
+        cwd=desk.root.parent,
+        start_new_session=True,
+    )
+    recorded_pids: list[int] = []
+    profile_dir: Path | None = None
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.is_file():
+            assert time.monotonic() < deadline, "fake soffice never started"
+            time.sleep(0.02)
+        info = json.loads(ready.read_text(encoding="utf-8"))
+        recorded_pids = [int(info["pid"]), int(info["helper_pid"])]
+        profile_dir = Path(info["tmpdir"])
+        assert all(_pid_alive(pid) for pid in recorded_pids)
+        assert profile_dir.is_dir()
+        with (
+            (desk.root / ".conversion.lock").open("rb") as lock_handle,
+            pytest.raises(BlockingIOError),
+        ):
+            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        os.killpg(caller.pid, signal.SIGKILL)
+        caller.wait(timeout=5)
+
+        cleanup_deadline = time.monotonic() + 3
+        while time.monotonic() < cleanup_deadline:
+            if not any(_pid_alive(pid) for pid in recorded_pids) and not profile_dir.exists():
+                break
+            time.sleep(0.02)
+
+        assert not any(_pid_alive(pid) for pid in recorded_pids), recorded_pids
+        assert not profile_dir.exists()
+        with (desk.root / ".conversion.lock").open("rb") as lock_handle:
+            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock_handle, fcntl.LOCK_UN)
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(caller.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            caller.wait(timeout=2)
+        for pid in recorded_pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        if profile_dir is not None:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+
+    desk.host_tool("soffice", "print('next-ok')")
+    after = desk.run("soffice", "--version")
+    assert (after.returncode, after.stdout) == (0, b"next-ok\n"), after.stderr
+
+
+def test_scope_for_adds_runtime_bound_only_when_requested(monkeypatch, tmp_path):
+    scope_for = runpy.run_path(str(BIN / "desk_limits.py"))["scope_for"]
+    runtime_dir = tmp_path / "run"
+    runtime_dir.mkdir()
+    probed: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        probed.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+    monkeypatch.setattr(Path, "is_socket", lambda path: path == runtime_dir / "bus")
+    monkeypatch.setattr(
+        os, "access", lambda path, _mode: Path(path) == Path("/usr/bin/systemd-run")
+    )
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    unbounded = scope_for(1024**3)
+    bounded = scope_for(1024**3, 60)
+
+    assert "--property=MemoryMax=1073741824" in unbounded
+    assert not any(arg.startswith("--property=RuntimeMaxSec=") for arg in unbounded)
+    assert "--property=MemoryMax=1073741824" in bounded
+    assert "--property=RuntimeMaxSec=60s" in bounded
+    assert len(probed) == 2
