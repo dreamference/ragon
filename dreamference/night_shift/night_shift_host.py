@@ -61,6 +61,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "update",
         "app",
         "apps",
+        "browser",
         "web",
         "help",
         "review",
