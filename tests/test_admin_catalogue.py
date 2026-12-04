@@ -223,6 +223,16 @@ def test_inherit_carries_risk_and_root_of_the_wrapped_action():
     assert catalogue.effective("fleet.run", inputs, SECTION)["risk"] == "risky"
 
 
+def test_fleet_export_cannot_be_granted_to_an_admin_key():
+    with pytest.raises(catalogue.AdminRefusalError):
+        catalogue.vet_action_inputs(
+            "admin.key.mint",
+            {"name": "monitor", "actions": ["fleet.export"], "expires": "1d"},
+            None,
+            SECTION,
+        )
+
+
 def test_the_backup_destination_is_its_own_danger_action():
     actions = SECTION["actions"]
     assert actions["backup.destination"]["risk"] == "danger"
