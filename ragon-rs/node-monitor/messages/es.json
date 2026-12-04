@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: en rojo, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "Abrir Salud en {node}",
+  "fleet.red.group": "{count} en rojo en {nodes} nodos",
+  "fleet.red.group.one": "{count} en rojo en {node}",
+  "fleet.still_red": "{node}: sigue en rojo, día {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: sigue en rojo, día {day}, {component}, confirmado",
+  "fleet.still_red.amber": "{node}: en ámbar, {component}",
+  "fleet.still_red.silenced": "{node}: silenciado, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {component} en {node} sigue en rojo, día {day}",
+  "fleet.morning_first.more": "+{count} más",
+  "fleet.morning_first.amber": "Flota Ragon: {count} en ámbar",
+  "fleet.morning_first.green": "Flota Ragon: todo en verde",
+  "fleet.green": "{node}: de nuevo en verde, {component} (rojo {day} días)",
+  "fleet.green.one": "{node}: de nuevo en verde, {component} (rojo 1 día)",
+  "fleet.first_contact": "Flota Ragon: las alertas llegarán aquí",
+  "fleet.phone_path": "Flota Ragon: no se puede avisar a nadie",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "Abrir Salud en {node}"
+}

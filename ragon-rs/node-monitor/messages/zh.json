@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}：红色，{component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "打开{node}的 Health",
+  "fleet.red.group": "{nodes}个节点中{count}个红色",
+  "fleet.red.group.one": "{node}上有{count}个红色",
+  "fleet.still_red": "{node}：仍为红色，第{day}天，{component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}：仍为红色，第{day}天，{component}，已确认",
+  "fleet.still_red.amber": "{node}：黄色，{component}",
+  "fleet.still_red.silenced": "{node}：已静音，{component}，{reason}",
+  "fleet.morning_first": "Ragon：{node}的{component}仍为红色，第{day}天",
+  "fleet.morning_first.more": "另有{count}个",
+  "fleet.morning_first.amber": "Ragon：{count}个黄色",
+  "fleet.morning_first.green": "Ragon：全部正常",
+  "fleet.green": "{node}：恢复绿色，{component}（红色{day}天）",
+  "fleet.green.one": "{node}：恢复绿色，{component}（红色1天）",
+  "fleet.first_contact": "Ragon：警报将发送到这里",
+  "fleet.phone_path": "Ragon：无人可通知",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "打开{node}的 Health"
+}

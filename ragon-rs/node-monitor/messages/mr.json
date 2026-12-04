@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: लाल, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "{node} वर Health उघडा",
+  "fleet.red.group": "{nodes} नोडवर {count} लाल",
+  "fleet.red.group.one": "{node} वर {count} लाल",
+  "fleet.still_red": "{node}: अजूनही लाल, दिवस {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: अजूनही लाल, दिवस {day}, {component}, मान्य",
+  "fleet.still_red.amber": "{node}: पिवळा, {component}",
+  "fleet.still_red.silenced": "{node}: म्यूट, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {node} वर {component} अजूनही लाल, दिवस {day}",
+  "fleet.morning_first.more": "आणखी {count}",
+  "fleet.morning_first.amber": "Ragon: {count} पिवळे",
+  "fleet.morning_first.green": "Ragon: सर्व हिरवे",
+  "fleet.green": "{node}: पुन्हा हिरवा, {component} ({day} दिवस लाल)",
+  "fleet.green.one": "{node}: पुन्हा हिरवा, {component} (1 दिवस लाल)",
+  "fleet.first_contact": "Ragon: सूचना इथे येतील",
+  "fleet.phone_path": "Ragon: कोणालाही कळवता येत नाही",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "{node} वर Health उघडा"
+}

@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: 赤、{component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "{node}のHealthを開く",
+  "fleet.red.group": "{nodes}ノード中{count}件が赤",
+  "fleet.red.group.one": "{node}で{count}件が赤",
+  "fleet.still_red": "{node}: 赤が継続、{day}日目、{component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: 赤が継続、{day}日目、{component}、確認済み",
+  "fleet.still_red.amber": "{node}: 黄、{component}",
+  "fleet.still_red.silenced": "{node}: ミュート中、{component}、{reason}",
+  "fleet.morning_first": "Ragon: {node}の{component}が赤のまま、{day}日目",
+  "fleet.morning_first.more": "他{count}件",
+  "fleet.morning_first.amber": "Ragon: 黄が{count}件",
+  "fleet.morning_first.green": "Ragon: すべて緑",
+  "fleet.green": "{node}: 緑に復旧、{component}（赤{day}日間）",
+  "fleet.green.one": "{node}: 緑に復旧、{component}（赤1日間）",
+  "fleet.first_contact": "Ragon: 通知はここに届きます",
+  "fleet.phone_path": "Ragon: 通知できる相手がいません",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "{node}のHealthを開く"
+}

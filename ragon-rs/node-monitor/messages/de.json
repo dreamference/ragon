@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: rot, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "Gesundheit auf {node} öffnen",
+  "fleet.red.group": "{count} rot auf {nodes} Knoten",
+  "fleet.red.group.one": "{count} rot auf {node}",
+  "fleet.still_red": "{node}: noch rot, Tag {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: noch rot, Tag {day}, {component}, bestätigt",
+  "fleet.still_red.amber": "{node}: gelb, {component}",
+  "fleet.still_red.silenced": "{node}: stumm, {component}, {reason}",
+  "fleet.morning_first": "Ragon Flotte: rot, {component} auf {node}, Tag {day}",
+  "fleet.morning_first.more": "+{count} mehr",
+  "fleet.morning_first.amber": "Ragon Flotte: {count} gelb",
+  "fleet.morning_first.green": "Ragon Flotte: alles grün",
+  "fleet.green": "{node}: wieder grün, {component} (rot {day} Tage)",
+  "fleet.green.one": "{node}: wieder grün, {component} (rot 1 Tag)",
+  "fleet.first_contact": "Ragon Flotte: Alarme erscheinen hier",
+  "fleet.phone_path": "Ragon Flotte: niemand erreichbar",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "Gesundheit auf {node} öffnen"
+}

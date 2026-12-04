@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: kırmızı, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "{node}’da Sağlık’ı aç",
+  "fleet.red.group": "{nodes} düğümde {count} kırmızı",
+  "fleet.red.group.one": "{node}’da {count} kırmızı",
+  "fleet.still_red": "{node}: hâlâ kırmızı, {day}. gün, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: hâlâ kırmızı, {day}. gün, {component}, onaylandı",
+  "fleet.still_red.amber": "{node}: sarı, {component}",
+  "fleet.still_red.silenced": "{node}: susturuldu, {component}, {reason}",
+  "fleet.morning_first": "Ragon filo: {node}’da {component} kırmızı, {day}. gün",
+  "fleet.morning_first.more": "+{count} daha",
+  "fleet.morning_first.amber": "Ragon filo: {count} sarı",
+  "fleet.morning_first.green": "Ragon filo: hepsi yeşil",
+  "fleet.green": "{node}: yeşile döndü, {component} ({day} gün kırmızı)",
+  "fleet.green.one": "{node}: yeşile döndü, {component} (1 gün kırmızı)",
+  "fleet.first_contact": "Ragon filo: uyarılar buraya gelecek",
+  "fleet.phone_path": "Ragon filo: kimse bilgilendirilemiyor",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "{node}’da Sağlık’ı aç"
+}

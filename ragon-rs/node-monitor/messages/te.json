@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: ఎరుపు, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "{node}లో Health తెరవండి",
+  "fleet.red.group": "{nodes} నోడ్‌లలో {count} ఎరుపు",
+  "fleet.red.group.one": "{node}లో {count} ఎరుపు",
+  "fleet.still_red": "{node}: ఇంకా ఎరుపు, రోజు {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: ఇంకా ఎరుపు, రోజు {day}, {component}, గుర్తించబడింది",
+  "fleet.still_red.amber": "{node}: పసుపు, {component}",
+  "fleet.still_red.silenced": "{node}: మ్యూట్, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {node}లో {component} ఇంకా ఎరుపు, రోజు {day}",
+  "fleet.morning_first.more": "ఇంకా {count}",
+  "fleet.morning_first.amber": "Ragon: {count} పసుపు",
+  "fleet.morning_first.green": "Ragon: అన్నీ ఆకుపచ్చ",
+  "fleet.green": "{node}: మళ్లీ ఆకుపచ్చ, {component} ({day} రోజులు ఎరుపు)",
+  "fleet.green.one": "{node}: మళ్లీ ఆకుపచ్చ, {component} (1 రోజు ఎరుపు)",
+  "fleet.first_contact": "Ragon: హెచ్చరికలు ఇక్కడికి వస్తాయి",
+  "fleet.phone_path": "Ragon: ఎవరికీ తెలపలేం",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "{node}లో Health తెరవండి"
+}

@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: ja, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "buɗe Lafiya a {node}",
+  "fleet.red.group": "{count} ja a nodes {nodes}",
+  "fleet.red.group.one": "{count} ja a {node}",
+  "fleet.still_red": "{node}: har yanzu ja, rana ta {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: har yanzu ja, rana ta {day}, {component}, an tabbatar",
+  "fleet.still_red.amber": "{node}: rawaya, {component}",
+  "fleet.still_red.silenced": "{node}: an yi shiru, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {component} a {node} har yanzu ja, rana {day}",
+  "fleet.morning_first.more": "+{count} ƙari",
+  "fleet.morning_first.amber": "Ragon: {count} rawaya",
+  "fleet.morning_first.green": "Ragon: duka kore ne",
+  "fleet.green": "{node}: kore kuma, {component} (ja kwana {day})",
+  "fleet.green.one": "{node}: kore kuma, {component} (ja kwana 1)",
+  "fleet.first_contact": "Ragon: za a kawo faɗakarwa nan",
+  "fleet.phone_path": "Ragon: babu wanda za a iya sanar da shi",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "buɗe Lafiya a {node}"
+}

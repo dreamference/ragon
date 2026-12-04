@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: merah, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "Buka Health di {node}",
+  "fleet.red.group": "{count} merah di {nodes} node",
+  "fleet.red.group.one": "{count} merah di {node}",
+  "fleet.still_red": "{node}: masih merah, hari ke-{day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: masih merah, hari ke-{day}, {component}, diakui",
+  "fleet.still_red.amber": "{node}: kuning, {component}",
+  "fleet.still_red.silenced": "{node}: dibisukan, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {component} di {node} masih merah, hari ke-{day}",
+  "fleet.morning_first.more": "+{count} lagi",
+  "fleet.morning_first.amber": "Ragon: {count} kuning",
+  "fleet.morning_first.green": "Ragon: semua hijau",
+  "fleet.green": "{node}: hijau lagi, {component} (merah {day} hari)",
+  "fleet.green.one": "{node}: hijau lagi, {component} (merah 1 hari)",
+  "fleet.first_contact": "Ragon: peringatan akan masuk ke sini",
+  "fleet.phone_path": "Ragon: tidak ada yang bisa diberi tahu",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "Buka Health di {node}"
+}

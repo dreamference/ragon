@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: красный, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "Откройте Health на {node}",
+  "fleet.red.group": "красных: {count}, узлов: {nodes}",
+  "fleet.red.group.one": "{node}: красных {count}",
+  "fleet.still_red": "{node}: всё ещё красный, день {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: всё ещё красный, день {day}, {component}, подтверждено",
+  "fleet.still_red.amber": "{node}: жёлтый, {component}",
+  "fleet.still_red.silenced": "{node}: заглушен, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {component} на {node} всё ещё красный, день {day}",
+  "fleet.morning_first.more": "+{count} ещё",
+  "fleet.morning_first.amber": "Ragon: жёлтых — {count}",
+  "fleet.morning_first.green": "Ragon: все зелёные",
+  "fleet.green": "{node}: снова зелёный, {component} (красный {day} дн.)",
+  "fleet.green.one": "{node}: снова зелёный, {component} (красный 1 дн.)",
+  "fleet.first_contact": "Ragon: оповещения будут здесь",
+  "fleet.phone_path": "Ragon: никому нельзя сообщить",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "Откройте Health на {node}"
+}

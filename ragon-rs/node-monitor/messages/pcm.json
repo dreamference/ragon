@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: e don red, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "open Health for {node}",
+  "fleet.red.group": "{count} don red for {nodes} nodes",
+  "fleet.red.group.one": "{count} red for {node}",
+  "fleet.still_red": "{node}: e still red, day {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: e still red, day {day}, {component}, dem don see am",
+  "fleet.still_red.amber": "{node}: yellow, {component}",
+  "fleet.still_red.silenced": "{node}: dem don quiet am, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {component} for {node} still red, day {day}",
+  "fleet.morning_first.more": "{count} more dey",
+  "fleet.morning_first.amber": "Ragon: {count} yellow",
+  "fleet.morning_first.green": "Ragon: everything green",
+  "fleet.green": "{node}: don green again, {component} (red {day} days)",
+  "fleet.green.one": "{node}: don green again, {component} (red 1 day)",
+  "fleet.first_contact": "Ragon: alerts go land here",
+  "fleet.phone_path": "Ragon: no person dey wey we fit tell",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "open Health for {node}"
+}

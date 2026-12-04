@@ -327,6 +327,7 @@
 /tests/test_move_primary.py                    @dreamference/nodes @dreamference/security
 /dreamference/admin/root_ticket_error.py       @dreamference/nodes @dreamference/security
 /tests/test_fleet_monitor_messages.py            @dreamference/nodes
+/tests/test_fleet_monitor_translations.py        @dreamference/nodes
 /dreamference/admin/fleet_file.py                 @dreamference/security @dreamference/web
 /tests/test_admin_fleet_file.py                   @dreamference/security @dreamference/web
 /release/                                       @dreamference/release

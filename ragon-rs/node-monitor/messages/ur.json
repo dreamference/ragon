@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: سرخ، {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "{node} پر Health کھولیں",
+  "fleet.red.group": "{nodes} نوڈز پر {count} سرخ",
+  "fleet.red.group.one": "{node} پر {count} سرخ",
+  "fleet.still_red": "{node}: اب بھی سرخ، دن {day}، {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: اب بھی سرخ، دن {day}، {component}، تسلیم شدہ",
+  "fleet.still_red.amber": "{node}: زرد، {component}",
+  "fleet.still_red.silenced": "{node}: خاموش، {component}، {reason}",
+  "fleet.morning_first": "Ragon: {node} پر {component} اب بھی سرخ، دن {day}",
+  "fleet.morning_first.more": "مزید {count}",
+  "fleet.morning_first.amber": "Ragon: {count} زرد",
+  "fleet.morning_first.green": "Ragon: سب سبز",
+  "fleet.green": "{node}: دوبارہ سبز، {component} ({day} دن سرخ)",
+  "fleet.green.one": "{node}: دوبارہ سبز، {component} (1 دن سرخ)",
+  "fleet.first_contact": "Ragon: الرٹس یہاں آئیں گے",
+  "fleet.phone_path": "Ragon: کسی کو اطلاع نہیں دی جا سکتی",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "{node} پر Health کھولیں"
+}

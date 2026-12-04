@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: đỏ, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "Mở Health trên {node}",
+  "fleet.red.group": "{count} đỏ trên {nodes} nút",
+  "fleet.red.group.one": "{count} đỏ trên {node}",
+  "fleet.still_red": "{node}: vẫn đỏ, ngày {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: vẫn đỏ, ngày {day}, {component}, đã nhận",
+  "fleet.still_red.amber": "{node}: vàng, {component}",
+  "fleet.still_red.silenced": "{node}: tắt chuông, {component}, {reason}",
+  "fleet.morning_first": "Ragon: vẫn đỏ, {component} trên {node}, ngày {day}",
+  "fleet.morning_first.more": "+{count} nữa",
+  "fleet.morning_first.amber": "Ragon: {count} vàng",
+  "fleet.morning_first.green": "Ragon: tất cả xanh",
+  "fleet.green": "{node}: xanh trở lại, {component} (đỏ {day} ngày)",
+  "fleet.green.one": "{node}: xanh trở lại, {component} (đỏ 1 ngày)",
+  "fleet.first_contact": "Ragon: cảnh báo sẽ đến đây",
+  "fleet.phone_path": "Ragon: không ai có thể được báo",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "Mở Health trên {node}"
+}

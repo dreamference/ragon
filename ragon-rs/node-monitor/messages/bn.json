@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: লাল, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "{node}-এর Health খুলুন",
+  "fleet.red.group": "{nodes}টি নোডে {count}টি লাল",
+  "fleet.red.group.one": "{node}-এ {count}টি লাল",
+  "fleet.still_red": "{node}: এখনও লাল, দিন {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: এখনও লাল, দিন {day}, {component}, স্বীকৃত",
+  "fleet.still_red.amber": "{node}: হলুদ, {component}",
+  "fleet.still_red.silenced": "{node}: নীরব, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {node}-এ {component} এখনও লাল, দিন {day}",
+  "fleet.morning_first.more": "আরও {count}টি",
+  "fleet.morning_first.amber": "Ragon: {count}টি হলুদ",
+  "fleet.morning_first.green": "Ragon: সব সবুজ",
+  "fleet.green": "{node}: আবার সবুজ, {component} ({day} দিন লাল)",
+  "fleet.green.one": "{node}: আবার সবুজ, {component} (১ দিন লাল)",
+  "fleet.first_contact": "Ragon: সতর্কতা এখানে আসবে",
+  "fleet.phone_path": "Ragon: কাউকে জানানো যাচ্ছে না",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "{node}-এর Health খুলুন"
+}

@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: nyekundu, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "fungua Afya ya {node}",
+  "fleet.red.group": "{count} nyekundu kwenye nodi {nodes}",
+  "fleet.red.group.one": "{count} nyekundu kwenye {node}",
+  "fleet.still_red": "{node}: bado nyekundu, siku {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: bado nyekundu, siku {day}, {component}, imethibitishwa",
+  "fleet.still_red.amber": "{node}: manjano, {component}",
+  "fleet.still_red.silenced": "{node}: imenyamazishwa, {component}, {reason}",
+  "fleet.morning_first": "Ragon: {component}, {node} bado nyekundu, siku {day}",
+  "fleet.morning_first.more": "+{count} zaidi",
+  "fleet.morning_first.amber": "Ragon: {count} manjano",
+  "fleet.morning_first.green": "Ragon: vyote ni kijani",
+  "fleet.green": "{node}: kijani tena, {component} (nyekundu siku {day})",
+  "fleet.green.one": "{node}: kijani tena, {component} (nyekundu siku 1)",
+  "fleet.first_contact": "Ragon: arifa zitakuja hapa",
+  "fleet.phone_path": "Ragon: hakuna anayeweza kuarifiwa",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "fungua Afya ya {node}"
+}

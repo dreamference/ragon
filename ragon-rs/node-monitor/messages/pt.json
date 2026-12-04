@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: vermelho, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "abra a Saúde em {node}",
+  "fleet.red.group": "{count} vermelhos em {nodes} nós",
+  "fleet.red.group.one": "{count} vermelho em {node}",
+  "fleet.still_red": "{node}: ainda vermelho, dia {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: ainda vermelho, dia {day}, {component}, confirmado",
+  "fleet.still_red.amber": "{node}: amarelo, {component}",
+  "fleet.still_red.silenced": "{node}: silenciado, {component}, {reason}",
+  "fleet.morning_first": "Ragon: ainda vermelho, {component} em {node}, dia {day}",
+  "fleet.morning_first.more": "+{count} a mais",
+  "fleet.morning_first.amber": "Ragon: {count} amarelos",
+  "fleet.morning_first.green": "Ragon: tudo verde",
+  "fleet.green": "{node}: de novo verde, {component} (vermelho {day} dias)",
+  "fleet.green.one": "{node}: de novo verde, {component} (vermelho 1 dia)",
+  "fleet.first_contact": "Ragon: os avisos chegarão aqui",
+  "fleet.phone_path": "Ragon: ninguém pode ser avisado",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "abra a Saúde em {node}"
+}

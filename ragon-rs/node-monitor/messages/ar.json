@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node}: أحمر، {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "افتح صحة {node}",
+  "fleet.red.group": "{count} أحمر على {nodes} عقد",
+  "fleet.red.group.one": "{count} أحمر على {node}",
+  "fleet.still_red": "{node}: أحمر، اليوم {day}، {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node}: أحمر، اليوم رقم {day}، {component}، تم الإقرار",
+  "fleet.still_red.amber": "{node}: أصفر، {component}",
+  "fleet.still_red.silenced": "{node}: صامت، {component}، {reason}",
+  "fleet.morning_first": "أسطول Ragon: أحمر اليوم {day}، {component} على {node}",
+  "fleet.morning_first.more": "+{count} أخرى",
+  "fleet.morning_first.amber": "أسطول Ragon: {count} أصفر",
+  "fleet.morning_first.green": "أسطول Ragon: الكل أخضر",
+  "fleet.green": "{node}: عاد أخضر، {component} (أحمر {day} أيام)",
+  "fleet.green.one": "{node}: عاد أخضر، {component} (أحمر يومًا واحدًا)",
+  "fleet.first_contact": "أسطول Ragon: ستصل التنبيهات هنا",
+  "fleet.phone_path": "أسطول Ragon: لا يمكن إخطار أحد",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "افتح صحة {node}"
+}

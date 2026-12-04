@@ -1,0 +1,22 @@
+{
+  "fleet.red": "{node} : rouge, {component}",
+  "fleet.red.reason": "{reason}",
+  "fleet.red.hint": "Ouvrir Santé sur {node}",
+  "fleet.red.group": "{count} rouge sur {nodes} nœuds",
+  "fleet.red.group.one": "{count} rouge sur {node}",
+  "fleet.still_red": "{node} : toujours rouge, jour {day}, {component}",
+  "fleet.still_red.reason": "{reason}",
+  "fleet.still_red.acked": "{node} : toujours rouge, jour {day}, {component}, pris en compte",
+  "fleet.still_red.amber": "{node} : orange, {component}",
+  "fleet.still_red.silenced": "{node} : en sourdine, {component}, {reason}",
+  "fleet.morning_first": "Ragon : {component} sur {node} encore rouge, J{day}",
+  "fleet.morning_first.more": "+{count} de plus",
+  "fleet.morning_first.amber": "Flotte Ragon : {count} orange",
+  "fleet.morning_first.green": "Flotte Ragon : tout est vert",
+  "fleet.green": "{node} : revenu au vert, {component} (rouge {day} j)",
+  "fleet.green.one": "{node} : revenu au vert, {component} (rouge 1 j)",
+  "fleet.first_contact": "Flotte Ragon : les alertes arriveront ici",
+  "fleet.phone_path": "Flotte Ragon : personne à prévenir",
+  "fleet.phone_path.reason": "{reason}",
+  "fleet.phone_path.hint": "Ouvrir Santé sur {node}"
+}
