@@ -628,7 +628,8 @@ pub const BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT: &str =
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
-/// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
+/// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
+/// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
 pub fn bridge_only_path(path: &str) -> bool {
     matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
 }
@@ -639,13 +640,13 @@ fn valid_bridge_automation_id(id: &str) -> bool {
         && !matches!(id, "runs" | "reports")
 }
 
-/// The `/api/automations` calls a phone bridge's `/auto` commands and report polling make
-/// (AUTOMATIONS §3.3, §4.7): `list`/`show`, `reports`, `pause`/`resume` (`PATCH <id>`) and `run`
-/// (`POST <id>/run`), never `POST /api/automations`, `DELETE /api/automations/<id>`, `/runs`, or
-/// non-`GET` `/reports`.
+/// The `/api/automations` routes a phone bridge's binding key opens (AUTOMATIONS §3.3, §4.7):
+/// `GET`/`POST /api/automations`, `GET /api/automations/index` and `/api/automations/reports`,
+/// `PATCH`/`DELETE /api/automations/<id>`, `POST /api/automations/<id>/run`, and paired-owner
+/// `PATCH`/`POST .../run`. `/api/automations/runs/…` and non-`GET` `/reports` stay closed.
 fn bridge_automations_route(method: &Method, path: &str) -> bool {
     if path == "/api/automations" {
-        return method == Method::GET;
+        return matches!(*method, Method::GET | Method::POST);
     }
     let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
     let parts: Vec<&str> = rest.split('/').collect();
@@ -654,7 +655,7 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
     }
     match (method, parts.as_slice()) {
         (&Method::GET, ["index" | "reports"]) => true,
-        (&Method::PATCH, [id]) => valid_bridge_automation_id(id),
+        (&Method::PATCH | &Method::DELETE, [id]) => valid_bridge_automation_id(id),
         (&Method::POST, [id, "run"]) => valid_bridge_automation_id(id),
         (&Method::PATCH, ["owners", segment, "entries", id]) => {
             crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)

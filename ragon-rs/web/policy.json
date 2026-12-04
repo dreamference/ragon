@@ -78,6 +78,7 @@
   ],
   "bridgeAllowedRequests": [
     "initialize",
+    "configRequirements/read",
     "thread/start",
     "thread/resume",
     "thread/turns/list",
@@ -178,6 +179,9 @@
     }
   },
   "windowToolsField": "windowTools",
+  "bridgeWindowTools": [
+    "automation_update"
+  ],
   "windowTools": {
     "ragon_terminal_output": {
       "type": "function",
@@ -212,6 +216,112 @@
         },
         "additionalProperties": false
       }
+    },
+    "automation_update": {
+      "type": "namespace",
+      "name": "codex_app",
+      "description": "Tools in the codex_app namespace.",
+      "tools": [
+        {
+          "type": "function",
+          "name": "automation_update",
+          "description": "Create, update, view, or delete recurring automations.",
+          "deferLoading": true,
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "view",
+                  "create",
+                  "update",
+                  "delete"
+                ],
+                "description": "Operation to perform on recurring automations."
+              },
+              "id": {
+                "type": "string",
+                "description": "Automation identifier (for view, update, delete, or optional custom id on create)."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cron",
+                  "heartbeat"
+                ],
+                "description": "Automation kind: standalone scheduled task (cron) or check-in inside a chat (heartbeat)."
+              },
+              "name": {
+                "type": "string",
+                "description": "Human-readable automation name."
+              },
+              "prompt": {
+                "type": "string",
+                "description": "Instructions the automation runs on each firing."
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ACTIVE",
+                  "PAUSED"
+                ],
+                "description": "Whether the automation is scheduled (ACTIVE) or paused (PAUSED)."
+              },
+              "rrule": {
+                "type": "string",
+                "description": "RFC 5545 recurrence rule (e.g. RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0)."
+              },
+              "cwds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Workspace directories the automation runs in."
+              },
+              "model": {
+                "type": "string",
+                "description": "Optional model identifier."
+              },
+              "reasoningEffort": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh"
+                ],
+                "description": "Optional reasoning effort."
+              },
+              "executionEnvironment": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "worktree"
+                ],
+                "description": "Whether standalone runs execute in a background Git worktree or the local directory."
+              },
+              "targetThreadId": {
+                "type": "string",
+                "description": "Target thread id for heartbeat automations."
+              },
+              "destination": {
+                "type": "string",
+                "enum": [
+                  "thread",
+                  "local"
+                ],
+                "description": "Destination kind (thread for current chat, local for standalone)."
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "additionalProperties": true
+          }
+        }
+      ]
     }
   },
   "monitorNotices": {
