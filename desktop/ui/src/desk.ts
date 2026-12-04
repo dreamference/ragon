@@ -183,7 +183,9 @@ function inDeskScratch(root: string | null, path: string): boolean {
 }
 
 function visibleDeskFile(root: string | null, path: string): boolean {
-  return inTaskFolder(root, path) && isDeskFile(path) && !inDeskScratch(root, path);
+  if (!root || !inTaskFolder(root, path) || !isDeskFile(path) || inDeskScratch(root, path)) return false;
+  const relative = deskPath(null, path).slice(deskPath(null, root).replace(/\/+$/, "").length + 1);
+  return !relative.split("/").some((part) => part.startsWith("."));
 }
 
 export type DeskFileMark = "new" | "changed" | "removed";
