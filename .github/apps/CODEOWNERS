@@ -32,6 +32,7 @@
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_UI.md            @dreamference/docs
+/specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md  @dreamference/docs
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
 /README.md                                      @dreamference/docs
