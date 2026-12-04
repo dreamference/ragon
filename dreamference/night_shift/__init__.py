@@ -6,6 +6,7 @@ Each runs in its own git worktree and leaves a branch and a morning report
 
 from dreamference.night_shift.archive_outcome import ArchiveOutcome
 from dreamference.night_shift.autofill_candidate import AutofillCandidate
+from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.chooser_candidate import ChooserCandidate
 from dreamference.night_shift.night_shift_admin import NightShiftAdmin
 from dreamference.night_shift.night_shift_archive import NightShiftArchive
@@ -28,6 +29,7 @@ from dreamference.night_shift.strategy_hints import StrategyHints
 __all__ = [
     "ArchiveOutcome",
     "AutofillCandidate",
+    "BackgroundQuietHours",
     "ChooserCandidate",
     "NightShiftAdmin",
     "NightShiftArchive",
