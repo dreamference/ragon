@@ -1,0 +1,744 @@
+// The plain Work view for desk tasks (specs/DREAMFERENCE_RAGON_DESK_WORK.md §6.1, §6.2): the folder
+// test (shared as one list with the launcher's PATH rule), the per-folder header switch, the default
+// `~/Documents/Ragon/` folder, the filtered file list with New / Changed / Removed marks, the file
+// the turn last produced with its rendered check pages, and the task's steps in plain words. Pure
+// helpers plus an RpcClient session so scripted-server tests run in Node without a browser.
+
+import { joinPath, parentOf, resolvedPath, treeEntries } from "./files";
+import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
+import type { ThreadItem } from "./protocol/v2/ThreadItem";
+import type { RpcClient } from "./rpc";
+import type { TurnView } from "./store";
+import { baseName } from "./tabs";
+import type { Listen } from "./turns";
+
+/**
+ * Top-level entries that mark a folder as a code project (§6.1). Exported as one constant so the
+ * launcher side (P1.3) mirrors the exact list. Entries starting with `*.` match by file suffix.
+ */
+export const PROJECT_FILES = [
+  ".git",
+  "package.json",
+  "Cargo.toml",
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "Pipfile",
+  "go.mod",
+  "go.work",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "settings.gradle",
+  "settings.gradle.kts",
+  "build.sbt",
+  "CMakeLists.txt",
+  "Makefile",
+  "GNUmakefile",
+  "meson.build",
+  "BUILD",
+  "BUILD.bazel",
+  "WORKSPACE",
+  "WORKSPACE.bazel",
+  "flake.nix",
+  "Gemfile",
+  "composer.json",
+  "mix.exs",
+  "pubspec.yaml",
+  "Package.swift",
+  "deno.json",
+  "deno.jsonc",
+  "tsconfig.json",
+  "*.sln",
+  "*.csproj",
+  "*.fsproj",
+  "*.vbproj",
+  "*.xcodeproj",
+  "*.xcworkspace",
+] as const;
+
+/**
+ * Whether a folder is a desk folder rather than a code project (§6.1): not inside a git repository
+ * and carrying none of `PROJECT_FILES` at its top.
+ */
+export function isDeskFolder(entryNames: readonly string[], inGit = false): boolean {
+  if (inGit) return false;
+  for (const raw of entryNames) {
+    const lower = baseName(raw).toLowerCase();
+    if (!lower) continue;
+    for (const marker of PROJECT_FILES) {
+      if (marker.startsWith("*.")) {
+        const suffix = marker.slice(1).toLowerCase();
+        if (lower.length > suffix.length && lower.endsWith(suffix)) return false;
+      } else if (lower === marker.toLowerCase()) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export type FolderViewMode = "code" | "files";
+
+/** Normalises a folder path for the per-folder view preference. */
+export function folderViewKey(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (/^[\\/]+$/.test(trimmed)) return "/";
+  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`;
+  return trimmed.replace(/[\\/]+$/, "");
+}
+
+/** Which Work view shows for `cwd`: the saved choice for that folder if any, else files for a desk folder and code otherwise. */
+export function folderViewMode(
+  cwd: string | null | undefined,
+  isDesk: boolean,
+  saved: Record<string, unknown> | undefined,
+): FolderViewMode {
+  if (!cwd || !cwd.trim()) return "code";
+  const picked = saved?.[folderViewKey(cwd)];
+  if (picked === "code" || picked === "files") return picked;
+  return isDesk ? "files" : "code";
+}
+
+/** Updates the saved per-folder view map with `mode` for `cwd`. */
+export function withFolderView(
+  saved: Record<string, FolderViewMode>,
+  cwd: string,
+  mode: FolderViewMode,
+): Record<string, FolderViewMode> {
+  return { ...saved, [folderViewKey(cwd)]: mode };
+}
+
+export const DEFAULT_DESK_FOLDER_LABEL = "~/Documents/Ragon/";
+
+/** Create the default after the user picks it. Both commands use fixed arguments relative to home. */
+export async function ensureDeskFolder(client: RpcClient, home: string): Promise<string> {
+  const target = joinPath(home, "Documents/Ragon");
+  try {
+    await client.request("fs/readDirectory", { path: target });
+    return target;
+  } catch {
+    // The creation command also reports permission errors.
+  }
+  const windows = /^[A-Za-z]:[\\/]/.test(home) || home.startsWith("\\\\");
+  const result = await client.request("command/exec", {
+    command: windows ? ["cmd.exe", "/d", "/c", "mkdir", "Documents\\Ragon"] : ["mkdir", "-p", "Documents/Ragon"],
+    cwd: home,
+    sandboxPolicy: {
+      type: "workspaceWrite",
+      writableRoots: [],
+      networkAccess: false,
+      excludeTmpdirEnvVar: true,
+      excludeSlashTmp: true,
+    },
+  });
+  // Another window may have created the directory while this request was running.
+  try {
+    await client.request("fs/readDirectory", { path: target });
+  } catch {
+    throw new Error(result.stderr.trim() || "Could not open the default task folder.");
+  }
+  return target;
+}
+
+/** Extensions shown in the plain Files list (§6.2): documents, sheets, slides, PDFs, images, CSV and text. */
+export const DESK_FILE_EXTENSIONS = new Set([
+  // Documents
+  "doc", "docx", "odt", "rtf", "md", "markdown", "mdx", "tex", "html", "htm",
+  // Sheets and tables
+  "xls", "xlsx", "ods", "csv", "tsv",
+  // Slides
+  "ppt", "pptx", "odp",
+  // PDFs
+  "pdf",
+  // Images
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg",
+  // Text
+  "txt", "log", "json", "yaml", "yml", "xml", "eml",
+]);
+
+const HIDDEN_DESK_DIRS = new Set([".git", "tmp", "node_modules", "__pycache__"]);
+
+/** Whether a file belongs in the plain Files list (§6.2). */
+export function isDeskFile(pathOrName: string): boolean {
+  const name = baseName(pathOrName);
+  if (!name || name.startsWith(".") || name.startsWith("~$")) return false;
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return DESK_FILE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+
+function deskPath(root: string | null, path: string): string {
+  return resolvedPath(root, path).replace(/\\/g, "/").replace(/\/\.\//g, "/");
+}
+
+export function inTaskFolder(root: string | null, path: string): boolean {
+  if (!root) return false;
+  const base = deskPath(null, root).replace(/\/+$/, "");
+  const target = deskPath(null, path);
+  return target.startsWith(`${base}/`) && !target.slice(base.length + 1).split("/").includes("..");
+}
+
+function inDeskScratch(root: string | null, path: string): boolean {
+  return Boolean(root && inTaskFolder(root, path) && deskPath(null, path).startsWith(joinPath(deskPath(null, root), "tmp/check/")));
+}
+
+function visibleDeskFile(root: string | null, path: string): boolean {
+  return inTaskFolder(root, path) && isDeskFile(path) && !inDeskScratch(root, path);
+}
+
+export type DeskFileMark = "new" | "changed" | "removed";
+
+/** Plain words for file marks (§6.2). */
+export const DESK_MARK_WORDS: Record<DeskFileMark, string> = {
+  new: "New",
+  changed: "Changed",
+  removed: "Removed",
+};
+
+export interface DeskFileEntry {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+  mark: DeskFileMark | null;
+}
+
+function unquote(token: string): string {
+  return token.replace(/^["']|["']$/g, "").replace(/[);,]+$/, "");
+}
+
+/** Desk files named in a shell command, in the order they appear. */
+function mentionedDeskFiles(command: string, cwd: string | null): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const pattern = /"([^"\n]+)"|'([^'\n]+)'|([^\s"'();|&<>]+)/g;
+  for (const match of command.matchAll(pattern)) {
+    const raw = unquote(match[1] ?? match[2] ?? match[3] ?? "");
+    if (!raw || raw.startsWith("-") || /^[a-z]+:\/\//i.test(raw)) continue;
+    if (!isDeskFile(raw)) continue;
+    const full = deskPath(cwd, raw);
+    if (!visibleDeskFile(cwd, full) || seen.has(full)) continue;
+    seen.add(full);
+    found.push(full);
+  }
+  return found;
+}
+
+/** Desk files a shell command explicitly writes or creates. */
+export function writtenDeskFiles(command: string, cwd: string | null): string[] {
+  if (/\bragon\s+desk\s+check\b/.test(command) || /\bragon-docs\s+extract\b/.test(command)) return [];
+  if (/^\s*(?:pdftotext|pdfinfo|pdftoppm|pdftocairo|ls|dir|cat|head|tail)\b/.test(command) && !/>/.test(command)) return [];
+
+  const explicit: string[] = [];
+  const add = (raw: string | undefined) => {
+    if (!raw) return;
+    const clean = unquote(raw.trim());
+    if (!clean || !isDeskFile(clean)) return;
+    const full = deskPath(cwd, clean);
+    if (visibleDeskFile(cwd, full) && !explicit.includes(full)) explicit.push(full);
+  };
+
+  for (const m of command.matchAll(/\.(?:save|to_excel|to_csv|to_html|to_markdown|to_json|write_file)\(\s*(?:r?["']([^"']+)["'])/g)) add(m[1]);
+  for (const m of command.matchAll(/writeFile(?:Sync)?\(\s*(?:\{\s*fileName\s*:\s*)?["']([^"']+)["']/g)) add(m[1]);
+  for (const m of command.matchAll(/(?:^|[^0-9>])>{1,2}\s*(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/g)) add(m[1] ?? m[2] ?? m[3]);
+  for (const m of command.matchAll(/\s-o\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/g)) add(m[1] ?? m[2] ?? m[3]);
+  if (explicit.length > 0) return explicit;
+
+  const convert = /\bsoffice\b.*--convert-to\s+([a-z0-9]+)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(command);
+  if (convert) {
+    const ext = convert[1].toLowerCase();
+    const src = convert[2] ?? convert[3] ?? convert[4] ?? "";
+    const stem = baseName(src).replace(/\.[^.]+$/, "");
+    if (stem) add(`${stem}.${ext}`);
+    return explicit;
+  }
+
+  const copyMove = /^\s*(?:cp|mv)\s+(?:-\S+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
+  if (copyMove) {
+    add(copyMove[4] ?? copyMove[5] ?? copyMove[6]);
+    return explicit;
+  }
+
+  return [];
+}
+
+/** Desk files removed by an `rm` command. */
+function removedDeskFiles(command: string, cwd: string | null): string[] {
+  const match = /^\s*rm\s+(.*)$/.exec(command.trim());
+  if (!match) return [];
+  return mentionedDeskFiles(match[1], cwd);
+}
+
+/** Target file of a `ragon desk check <file>` command, resolved against `cwd`. */
+export function checkedDeskFile(command: string, cwd: string | null): string | null {
+  const match = /\bragon\s+desk\s+check\s+(?:--\S+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
+  const raw = match ? unquote(match[1] ?? match[2] ?? match[3] ?? "") : "";
+  if (!raw || !isDeskFile(raw)) return null;
+  const path = deskPath(cwd, raw);
+  return visibleDeskFile(cwd, path) ? path : null;
+}
+
+/**
+ * Computes `New`, `Changed`, and `Removed (can be undone)` marks for files in `cwd` from the
+ * chat's turns and, when known, the folder's baseline vs current file sets.
+ */
+function deskChanges(
+  root: string,
+  turns: readonly TurnView[],
+  baseline: ReadonlyMap<string, Set<string>>,
+  listings: Readonly<Record<string, FsReadDirectoryEntry[]>>,
+  touched: ReadonlySet<string>,
+): Map<string, DeskFileMark> {
+  const marks = new Map<string, DeskFileMark>();
+  for (const [dir, entries] of Object.entries(listings)) {
+    const before = baseline.get(dir);
+    if (!before) continue;
+    const after = deskFiles(dir, entries);
+    for (const file of after) {
+      if (!before.has(file)) marks.set(file, "new");
+      else if (touched.has(file)) marks.set(file, "changed");
+    }
+    for (const file of before) {
+      if (!after.has(file)) marks.set(file, "removed");
+    }
+  }
+
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      if (item.type === "fileChange" && item.status === "completed") {
+        for (const change of item.changes) {
+          const path = deskPath(root, change.path);
+          if (!visibleDeskFile(root, path)) continue;
+          if (change.kind.type === "delete") marks.set(path, "removed");
+          else if (marks.get(path) === "new" || (change.kind.type === "add" && !baseline.get(parentOf(path))?.has(path))) {
+            marks.set(path, "new");
+          }
+          else marks.set(path, "changed");
+        }
+      } else if (item.type === "commandExecution" && item.source !== "userShell" && item.status === "completed" && item.exitCode === 0) {
+        for (const path of writtenDeskFiles(item.command, item.cwd)) {
+          if (visibleDeskFile(root, path) && listings[parentOf(path)]?.some((entry) => entry.isFile && entry.fileName === baseName(path)) && !marks.has(path)) {
+            marks.set(path, "changed");
+          }
+        }
+      }
+    }
+  }
+  return marks;
+}
+
+function deskFiles(dir: string, entries: readonly FsReadDirectoryEntry[]): Set<string> {
+  return new Set(entries.filter((entry) => entry.isFile && isDeskFile(entry.fileName)).map((entry) => joinPath(dir, entry.fileName)));
+}
+
+/**
+ * Entries of `dir` filtered and sorted for the plain Files pane (§6.2), with removed files of
+ * `dir` appended so the user sees `"Removed (can be undone)"`.
+ */
+export function deskFileList(
+  dir: string,
+  entries: readonly FsReadDirectoryEntry[],
+  marks: ReadonlyMap<string, DeskFileMark>,
+): DeskFileEntry[] {
+  const kept: DeskFileEntry[] = [];
+  const present = new Set<string>();
+  for (const entry of treeEntries([...entries])) {
+    if (entry.isDirectory) {
+      if (entry.fileName.startsWith(".") || (entry.fileName === "check" && /[\\/]tmp$/.test(dir))) continue;
+      const full = joinPath(dir, entry.fileName);
+      present.add(full);
+      kept.push({ path: full, name: entry.fileName, isDirectory: true, mark: null });
+    } else if (entry.isFile && isDeskFile(entry.fileName)) {
+      const full = joinPath(dir, entry.fileName);
+      present.add(full);
+      kept.push({ path: full, name: entry.fileName, isDirectory: false, mark: marks.get(full) === "removed" ? null : marks.get(full) ?? null });
+    }
+  }
+  const cleanDir = deskPath(null, dir).replace(/\/+$/, "") || "/";
+  for (const [path, mark] of marks) {
+    if (mark !== "removed" || present.has(path)) continue;
+    if (parentOf(path) === cleanDir && isDeskFile(path)) {
+      kept.push({ path, name: baseName(path), isDirectory: false, mark: "removed" });
+    }
+  }
+  return kept.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+}
+
+/** The most recent produced file still present in the folder. */
+function lastProducedFile(
+  cwd: string,
+  turns: readonly TurnView[],
+  marks: ReadonlyMap<string, DeskFileMark>,
+  present: ReadonlySet<string>,
+): string | null {
+  for (const turn of [...turns].reverse()) {
+    for (const item of [...turn.items].reverse()) {
+      if (item.type === "fileChange" && item.status === "completed") {
+        for (const change of [...item.changes].reverse()) {
+          const path = deskPath(cwd, change.path);
+          if (change.kind.type !== "delete" && present.has(path)) return path;
+        }
+      } else if (item.type === "commandExecution" && item.source !== "userShell" && item.status === "completed" && item.exitCode === 0) {
+        const path = writtenDeskFiles(item.command, item.cwd).reverse().find((file) => present.has(file));
+        if (path) return path;
+      } else if (item.type === "imageGeneration" && item.savedPath) {
+        const path = deskPath(cwd, item.savedPath);
+        if (present.has(path)) return path;
+      }
+    }
+  }
+  return [...marks].reverse().find(([path, mark]) => mark !== "removed" && present.has(path))?.[0] ?? null;
+}
+
+/**
+ * Rendered check page images (`tmp/check/<file>/…`, §5.1 & §6.2 "What Ragon looked at") for
+ * `targetFile` (or the latest check in `turns`).
+ */
+function checkRenderedPages(cwd: string, turns: readonly TurnView[], targetFile: string | null): string[] {
+  if (!targetFile) return [];
+  const name = baseName(targetFile);
+  const checkDir = joinPath(cwd, "tmp/check");
+  const folders = [joinPath(checkDir, name), joinPath(checkDir, name.replace(/\.[^.]+$/, ""))];
+  for (const turn of [...turns].reverse()) {
+    const checked = [...turn.items].reverse().find((item) =>
+      item.type === "commandExecution" && item.status === "completed" &&
+      checkedDeskFile(item.command, item.cwd) === targetFile,
+    );
+    if (!checked || checked.type !== "commandExecution") continue;
+
+    const paths = new Set<string>();
+    const add = (value: string) => {
+      const path = deskPath(cwd, unquote(value.trim()));
+      if (paths.size < 8 && folders.some((folder) => inTaskFolder(folder, path)) && /\.(?:png|jpe?g|webp)$/i.test(path)) paths.add(path);
+    };
+    for (const line of checked.aggregatedOutput?.split("\n") ?? []) {
+      // The checker prints one path per line, optionally quoted or as a list item.
+      add(line.replace(/^\s*[-*]\s+/, ""));
+    }
+    for (const item of turn.items.slice(turn.items.indexOf(checked) + 1)) {
+      if (item.type === "imageView") add(item.path);
+    }
+    return [...paths];
+  }
+  return [];
+}
+
+export interface DeskStepDetail {
+  command?: string;
+  output?: string | null;
+  exitCode?: number | null;
+  diff?: string | null;
+}
+
+export interface DeskStep {
+  id: string;
+  text: string;
+  status: "pending" | "inProgress" | "completed" | "failed";
+  detail: DeskStepDetail | null;
+}
+
+/** Collapses one command item into plain words (§6.2: "Read budget.xlsx", "Wrote report.docx", "Checked report.docx: 4 pages, no problems"). */
+export function describeDeskCommand(
+  item: Extract<ThreadItem, { type: "commandExecution" }>,
+  cwd: string | null,
+): { text: string; status: DeskStep["status"] } {
+  const running = item.status === "inProgress";
+  const failed = item.status === "failed" || item.status === "declined" || (item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0);
+  const status: DeskStep["status"] = running ? "inProgress" : failed ? "failed" : "completed";
+  const command = item.command.trim();
+
+  const checked = checkedDeskFile(command, cwd);
+  if (checked) {
+    const name = baseName(checked);
+    if (running) return { text: `Checking ${name}…`, status };
+    const countMatch = /(\d+)\s+(pages?|slides?|sheets?)\b/i.exec(item.aggregatedOutput ?? "");
+    const count = countMatch ? `${countMatch[1]} ${countMatch[2].toLowerCase()}` : null;
+    if (!failed) return { text: count ? `Checked ${name}: ${count}, no problems` : `Checked ${name}: no problems`, status: "completed" };
+    if (item.exitCode === 2) return { text: `Checked ${name}: could not open`, status: "failed" };
+    return { text: count ? `Checked ${name}: ${count}, problems found` : `Checked ${name}: problems found`, status: "failed" };
+  }
+
+  const extractMatch = /\b(?:ragon-docs\s+extract|pdftotext|pdfinfo)\s+(?:-\S+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
+  if (extractMatch) {
+    const name = baseName(unquote(extractMatch[1] ?? extractMatch[2] ?? extractMatch[3] ?? ""));
+    if (name) return { text: running ? `Reading ${name}…` : `Read ${name}`, status };
+  }
+
+  const actions = item.commandActions ?? [];
+  for (const action of actions) {
+    if (action.type === "read" && action.path) {
+      const name = baseName(action.path);
+      return { text: running ? `Reading ${name}…` : `Read ${name}`, status };
+    }
+    if (action.type === "listFiles") return { text: running ? "Listing files…" : "Listed files", status };
+    if (action.type === "search") return { text: action.query ? `Searched for “${action.query}”` : "Searched files", status };
+  }
+
+  const convertMatch = /\bsoffice\b.*--convert-to\s+([a-z0-9]+)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(command);
+  if (convertMatch) {
+    const fmt = convertMatch[1].toUpperCase();
+    const name = baseName(unquote(convertMatch[2] ?? convertMatch[3] ?? convertMatch[4] ?? ""));
+    return { text: running ? `Converting ${name} to ${fmt}…` : `Converted ${name} to ${fmt}`, status };
+  }
+
+  const renderMatch = /\b(?:pdftoppm|pdftocairo)\b.*?\s(?:"([^"]+\.pdf)"|'([^']+\.pdf)'|(\S+\.pdf))/i.exec(command);
+  if (renderMatch) {
+    const name = baseName(unquote(renderMatch[1] ?? renderMatch[2] ?? renderMatch[3] ?? ""));
+    return { text: running ? `Rendering pages of ${name}…` : `Rendered pages of ${name}`, status };
+  }
+
+  const moveMatch = /^\s*(cp|mv)\s+(?:-\S+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(command);
+  if (moveMatch) {
+    const verb = moveMatch[1] === "mv" ? (running ? "Moving" : "Moved") : (running ? "Copying" : "Copied");
+    const from = baseName(unquote(moveMatch[2] ?? moveMatch[3] ?? moveMatch[4] ?? ""));
+    const to = baseName(unquote(moveMatch[5] ?? moveMatch[6] ?? moveMatch[7] ?? ""));
+    return { text: `${verb} ${from} to ${to}`, status };
+  }
+
+  const removed = removedDeskFiles(command, cwd);
+  if (removed.length > 0) {
+    const name = baseName(removed[0]);
+    return { text: running ? `Removing ${name}…` : `Removed ${name}`, status };
+  }
+
+  const written = writtenDeskFiles(command, cwd);
+  if (written.length > 0) {
+    const name = baseName(written[written.length - 1]);
+    return { text: running ? `Writing ${name}…` : `Wrote ${name}`, status };
+  }
+
+  const mentioned = mentionedDeskFiles(command, cwd);
+  if (mentioned.length > 0) {
+    const name = baseName(mentioned[0]);
+    return { text: running ? `Reading ${name}…` : `Read ${name}`, status };
+  }
+
+  return { text: running ? "Running a command…" : failed ? "Command failed" : "Ran a command", status };
+}
+
+/** The steps shown in the plain Steps pane (§6.2): plan items from `turn/plan/updated` and one-line command/change items. */
+export function turnDeskSteps(turns: readonly TurnView[], cwd: string | null): DeskStep[] {
+  if (turns.length === 0) return [];
+  const active = turns.find((turn) => turn.status === "inProgress") ?? turns[turns.length - 1];
+  const steps: DeskStep[] = [];
+
+  if (active.checklist?.steps.length) {
+    active.checklist.steps.forEach((planStep, index) => {
+      steps.push({
+        id: `plan-${active.id}-${index}`,
+        text: planStep.step,
+        status: planStep.status,
+        detail: null,
+      });
+    });
+  }
+
+  for (const item of active.items) {
+    if (item.type === "commandExecution" && item.source !== "userShell") {
+      const described = describeDeskCommand(item, item.cwd);
+      steps.push({
+        id: item.id,
+        text: described.text,
+        status: described.status,
+        detail: { command: item.command, output: item.aggregatedOutput ?? null, exitCode: item.exitCode ?? null },
+      });
+    } else if (item.type === "fileChange") {
+      for (const change of item.changes) {
+        const full = deskPath(cwd, change.path);
+        const name = baseName(full);
+        const verb = change.kind.type === "delete" ? "Removed" : "Wrote";
+        const status: DeskStep["status"] = item.status === "inProgress" ? "inProgress" : item.status === "failed" ? "failed" : "completed";
+        steps.push({
+          id: `${item.id}:${change.path}`,
+          text: `${verb} ${name}`,
+          status,
+          detail: change.diff ? { diff: change.diff } : null,
+        });
+      }
+    } else if (item.type === "imageView") {
+      steps.push({
+        id: item.id,
+        text: `Looked at ${baseName(item.path)}`,
+        status: "completed",
+        detail: null,
+      });
+
+    }
+  }
+  return steps;
+}
+
+/** Check the top-level markers and whether the folder belongs to a git worktree. */
+export async function probeDeskFolder(client: RpcClient, cwd: string): Promise<boolean> {
+  const listing = await client.request("fs/readDirectory", { path: cwd }).catch(() => null);
+  if (!listing) return false;
+  const entries = listing.entries.filter((entry) =>
+    entry.isFile || entry.fileName === ".git" || /\.(?:xcodeproj|xcworkspace)$/i.test(entry.fileName),
+  ).map((entry) => entry.fileName);
+  if (!isDeskFolder(entries)) return false;
+
+  const git = await client.request("command/exec", {
+    command: ["git", "rev-parse", "--git-dir"],
+    cwd,
+    timeoutMs: 2000,
+    outputBytesCap: 1024,
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
+  }).catch(() => null);
+  return isDeskFolder(entries, git?.exitCode === 0);
+}
+
+export interface DeskSnapshot {
+  listings: Readonly<Record<string, FsReadDirectoryEntry[]>>;
+  marks: ReadonlyMap<string, DeskFileMark>;
+  files: DeskFileEntry[];
+  producedFile: string | null;
+  selectedFile: string | null;
+  checkPages: string[];
+  steps: DeskStep[];
+}
+
+let nextDeskWatch = 1;
+
+/** Tracks visited folders and turn events while a plain workspace is open. */
+export class DeskFolderSession {
+  private listings: Record<string, FsReadDirectoryEntry[]> = {};
+  private baseline = new Map<string, Set<string>>();
+  private touched = new Set<string>();
+  private chosenFile: string | null = null;
+  private lastAutoFile: string | null = null;
+  private turns: readonly TurnView[] = [];
+  private readonly watches = new Map<string, string>();
+  private readonly pendingReads = new Map<string, symbol>();
+  private stopListen: (() => void) | null = null;
+  private readonly subscribers = new Set<() => void>();
+  readonly root: string;
+
+  constructor(root: string, private readonly client: RpcClient, private readonly listen: Listen) {
+    this.root = deskPath(null, root);
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.subscribers.add(listener);
+    return () => this.subscribers.delete(listener);
+  }
+
+  private emit(): void {
+    const produced = this.compute().producedFile;
+    if (produced !== this.lastAutoFile) {
+      this.lastAutoFile = produced;
+      if (produced) this.chosenFile = produced;
+    }
+    for (const listener of this.subscribers) listener();
+  }
+
+  async start(): Promise<void> {
+    this.stopListen = this.listen((notification) => {
+      if (notification.method !== "fs/changed") return;
+      const dir = this.watches.get(notification.params.watchId);
+      if (!dir) return;
+      if (this.turns.some((turn) => turn.status === "inProgress")) {
+        for (const raw of notification.params.changedPaths) {
+          const path = deskPath(dir, raw);
+          if (visibleDeskFile(this.root, path)) this.touched.add(path);
+        }
+      }
+      void this.readDir(dir);
+    });
+    await this.openSubfolder(this.root);
+  }
+
+  stop(): void {
+    this.stopListen?.();
+    this.stopListen = null;
+    this.pendingReads.clear();
+    for (const watchId of this.watches.keys()) this.unwatch(watchId);
+    this.watches.clear();
+  }
+
+  private unwatch(watchId: string): void {
+    void this.client.request("fs/unwatch", { watchId }).catch(() => {});
+  }
+
+  setInitialEntries(entries: readonly FsReadDirectoryEntry[] | undefined): void {
+    if (entries) this.baseline.set(this.root, deskFiles(this.root, entries));
+  }
+
+  setTurns(turns: readonly TurnView[]): void {
+    const previous = this.turns.at(-1);
+    const latest = turns.at(-1);
+    this.turns = turns;
+    this.emit();
+    if (latest && latest.status !== "inProgress" && (previous?.id !== latest.id || previous.status !== latest.status)) {
+      void this.refresh();
+    }
+  }
+
+  selectFile(path: string): void {
+    if (!visibleDeskFile(this.root, path)) return;
+    this.chosenFile = path;
+    this.emit();
+  }
+
+  async openSubfolder(dir: string): Promise<void> {
+    if (!this.stopListen) return;
+    if (![...this.watches.values()].includes(dir)) {
+      const watchId = `desk${nextDeskWatch++}`;
+      this.watches.set(watchId, dir);
+      void this.client.request("fs/watch", { watchId, path: dir }).then(() => {
+        if (!this.watches.has(watchId)) this.unwatch(watchId);
+      }).catch(() => { this.watches.delete(watchId); });
+    }
+    await this.readDir(dir);
+  }
+
+  async refresh(): Promise<void> {
+    await Promise.all([this.root, ...Object.keys(this.listings).filter((dir) => dir !== this.root)].map((dir) => this.readDir(dir)));
+  }
+
+  private async readDir(dir: string): Promise<void> {
+    if (!this.stopListen) return;
+    const read = Symbol();
+    this.pendingReads.set(dir, read);
+    try {
+      const { entries } = await this.client.request("fs/readDirectory", { path: dir });
+      if (this.pendingReads.get(dir) !== read) return;
+      this.listings = { ...this.listings, [dir]: entries };
+      if (!this.baseline.has(dir)) this.baseline.set(dir, deskFiles(dir, entries));
+      this.emit();
+    } catch {
+      // A failed read is not evidence that the files were removed.
+    } finally {
+      if (this.pendingReads.get(dir) === read) this.pendingReads.delete(dir);
+    }
+  }
+
+  private compute() {
+    const listings: Record<string, FsReadDirectoryEntry[]> = {};
+    const visit = (dir: string) => {
+      const entries = this.listings[dir];
+      if (!entries) return;
+      listings[dir] = entries;
+      for (const entry of entries) {
+        if (entry.isDirectory) visit(joinPath(dir, entry.fileName));
+      }
+    };
+    visit(this.root);
+
+    const marks = deskChanges(this.root, this.turns, this.baseline, listings, this.touched);
+    const present = new Set(Object.entries(listings).flatMap(([dir, entries]) => [...deskFiles(dir, entries)]));
+    const producedFile = lastProducedFile(this.root, this.turns, marks, present);
+    return { listings, marks, present, producedFile };
+  }
+
+  snapshot(): DeskSnapshot {
+    const { listings, marks, present, producedFile } = this.compute();
+    const files = deskFileList(this.root, listings[this.root] ?? [], marks);
+    const chosen = this.chosenFile && present.has(this.chosenFile) ? this.chosenFile : null;
+    const selectedFile = chosen ?? producedFile ?? files.find((entry) => !entry.isDirectory && entry.mark !== "removed")?.path ?? null;
+    return {
+      listings, marks, files, producedFile, selectedFile,
+      checkPages: checkRenderedPages(this.root, this.turns, selectedFile),
+      steps: turnDeskSteps(this.turns, this.root),
+    };
+  }
+}

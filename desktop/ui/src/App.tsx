@@ -21,6 +21,9 @@ import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortCho
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
+import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
+import { folderViewMode, probeDeskFolder, withFolderView } from "./desk";
+import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, shortcutLabel } from "./keymap";
@@ -271,6 +274,9 @@ export function App() {
   /** An Ask question being continued in a project (DESKTOP §16 B33, ContinueDialog.tsx); busy while it is forked. */
   const [continuing, setContinuing] = useState<{ thread: Thread; label: string; busy: boolean } | null>(null);
   const [newCwd, setNewCwd] = useState("");
+  const [taskFolderOpen, setTaskFolderOpen] = useState(false);
+  const [deskDetails, setDeskDetails] = useState<string | null>(null);
+  const [deskStart, setDeskStart] = useState<{ id: string; cwd: string; entries: FsReadDirectoryEntry[] } | null>(null);
   // The folder named, the notice asking for it goes (it stayed until a restart).
   useEffect(() => {
     if (newCwd.trim()) dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
@@ -1365,6 +1371,11 @@ export function App() {
     setPending([]);
     const shown = selected?.thread.id === target.id ? selected : null;
     try {
+      const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
+      if (starting && target.cwd && !cwd) {
+        const folder = await client.request("fs/readDirectory", { path: target.cwd }).catch(() => null);
+        if (folder) setDeskStart({ id: target.id, cwd: target.cwd, entries: folder.entries });
+      }
       await sendMessage(client, {
         threadId: target.id,
         activeTurnId: shown?.activeTurnId ?? null,
@@ -1373,7 +1384,7 @@ export function App() {
         permissions: profile,
         effort,
         model: modelChoice,
-        cwd: turnCwd(prefsRef.current.worktreeThreads[target.id]),
+        cwd,
         collaborationMode: planFor(target.id),
       });
       contextSent(target.id, stamp);
@@ -2304,6 +2315,22 @@ export function App() {
     };
   }, [selected?.thread.id, workFolder, view, gitTick, selected?.activeTurnId]);
 
+  const deskRoot = view === "work" && selected ? workFolder : null;
+  const [deskProbe, setDeskProbe] = useState<{ root: string; isDesk: boolean } | null>(null);
+  useEffect(() => {
+    if (!deskRoot || state.server !== "ready") return;
+    let current = true;
+    void probeDeskFolder(client, deskRoot).then((isDesk) => {
+      if (current) setDeskProbe({ root: deskRoot, isDesk });
+    });
+    return () => { current = false; };
+  }, [deskRoot, state.server, client]);
+  const deskMode = folderViewMode(deskRoot, deskProbe?.root === deskRoot && deskProbe?.isDesk === true, prefs.folderViews);
+  const plainWork = deskMode === "files";
+  const detailsOpen = plainWork && deskDetails === selected?.thread.id;
+  const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);
+  const showDeskWorkspace = plainWork && !showWorkspaceTabs;
+
   const createBranch = (name: string) => {
     if (!selectedLink) return;
     bridge.worktrees.branch(selectedLink.checkout, name).then(() => setGitTick((tick) => tick + 1)).catch(notice);
@@ -3153,7 +3180,7 @@ export function App() {
     : view === "ask" ? "Ask anything… ($ for a skill, / for commands)" : "Ask Ragon… (@ for a file, $ for a skill, / for commands)";
 
   return (
-    <div className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${tabsShown ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
+    <div className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${showWorkspaceTabs ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}${showDeskWorkspace ? " plain-work" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
       // In the desktop app the context menu is native, drawn by the main process
       // (desktop/electron/src/shell.ts); a browser keeps its own, which a phone needs to copy.
       // A file's path (DESKTOP §16 B14): one menu wherever it appears, in the app and in a browser.
@@ -3357,13 +3384,21 @@ export function App() {
             <button className="icon bar-action ask-folder" aria-label="Open the folder" title="Open this question's folder in the file manager"
               onClick={() => void bridge.openFolder(askFolder).catch(notice)}><Icon name="folder" size={16} /></button>
           ) : null}
-          {selected && view === "work" && bridge.git.available(workFolder) ? (
+          {deskRoot ? (
+            <DeskHeaderSwitch mode={deskMode} onToggle={() => updatePrefs({
+              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files"),
+            })} />
+          ) : null}
+          {plainWork && showWorkspaceTabs ? (
+            <button type="button" className="link-button" onClick={() => setDeskDetails(null)}>Hide details</button>
+          ) : null}
+          {selected && view === "work" && (!plainWork || detailsOpen) && bridge.git.available(workFolder) ? (
             <WorktreeHeader link={selectedLink} branch={headerGit?.branch ?? null} inGit={Boolean(headerGit?.root)}
               canHandOff={!selected.activeTurnId} environment={environment}
               onCreateBranch={createBranch} branchPrefix={prefs.branchPrefix} onHandOff={(direction) => void handOff(direction)} onOpen={openFolder} onAction={runAction}
               chatRepo={chatRepoState} />
           ) : null}
-          {view === "work" && prefs.pullRequests && bridge.prs.available() && composeRoot ? <button className={`icon bar-action${tabs.some((tab) => tab.kind === "prs") ? " active" : ""}`} title="Pull requests, through your GitHub CLI" aria-label="Pull requests" onClick={openPullRequests}><Icon name="gitPullRequest" size={16} /></button> : null}
+          {view === "work" && !plainWork && prefs.pullRequests && bridge.prs.available() && composeRoot ? <button className={`icon bar-action${tabs.some((tab) => tab.kind === "prs") ? " active" : ""}`} title="Pull requests, through your GitHub CLI" aria-label="Pull requests" onClick={openPullRequests}><Icon name="gitPullRequest" size={16} /></button> : null}
           {selected && !incognitoShown ? (
             <ChatMenu keyOf={shortcutLabel} entries={chatMenuEntries({
               pinned: prefs.pinnedThreads.includes(selected.thread.id), cwd: selected.thread.cwd || null, canPopOut: HOST === "electron" && !POPOUT,
@@ -3387,7 +3422,7 @@ export function App() {
               },
             })} />
           ) : null}
-          {view === "work" ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
@@ -3434,7 +3469,13 @@ export function App() {
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>
           </div>
         ) : null}
-        <OpenFileContext.Provider value={view === "work" ? { open: openFile, cwd: selected?.thread.cwd ?? null, ask: false, viewChanges: () => setReviewOpen(true) } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
+        <OpenFileContext.Provider value={view === "work" ? { open: (path, line) => {
+          if (plainWork && selected) setDeskDetails(selected.thread.id);
+          openFile(path, line);
+        }, cwd: selected?.thread.cwd ?? null, ask: false, viewChanges: () => {
+          if (plainWork && selected) setDeskDetails(selected.thread.id);
+          setReviewOpen(true);
+        } } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
         <div className="turns" ref={turnsRef} onScroll={onTurnsScroll}>
           {incognitoShown || (view === "ask" && !selected && incognitoNext) ? (
             <div className="incognito-banner" role="note">
@@ -3468,7 +3509,7 @@ export function App() {
             />
           ) : null}
           {selected ? selected.turns.map((turn, index) => (
-            <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={prefs.commandOutput}
+            <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={prefs.commandOutput} plain={plainWork}
               onFork={selected.thread.ephemeral ? null : (where) => void forkFrom(turn, where)}
               onRevert={() => void revertTurn(turn).catch(notice)}
               onEdit={!selected.activeTurnId && index === selected.turns.length - 1 ? () => void editPrevious() : null}
@@ -3525,7 +3566,7 @@ export function App() {
         ) : null}
         {(() => {
           const live = selected?.activeTurnId ? selected.turns.find((turn) => turn.id === selected.activeTurnId)?.checklist : null;
-          return live ? <LiveChecklist checklist={live} /> : null;
+          return live && !plainWork ? <LiveChecklist checklist={live} /> : null;
         })()}
         {(() => {
           // Another thread working in this checkout (DESKTOP §16 B9): said, with a way out; nothing is blocked.
@@ -3578,6 +3619,7 @@ export function App() {
               if (view === "work" && primary) setNewCwd(primary);
             }}
             onNewProject={() => setProjectDialog({ project: null, folder: null })}
+            onNewTaskInFolder={view === "work" && bridge.git.available() ? () => setTaskFolderOpen(true) : undefined}
             needsFiles={looksLikeFilesTask(draft)}
             onAddFolder={() => setProjectDialog({ project: startingProject, folder: null })} />
         ) : null}
@@ -3641,7 +3683,7 @@ export function App() {
           />
         ) : null}
         {canCompose && !selected ? <HomeSuggestions onPick={(prompt) => { setDraft(prompt); document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(); }} /> : null}
-        {prefs.bottomPanel && view === "work" && HOST === "electron" && bridge.git.available() ? (
+        {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
           <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
             onNewTerminal={() => openTerminal()} onCloseTerminal={closeTerminal} onSendToThread={sendTerminal}
@@ -3659,7 +3701,28 @@ export function App() {
         <EnvironmentEditor project={envProject} initial={environment} onClose={() => setEditingEnv(false)}
           onSave={(edited) => bridge.writeEnvironment(envProject, edited).then(() => setEditingEnv(false)).catch(notice)} />
       ) : null}
-      {tabsShown ? (
+      {showDeskWorkspace && deskRoot && selected ? (
+        <DeskWorkspace key={JSON.stringify([selected.thread.id, deskRoot])} root={deskRoot} turns={selected.turns}
+          initialEntries={deskStart?.id === selected.thread.id && deskStart.cwd === deskRoot ? deskStart.entries : undefined}
+          turnDiff={lastTurnDiff(selected)} client={client} listen={listen} editor={prefs.editor} notice={notice}
+          detailsOpen={detailsOpen} onToggleDetails={() => {
+            if (!detailsOpen && prefs.layout === "tabs") updatePrefs({ layout: "split" });
+            setDeskDetails(detailsOpen ? null : selected.thread.id);
+          }}
+          onMention={(path) => setDraft((text) => `${text}${text && !text.endsWith(" ") ? " " : ""}@${path} `)}
+          onOpenTerminal={bridge.git.available() ? () => openTerminal("Terminal", null, "panel") : null} />
+      ) : null}
+      {taskFolderOpen && view === "work" && !selected ? (
+        <TaskFolderDialog client={client} notice={notice} onClose={() => setTaskFolderOpen(false)}
+          onPick={(folder) => {
+            setNewProject(null);
+            setNewChoice({ ...newChoice, mode: "local" });
+            setNewCwd(folder);
+            setTaskFolderOpen(false);
+            document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+          }} />
+      ) : null}
+      {showWorkspaceTabs ? (
         <TabArea tabs={paneTabs} active={paneActive?.key ?? null} onSelect={setActiveTab} onClose={(key) => {
           const tab = tabs.find((entry) => entry.key === key);
           if (tab) closedSurfaces.close(surfaceOf(tab));
@@ -3973,7 +4036,7 @@ function NodePicker() {
   );
 }
 
-function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
   /** The reply's words, for the Copy button under it. */
@@ -3983,8 +4046,9 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
   return (
     <section className={`turn turn-${turn.status}`}>
       {blocks(turn.items).flatMap((block) => {
-        if (block.kind === "steps") return props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
+        if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
         const item = block.item;
+        if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
         return [
           worked && item.id === lastReply?.id ? <div key={`${item.id}-worked`} className="worked-for">{worked}</div> : null,
           <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
@@ -3992,10 +4056,10 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
         ];
       })}
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
-      {turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
+      {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turn.error.message}</div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
-      {turn.diff ? (
+      {!props.plain && turn.diff ? (
         <details className="turn-diff">
           <summary>Changes in this turn</summary>
           <Diff text={turn.diff} />

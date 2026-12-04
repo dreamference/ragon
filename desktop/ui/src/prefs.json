@@ -41,6 +41,10 @@
       "default": {},
       "type": "object"
     },
+    "folderViews": {
+      "default": {},
+      "type": "object"
+    },
     "projectContextSent": {
       "default": {},
       "type": "object"

@@ -71,6 +71,7 @@ export function StartRow(props: {
   folder: string;
   onChoose: (id: string) => void;
   onNewProject: () => void;
+  onNewTaskInFolder?: () => void;
   onAddFolder: () => void;
   /** The draft reads as a task that needs files (projects.ts looksLikeFilesTask): only then is a folder asked for. */
   needsFiles?: boolean;
@@ -95,6 +96,9 @@ export function StartRow(props: {
                 <span className="picker-name">{project.name}</span>
               </button>
             ))}
+            {props.onNewTaskInFolder ? (
+              <button role="menuitem" onClick={() => { close(); props.onNewTaskInFolder?.(); }}><Icon name="folder" size={12} /> New task in a folder…</button>
+            ) : null}
             <button role="menuitem" onClick={() => { close(); props.onNewProject(); }}><Icon name="plus" size={12} /> New project</button>
           </div>
         ) : null}

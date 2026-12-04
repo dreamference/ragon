@@ -1,0 +1,143 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
+import { DeskFolderSession, ensureDeskFolder, folderViewMode, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
+import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
+import type { Thread } from "./protocol/v2/Thread";
+import type { ThreadItem } from "./protocol/v2/ThreadItem";
+import { ScriptedServer } from "./scripted-server";
+import { initialState, reduce } from "./store";
+
+const root = "/work/documents";
+const file = (fileName: string) => ({ fileName, isFile: true, isDirectory: false });
+const completed = {
+  id: "turn", status: "completed", items: [], itemsView: "full", error: null,
+  startedAt: null, completedAt: null, durationMs: null,
+};
+const command = (id: string, text: string, output: string | null = null): ThreadItem => ({
+  type: "commandExecution", id, command: text, cwd: root, source: "agent",
+  status: "completed", commandActions: [], exitCode: 0, aggregatedOutput: output,
+  pluginId: null, scriptPath: null, processId: null, durationMs: null,
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the plain Work view", () => {
+  it("uses code view for git roots, nested git folders and top-level project files", async () => {
+    const server = new ScriptedServer({
+      "fs/readDirectory": ({ path }) => ({
+        entries: path === "/work/git" ? [file(".git")]
+          : path === "/work/site" ? [file("package.json")]
+          : path === "/work/solution" ? [file("Example.SLN")] : [file("readme.txt")],
+      }),
+      "command/exec": ({ cwd }) => ({ exitCode: cwd === "/work/git/examples" ? 0 : 128 }),
+    });
+    for (const folder of ["/work/git", "/work/git/examples", "/work/site", "/work/solution"]) {
+      expect(folderViewMode(folder, await probeDeskFolder(server.client, folder), {})).toBe("code");
+    }
+    expect(folderViewMode(root, await probeDeskFolder(server.client, root), {})).toBe("files");
+    expect(isDeskFolder(["report.docx"], true)).toBe(false);
+  });
+
+  it("stores the header switch per folder across a preference reload", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const first = folderViewMode(root, true, DEFAULT_PREFS.folderViews);
+    expect(renderToStaticMarkup(createElement(DeskHeaderSwitch, { mode: first, onToggle: () => {} }))).toContain("Show as code");
+
+    await savePrefs(DEFAULT_PREFS, { folderViews: withFolderView(DEFAULT_PREFS.folderViews, root, "code") });
+    const reopened = await loadPrefs();
+    const remembered = folderViewMode(root + "/", true, reopened.folderViews);
+    expect(remembered).toBe("code");
+    expect(renderToStaticMarkup(createElement(DeskHeaderSwitch, { mode: remembered, onToggle: () => {} }))).toContain("Show as files");
+    expect(folderViewMode("/work/another", true, reopened.folderViews)).toBe("files");
+  });
+
+  it("shows a DOCX in the file list and its existing office preview after a streamed turn", async () => {
+    let entries = [file("budget.csv"), file("ignore.rs")];
+    const server = new ScriptedServer({
+      "fs/readDirectory": () => ({ entries }),
+      "fs/watch": () => ({}),
+      "fs/unwatch": () => ({}),
+    });
+    const session = new DeskFolderSession(root, server.client, server.listen);
+    let state = reduce(initialState, {
+      type: "opened", thread: { id: "task", cwd: root, turns: [], preview: "" } as unknown as Thread,
+    });
+    const stop = server.listen((notification) => {
+      state = reduce(state, { type: "notification", notification });
+      session.setTurns(state.threads.task.turns);
+    });
+
+    try {
+      await session.start();
+      server.notify("turn/started", { threadId: "task", turn: { ...completed, status: "inProgress" } });
+      server.notify("turn/plan/updated", {
+        threadId: "task", turnId: "turn", explanation: null, plan: [{ step: "Draft the report", status: "completed" }],
+      });
+      server.notify("item/completed", {
+        threadId: "task", turnId: "turn", item: command("write", `python3 -c 'doc.save("report.docx")'`),
+      });
+      server.notify("item/completed", {
+        threadId: "task", turnId: "turn",
+        item: command("check", "ragon desk check report.docx", "4 pages\ntmp/check/report.docx/page-1.png\n/outside/tmp/check/report.docx/ignore.png"),
+      });
+      entries = [...entries, file("report.docx")];
+
+      const updated = new Promise<void>((resolve) => {
+        const unsubscribe = session.subscribe(() => {
+          if (state.threads.task.activeTurnId || session.snapshot().producedFile !== root + "/report.docx") return;
+          unsubscribe();
+          resolve();
+        });
+      });
+      server.notify("turn/completed", { threadId: "task", turn: completed });
+      await updated;
+
+      const snapshot = session.snapshot();
+      expect(snapshot.files.map(({ name, mark }) => [name, mark])).toEqual([["budget.csv", null], ["report.docx", "new"]]);
+      expect(snapshot.selectedFile).toBe(root + "/report.docx");
+      expect(snapshot.checkPages).toEqual([root + "/tmp/check/report.docx/page-1.png"]);
+      const html = renderToStaticMarkup(createElement(DeskWorkspaceContent, {
+        root, snapshot, client: server.client, listen: server.listen, editor: null, turnDiff: null,
+        openDirs: new Set<string>(), detailsOpen: false, onToggleDetails: () => {}, onMention: () => {},
+        notice: () => {}, selectFile: () => {}, toggleSubfolder: () => {}, refresh: () => {},
+      }));
+      expect(html).toContain('data-path="/work/documents/report.docx"');
+      expect(html).toContain("What Ragon made");
+      expect(html).toContain('class="artifact-view"');
+      expect(html).toContain("What Ragon looked at");
+      expect(html).toContain("Draft the report");
+      expect(html).toContain("Wrote report.docx");
+      expect(html).toContain("Checked report.docx: 4 pages, no problems");
+      expect(html).toContain("Show details");
+    } finally {
+      stop();
+      session.stop();
+    }
+  });
+
+  it("creates the default folder on selection and reuses it on subsequent selections", async () => {
+    let exists = false;
+    const server = new ScriptedServer({
+      "fs/readDirectory": () => {
+        if (!exists) throw new Error("Missing");
+        return { entries: [] };
+      },
+      "command/exec": ({ cwd, command: argv }) => {
+        expect(cwd).toBe("/example");
+        expect(argv).toEqual(["mkdir", "-p", "Documents/Ragon"]);
+        exists = true;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(await ensureDeskFolder(server.client, "/example")).toBe("/example/Documents/Ragon");
+    expect(await ensureDeskFolder(server.client, "/example")).toBe("/example/Documents/Ragon");
+    expect(server.methods().filter((method) => method === "command/exec")).toHaveLength(1);
+  });
+});

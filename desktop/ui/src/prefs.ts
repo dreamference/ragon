@@ -22,6 +22,8 @@ export interface Prefs {
   diffLayout: "unified" | "split";
   /** Threads that work in a managed worktree, by thread id (worktrees.ts). */
   worktreeThreads: Record<string, WorktreeLink>;
+  /** Per-folder override of Work's plain vs code view ("Show as code / Show as files", DESK_WORK §6.1). */
+  folderViews: Record<string, "code" | "files">;
   /** The project context (projects.ts) each project thread was last given, by thread id: its stamp, so a thread is told again only after the project changed. */
   projectContextSent: Record<string, string>;
   /** The sidebar's projects and folders in the order the user dragged them (`project:<id>`, `folder:<path>`; projects.ts `ordered`). */
