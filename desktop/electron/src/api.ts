@@ -185,6 +185,8 @@ export type FromView =
   | { type: "night/note"; id: string }
   /** DESKTOP §16 B41: Scheduled's search of `night/archive/` (nightinbox.ts `searchArchive`); `archived` above reads a run or report there. */
   | { type: "night/archive"; query: string }
+  /** Scheduled automations (`automation_update`, automations.ts): through local `ragon web` or `$CODEX_HOME`. */
+  | { type: "automations/request"; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; body?: unknown }
   | { type: "personal/read" }
   | { type: "personal/write"; text: string }
   | { type: "dialog/open-folder" }

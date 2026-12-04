@@ -32,6 +32,7 @@ import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
+import { automationsRequest } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { AppServer } from "./server";
@@ -731,6 +732,11 @@ export async function main(options: MainOptions): Promise<void> {
         if (!admin) throw new Error("ragon-admin is not on PATH: Night Shift runs on the node");
         runNow(admin);
         return null;
+      }
+      case "automations/request": {
+        const home = codexHome();
+        if (!home) throw new Error("there is no CODEX_HOME");
+        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body);
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());

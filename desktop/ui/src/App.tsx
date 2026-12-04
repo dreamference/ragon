@@ -75,7 +75,9 @@ import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
 import { ActivityView } from "./ActivityView";
 import { attentionList } from "./attention";
-import { CONSOLE_TOOL, MAX_LINES, TERMINAL_TOOL, consoleAnswer, linesAsked, terminalAnswer, windowToolNames } from "./windowtools";
+import { AUTOMATION_TOOL, CONSOLE_TOOL, MAX_LINES, TERMINAL_TOOL, consoleAnswer, linesAsked, terminalAnswer, threadWindowTools } from "./windowtools";
+import { AutomationCreateCard } from "./AutomationCreateCard";
+import { formatViewResponse, isAutomationThreadSource, isAutomationTool, mutationRequest, parseAutomationCall, toolReply } from "./automationtool";
 import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
@@ -367,6 +369,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [planAvailable, setPlanAvailable] = useState(false);
   const [extensions, setExtensions] = useState<ExtensionsTab | null>(null);
   const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [userConfig, setUserConfig] = useState<Record<string, unknown> | null>(null);
+  const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null>(null);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -525,9 +529,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const terminalsRef = useRef(terminals);
   terminalsRef.current = terminals;
   const answerTool = useCallback(async (request: ServerRequest & { method: "item/tool/call" }) => {
-    const { threadId, tool, arguments: args } = request.params;
+    const { threadId, namespace, tool, arguments: args } = request.params;
     const lines = linesAsked(args);
-    const reply = (text: string, success = true) => client.respond(request.id, { contentItems: [{ type: "inputText", text }], success });
+    const reply = (text: string, success = true) => client.respond(request.id, toolReply(success, text));
+    if (isAutomationTool(namespace, tool)) {
+      const thread = stateRef.current.threads[threadId]?.thread ?? null;
+      const runId = isAutomationThreadSource(thread?.source) ? "" : null;
+      const parsed = parseAutomationCall(args, threadId, thread?.cwd ?? null, runId);
+      if (!parsed.ok) return reply(parsed.error, false);
+      try {
+        if (parsed.op.mode === "view") {
+          const listed = await bridge.automations.request("GET", "/api/automations");
+          const formatted = formatViewResponse(listed, parsed.op.id);
+          return formatted.ok ? reply(formatted.text, true) : reply(formatted.error, false);
+        }
+        const req = mutationRequest(parsed.op);
+        if (!req) return reply("unsupported automation_update mode", false);
+        const out = await bridge.automations.request(req.method, req.path, req.body);
+        return reply(JSON.stringify(out, null, 2), true);
+      } catch (err) {
+        return reply(err instanceof Error ? err.message : String(err), false);
+      }
+    }
     if (tool === TERMINAL_TOOL) {
       // The whole of each tab's output as the app keeps it, whichever window started the tab.
       const tabs = await Promise.all(terminalsRef.current.filter((tab) => tab.threadId === threadId)
@@ -593,11 +616,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // The worktree settings the codex-worktree crate reads too ([desktop] in config.toml).
       client.request("config/read", {}).then((answer) => {
         const config = (answer as { config?: Record<string, unknown> }).config ?? null;
+        setUserConfig(config);
         const desktop = (config as { desktop?: Record<string, unknown> | null } | null)?.desktop;
         setWtSettings(worktreeSettings(desktop));
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
         setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
+      }).catch(() => {});
+      client.request("configRequirements/read", undefined).then((answer) => {
+        setConfigRequirements((answer as { requirements?: { allowedApprovalPolicies?: string[] | null; allowedSandboxModes?: string[] | null } | null }).requirements ?? null);
       }).catch(() => {});
       // Plan mode, when the server offers it (`collaborationMode/list`).
       client.request("collaborationMode/list", {}).then((answer) => setPlanAvailable(((answer as { data?: { mode: string | null }[] }).data ?? []).some((mask) => mask.mode === "plan"))).catch(() => setPlanAvailable(false));
@@ -665,8 +692,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       for (const listener of listeners.current) listener(notification);
     };
     client.onServerRequest = (request) => {
-      // An MCP server's question shows in its thread (item 14); only the vendor's identity check is declined unseen.
-      if (ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) dispatch({ type: "serverRequest", request });
+      const asksCreate = request.method === "item/tool/call" && (() => {
+        const { threadId, namespace, tool, arguments: args } = request.params;
+        if (!isAutomationTool(namespace, tool)) return false;
+        const thread = stateRef.current.threads[threadId]?.thread ?? null;
+        if (isAutomationThreadSource(thread?.source)) return false;
+        const parsed = parseAutomationCall(args, threadId, thread?.cwd ?? null, null);
+        return parsed.ok && parsed.op.mode === "create";
+      })();
+      // An MCP server's question and an automation_update create card show in their thread; only the vendor's identity check is declined unseen.
+      if ((ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) || asksCreate) dispatch({ type: "serverRequest", request });
       // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
       else if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
     };
@@ -1070,8 +1105,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return { projectId: startingProject.id, ...(work && others.length ? { runtimeWorkspaceRoots: others } : {}) };
   };
 
-  /** A new Work thread may read the window's terminal tabs and previews' console (Settings › Project and terminal; on by default). */
-  const windowToolFields = (): Record<string, unknown> => (prefsRef.current.agentReadsWindow ? { windowTools: windowToolNames(bridge.host() === "electron") } : {});
+  /** A new Work thread offers `automation_update` and (when Settings › Project and terminal allows) the window's terminal and preview tools. */
+  const windowToolFields = (): Record<string, unknown> => {
+    const tools = threadWindowTools(bridge.host() === "electron", prefsRef.current.agentReadsWindow, HOST !== "ide");
+    return tools.length ? { windowTools: tools } : {};
+  };
+  const askToolFields = (): Record<string, unknown> => (HOST === "ide" ? {} : { windowTools: [AUTOMATION_TOOL] });
 
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
@@ -1164,7 +1203,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * cannot be made, the question is dropped rather than kept. An incognito question joins no project.
    */
   const startAsk = async (incognito = false): Promise<Thread> => {
-    const params = { model: servedModel, prompt: ASK_PROMPT, ...(incognito ? { ephemeral: true } : projectFields(false)) } as unknown as ParamsOf<"thread/start">;
+    const params = { model: servedModel, prompt: ASK_PROMPT, ...(incognito ? { ephemeral: true } : { ...projectFields(false), ...askToolFields() }) } as unknown as ParamsOf<"thread/start">;
     const started = await client.request("thread/start", params);
     if (incognito) {
       try {
@@ -2043,7 +2082,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setSide({ ...open, keeping: true });
     try {
       const params = isAskThread(open.parent, askRoot)
-        ? { model: servedModel, prompt: ASK_PROMPT }
+        ? { model: servedModel, prompt: ASK_PROMPT, ...askToolFields() }
         : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields() };
       const started = await client.request("thread/start", params as unknown as ParamsOf<"thread/start">);
       await client.request("thread/name/set", { threadId: started.thread.id, name: keptName(open.title) });
@@ -3516,7 +3555,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 const { opened, thread } = await openRepoForWork(repo, {
                   servedModel,
                   existingThreads: Object.values(stateRef.current.threads).map((entry) => entry.thread),
-                  request: (method, params) => client.request(method, params as never) as Promise<{ thread: Thread }>,
+                  request: (method, params) => client.request(method, (method === "thread/start" ? { ...params, ...windowToolFields() } : params) as never) as Promise<{ thread: Thread }>,
                 });
                 loader.markLoaded(thread.id);
                 setNewCwd(opened.cwd);
@@ -3563,6 +3602,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <Approval
               request={request}
               airgappedOn={airgap?.level === "on"}
+              defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
+              userConfig={userConfig}
+              requirements={configRequirements}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
               onAnswer={(result) => answer(request, result)}
             />
@@ -4318,10 +4360,29 @@ function Diff({ text: diff }: { text: string }) {
   );
 }
 
-function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; onAnswer: (result: unknown) => void }) {
+function Approval(props: {
+  request: PendingRequest;
+  airgappedOn: boolean;
+  defaultCwd?: string | null;
+  userConfig?: Record<string, unknown> | null;
+  requirements?: { allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null;
+  phoneRepo?: boolean;
+  onAnswer: (result: unknown) => void;
+}) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
   switch (request.method) {
+    case "item/tool/call":
+      return (
+        <AutomationCreateCard
+          params={params}
+          defaultCwd={props.defaultCwd ?? null}
+          airgappedOn={props.airgappedOn}
+          userConfig={props.userConfig ?? null}
+          requirements={props.requirements ?? null}
+          onAnswer={onAnswer}
+        />
+      );
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
       const network = params.networkApprovalContext as { host?: string } | null | undefined;

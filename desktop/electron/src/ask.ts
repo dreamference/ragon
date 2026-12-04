@@ -13,6 +13,7 @@ import { command } from "./platform";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 
 import type { PromptSource } from "../../shared/policy";
 
@@ -165,6 +166,25 @@ export class MessagePrompts implements PromptSource {
   /** The desktop app is never a phone bridge. */
   isBridge(): boolean {
     return false;
+  }
+
+  /** Whether `requirements.toml` leaves `in_app_local_automation` enabled (AUTOMATIONS §1.1 row 2). */
+  automationsEnabled(): boolean {
+    const codexHome = this.root ? path.dirname(this.root) : "";
+    const candidates = [
+      ...(codexHome ? [path.join(codexHome, "requirements.toml")] : []),
+      ...(process.platform !== "win32" ? ["/etc/codex/requirements.toml"] : []),
+    ];
+    for (const file of candidates) {
+      try {
+        const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+        const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
+        if (features && features.in_app_local_automation === false) return false;
+      } catch {
+        // Missing or unreadable requirements file leaves the default on.
+      }
+    }
+    return true;
   }
 }
 

@@ -1,12 +1,15 @@
 // The window's own tools (the owner's decision 5): bounded, secrets masked, and in words in the transcript.
 import { describe, expect, it } from "vitest";
 
-import { CONSOLE_TOOL, MAX_ANSWER, TERMINAL_TOOL, bounded, consoleAnswer, linesAsked, maskSecrets, terminalAnswer, toolLabel, windowToolNames } from "./windowtools";
+import { AUTOMATION_TOOL, CONSOLE_TOOL, MAX_ANSWER, TERMINAL_TOOL, bounded, consoleAnswer, linesAsked, maskSecrets, terminalAnswer, threadWindowTools, toolLabel, windowToolNames } from "./windowtools";
 
 describe("the window's tools", () => {
-  it("are both in the desktop app, the terminal's alone in a browser", () => {
+  it("are both in the desktop app, the terminal's alone in a browser, and include automation_update outside the IDE", () => {
     expect(windowToolNames(true)).toEqual([TERMINAL_TOOL, CONSOLE_TOOL]);
     expect(windowToolNames(false)).toEqual([TERMINAL_TOOL]);
+    expect(threadWindowTools(true, true)).toEqual([TERMINAL_TOOL, CONSOLE_TOOL, AUTOMATION_TOOL]);
+    expect(threadWindowTools(false, false)).toEqual([AUTOMATION_TOOL]);
+    expect(threadWindowTools(false, true, false)).toEqual([TERMINAL_TOOL]);
     expect(toolLabel(TERMINAL_TOOL)).toBe("Read the terminal");
     expect(toolLabel("other")).toBeNull();
   });
