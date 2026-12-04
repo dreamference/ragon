@@ -1,0 +1,25 @@
+# `ragon card`, the speed card core (specs/DREAMFERENCE_FIT_CARD.md §3, §5.1, §7.3-§7.6, R8):
+# shared release-table and machine-facts tier logic, the §7.3 streaming test protocol against an
+# OpenAI-compatible local endpoint, and the text and JSON cards with 20-file rotation. A leaf crate
+# of its own so `cargo test -p ragon-card` runs without compiling the Codex workspace; dependency
+# versions match `codex/codex-rs/Cargo.toml` so linking into the launcher adds no duplicate crates.
+[package]
+name = "ragon-card"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_card"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = "0.4.43"
+regex-lite = "0.1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3.23.0"

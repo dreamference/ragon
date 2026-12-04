@@ -1,0 +1,222 @@
+{
+  "schema": 1,
+  "release": "0.9.10",
+  "rules": {
+    "nominal_sizes_gb": [
+      16,
+      24,
+      32,
+      36,
+      48,
+      64,
+      96,
+      128,
+      192,
+      256
+    ],
+    "below_fraction": 0.85,
+    "tiers": [
+      {
+        "min_gb": 128,
+        "tier": "full"
+      },
+      {
+        "min_gb": 64,
+        "tier": "entry"
+      },
+      {
+        "min_gb": 0,
+        "tier": "client"
+      }
+    ],
+    "disk_needed_gb": 44
+  },
+  "families": [
+    {
+      "id": "nvidia-gb10",
+      "match": {
+        "os": "linux",
+        "gpu_pci": "10de:2e12",
+        "gpu_name": "GB10"
+      },
+      "engine": true
+    },
+    {
+      "id": "apple-m5",
+      "match": {
+        "os": "macos",
+        "cpu_brand_re": "^Apple M5"
+      },
+      "engine": true,
+      "min_os": "26.0"
+    },
+    {
+      "id": "apple-m2",
+      "match": {
+        "os": "macos",
+        "cpu_brand_re": "^Apple M2"
+      },
+      "engine": false,
+      "reason": "chip_generation"
+    },
+    {
+      "id": "amd-gfx1151",
+      "match": {
+        "cpu_brand_re": "Ryzen AI Max\\+? 395"
+      },
+      "engine": true
+    }
+  ],
+  "rows": [
+    {
+      "family": "nvidia-gb10",
+      "memory_gb": 128,
+      "os": "linux",
+      "tier": "full",
+      "read_tps": {
+        "value": 2190,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-21-nvidia-gb10.md"
+      },
+      "write_tps": {
+        "value": 68.2,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-21-nvidia-gb10.md"
+      },
+      "conversations": {
+        "value": 10,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md"
+      }
+    },
+    {
+      "family": "apple-m5",
+      "memory_gb": 128,
+      "os": "macos",
+      "tier": "full",
+      "read_tps": {
+        "value": 934,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-apple-m5-max-128.md"
+      },
+      "write_tps": {
+        "value": 80.6,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-apple-m5-max-128.md"
+      },
+      "first_token_2k_s": {
+        "value": 2.42,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-apple-m5-max-128.md"
+      },
+      "conversations": {
+        "value": 14,
+        "kind": "E",
+        "from": "server_plan",
+        "base": "release/fit-measurements/2026-11-30-apple-m5-max-128.md"
+      },
+      "compare": {
+        "key": "fc.compare.apple_m5_max",
+        "date": "2026-11-30",
+        "source": "release/fit-measurements/2026-11-30-apple-m5-max-128.md"
+      }
+    },
+    {
+      "family": "apple-m5",
+      "memory_gb": 64,
+      "os": "macos",
+      "tier": "entry",
+      "read_tps": {
+        "value": 434,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-23-apple-m5-pro-64.md"
+      },
+      "write_tps": {
+        "value": 45.6,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-23-apple-m5-pro-64.md"
+      },
+      "conversations": {
+        "value": 4,
+        "kind": "E",
+        "from": "server_plan",
+        "base": "release/fit-measurements/2026-11-23-apple-m5-pro-64.md"
+      }
+    },
+    {
+      "family": "amd-gfx1151",
+      "memory_gb": 128,
+      "os": "windows",
+      "tier": "full",
+      "read_tps": {
+        "value": 508,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      },
+      "write_tps": {
+        "value": 38,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      },
+      "first_token_2k_s": {
+        "value": 3.84,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      },
+      "compare": {
+        "key": "fc.compare.amd_windows",
+        "date": "2026-11-30",
+        "source": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      }
+    },
+    {
+      "family": "amd-gfx1151",
+      "memory_gb": 128,
+      "os": "linux",
+      "tier": "full",
+      "read_tps": {
+        "value": 333,
+        "kind": "M",
+        "source": "release/fit-measurements/2026-11-23-amd-ryzen-ai-max-395-linux.md"
+      }
+    },
+    {
+      "family": "amd-gfx1151",
+      "memory_gb": 64,
+      "os": "any",
+      "tier": "entry",
+      "read_tps": {
+        "value": 508,
+        "kind": "E",
+        "from": "same_chip_less_memory",
+        "base": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      },
+      "write_tps": {
+        "value": 38,
+        "kind": "E",
+        "from": "same_chip_less_memory",
+        "base": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      },
+      "first_token_2k_s": {
+        "value": 3.84,
+        "kind": "E",
+        "from": "same_chip_less_memory",
+        "base": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      },
+      "conversations": {
+        "value": 2,
+        "kind": "E",
+        "from": "server_plan",
+        "base": "release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md"
+      }
+    },
+    {
+      "family": "apple-m2",
+      "memory_gb": 128,
+      "os": "macos",
+      "tier": "client",
+      "reason": "chip_generation",
+      "source": "release/fit-measurements/2026-11-30-apple-m2-ultra.md"
+    }
+  ]
+}
