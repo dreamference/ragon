@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.swe_bench import swe_bench_settings, swe_bench_shards
 from dreamference.swe_bench.swe_bench_docker import SweBenchDocker
 from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS, SweBenchEvaluator
@@ -849,19 +850,8 @@ class SweBenchCommand:
         ):
             cls._say("❌ Run `ragon-admin swe-bench setup` first.")
             return 1
-        cls._say(
-            f"🔎 Smoke 1/2: grading {len(ids)} instances with their reference patch and with a no-op patch..."
-        )
-        outcome = SweBenchEvaluator.validate("verified", ids, settings, force=True)
-        failed = {i: problem for i, problem in outcome.items() if problem}
-        for instance_id, problem in failed.items():
-            cls._say(f"   ❌ {instance_id}: {problem}")
-        if failed:
-            cls._say("❌ Smoke failed: the grader cannot be trusted on this machine as it is.")
+        if not cls._smoke_grader_passed(ids, settings):
             return 1
-        cls._say(
-            f"✅ All {len(ids)} resolve with the reference patch and none with the no-op patch."
-        )
 
         name = f"smoke-{time.strftime('%Y%m%d-%H%M%S')}"
         cls._say(f"🔎 Smoke 2/2: the agent on {ids[0]} (run {name})...")
@@ -913,6 +903,28 @@ class SweBenchCommand:
         )
         cls._say("✅ Smoke passed; `ragon-admin swe-bench run` is unlocked.")
         return 0
+
+    @classmethod
+    def _smoke_grader_passed(
+        cls, ids: list[str], settings: swe_bench_settings.SweBenchSettings
+    ) -> bool:
+        if quiet := BackgroundQuietHours.refusal("benchmark"):
+            cls._say(f"⚠️  Not run: {quiet}.")
+            return False
+        cls._say(
+            f"🔎 Smoke 1/2: grading {len(ids)} instances with their reference patch and with a no-op patch..."
+        )
+        outcome = SweBenchEvaluator.validate("verified", ids, settings, force=True)
+        failed = {i: problem for i, problem in outcome.items() if problem}
+        for instance_id, problem in failed.items():
+            cls._say(f"   ❌ {instance_id}: {problem}")
+        if failed:
+            cls._say("❌ Smoke failed: the grader cannot be trusted on this machine as it is.")
+            return False
+        cls._say(
+            f"✅ All {len(ids)} resolve with the reference patch and none with the no-op patch."
+        )
+        return True
 
     # -- eval, report, status, clean -----------------------------------------------------------
 
