@@ -20,6 +20,7 @@ from typing import Any, BinaryIO, Final, Optional
 from urllib.parse import urlparse
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_runner import NightShiftRunner
@@ -690,6 +691,9 @@ class SweBenchRunner:
             int: 0 when the run did what it could (whatever its instances did), 1 when it could
             not run.
         """
+        if quiet := BackgroundQuietHours.refusal("benchmark"):
+            _say(f"⚠️  Not run: {quiet}.")
+            return 1
         settings = settings or swe_bench_settings.SweBenchSettings()
         if code_index not in ARMS:
             _say(f"❌ --code-index is one of: {', '.join(ARMS)}.")
@@ -881,6 +885,8 @@ class SweBenchRunner:
         requested: dict[str, Any],
     ) -> str | None:
         """Why the run may not start now (machine, disk, loop-guard arm); None when it may."""
+        if quiet := BackgroundQuietHours.refusal("benchmark"):
+            return quiet
         idle = settings.idle_minutes if idle_minutes is None else idle_minutes
         if hold.priority():
             # Nobody else can reach the model now: an open session cannot start a turn, so
@@ -905,7 +911,11 @@ class SweBenchRunner:
             idle,
             end or datetime.now().astimezone() + timedelta(days=365),
         )
-        reason = reason or SweBenchEvaluator.disk_problem(settings)
+        reason = (
+            reason
+            or BackgroundQuietHours.refusal("benchmark")
+            or SweBenchEvaluator.disk_problem(settings)
+        )
         # A resumed run keeps the arms it started with; a new one takes the flags.
         arms = store.manifest() or {
             "loop_guard": requested["loop_guard"],
@@ -1572,6 +1582,10 @@ class SweBenchRunner:
                 lane, reason = cls._open_lane(
                     free if queue else [], ragon_bin, active, manifest, settings, hold
                 )
+                if lane is not None and (quiet := BackgroundQuietHours.refusal("benchmark")):
+                    stopped = quiet
+                    queue.clear()
+                    continue
                 if lane is not None:
                     active.append(
                         cls._start_instance(
