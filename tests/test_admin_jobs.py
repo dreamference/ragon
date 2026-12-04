@@ -31,19 +31,20 @@ class FakeServiceManager:
         self.calls = []
         self.active = set()
         self.start_code = start_code
+        self.stop_code = 0
 
     def __call__(self, arguments):
         arguments = list(arguments)
         self.calls.append(arguments)
         verb, unit = arguments[0], arguments[-1]
-        if verb == "start" and self.start_code == 0:
+        code = {"start": self.start_code, "stop": self.stop_code}.get(verb, 0)
+        if verb == "start" and code == 0:
             self.active.add(unit)
-        if verb == "stop":
+        if verb == "stop" and code == 0:
             self.active.discard(unit)
         if verb == "is-active":
             answer = "active" if unit in self.active else "inactive"
             return subprocess.CompletedProcess(arguments, 0, answer + "\n", "")
-        code = self.start_code if verb == "start" else 0
         return subprocess.CompletedProcess(arguments, code, "", "Unit failed." if code else "")
 
     def restart_node(self):
@@ -563,6 +564,19 @@ def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
     assert stored["cancelled_by"] == OTHER and stored["ended"]
     assert "progress" not in stored
     assert ["stop", "--no-block", unit] in manager.calls
+
+
+def test_cancel_logs_a_failed_stop(manager):
+    manager.stop_code = 1
+    record = start(cancellable=True)
+    job_id = record["id"]
+
+    cancelled = AdminJobs.cancel(job_id, OTHER)
+
+    assert cancelled["state"] == "cancelled"
+    assert AdminJobs.unit_name(job_id) in manager.active
+    log, _ = AdminJobs.read_log(job_id)
+    assert "could not stop the job's unit (exit code 1)" in log
 
 
 def test_cancel_before_the_unit_ran_keeps_the_function_from_running(manager):
