@@ -1376,12 +1376,16 @@ class GmailSearchService:
                 return {"error": str(e)}
             return found if found is not None else {"error": "Message not found"}
 
+        held_error: dict[str, Any] | None = None
         for conn in connections.values():
             with contextlib.suppress(*MAILBOX_ERRORS):
                 found = cls._read_by_gmail_id(conn, real_id, attachment)
                 if found and KEY_ERROR not in found:
                     return found
-        return {"error": "Message not found"}
+                if found and attachment is not None and held_error is None:
+                    # The account that holds the message said why it cannot give the attachment.
+                    held_error = found
+        return held_error or {"error": "Message not found"}
 
     @classmethod
     def _read_by_gmail_id(
