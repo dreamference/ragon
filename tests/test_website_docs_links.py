@@ -1,8 +1,9 @@
-"""Docs links from the product site and the README go to pages of the rendered docs site.
+"""Cross-links between the product site, the README and the docs site stay valid.
 
-No website page and no README link points to a docs/*.md file view on GitHub, and every link into
+No website page and no README link points to a docs/*.md file view on GitHub, every link into
 /docs/ names a page of the built MkDocs site (not a redirect left for an old address) and, when it
-carries one, an anchor of that page.
+carries one, an anchor of that page, and every https://ragon.dreamference.ai/#... fragment in docs/
+names an id in website/index.html.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
+DOCS = ROOT / "docs"
 README = ROOT / "README.md"
 DOCS_URL = "https://ragon.dreamference.ai/docs/"
+DOCS_WEBSITE_FRAGMENT = re.compile(r"https://ragon\.dreamference\.ai/?#([^\s\"')>]+)")
 FILE_VIEW = re.compile(
     r"github\.com/dreamference/ragon/(?:blob|tree)/[^\s\"')]*?docs/[^\s\"')#]*\.md"
 )
@@ -148,3 +151,27 @@ def test_every_docs_link_resolves_to_a_built_docs_page(
         assert REDIRECT_STUB not in text, (source, href, "an old address; link the new page")
         if parsed.fragment:
             assert parsed.fragment in _parse(target).ids, (source, href, "no such anchor")
+
+
+def _docs_website_fragments(docs_dir: Path) -> list[tuple[str, str]]:
+    return [
+        (doc.relative_to(docs_dir).as_posix(), fragment)
+        for doc in sorted(docs_dir.rglob("*.md"))
+        for fragment in DOCS_WEBSITE_FRAGMENT.findall(doc.read_text(encoding="utf-8"))
+    ]
+
+
+def test_every_docs_website_fragment_resolves_to_website_index(tmp_path: Path) -> None:
+    """Every https://ragon.dreamference.ai/#... link in docs/ names an id in website/index.html."""
+    anchors = _parse(WEBSITE / "index.html").ids
+    links = _docs_website_fragments(DOCS)
+    assert links, "docs/ has no fragment link to https://ragon.dreamference.ai/#..."
+    for source, fragment in links:
+        assert fragment in anchors, (source, fragment, "no such id in website/index.html")
+
+    probe = tmp_path / "broken.md"
+    probe.write_text(
+        "See [missing](https://ragon.dreamference.ai/#no-such-section).\n", encoding="utf-8"
+    )
+    assert _docs_website_fragments(tmp_path) == [("broken.md", "no-such-section")]
+    assert "no-such-section" not in anchors
