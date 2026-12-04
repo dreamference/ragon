@@ -615,22 +615,32 @@ pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/") || path == "/api/automations/reports"
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
+}
+
+fn valid_bridge_automation_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && !matches!(id, "runs" | "reports")
 }
 
 /// The `/api/automations` calls a phone bridge's `/auto` commands and report polling make
 /// (AUTOMATIONS §3.3, §4.7): `list`/`show`, `reports`, `pause`/`resume` (`PATCH <id>`) and `run`
-/// (`POST <id>/run`), never `POST /api/automations` or `DELETE /api/automations/<id>`.
+/// (`POST <id>/run`), never `POST /api/automations`, `DELETE /api/automations/<id>`, `/runs`, or
+/// non-`GET` `/reports`.
 fn bridge_automations_route(method: &Method, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/api/automations") else { return false };
-    if !rest.is_empty() && !rest.starts_with('/') {
+    if path == "/api/automations" {
+        return method == Method::GET;
+    }
+    let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().any(|part| part.is_empty()) {
         return false;
     }
-    let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
     match (method, parts.as_slice()) {
-        (&Method::GET, [] | ["reports"]) => true,
-        (&Method::PATCH, [id]) if !matches!(*id, "runs" | "reports") => true,
-        (&Method::POST, [id, "run"]) if !matches!(*id, "runs" | "reports") => true,
+        (&Method::GET, ["reports"]) => true,
+        (&Method::PATCH, [id]) => valid_bridge_automation_id(id),
+        (&Method::POST, [id, "run"]) => valid_bridge_automation_id(id),
         _ => false,
     }
 }

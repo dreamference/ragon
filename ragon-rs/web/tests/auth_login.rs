@@ -255,11 +255,25 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {other}");
         }
     }
+    let overlong_path = format!("/api/automations/{}", "a".repeat(129));
     for (method, path) in [
         ("POST", "/api/automations"),
         ("DELETE", "/api/automations/daily"),
         ("GET", "/api/automations/runs"),
         ("POST", "/api/automations/runs/run-1/read"),
+        ("DELETE", "/api/automations/reports"),
+        ("PATCH", "/api/automations/reports"),
+        ("POST", "/api/automations/reports"),
+        ("PATCH", "/api/automations/runs"),
+        ("POST", "/api/automations/reports/run"),
+        ("POST", "/api/automations/runs/run"),
+        ("GET", "/api/automations/"),
+        ("GET", "/api/automations/reports/"),
+        ("PATCH", "/api/automations//daily"),
+        ("PATCH", "/api/automations/daily/"),
+        ("PATCH", "/api/automations/bad%20id"),
+        ("POST", "/api/automations/daily//run"),
+        ("PATCH", overlong_path.as_str()),
     ] {
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} stays closed to a binding key");
