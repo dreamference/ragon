@@ -1,7 +1,7 @@
 """Refresh the RBRB public artefacts with the running week so far.
 
 python scripts/rbrb_refresh.py            # export the running week, ingest it provisionally, regenerate, stage
-python scripts/rbrb_refresh.py --commit   # the same, then commit the four files as the docs team bot
+python scripts/rbrb_refresh.py --commit   # the same, then commit the four files and the rebuilt site pages as the docs team bot
 
 Does nothing when `rbrb-gate` is not on PATH. Only the aggregate week numbers of the export are read (the ledger
 stays private). It never pushes itself. The as_team.py flush runs this script first, inside a throwaway worktree on
@@ -21,6 +21,8 @@ import rbrb
 
 ROOT = rbrb.ROOT
 PATHS = ("docs/rbrb.json", "images/rbrb.svg", "images/rbrb-badge.svg", "README.md")
+SITE = "website"
+SITE_BUILDER = ROOT / "website" / "src" / "website_builder.py"
 TEAM = "docs"
 
 
@@ -34,6 +36,15 @@ def _git(*args: str) -> str:
     return subprocess.run(
         ["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True
     ).stdout
+
+
+def _rebuild_site() -> None:
+    """Rebuild the website pages, which embed the RBRB rows (tests/test_website.py checks they are current)."""
+    subprocess.run([sys.executable, str(SITE_BUILDER)], cwd=ROOT, check=True, capture_output=True)
+
+
+def _ours(path: str) -> bool:
+    return path in PATHS or path.startswith(SITE + "/")
 
 
 def refresh(commit: bool, today: datetime.date | None = None) -> int:
@@ -57,14 +68,15 @@ def refresh(commit: bool, today: datetime.date | None = None) -> int:
             return 1
         if rbrb.main(["--ingest", str(export), "--provisional"]) != 0:
             return 1
-    _git("add", "--", *PATHS)
+    _rebuild_site()
+    _git("add", "--", *PATHS, SITE)
     if not commit:
         return 0
     staged = _git("diff", "--cached", "--name-only").split()
     if not staged:
         print(f"RBRB {week}: unchanged")
         return 0
-    if set(staged) - set(PATHS):
+    if not all(_ours(path) for path in staged):
         print("refusing to commit: other files are staged", file=sys.stderr)
         return 1
     script = ROOT / "scripts" / "as_team.py"

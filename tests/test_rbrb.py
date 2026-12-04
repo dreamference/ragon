@@ -278,5 +278,31 @@ def test_refresh_accepts_a_gate_that_exits_1_below_target(tmp_path: Path, monkey
     ingested: list[list[str]] = []
     monkeypatch.setattr(refresh.rbrb, "main", lambda argv: ingested.append(argv) or 0)
     monkeypatch.setattr(refresh, "_git", lambda *a: "")
+    monkeypatch.setattr(refresh, "_rebuild_site", lambda: None)
     assert refresh.refresh(commit=False) == 0
     assert ingested and ingested[0][0] == "--ingest"
+
+
+def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch) -> None:
+    """The site pages embed the RBRB rows, so a refresh rebuilds them and stages them with the four files."""
+    spec = importlib.util.spec_from_file_location(
+        "rbrb_refresh_script", ROOT / "scripts" / "rbrb_refresh.py"
+    )
+    assert spec is not None and spec.loader is not None
+    refresh = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    spec.loader.exec_module(refresh)
+    gate = tmp_path / "rbrb-gate"
+    gate.write_text('#!/bin/sh\necho "{}" > "$2"\n')
+    gate.chmod(0o755)
+    monkeypatch.setattr(refresh.shutil, "which", lambda _name: str(gate))
+    monkeypatch.setattr(refresh.rbrb, "main", lambda argv: 0)
+    rebuilt: list[bool] = []
+    monkeypatch.setattr(refresh, "_rebuild_site", lambda: rebuilt.append(True))
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(refresh, "_git", lambda *a: calls.append(a) or "")
+    assert refresh.refresh(commit=False) == 0
+    assert rebuilt == [True]
+    assert ("add", "--", *refresh.PATHS, "website") in calls
+    assert refresh._ours("website/tr/index.html") and refresh._ours("README.md")
+    assert not refresh._ours("scripts/rbrb.py")
