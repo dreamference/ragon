@@ -45,6 +45,10 @@ MESSAGES: Final[dict[str, str]] = {
     ),
     "installed": "Installed {path}.",
     "unchanged": "The root helper and its sudoers line are already installed as they should be.",
+    "no_desktop_profile": (
+        "No desktop profile was pinned. The root helper needs a trusted system desktop package "
+        "to run desktop-profile load."
+    ),
     "removed": "Removed {path}.",
     "nothing_removed": "No root helper was installed.",
     "failed": "Nothing more was changed: {error}",
@@ -178,7 +182,10 @@ class HostRootHelperCommand:
                 print(MESSAGES["ticket_key_unreadable"].format(path=ticket_key_file))
                 return 1
         try:
-            changed = HostRootHelper.install(user, ticket_key=ticket_key)
+            desktop_profile = HostRootHelper.desktop_profile()
+            changed = HostRootHelper.install(
+                user, ticket_key=ticket_key, desktop_profile=desktop_profile
+            )
         except (ValueError, OSError) as error:
             print(cls.refusal(error))
             return 1
@@ -188,6 +195,8 @@ class HostRootHelperCommand:
             print(MESSAGES["installed"].format(path=path))
         if not changed:
             print(MESSAGES["unchanged"])
+        if not desktop_profile:
+            print(MESSAGES["no_desktop_profile"])
         return 0
 
     @classmethod
