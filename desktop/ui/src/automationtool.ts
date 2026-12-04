@@ -6,9 +6,12 @@ export const AUTOMATION_NAMESPACE = "codex_app";
 export const AUTOMATION_TOOL = "automation_update";
 
 const MAX_ID_LEN = 128;
+const MAX_SLUG_LEN = 121;
 const MAX_STANDALONE_PROMPT_CHARS = 32_000;
 const HEARTBEAT_ENVELOPE_LIMIT = 3_600;
+const HEARTBEAT_SAMPLE_TIME_ISO = "2026-12-31T23:59:59.999999999+00:00";
 const MAX_PROJECTS = 10;
+const utf8Encoder = new TextEncoder();
 
 const FORBIDDEN_PERMISSION_KEYS = new Set([
   "sandbox",
@@ -26,6 +29,7 @@ const FORBIDDEN_PERMISSION_KEYS = new Set([
 const KNOWN_ARG_KEYS = new Set([
   "mode",
   "id",
+  "version",
   "kind",
   "name",
   "prompt",
@@ -41,6 +45,12 @@ const KNOWN_ARG_KEYS = new Set([
   "targetThreadId",
   "target_thread_id",
   "destination",
+  "createdAt",
+  "created_at",
+  "updatedAt",
+  "updated_at",
+  "extra",
+  "sidecar",
 ]);
 
 export interface CreateSummary {
@@ -109,6 +119,39 @@ export function validateAutomationId(id: string): string | null {
   return null;
 }
 
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  if ([4, 6, 9, 11].includes(month)) return 30;
+  if ([1, 3, 5, 7, 8, 10, 12].includes(month)) return 31;
+  return 0;
+}
+
+function validateUntilValue(val: string): boolean {
+  const up = val.toUpperCase();
+  const validYmd = (ymd: string): boolean => {
+    if (!/^\d{8}$/.test(ymd)) return false;
+    const year = Number(ymd.slice(0, 4));
+    const month = Number(ymd.slice(4, 6));
+    const day = Number(ymd.slice(6, 8));
+    const dim = daysInMonth(year, month);
+    return dim > 0 && day >= 1 && day <= dim;
+  };
+  if (up.length === 8) return validYmd(up);
+  const stripped = up.endsWith("Z") ? up.slice(0, -1) : up;
+  if (stripped.length !== 15 || stripped[8] !== "T") return false;
+  if (!validYmd(stripped.slice(0, 8))) return false;
+  const hms = stripped.slice(9, 15);
+  if (!/^\d{6}$/.test(hms)) return false;
+  const hour = Number(hms.slice(0, 2));
+  const minute = Number(hms.slice(2, 4));
+  const second = Number(hms.slice(4, 6));
+  return hour <= 23 && minute <= 59 && second <= 59;
+}
+
 /**
  * Checks RRULE syntax up front so invalid rules (including `BYDAY=MON`, #36225) fail with a clear
  * message naming the rule before any confirmation card is shown.
@@ -116,73 +159,147 @@ export function validateAutomationId(id: string): string | null {
 export function validateRruleSyntax(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return "invalid RRULE ``: empty rule";
-  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  let ruleLine: string;
-  if (lines.length === 1) ruleLine = lines[0];
-  else if (lines.length === 2 && lines[0].startsWith("DTSTART")) ruleLine = lines[1];
-  else return `invalid RRULE \`${raw}\`: expected RRULE or DTSTART followed by RRULE`;
-
-  const body = ruleLine.startsWith("RRULE:") ? ruleLine.slice(6) : ruleLine;
+  if (trimmed.includes("\n") || trimmed.includes("\r")) {
+    return `invalid RRULE \`${raw}\`: multi-line RRULE is not supported`;
+  }
+  const body =
+    trimmed.startsWith("RRULE:") || trimmed.startsWith("rrule:")
+      ? trimmed.slice(6).trim()
+      : trimmed;
   if (!body) return `invalid RRULE \`${raw}\`: missing FREQ`;
 
-  let sawFreq = false;
+  let freq: string | null = null;
+  let hasCount = false;
+  let hasUntil = false;
+  let hasByDayOrdinal = false;
+  let hasByMonthDay = false;
+  const seenKeys = new Set<string>();
+
   for (const part of body.split(";")) {
     if (!part) return `invalid RRULE \`${raw}\`: empty rule part`;
     const eq = part.indexOf("=");
     if (eq <= 0 || eq === part.length - 1) return `invalid RRULE \`${raw}\`: malformed part \`${part}\``;
-    const key = part.slice(0, eq);
-    const val = part.slice(eq + 1);
+    const key = part.slice(0, eq).trim().toUpperCase();
+    const val = part.slice(eq + 1).trim();
+    if (!key || !val) return `invalid RRULE \`${raw}\`: malformed part \`${part}\``;
+    if (seenKeys.has(key)) return `invalid RRULE \`${raw}\`: duplicate key \`${key}\``;
+    seenKeys.add(key);
+
     if (key === "FREQ") {
-      if (!["MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(val)) {
+      const upperVal = val.toUpperCase();
+      if (!["MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(upperVal)) {
         return `invalid RRULE \`${raw}\`: unsupported FREQ \`${val}\``;
       }
-      sawFreq = true;
-    } else if (key === "INTERVAL" || key === "COUNT") {
+      freq = upperVal;
+    } else if (key === "INTERVAL") {
+      if (!/^\d+$/.test(val)) return `invalid RRULE \`${raw}\`: invalid INTERVAL \`${val}\``;
       const n = Number(val);
-      if (!Number.isInteger(n) || n < 1) return `invalid RRULE \`${raw}\`: ${key} must be at least 1`;
+      if (!Number.isInteger(n) || n < 1 || n > 0xffff_ffff) return `invalid RRULE \`${raw}\`: INTERVAL must be at least 1`;
+    } else if (key === "COUNT") {
+      if (!/^\d+$/.test(val)) return `invalid RRULE \`${raw}\`: invalid COUNT \`${val}\``;
+      const n = Number(val);
+      if (!Number.isInteger(n) || n < 1 || n > 0xffff_ffff) return `invalid RRULE \`${raw}\`: COUNT must be at least 1`;
+      hasCount = true;
     } else if (key === "UNTIL") {
-      if (val.length < 8) return `invalid RRULE \`${raw}\`: invalid UNTIL \`${val}\``;
+      if (!validateUntilValue(val)) return `invalid RRULE \`${raw}\`: invalid UNTIL \`${val}\``;
+      hasUntil = true;
     } else if (key === "WKST") {
-      if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(val)) {
+      if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(val.toUpperCase())) {
         return `invalid RRULE \`${raw}\`: WKST \`${val}\` must be MO,TU,WE,TH,FR,SA,SU`;
       }
     } else if (key === "BYDAY") {
-      for (const item of val.split(",")) {
-        if (item.length < 2) {
-          return `invalid RRULE \`${raw}\`: BYDAY \`${item}\` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)`;
+      for (const rawItem of val.split(",")) {
+        const item = rawItem.trim();
+        if (item.length < 2 || !/^[\x20-\x7e]+$/.test(item)) {
+          return `invalid RRULE \`${raw}\`: BYDAY \`${rawItem}\` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)`;
         }
-        const ord = item.slice(0, -2);
-        const day = item.slice(-2);
+        const up = item.toUpperCase();
+        const ord = up.slice(0, -2);
+        const day = up.slice(-2);
         if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(day)) {
-          return `invalid RRULE \`${raw}\`: BYDAY \`${item}\` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)`;
+          return `invalid RRULE \`${raw}\`: BYDAY \`${rawItem}\` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)`;
         }
         if (ord !== "") {
+          if (!/^[+-]?\d+$/.test(ord)) {
+            return `invalid RRULE \`${raw}\`: BYDAY \`${rawItem}\` must use two-letter RFC 5545 weekdays (MO,TU,WE,TH,FR,SA,SU)`;
+          }
           const n = Number(ord);
           if (!Number.isInteger(n) || n === 0 || n < -53 || n > 53) {
             return `invalid RRULE \`${raw}\`: BYDAY ordinal \`${ord}\` out of range`;
           }
+          hasByDayOrdinal = true;
         }
       }
-    } else if (["BYHOUR", "BYMINUTE", "BYSECOND", "BYMONTH", "BYMONTHDAY", "BYSETPOS"].includes(key)) {
+    } else if (key === "BYSECOND" || key === "BYMINUTE") {
       for (const item of val.split(",")) {
-        if (!/^-?\d+$/.test(item)) return `invalid RRULE \`${raw}\`: invalid \`${key}\` value \`${item}\``;
+        if (!/^\d+$/.test(item)) return `invalid RRULE \`${raw}\`: invalid \`${key}\` value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 0 || n > 59) return `invalid RRULE \`${raw}\`: ${key} \`${item}\` out of range 0..=59`;
+      }
+    } else if (key === "BYHOUR") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE \`${raw}\`: invalid BYHOUR value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 0 || n > 23) return `invalid RRULE \`${raw}\`: BYHOUR \`${item}\` out of range 0..=23`;
+      }
+    } else if (key === "BYMONTH") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE \`${raw}\`: invalid BYMONTH value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 1 || n > 12) return `invalid RRULE \`${raw}\`: BYMONTH \`${item}\` out of range 1..=12`;
+      }
+    } else if (key === "BYMONTHDAY") {
+      for (const item of val.split(",")) {
+        if (!/^[+-]?\d+$/.test(item)) return `invalid RRULE \`${raw}\`: invalid BYMONTHDAY value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n === 0 || n < -31 || n > 31) return `invalid RRULE \`${raw}\`: BYMONTHDAY \`${item}\` out of range`;
+      }
+      hasByMonthDay = true;
+    } else if (key === "BYSETPOS") {
+      for (const item of val.split(",")) {
+        if (!/^[+-]?\d+$/.test(item)) return `invalid RRULE \`${raw}\`: invalid BYSETPOS value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n === 0 || n < -366 || n > 366) return `invalid RRULE \`${raw}\`: BYSETPOS \`${item}\` out of range`;
       }
     } else {
       return `invalid RRULE \`${raw}\`: unknown part \`${key}\``;
     }
   }
-  return sawFreq ? null : `invalid RRULE \`${raw}\`: missing FREQ`;
+  if (!freq) return `invalid RRULE \`${raw}\`: missing FREQ`;
+  if (hasCount && hasUntil) return `invalid RRULE \`${raw}\`: COUNT and UNTIL must not both appear`;
+  if (freq !== "MONTHLY" && freq !== "YEARLY" && hasByDayOrdinal) {
+    return `invalid RRULE \`${raw}\`: BYDAY numeric ordinals are only valid with FREQ=MONTHLY or FREQ=YEARLY`;
+  }
+  if (freq === "WEEKLY" && hasByMonthDay) {
+    return `invalid RRULE \`${raw}\`: BYMONTHDAY is not valid with FREQ=WEEKLY`;
+  }
+  return null;
 }
 
-function checkHeartbeatFit(idHint: string, prompt: string): string | null {
-  const idLen = idHint ? Array.from(idHint).length : 32;
-  const overhead =
-    "<heartbeat>\n<automation_id></automation_id>\n<current_time_iso></current_time_iso>\n<instructions>\n\n</instructions>\n</heartbeat>".length +
-    idLen +
-    35;
-  const lines = prompt === "" ? 0 : prompt.split("\n").length;
-  if (overhead + Array.from(prompt).length + lines > HEARTBEAT_ENVELOPE_LIMIT) {
-    return `heartbeat prompt exceeds the ${HEARTBEAT_ENVELOPE_LIMIT}-character envelope limit`;
+function generatedIdForName(name: string): string {
+  let slug = "";
+  let prevDash = false;
+  for (const ch of name) {
+    if (/^[A-Za-z0-9]$/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if (slug.length > 0 && !prevDash) {
+      slug += "-";
+      prevDash = true;
+    }
+    if (slug.length >= MAX_SLUG_LEN) break;
+  }
+  slug = slug.replace(/-+$/g, "") || "automation";
+  return `${slug}-000000`;
+}
+
+function checkHeartbeatFit(automationId: string, prompt: string): string | null {
+  const envelope = `<heartbeat>\n  <automation_id>${automationId}</automation_id>\n  <current_time_iso>${HEARTBEAT_SAMPLE_TIME_ISO}</current_time_iso>\n  <instructions>\n${prompt}\n  </instructions>\n</heartbeat>\n`;
+  const byteLen = utf8Encoder.encode(envelope).byteLength;
+  const lineCount = envelope.slice(0, -1).split("\n").length;
+  const cost = byteLen + lineCount * 6 + 64;
+  if (cost > HEARTBEAT_ENVELOPE_LIMIT) {
+    return `heartbeat envelope size ${cost} exceeds limit ${HEARTBEAT_ENVELOPE_LIMIT}`;
   }
   return null;
 }
@@ -230,10 +347,28 @@ function parseCwds(object: Record<string, unknown>): { ok: true; cwds: string[] 
   return { ok: true, cwds: null };
 }
 
+function findForbiddenPermissionKey(value: unknown): string | null {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nested = findForbiddenPermissionKey(item);
+      if (nested) return nested;
+    }
+    return null;
+  }
+  if (isObject(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (FORBIDDEN_PERMISSION_KEYS.has(key)) return key;
+      const nested = findForbiddenPermissionKey(child);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 function collectExtra(object: Record<string, unknown>): Record<string, unknown> {
   const extra: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(object)) {
-    if (!KNOWN_ARG_KEYS.has(key) && tomlCompatibleJson(value)) {
+    if (!KNOWN_ARG_KEYS.has(key) && !FORBIDDEN_PERMISSION_KEYS.has(key) && tomlCompatibleJson(value)) {
       extra[key] = value;
     }
   }
@@ -257,10 +392,9 @@ export function parseAutomationCall(
   if (!isObject(args)) {
     return { ok: false, error: "automation_update arguments must be a JSON object" };
   }
-  for (const key of Object.keys(args)) {
-    if (FORBIDDEN_PERMISSION_KEYS.has(key)) {
-      return { ok: false, error: `automation_update cannot change sandbox or approval permissions (\`${key}\`)` };
-    }
+  const forbidden = findForbiddenPermissionKey(args);
+  if (forbidden) {
+    return { ok: false, error: `automation_update cannot change sandbox or approval permissions (\`${forbidden}\`)` };
   }
   const mode = args.mode;
   if (typeof mode !== "string") {
@@ -355,9 +489,13 @@ export function parseAutomationCall(
 
     let targetThreadId: string | null = explicitTarget;
     if (kind === "heartbeat") {
+      if (destination !== null && destination !== "thread") {
+        return { ok: false, error: `invalid heartbeat destination \`${destination}\`` };
+      }
       targetThreadId = explicitTarget ?? (currentThread?.trim() ? currentThread.trim() : null);
       if (!targetThreadId) return { ok: false, error: "heartbeat automation requires `targetThreadId`" };
-      const hbErr = checkHeartbeatFit(customId ?? "", prompt);
+      const effectiveId = customId ?? generatedIdForName(name);
+      const hbErr = checkHeartbeatFit(effectiveId, prompt);
       if (hbErr) return { ok: false, error: hbErr };
     } else if (Array.from(prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
       return { ok: false, error: `standalone prompt exceeds ${MAX_STANDALONE_PROMPT_CHARS} characters` };
@@ -426,9 +564,13 @@ export function parseAutomationCall(
 
     const patch: Record<string, unknown> = {};
     const changed: string[] = [];
+    let patchKind: "cron" | "heartbeat" | null = null;
+    let patchPrompt: string | null = null;
+    let patchDest: "thread" | "local" | null = null;
 
     if (args.kind !== undefined && args.kind !== null) {
       if (args.kind !== "cron" && args.kind !== "heartbeat") return { ok: false, error: "kind must be cron or heartbeat" };
+      patchKind = args.kind;
       patch.kind = args.kind;
       changed.push(`kind=${args.kind}`);
     }
@@ -442,6 +584,7 @@ export function parseAutomationCall(
       if (Array.from(args.prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
         return { ok: false, error: `prompt exceeds ${MAX_STANDALONE_PROMPT_CHARS} characters` };
       }
+      patchPrompt = args.prompt;
       patch.prompt = args.prompt;
       changed.push("prompt");
     }
@@ -487,8 +630,16 @@ export function parseAutomationCall(
     }
     if (args.destination !== undefined && args.destination !== null) {
       if (args.destination !== "thread" && args.destination !== "local") return { ok: false, error: "invalid destination (expected local or chat)" };
+      patchDest = args.destination;
       patch.destination = args.destination;
       changed.push(`destination=${args.destination}`);
+    }
+    if (patchKind === "heartbeat" && patchDest !== null && patchDest !== "thread") {
+      return { ok: false, error: `invalid heartbeat destination \`${patchDest}\`` };
+    }
+    if ((patchKind === "heartbeat" || (patchKind === null && patchDest === "thread")) && patchPrompt !== null) {
+      const hbErr = checkHeartbeatFit(id, patchPrompt);
+      if (hbErr) return { ok: false, error: hbErr };
     }
     let runIn: "local" | "worktree" | null = null;
     const rawRunIn = args.executionEnvironment ?? args.execution_environment;

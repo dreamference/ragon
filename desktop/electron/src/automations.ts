@@ -4,6 +4,7 @@
 // store rules directly under `$CODEX_HOME/automations/` and `$CODEX_HOME/ragon-automations/` so a
 // Linux client running `ragon-automations.service` without `ragon web` works identically.
 
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -16,8 +17,10 @@ export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 const DEFAULT_WEB_PORT = 3100;
 const LOGIN_CODE_LIFETIME_SECS = 60;
 const MAX_ID_LEN = 128;
+const MAX_SLUG_LEN = 121;
 const MAX_STANDALONE_PROMPT_CHARS = 32_000;
 const HEARTBEAT_ENVELOPE_LIMIT = 3_600;
+const HEARTBEAT_SAMPLE_TIME_ISO = "2026-12-31T23:59:59.999999999+00:00";
 const MAX_PROJECTS = 10;
 const MAX_ACTIVE_STANDALONE = 50;
 const MAX_ACTIVE_HEARTBEATS = 20;
@@ -39,6 +42,28 @@ const KNOWN_FILE_KEYS = new Set([
   "updated_at",
 ]);
 
+const FORBIDDEN_PERMISSION_KEYS = new Set([
+  "sandbox",
+  "sandboxMode",
+  "sandbox_mode",
+  "sandboxPolicy",
+  "sandbox_policy",
+  "approvalPolicy",
+  "approval_policy",
+  "permissions",
+  "approvalsReviewer",
+  "approvals_reviewer",
+]);
+
+const ALLOWED_SIDECAR_KEYS = new Set([
+  "node",
+  "run_in",
+  "catch_up",
+  "catch_up_hours",
+  "notify",
+  "max_minutes",
+]);
+
 type JsonObject = Record<string, unknown>;
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -52,76 +77,237 @@ function validateId(id: string): string | null {
 }
 
 function makeAutomationId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64) || "automation";
+  let slug = "";
+  let prevDash = false;
+  for (const ch of name) {
+    if (/^[A-Za-z0-9]$/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if (slug.length > 0 && !prevDash) {
+      slug += "-";
+      prevDash = true;
+    }
+    if (slug.length >= MAX_SLUG_LEN) break;
+  }
+  slug = slug.replace(/-+$/g, "") || "automation";
   return `${slug}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  if ([4, 6, 9, 11].includes(month)) return 30;
+  if ([1, 3, 5, 7, 8, 10, 12].includes(month)) return 31;
+  return 0;
+}
+
+function validateUntilValue(val: string): boolean {
+  const up = val.toUpperCase();
+  const validYmd = (ymd: string): boolean => {
+    if (!/^\d{8}$/.test(ymd)) return false;
+    const year = Number(ymd.slice(0, 4));
+    const month = Number(ymd.slice(4, 6));
+    const day = Number(ymd.slice(6, 8));
+    const dim = daysInMonth(year, month);
+    return dim > 0 && day >= 1 && day <= dim;
+  };
+  if (up.length === 8) return validYmd(up);
+  const stripped = up.endsWith("Z") ? up.slice(0, -1) : up;
+  if (stripped.length !== 15 || stripped[8] !== "T") return false;
+  if (!validYmd(stripped.slice(0, 8))) return false;
+  const hms = stripped.slice(9, 15);
+  if (!/^\d{6}$/.test(hms)) return false;
+  const hour = Number(hms.slice(0, 2));
+  const minute = Number(hms.slice(2, 4));
+  const second = Number(hms.slice(4, 6));
+  return hour <= 23 && minute <= 59 && second <= 59;
+}
+
+function normalizeNewRrule(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("RRULE:") || trimmed.startsWith("rrule:")) {
+    return `RRULE:${trimmed.slice(6).trim()}`;
+  }
+  return `RRULE:${trimmed}`;
+}
+
+function preserveRrulePrefix(existing: string, updated: string): string {
+  const existingTrimmed = existing.trimStart();
+  const existingHasPrefix = existingTrimmed.startsWith("RRULE:") || existingTrimmed.startsWith("rrule:");
+  const updatedTrimmed = updated.trim();
+  const bare =
+    updatedTrimmed.startsWith("RRULE:") || updatedTrimmed.startsWith("rrule:")
+      ? updatedTrimmed.slice(6).trim()
+      : updatedTrimmed;
+  return existingHasPrefix ? `RRULE:${bare}` : bare;
 }
 
 export function validateRrule(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return "invalid RRULE: empty rule";
-  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  let ruleLine: string;
-  if (lines.length === 1) ruleLine = lines[0];
-  else if (lines.length === 2 && lines[0].startsWith("DTSTART")) ruleLine = lines[1];
-  else return `invalid RRULE: ${raw}`;
-  const body = ruleLine.startsWith("RRULE:") ? ruleLine.slice(6) : ruleLine;
+  if (trimmed.includes("\n") || trimmed.includes("\r")) return `invalid RRULE: ${raw}`;
+  const body =
+    trimmed.startsWith("RRULE:") || trimmed.startsWith("rrule:")
+      ? trimmed.slice(6).trim()
+      : trimmed;
   if (!body) return `invalid RRULE: ${raw}`;
-  let sawFreq = false;
+
+  let freq: string | null = null;
+  let hasCount = false;
+  let hasUntil = false;
+  let hasByDayOrdinal = false;
+  let hasByMonthDay = false;
+  const seenKeys = new Set<string>();
+
   for (const part of body.split(";")) {
+    if (!part) return `invalid RRULE: empty rule part in \`${raw}\``;
     const eq = part.indexOf("=");
     if (eq <= 0 || eq === part.length - 1) return `invalid RRULE: malformed part \`${part}\``;
-    const key = part.slice(0, eq);
-    const val = part.slice(eq + 1);
+    const key = part.slice(0, eq).trim().toUpperCase();
+    const val = part.slice(eq + 1).trim();
+    if (!key || !val) return `invalid RRULE: malformed part \`${part}\``;
+    if (seenKeys.has(key)) return `invalid RRULE: duplicate key \`${key}\``;
+    seenKeys.add(key);
+
     if (key === "FREQ") {
-      if (!["MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(val)) {
+      const upperVal = val.toUpperCase();
+      if (!["MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(upperVal)) {
         return `invalid RRULE: unsupported FREQ \`${val}\``;
       }
-      sawFreq = true;
-    } else if (key === "INTERVAL" || key === "COUNT") {
+      freq = upperVal;
+    } else if (key === "INTERVAL") {
+      if (!/^\d+$/.test(val)) return `invalid RRULE: invalid INTERVAL \`${val}\``;
       const n = Number(val);
-      if (!Number.isInteger(n) || n < 1) return `invalid RRULE: ${key} must be a positive integer`;
+      if (!Number.isInteger(n) || n < 1 || n > 0xffff_ffff) return "invalid RRULE: INTERVAL must be a positive integer";
+    } else if (key === "COUNT") {
+      if (!/^\d+$/.test(val)) return `invalid RRULE: invalid COUNT \`${val}\``;
+      const n = Number(val);
+      if (!Number.isInteger(n) || n < 1 || n > 0xffff_ffff) return "invalid RRULE: COUNT must be a positive integer";
+      hasCount = true;
     } else if (key === "UNTIL") {
-      if (val.length < 8) return `invalid RRULE: invalid UNTIL \`${val}\``;
+      if (!validateUntilValue(val)) return `invalid RRULE: invalid UNTIL \`${val}\``;
+      hasUntil = true;
     } else if (key === "WKST") {
-      if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(val)) return `invalid RRULE: invalid WKST \`${val}\``;
+      if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(val.toUpperCase())) {
+        return `invalid RRULE: invalid WKST \`${val}\``;
+      }
     } else if (key === "BYDAY") {
-      for (const item of val.split(",")) {
-        if (item.length < 2) return `invalid RRULE: BYDAY \`${item}\` must use MO,TU,WE,TH,FR,SA,SU`;
-        const ord = item.slice(0, -2);
-        const day = item.slice(-2);
+      for (const rawItem of val.split(",")) {
+        const item = rawItem.trim();
+        if (item.length < 2 || !/^[\x20-\x7e]+$/.test(item)) {
+          return `invalid RRULE: BYDAY \`${rawItem}\` must use MO,TU,WE,TH,FR,SA,SU`;
+        }
+        const up = item.toUpperCase();
+        const ord = up.slice(0, -2);
+        const day = up.slice(-2);
         if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(day)) {
-          return `invalid RRULE: BYDAY \`${item}\` must use MO,TU,WE,TH,FR,SA,SU`;
+          return `invalid RRULE: BYDAY \`${rawItem}\` must use MO,TU,WE,TH,FR,SA,SU`;
         }
         if (ord !== "") {
+          if (!/^[+-]?\d+$/.test(ord)) return `invalid RRULE: BYDAY \`${rawItem}\` must use MO,TU,WE,TH,FR,SA,SU`;
           const n = Number(ord);
           if (!Number.isInteger(n) || n === 0 || n < -53 || n > 53) return `invalid RRULE: BYDAY ordinal \`${ord}\` out of range`;
+          hasByDayOrdinal = true;
         }
       }
-    } else if (["BYHOUR", "BYMINUTE", "BYSECOND", "BYMONTH", "BYMONTHDAY", "BYSETPOS"].includes(key)) {
+    } else if (key === "BYSECOND" || key === "BYMINUTE") {
       for (const item of val.split(",")) {
-        if (!/^-?\d+$/.test(item)) return `invalid RRULE: invalid ${key} value \`${item}\``;
+        if (!/^\d+$/.test(item)) return `invalid RRULE: invalid ${key} value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 0 || n > 59) return `invalid RRULE: ${key} \`${item}\` out of range 0..=59`;
+      }
+    } else if (key === "BYHOUR") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE: invalid BYHOUR value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 0 || n > 23) return `invalid RRULE: BYHOUR \`${item}\` out of range 0..=23`;
+      }
+    } else if (key === "BYMONTH") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE: invalid BYMONTH value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 1 || n > 12) return `invalid RRULE: BYMONTH \`${item}\` out of range 1..=12`;
+      }
+    } else if (key === "BYMONTHDAY") {
+      for (const item of val.split(",")) {
+        if (!/^[+-]?\d+$/.test(item)) return `invalid RRULE: invalid BYMONTHDAY value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n === 0 || n < -31 || n > 31) return `invalid RRULE: BYMONTHDAY \`${item}\` out of range`;
+      }
+      hasByMonthDay = true;
+    } else if (key === "BYSETPOS") {
+      for (const item of val.split(",")) {
+        if (!/^[+-]?\d+$/.test(item)) return `invalid RRULE: invalid BYSETPOS value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n === 0 || n < -366 || n > 366) return `invalid RRULE: BYSETPOS \`${item}\` out of range`;
       }
     } else {
       return `invalid RRULE: unknown part \`${key}\``;
     }
   }
-  return sawFreq ? null : `invalid RRULE: missing FREQ in \`${raw}\``;
+  if (!freq) return `invalid RRULE: missing FREQ in \`${raw}\``;
+  if (hasCount && hasUntil) return "invalid RRULE: COUNT and UNTIL must not both appear";
+  if (freq !== "MONTHLY" && freq !== "YEARLY" && hasByDayOrdinal) {
+    return "invalid RRULE: BYDAY numeric ordinals are only valid with FREQ=MONTHLY or FREQ=YEARLY";
+  }
+  if (freq === "WEEKLY" && hasByMonthDay) {
+    return "invalid RRULE: BYMONTHDAY is not valid with FREQ=WEEKLY";
+  }
+  return null;
 }
 
 function validateHeartbeatPrompt(id: string, prompt: string): string | null {
-  const overhead =
-    "<heartbeat>\n<automation_id></automation_id>\n<current_time_iso></current_time_iso>\n<instructions>\n\n</instructions>\n</heartbeat>".length +
-    id.length +
-    35;
-  const lines = prompt === "" ? 0 : prompt.split("\n").length;
-  if (overhead + Array.from(prompt).length + lines > HEARTBEAT_ENVELOPE_LIMIT) {
-    return `validation error: heartbeat prompt exceeds the ${HEARTBEAT_ENVELOPE_LIMIT}-character envelope`;
+  const envelope = `<heartbeat>\n  <automation_id>${id}</automation_id>\n  <current_time_iso>${HEARTBEAT_SAMPLE_TIME_ISO}</current_time_iso>\n  <instructions>\n${prompt}\n  </instructions>\n</heartbeat>\n`;
+  const byteLen = Buffer.byteLength(envelope, "utf8");
+  const lineCount = envelope.slice(0, -1).split("\n").length;
+  const cost = byteLen + lineCount * 6 + 64;
+  if (cost > HEARTBEAT_ENVELOPE_LIMIT) {
+    return `validation error: heartbeat envelope size ${cost} exceeds limit ${HEARTBEAT_ENVELOPE_LIMIT}`;
   }
   return null;
+}
+
+function filterExtraValue(value: unknown): unknown {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (const item of value) {
+      if (isObject(item)) {
+        const cleaned = filterExtraTable(item);
+        if (Object.keys(cleaned).length > 0 || Object.keys(item).length === 0) out.push(cleaned);
+      } else {
+        const cleaned = filterExtraValue(item);
+        if (cleaned !== undefined) out.push(cleaned);
+      }
+    }
+    return out;
+  }
+  if (isObject(value)) {
+    return filterExtraTable(value);
+  }
+  return undefined;
+}
+
+function filterExtraTable(rawExtra: unknown): JsonObject {
+  if (!isObject(rawExtra)) return {};
+  const out: JsonObject = {};
+  for (const [key, val] of Object.entries(rawExtra)) {
+    if (KNOWN_FILE_KEYS.has(key) || FORBIDDEN_PERMISSION_KEYS.has(key) || key === "extra" || key === "sidecar") {
+      continue;
+    }
+    const cleaned = filterExtraValue(val);
+    if (cleaned === undefined) continue;
+    if (isObject(cleaned) && Object.keys(cleaned).length === 0 && isObject(val) && Object.keys(val).length > 0) {
+      continue;
+    }
+    out[key] = cleaned;
+  }
+  return out;
 }
 
 function privateDir(dir: string): void {
@@ -135,32 +321,64 @@ function atomicWrite(target: string, text: string): void {
   fs.renameSync(tmp, target);
 }
 
-/** Acquires a short exclusive lockfile around store mutations (`$CODEX_HOME/ragon-automations/.lock`). */
-function withStoreLock<T>(codexHome: string, fn: () => T): T {
+/**
+ * Acquires an exclusive `flock(LOCK_EX)` on `$CODEX_HOME/ragon-automations/.lock` (§3.1), matching
+ * `ragon_automations::AutomationStore::acquire_lock`. Because `flock(2)` locks the kernel open file
+ * description, `flock -x -w 5 3` on inherited fd 3 leaves `fd` locked in this process until closed.
+ */
+function openStoreLockFd(codexHome: string): number {
   const sidecars = path.join(codexHome, "ragon-automations");
   privateDir(sidecars);
-  const guardDir = path.join(sidecars, ".desktop-write.lock");
-  const deadline = Date.now() + 5_000;
-  let acquired = false;
-  while (Date.now() < deadline) {
-    try {
-      fs.mkdirSync(guardDir, { mode: 0o700 });
-      acquired = true;
-      break;
-    } catch {
-      // Wait briefly if another writer in this home is renaming.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
-    }
-  }
+  const lockPath = path.join(sidecars, ".lock");
+  return fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o600);
+}
+
+function withStoreLock<T>(codexHome: string, alreadyLocked: boolean, fn: () => T): T {
+  if (alreadyLocked) return fn();
+  const fd = openStoreLockFd(codexHome);
   try {
+    if (process.platform === "linux") {
+      const res = spawnSync("flock", ["-x", "-w", "5", "3"], {
+        stdio: ["ignore", "ignore", "ignore", fd],
+      });
+      if (!res.error && res.status !== 0) {
+        throw new HttpStatusError(503, "automations store lock timed out");
+      }
+    }
     return fn();
   } finally {
-    if (acquired) {
-      try {
-        fs.rmdirSync(guardDir);
-      } catch {
-        // Ignore cleanup race.
-      }
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore close race.
+    }
+  }
+}
+
+async function withStoreLockAsync<T>(codexHome: string, fn: () => T): Promise<T> {
+  const fd = openStoreLockFd(codexHome);
+  try {
+    if (process.platform === "linux") {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn("flock", ["-x", "-w", "5", "3"], {
+          stdio: ["ignore", "ignore", "ignore", fd],
+        });
+        child.on("error", (err: NodeJS.ErrnoException) => {
+          if (err.code === "ENOENT") resolve();
+          else reject(err);
+        });
+        child.on("close", (code) => {
+          if (code === 0) resolve();
+          else reject(new HttpStatusError(503, "automations store lock timed out"));
+        });
+      });
+    }
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore close race.
     }
   }
 }
@@ -267,19 +485,41 @@ function loadSidecar(codexHome: string, id: string): JsonObject {
   }
 }
 
+function sanitizeSidecarInput(raw: JsonObject): { sidecar: JsonObject; error: string | null } {
+  const cleaned: JsonObject = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (!ALLOWED_SIDECAR_KEYS.has(key)) {
+      return { sidecar: {}, error: `validation error: sidecar key \`${key}\` is not allowed` };
+    }
+    cleaned[key] = value;
+  }
+  const err = validateSidecar(cleaned);
+  return { sidecar: cleaned, error: err };
+}
+
 function validateSidecar(sidecar: JsonObject): string | null {
+  if (sidecar.node !== undefined && (typeof sidecar.node !== "string" || !sidecar.node.trim())) {
+    return "validation error: sidecar node must be a non-empty string";
+  }
   if (sidecar.run_in !== undefined && sidecar.run_in !== "worktree" && sidecar.run_in !== "local") {
     return "validation error: sidecar run_in must be worktree or local";
   }
-  if (sidecar.notify !== undefined && !["findings", "always", "never"].includes(String(sidecar.notify))) {
+  if (sidecar.notify !== undefined && (typeof sidecar.notify !== "string" || !["findings", "always", "never"].includes(sidecar.notify))) {
     return "validation error: sidecar notify must be findings, always or never";
   }
   if (sidecar.catch_up !== undefined && sidecar.catch_up !== "once" && sidecar.catch_up !== "skip") {
     return "validation error: sidecar catch_up must be once or skip";
   }
+  if (sidecar.catch_up_hours !== undefined) {
+    if (typeof sidecar.catch_up_hours !== "number" || !Number.isInteger(sidecar.catch_up_hours) || sidecar.catch_up_hours < 1) {
+      return "validation error: sidecar catch_up_hours must be >= 1";
+    }
+  }
   if (sidecar.max_minutes !== undefined) {
-    const n = Number(sidecar.max_minutes);
-    if (!Number.isInteger(n) || n < 1 || n > 90) return "validation error: sidecar max_minutes must be 1..90";
+    if (typeof sidecar.max_minutes !== "number" || !Number.isInteger(sidecar.max_minutes) || sidecar.max_minutes < 1 || sidecar.max_minutes > 90) {
+      return "validation error: sidecar max_minutes must be 1..90";
+    }
   }
   return null;
 }
@@ -292,6 +532,9 @@ function parseAutomationToml(id: string, raw: string): { file: JsonObject | null
     doc = parsed as JsonObject;
   } catch (err) {
     return { file: null, error: `TOML parse error: ${(err as Error).message}` };
+  }
+  if (doc.version !== undefined && (!Number.isInteger(doc.version) || doc.version !== 1)) {
+    return { file: null, error: `validation error: unsupported automation version ${String(doc.version)}` };
   }
   const kind = doc.kind;
   const status = doc.status;
@@ -307,9 +550,17 @@ function parseAutomationToml(id: string, raw: string): { file: JsonObject | null
   if (rruleErr) return { file: null, error: rruleErr };
   const cwds = doc.cwds === undefined ? [] : Array.isArray(doc.cwds) && doc.cwds.every((c) => typeof c === "string") ? (doc.cwds as string[]) : null;
   if (cwds === null) return { file: null, error: "validation error: cwds must be an array of strings" };
+  if (cwds.length > MAX_PROJECTS) return { file: null, error: `validation error: at most ${MAX_PROJECTS} projects per automation` };
+  if (cwds.some((c) => !c.trim())) return { file: null, error: "validation error: cwds must not contain empty paths" };
+  if (kind === "cron" && Array.from(prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
+    return { file: null, error: `validation error: standalone prompt exceeds ${MAX_STANDALONE_PROMPT_CHARS} characters` };
+  }
   if (kind === "heartbeat") {
     if (typeof doc.target_thread_id !== "string" || !doc.target_thread_id.trim()) {
       return { file: null, error: "validation error: heartbeat requires target_thread_id" };
+    }
+    if (doc.destination !== undefined && doc.destination !== "thread") {
+      return { file: null, error: `validation error: heartbeat destination must be 'thread', got '${String(doc.destination)}'` };
     }
     const hbErr = validateHeartbeatPrompt(typeof doc.id === "string" ? doc.id : id, prompt);
     if (hbErr) return { file: null, error: hbErr };
@@ -409,6 +660,7 @@ export function localAutomationsRequest(
   routePath: string,
   body?: unknown,
   nowMs = Date.now(),
+  alreadyLocked = false,
 ): unknown {
   const machine = machineName(homeDir);
   if (method === "GET" && routePath === "/api/automations") {
@@ -420,6 +672,11 @@ export function localAutomationsRequest(
   }
   if (method === "POST" && routePath === "/api/automations") {
     if (!isObject(body)) throw new HttpStatusError(400, "send an automation as JSON");
+    for (const key of Object.keys(body)) {
+      if (FORBIDDEN_PERMISSION_KEYS.has(key)) {
+        throw new HttpStatusError(400, `cannot change sandbox or approval permissions (\`${key}\`)`);
+      }
+    }
     const kind = body.kind === "heartbeat" ? "heartbeat" : body.kind === "cron" ? "cron" : null;
     if (!kind) throw new HttpStatusError(400, "kind must be cron or heartbeat");
     const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -434,10 +691,14 @@ export function localAutomationsRequest(
     if (rruleErr) throw new HttpStatusError(400, rruleErr);
     const cwds = Array.isArray(body.cwds) && body.cwds.every((c) => typeof c === "string") ? (body.cwds as string[]) : null;
     if (!cwds) throw new HttpStatusError(400, "cwds must be an array of strings");
+    if (cwds.some((c) => !c.trim())) throw new HttpStatusError(400, "cwds must not contain empty paths");
     if (kind === "cron" && Array.from(prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
       throw new HttpStatusError(400, `the prompt is longer than ${MAX_STANDALONE_PROMPT_CHARS} characters`);
     }
     if (cwds.length > MAX_PROJECTS) throw new HttpStatusError(400, `at most ${MAX_PROJECTS} projects per automation`);
+    if (body.destination !== undefined && body.destination !== null && body.destination !== "thread" && body.destination !== "local") {
+      throw new HttpStatusError(400, "destination must be thread or local");
+    }
 
     const requestedId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : null;
     if (requestedId) {
@@ -452,16 +713,27 @@ export function localAutomationsRequest(
       if (typeof body.target_thread_id !== "string" || !body.target_thread_id.trim()) {
         throw new HttpStatusError(400, "validation error: heartbeat requires target_thread_id");
       }
+      if (body.destination !== undefined && body.destination !== null && body.destination !== "thread") {
+        throw new HttpStatusError(400, `validation error: heartbeat destination must be 'thread', got '${String(body.destination)}'`);
+      }
       const hbErr = validateHeartbeatPrompt(id, prompt);
       if (hbErr) throw new HttpStatusError(400, hbErr);
     }
 
-    const sidecar: JsonObject = isObject(body.sidecar) ? { ...body.sidecar } : {};
-    if (typeof sidecar.node !== "string" || !sidecar.node) sidecar.node = machine;
+    let sidecar: JsonObject = {};
+    if (body.sidecar !== undefined && body.sidecar !== null) {
+      if (!isObject(body.sidecar)) throw new HttpStatusError(400, "sidecar must be an object");
+      const sanitized = sanitizeSidecarInput(body.sidecar);
+      if (sanitized.error) throw new HttpStatusError(400, sanitized.error);
+      sidecar = sanitized.sidecar;
+    }
+    if (typeof sidecar.node !== "string" || !sidecar.node.trim()) sidecar.node = machine;
     const sidecarErr = validateSidecar(sidecar);
     if (sidecarErr) throw new HttpStatusError(400, sidecarErr);
 
-    return withStoreLock(codexHome, () => {
+    const sanitizedExtra = filterExtraTable(body.extra);
+
+    return withStoreLock(codexHome, alreadyLocked, () => {
       const existing = listAll(codexHome);
       if (existing.some((item) => item.id === id)) {
         throw new HttpStatusError(400, `validation error: automation \`${id}\` already exists`);
@@ -481,13 +753,14 @@ export function localAutomationsRequest(
       }
 
       const tomlDoc: JsonObject = {
+        ...sanitizedExtra,
         version: 1,
         id,
         kind,
         name,
         prompt,
         status,
-        rrule: rrule.startsWith("RRULE:") || rrule.startsWith("DTSTART") ? rrule : `RRULE:${rrule}`,
+        rrule: normalizeNewRrule(rrule),
         cwds,
         ...(typeof body.model === "string" && body.model ? { model: body.model } : {}),
         ...(typeof body.reasoning_effort === "string" && body.reasoning_effort ? { reasoning_effort: body.reasoning_effort } : {}),
@@ -495,9 +768,11 @@ export function localAutomationsRequest(
         ...(typeof body.destination === "string" && body.destination ? { destination: body.destination } : {}),
         created_at: nowMs,
         updated_at: nowMs,
-        ...(isObject(body.extra) ? body.extra : {}),
       };
-      atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), `${stringifyToml(tomlDoc).trimEnd()}\n`);
+      const renderedToml = `${stringifyToml(tomlDoc).trimEnd()}\n`;
+      const checked = parseAutomationToml(id, renderedToml);
+      if (checked.error) throw new HttpStatusError(400, checked.error);
+      atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), renderedToml);
       atomicWrite(path.join(codexHome, "ragon-automations", id, "ragon.toml"), `${stringifyToml(sidecar).trimEnd()}\n`);
       const created = loadOne(codexHome, id);
       if (!created) throw new HttpStatusError(500, "could not load created automation");
@@ -513,7 +788,12 @@ export function localAutomationsRequest(
 
     if (method === "PATCH") {
       if (!isObject(body)) throw new HttpStatusError(400, "send a patch as JSON");
-      return withStoreLock(codexHome, () => {
+      for (const key of Object.keys(body)) {
+        if (FORBIDDEN_PERMISSION_KEYS.has(key)) {
+          throw new HttpStatusError(400, `cannot change sandbox or approval permissions (\`${key}\`)`);
+        }
+      }
+      return withStoreLock(codexHome, alreadyLocked, () => {
         const current = loadOne(codexHome, id);
         if (!current) throw new HttpStatusError(404, `not found: ${id}`);
         const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
@@ -534,6 +814,9 @@ export function localAutomationsRequest(
           const rruleErr = validateRrule(body.rrule);
           if (rruleErr) throw new HttpStatusError(400, rruleErr);
         }
+        if (body.destination !== undefined && body.destination !== null && body.destination !== "thread" && body.destination !== "local") {
+          throw new HttpStatusError(400, "destination must be thread or local");
+        }
         if (nextKind === "heartbeat" && (body.prompt !== undefined || body.kind !== undefined)) {
           const hbErr = validateHeartbeatPrompt(id, nextPrompt);
           if (hbErr) throw new HttpStatusError(400, hbErr);
@@ -542,9 +825,9 @@ export function localAutomationsRequest(
         let mergedSidecar: JsonObject | null = null;
         if (body.sidecar !== undefined) {
           if (!isObject(body.sidecar)) throw new HttpStatusError(400, "sidecar must be an object");
-          mergedSidecar = { ...current.sidecar, ...body.sidecar };
-          const sidecarErr = validateSidecar(mergedSidecar);
-          if (sidecarErr) throw new HttpStatusError(400, sidecarErr);
+          const sanitized = sanitizeSidecarInput(body.sidecar);
+          if (sanitized.error) throw new HttpStatusError(400, sanitized.error);
+          mergedSidecar = { ...current.sidecar, ...sanitized.sidecar };
         }
 
         const nextStatus = typeof body.status === "string" ? body.status : String(current.file.status);
@@ -566,13 +849,14 @@ export function localAutomationsRequest(
         }
 
         const updates: Record<string, unknown> = {};
-        for (const key of ["kind", "name", "prompt", "status", "rrule", "cwds", "model", "reasoning_effort", "target_thread_id", "destination"]) {
+        for (const key of ["kind", "name", "prompt", "status", "cwds", "model", "reasoning_effort", "target_thread_id", "destination"]) {
           if (body[key] !== undefined && body[key] !== null) updates[key] = body[key];
         }
-        if (isObject(body.extra)) {
-          for (const [k, v] of Object.entries(body.extra)) {
-            if (!KNOWN_FILE_KEYS.has(k) && v !== null && v !== undefined) updates[k] = v;
-          }
+        if (typeof body.rrule === "string") {
+          updates.rrule = preserveRrulePrefix(String(current.file.rrule), body.rrule);
+        }
+        for (const [k, v] of Object.entries(filterExtraTable(body.extra))) {
+          updates[k] = v;
         }
         updates.updated_at = nowMs;
 
@@ -590,7 +874,7 @@ export function localAutomationsRequest(
     }
 
     if (method === "DELETE") {
-      return withStoreLock(codexHome, () => {
+      return withStoreLock(codexHome, alreadyLocked, () => {
         const current = loadOne(codexHome, id);
         if (!current) throw new HttpStatusError(404, `not found: ${id}`);
         const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
@@ -622,13 +906,13 @@ function runningWebPort(codexHome: string): number {
   return DEFAULT_WEB_PORT;
 }
 
-function issueWebLoginCode(codexHome: string): string {
+function issueWebLoginCode(codexHome: string): { code: string; target: string } {
   const code = crypto.randomBytes(16).toString("hex");
   const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
   const expires = Math.floor(Date.now() / 1000) + LOGIN_CODE_LIFETIME_SECS;
   const target = path.join(codexHome, "web", "logins", hash);
   atomicWrite(target, JSON.stringify({ expires }));
-  return code;
+  return { code, target };
 }
 
 function loopbackRequest(
@@ -676,19 +960,31 @@ let cachedSession: { codexHome: string; port: number; cookie: string } | null = 
 
 async function signInLocalWeb(codexHome: string, port: number): Promise<string | null> {
   if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
-  let code: string;
+  let issued: { code: string; target: string };
   try {
-    code = issueWebLoginCode(codexHome);
+    issued = issueWebLoginCode(codexHome);
   } catch {
     return null;
   }
   try {
-    const res = await loopbackRequest(port, "GET", `/login?code=${code}`, {});
+    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}`, {});
     const rawSetCookie = res.headers["set-cookie"];
     const cookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
     const found = cookies.map((entry) => entry.split(";")[0]?.trim() ?? "").find((entry) => entry.includes("="));
+    if (!found) {
+      try {
+        fs.unlinkSync(issued.target);
+      } catch {
+        // Already removed or redeemed.
+      }
+    }
     return found || null;
   } catch {
+    try {
+      fs.unlinkSync(issued.target);
+    } catch {
+      // Ignore cleanup race.
+    }
     return null;
   }
 }
@@ -764,5 +1060,8 @@ export async function automationsRequest(
     }
   }
 
-  return localAutomationsRequest(codexHome, homeDir, method, routePath, body);
+  if (method === "GET") {
+    return localAutomationsRequest(codexHome, homeDir, method, routePath, body);
+  }
+  return withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
 }
