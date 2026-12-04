@@ -116,6 +116,7 @@ A flag `cuts` marks actions that may cut the admin's own connection (§4.6). The
 | `node.user.invite` with role `admin`, `signal.pair-code` and `chat.pair-code` for a user whose role is `admin` | makes a full admin, or binds a phone that can approve root steps (answer 55) |
 | `node.join-code`, `remote.code` | lets a box or a device in; as strict as the matching revoke |
 | `backup.destination` | chooses where every account hash goes (§7.17) |
+| `fleet.export` with `accounts: true` | exports every account password hash (§7.17) |
 | `node.user.demote`, `node.user.promote` | changes who controls the node group |
 | `node.user.import` | replaces the account list |
 | `node.user.key` (mint) | creates a credential for another person |
@@ -274,6 +275,8 @@ Each long action becomes a job on its target node, in `~/.local/state/dreamferen
 The primary keeps an index of every job on every node (id, node, action, admin, times, state). The Jobs page reads the index; it reads a member's record through `admin-job status`.
 
 ### 5.2 How a job runs
+
+The primary enforces step-up (§3.5) before starting a job or running an inline action. An inline `fleet.export` with `accounts: true` requires step-up on LAN and overlay, as `backup.destination` does.
 
 - The runner writes the record, then starts `ragon-admin-job@<id>.service` as a user unit with the memory and time caps that node jobs use today. The unit runs the runner in job mode and appends to `log.txt`.
 - A function that knows its progress (downloads, image builds, provisioning steps) reports it through a small progress hook the runner passes in. Others show a running clock and the last log line.
@@ -698,12 +701,14 @@ These areas have no `ragon-admin` command today. Each row of §15 that builds an
 | `quiet-hours.set` | `node pick:node.list`, `from text`, `to text` | the background quiet hours (RQ-62.2) | change | — | — | — | 2 |
 | `services.restart` | `node pick:node.list`, `service pick:node.services` | restarted (RQ-30.1) | risky | — | — | — | 2 |
 | `diag.bundle` | `node pick:node.list` | one file with logs and versions, secrets removed, saved on the admin's machine (RQ-22.2) | read | yes | — | — | 2 |
-| `fleet.export` | `passphrase secret`, `accounts bool` | one encrypted file, saved on the admin's machine (RQ-54.1) | risky | — | — | — | 2 |
+| `fleet.export` | `passphrase secret`, `accounts bool` | one encrypted file, saved on the admin's machine (RQ-54.1) | risky, danger when `accounts: true` | — | — | — | 2 |
 | `fleet.import` | `file upload:json:16MB`, `passphrase secret` | the setup rebuilt on this primary (RQ-54.2) | danger | yes | — | — | 2 |
 
 "Check this node" (RQ-22.1) is `host.check` (§7.8); reboot and shut down (RQ-30.2) are `node.reboot` and `node.shutdown` (§7.3); usage reports (RQ-12.1) are `node.user.usage` (§7.4). The picker lists `admin.keys`, `backup.list`, `backup.destinations`, `cert.list`, `node.services` and `node.user.channels` (a person's bound chats by kind and name, never an address) are reads in the sense of §7.16.
 
 **The backup holds the account store, so it is encrypted.** Every backup file is encrypted (AES-256-GCM) with a key derived by scrypt from the backup passphrase that `backup.destination` asks for. The node keeps the derived key in a `0600` file in its state dir and never the passphrase; restoring on a node that does not hold the key (a new box, the emergency page of RQ-25.1) asks for the passphrase. Nothing in the file is readable without it: password hashes, key hashes and settings included. A backup goes only to a place `backup.destinations` lists, and the runner checks the choice against that list again when each scheduled run starts, so a share that was unmounted or replaced is refused, not written.
+
+A fleet export with accounts includes every account password hash. The `when` rule for `accounts: true` raises the resolved risk to `danger`, so the primary requires step-up on LAN and overlay. With `accounts: false`, the resolved risk is `risky` and step-up is required over the overlay. An admin API key cannot run `fleet.export` because its input rule can raise it to `danger`.
 
 ## 8. Remote use and the phone layout
 
