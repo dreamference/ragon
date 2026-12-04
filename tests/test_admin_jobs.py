@@ -422,6 +422,44 @@ def test_history_drops_jobs_older_than_90_days_but_never_an_open_one(manager, cl
     assert AdminJobs.read(recent["id"])["state"] == "done"
 
 
+@pytest.mark.parametrize("obstacle", ["subdirectory", "removed"])
+@pytest.mark.parametrize("via_start", [False, True])
+def test_pruning_continues_after_a_job_directory_error(
+    manager, clock, monkeypatch, obstacle, via_start
+):
+    older = finished_job(clock)
+    clock["t"] += timedelta(seconds=1)
+    obstructed = finished_job(clock)
+    directory = AdminJobs.job_dir(obstructed["id"])
+    if obstacle == "subdirectory":
+        stray = directory / "stray"
+        stray.mkdir()
+        (stray / "keep").touch()
+    else:
+        original_rmdir = Path.rmdir
+
+        def rmdir(path):
+            if path == directory:
+                original_rmdir(path)
+            original_rmdir(path)
+
+        monkeypatch.setattr(Path, "rmdir", rmdir)
+
+    clock["t"] += timedelta(days=91)
+    if via_start:
+        newest = start()
+        assert newest["state"] == "queued"
+        assert AdminJobs.unit_name(newest["id"]) in manager.active
+    else:
+        assert AdminJobs.prune() == [older["id"]]
+
+    assert not AdminJobs.job_dir(older["id"]).exists()
+    if obstacle == "subdirectory":
+        assert (stray / "keep").is_file()
+    else:
+        assert not directory.exists()
+
+
 def test_the_log_keeps_its_end_under_the_cap(manager):
     record = start()
     path = AdminJobs.job_dir(record["id"]) / "log.txt"
