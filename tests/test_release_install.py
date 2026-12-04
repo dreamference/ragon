@@ -418,6 +418,7 @@ def run_install(
         "RAGON_PCI_DEVICES": str(pci_dir),
         "RAGON_RELEASE_API": server.url,
         "RAGON_RELEASE_REPO": "test/ragon",
+        "RAGON_APP_DIR": str(Path(home) / "Applications"),
         "RAGON_LINGER_DIR": str(Path(home) / "linger"),
         # Not this machine's own kernel setting: a test that wants the restriction writes one.
         "RAGON_USERNS_SYSCTL": str(Path(home) / "no-userns-sysctl"),
@@ -441,9 +442,14 @@ def run_install(
             start_new_session=True,
         )
     import pty
+    import termios
 
     controller, terminal = pty.openpty()
     try:
+        # The test never reads the master. Echoed input can stall PTY teardown on macOS.
+        attrs = termios.tcgetattr(terminal)
+        attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(terminal, termios.TCSANOW, attrs)
         os.write(controller, terminal_input.encode())
         return subprocess.run(
             ["bash", str(KEYS["installer"]), *args],
@@ -857,7 +863,6 @@ def test_a_mac_gets_the_desktop_app_from_its_own_dmg_with_no_quarantine(
     result = run_install(tmp_path, server, uname_s="Darwin", uname_m=uname_m)
     assert result.returncode == 0, result.stdout + result.stderr
     app = tmp_path / "Applications/Ragon.app"
-    # /Applications does not exist here, so the app goes to ~/Applications, which needs no admin.
     assert (app / "Contents/Info.plist").read_text() == f"the {arch} app"
     assert (tmp_path / ".local/bin/ragon").is_symlink()
     other = "x64" if arch == "arm64" else "arm64"
@@ -2366,12 +2371,14 @@ def test_a_new_key_that_endorses_itself_is_refused(tmp_path, release_server):
 
 def test_without_ssh_keygen_a_signed_release_stops_and_names_the_package(tmp_path, release_server):
     # No opt-out (§3): a machine without OpenSSH's client is told what to install, never let past
-    # the check. The PATH is every tool of /usr/bin but ssh-keygen.
+    # the check. Include /bin because macOS keeps bash and other required tools there.
     tools = tmp_path / "tools-without-ssh-keygen"
     tools.mkdir()
-    for tool in Path("/usr/bin").iterdir():
-        if tool.name != "ssh-keygen":
-            (tools / tool.name).symlink_to(tool)
+    for directory in (Path("/usr/bin"), Path("/bin")):
+        for tool in directory.iterdir():
+            link = tools / tool.name
+            if tool.name != "ssh-keygen" and not link.is_symlink():
+                link.symlink_to(tool)
     result = run_install(
         tmp_path,
         release_server(binaries()),
