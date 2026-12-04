@@ -452,6 +452,16 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     let by_person = caller.key.is_none() && !caller.owner;
     let session = web_login::bearer(header_str(&headers, header::AUTHORIZATION)).map(web_login::session_of).unwrap_or_default();
     let on_second_step = method == Method::POST && (rest == "secondStep" || rest == "secondStep/tap");
+    let unlocking = method == Method::POST && rest == "unlock";
+    // The idle lock ends the second step's passes made before it, whatever the first request after
+    // it is: an unlock (or a second step) skips the lock's 423 below, so it must not find the old
+    // pass at the gate either; over the overlay the second step is asked again before the password.
+    if by_person && (unlocking || on_second_step) {
+        let since = server.admin.state().locked_since(&caller.user_id, now);
+        if let Some(since) = since {
+            server.admin.second.forget_before(&caller.user_id, since);
+        }
+    }
     // The second sign-in step (RQ-36.2): over the overlay a person's Admin mode needs it, after the
     // password, for this session; an admin with no authenticator app is refused until one is set up
     // on the LAN. "Over the overlay" is the connection's, never a header's (`arrival.rs`).
@@ -465,7 +475,6 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         return failure(status, key, json!({ "secondStep": if status == StatusCode::FORBIDDEN { "setUp" } else { "required" }, "methods": second_step_methods(&server, &caller) }));
     }
     if by_person {
-        let unlocking = method == Method::POST && rest == "unlock";
         let mut state = server.admin.state();
         state.first_seen(&caller.user_id, now);
         if let Some(since) = state.locked_since(&caller.user_id, now).filter(|_| !unlocking && !on_second_step) {
@@ -677,6 +686,10 @@ async fn second_step_change(server: &Arc<Server>, caller: &Caller, headers: &Hea
     };
     match server.login.as_user(method, path, token, Some(&json!({ field: typed }))).await {
         Ok((200, given)) => {
+            if rest == "secondStep/remove" {
+                // The passes made with the removed step end with it: over the overlay it is asked again.
+                server.admin.second.forget_user(&caller.user_id);
+            }
             write("ok");
             let mut response = answer(StatusCode::OK, given);
             response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
@@ -714,6 +727,12 @@ async fn second_step_route(server: &Arc<Server>, caller: &Caller, headers: &Head
         write("refused: bad request");
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
+    // A tap is bound to its session; a token without the Ragon claim's `sid` has none to bind it to
+    // (the code path is refused by the accounts service for such a token, the tap path never asks it).
+    if session.is_empty() && (open_tap || body.contains_key("tap")) {
+        write("refused: no session");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
     let now = admin.clock.now();
     let passed = |how: &str| {
         admin.second.pass(&caller.user_id, session, now);

@@ -370,6 +370,12 @@ impl SecondStep {
         self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, tap| tap.user_id != user_id || tap.created >= since);
     }
 
+    /// Ends every pass and tap of `user_id` (the second step was removed).
+    pub fn forget_user(&self, user_id: &str) {
+        self.passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(user, _), _| user != user_id);
+        self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, tap| tap.user_id != user_id);
+    }
+
     /// A new tap for `session` of `user_id`, replacing any the same session had: its challenge.
     pub fn open_tap(&self, user_id: &str, session: &str, now: u64) -> String {
         let challenge = crate::auth::random_hex(16);

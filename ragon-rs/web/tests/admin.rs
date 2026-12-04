@@ -1088,6 +1088,38 @@ async fn the_idle_lock_asks_the_second_step_again_over_the_overlay() {
 }
 
 #[tokio::test]
+async fn an_unlock_straight_after_the_idle_lock_asks_the_second_step_again() {
+    let env = env("t24-idle-unlock", true, &[]).await;
+    let code = overlay(Spec::post("secondStep", json!({ "code": "123456" })).as_token(ANA_S1));
+    let unlock = overlay(Spec::post("unlock", json!({ "password": "pw" })).as_token(ANA_S1));
+    assert_eq!(send(&env, &code).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::OK);
+    env.server.admin.clock.advance(30 * 60 + 1);
+    // The unlock is the first request after the lock: the password alone does not reopen Admin.
+    assert_eq!(send(&env, &unlock).await.0, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(last_audit(&env)["result"], "refused: second step required");
+    // A second step passed during the lock holds; then the password unlocks.
+    assert_eq!(send(&env, &code).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &unlock).await.0, StatusCode::OK);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA_S1))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_tap_needs_a_session() {
+    let env = env("t24-tap-session", true, &[]).await;
+    let phone = Arc::new(Phone::default());
+    env.server.admin.second.set_phone(phone.clone());
+    // A token without the Ragon claim's `sid` has no session to bind a tap to: refused, nothing sent.
+    let (status, _) = send(&env, &overlay(Spec::post("secondStep/tap", json!({})).as_token(ANA))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(last_audit(&env)["result"], "refused: no session");
+    assert!(phone.0.lock().unwrap().is_empty());
+    let (status, _) = send(&env, &overlay(Spec::post("secondStep", json!({ "tap": "00" })).as_token(ANA))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&env, &overlay(Spec::get("nodes").as_token(ANA))).await.0, StatusCode::PRECONDITION_REQUIRED);
+}
+
+#[tokio::test]
 async fn the_second_step_is_set_up_and_removed_on_the_lan_only() {
     let env = env("t24-enrol", true, &[]).await;
     let change = |path: &str, body: Value| Spec::post(path, body).as_token(ANA_S1).from("192.168.1.9");
@@ -1106,7 +1138,10 @@ async fn the_second_step_is_set_up_and_removed_on_the_lan_only() {
     assert_eq!((status, json_of(&answer)["secret"].as_str()), (StatusCode::OK, Some("SECRETSECRET")));
     let (status, answer) = send(&env, &change("secondStep/confirm", json!({ "code": "123456" }))).await;
     assert_eq!((status, json_of(&answer)["recoveryCodes"][0].as_str()), (StatusCode::OK, Some("AAAAA-BBBBB")));
+    assert!(env.server.admin.second.passed("u1", "1", env.server.admin.clock.now()));
     assert_eq!(send(&env, &change("secondStep/remove", json!({ "password": "pw" }))).await.0, StatusCode::OK);
+    // A removed second step ends the passes made with it: over the overlay it is asked again.
+    assert!(!env.server.admin.second.passed("u1", "1", env.server.admin.clock.now()));
     let audit = env.audit.0.lock().unwrap().iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
     for secret in ["SECRETSECRET", "AAAAA-BBBBB", "123456", "\"pw\""] {
         assert!(!audit.contains(secret), "{secret} in the audit");
