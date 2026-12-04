@@ -40,5 +40,12 @@
     "content": "{\n  \"extra\": [1, {\"auth\": \"primary\"}],\n  \"primary\": null,\n  \"auth\": true\n}\n",
     "role": "single",
     "primary_id": null
+  },
+  {
+    "name": "invalid_utf8",
+    "content": null,
+    "content_hex": "fffe7b7d",
+    "role": "single",
+    "primary_id": null
   }
 ]

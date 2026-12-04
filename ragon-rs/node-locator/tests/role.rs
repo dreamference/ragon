@@ -92,3 +92,22 @@ fn rust_role_reader_matches_shared_cases() {
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+#[test]
+fn rust_role_reader_rejects_shared_invalid_utf8() {
+    let encoded = CASES_JSON.split_once("\"content_hex\": \"").unwrap().1;
+    let encoded = encoded.split_once('"').unwrap().0;
+    let bytes: Vec<u8> = (0..encoded.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&encoded[index..index + 2], 16).unwrap())
+        .collect();
+    let home = std::env::temp_dir().join(format!(
+        "ragon-role-case-{}-invalid-utf8",
+        std::process::id()
+    ));
+    let file = home.join(".config/dreamference/node-advertise.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(node_role(&home), NodeRole::Single);
+    std::fs::remove_dir_all(&home).unwrap();
+}
