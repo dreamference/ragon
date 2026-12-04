@@ -124,7 +124,11 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       const once = result.once == null ? undefined : Object.fromEntries(Object.entries(object(result.once)).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ));
-      return { summary: typeof result.summary === "string" ? result.summary : "", ...(once && Object.keys(once).length ? { once } : {}) };
+      return {
+        summary: typeof result.summary === "string" ? result.summary : "",
+        ...(object(actions[request.action]).risk === "read" && result.fields != null ? { fields: object(result.fields) } : {}),
+        ...(once && Object.keys(once).length ? { once } : {}),
+      };
     },
     async read(node, action, inputs) {
       if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);

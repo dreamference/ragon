@@ -163,7 +163,10 @@ function syntheticAdmin() {
       case "admin/nodes":
         return ok({ primary: PRIMARY, nodes: [{ id: MEMBER, name: "Member" }, { id: PRIMARY, name: "Primary" }] });
       case "admin/catalogue":
-        return ok({ actions: { "labs.list": { risk: "read" }, "labs.set": { risk: "change" } } });
+        return ok({ actions: {
+          "energy.show": { risk: "read" }, "quiet-hours.set": { risk: "change" },
+          "labs.list": { risk: "read" }, "labs.set": { risk: "change" },
+        } });
       case "admin/pick":
         assert.ok(values.has(message.node));
         assert.equal(message.list, "labs.list");
@@ -171,6 +174,16 @@ function syntheticAdmin() {
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         assert.ok(values.has(message.node));
+        if (message.action === "energy.show") {
+          assert.deepEqual(message.inputs, { node: MEMBER, period: "24h" });
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            quiet_hours: { from: "21:00", to: "06:00" }, telemetry_unavailable: true,
+          } } });
+        }
+        if (message.action === "quiet-hours.set") {
+          assert.deepEqual(message.inputs, { node: MEMBER, from: "22:00", to: "06:00" });
+          return ok({ ok: true, risk: "change", result: { ok: true, summary: "Quiet hours saved." } });
+        }
         if (message.action === "labs.list") {
           return ok({ ok: true, risk: "read", result: { ok: true, fields: {
             switches: [{ name: "sample_switch", on: values.get(message.node), effect: "Sample effect.", rollback: "Sample rollback." }],
@@ -236,6 +249,15 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.locator(".admin-preview").count(), 0);
 
       const menu = page.getByRole("navigation", { name: "Areas" });
+      await menu.getByRole("button", { name: "Energy", exact: true }).click();
+      await page.getByRole("heading", { name: "Energy on Member" }).waitFor();
+      const quietFrom = page.getByLabel("From (HH:MM)");
+      await page.getByRole("button", { name: "Save quiet hours" }).click({ trial: true });
+      assert.equal(await quietFrom.inputValue(), "21:00");
+      await quietFrom.fill("22:00");
+      await page.getByRole("button", { name: "Save quiet hours" }).click();
+      await page.getByRole("status").filter({ hasText: "Quiet hours saved." }).waitFor();
+
       await menu.getByRole("button", { name: "Labs", exact: true }).click();
       const toggle = page.getByRole("checkbox", { name: /sample_switch/ });
       await page.getByRole("heading", { name: "Labs on Member" }).waitFor();
@@ -252,6 +274,8 @@ for (const host of ["web", "electron"]) {
       await toggle.waitFor();
       assert.equal(await toggle.isChecked(), true);
       const addressed = fixture.calls.filter(call => call.node);
+      assert.deepEqual(addressed.filter(call => call.action === "energy.show").map(call => call.node), [MEMBER]);
+      assert.deepEqual(addressed.filter(call => call.action === "quiet-hours.set").map(call => call.node), [MEMBER]);
       assert.equal(addressed.find(call => call.type === "admin/pick").node, MEMBER);
       assert.deepEqual(addressed.filter(call => call.action === "labs.set").map(call => call.node), [MEMBER]);
       assert.ok(addressed.some(call => call.action === "labs.list" && call.node === PRIMARY));
