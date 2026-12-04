@@ -2,14 +2,16 @@
 # AdminJobs.install_unit with {admin} replaced by this node's ragon-admin and {state} by the job folder.
 # The caps are a node job's ceilings (dreamference/node/node_job.py): the unit, not the page or
 # the connection that asked for it, holds the job, so it survives both.
+# Job stdout and stderr are captured by AdminJobs.unit_output under the job lock so capping
+# never races an unlocked descriptor; early runner failures before execute() go to the journal.
 [Unit]
 Description=Ragon admin job %i
 
 [Service]
 Type=exec
 ExecStart={admin} admin-exec --job %i
-StandardOutput=append:{state}/%i/log.txt
-StandardError=append:{state}/%i/log.txt
+StandardOutput=journal
+StandardError=journal
 MemoryMax=8G
 MemorySwapMax=0
 RuntimeMaxSec=28800
