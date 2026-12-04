@@ -18,6 +18,8 @@ import pytest
 from dreamference.vllm_server import host_safety_setup
 from dreamference.vllm_server.host_root_helper import (
     BRIDGE_UNIT_TEXT,
+    DESKTOP_RELEASE_PROFILE,
+    DESKTOP_RELEASE_PROFILE_PATH,
     HELPER_PATH,
     PACKAGES,
     PIN_BLOCK,
@@ -547,6 +549,22 @@ def test_desktop_profile_refuses_an_unsafe_system_package_path(
             binary.chmod(0o644)
 
     assert HostRootHelper.desktop_profile() == ""
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        DESKTOP_RELEASE_PROFILE.rstrip("\n"),
+        DESKTOP_RELEASE_PROFILE + "\n",
+    ],
+)
+def test_render_normalizes_the_release_desktop_profile_trailing_newlines(variant):
+    expected = HostRootHelper.render(desktop_profile=DESKTOP_RELEASE_PROFILE)
+    rendered = HostRootHelper.render(desktop_profile=variant)
+    assert rendered == expected
+    assert f"apparmor_parser -r {DESKTOP_RELEASE_PROFILE_PATH}\n" in rendered
+    assert HostRootHelper.installed_pins(rendered)["desktop_profile"] == DESKTOP_RELEASE_PROFILE
+    assert "ragon-desktop-dev\n" in HostRootHelper.render(desktop_profile=PROFILE.rstrip("\n"))
 
 
 def test_install_pins_the_release_keys_the_package_list_the_profile_and_the_ticket_key(

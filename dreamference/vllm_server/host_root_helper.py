@@ -724,7 +724,7 @@ class HostRootHelper:
             "BRIDGE_UNIT_PATH": shlex.quote(BRIDGE_UNIT_PATH),
             "DESKTOP_PROFILE_PATH": shlex.quote(
                 DESKTOP_RELEASE_PROFILE_PATH
-                if desktop_profile == DESKTOP_RELEASE_PROFILE
+                if cls._normalized_desktop_profile(desktop_profile) == DESKTOP_RELEASE_PROFILE
                 else APPARMOR_PROFILE_PATH
             ),
             "OVERLAY_CA_PATH": shlex.quote(OVERLAY_CA_PATH),
@@ -773,7 +773,7 @@ class HostRootHelper:
         texts = {
             "release_keys": "".join(f"{key}\n" for key in RELEASE_KEYS),
             "ticket_key": "" if ticket_key is None else ticket_key.strip() + "\n",
-            "desktop_profile": desktop_profile.rstrip("\n") + "\n" if desktop_profile else "",
+            "desktop_profile": cls._normalized_desktop_profile(desktop_profile),
             "packages": "".join(f"{name}\n" for name in PACKAGES),
             "node_id": "" if node_id is None else node_id + "\n",
             "mdns_service": mdns_service.rstrip("\n") + "\n" if mdns_service else "",
@@ -783,6 +783,10 @@ class HostRootHelper:
             if PIN_END in text.splitlines() or NUL in text:
                 raise HelperRefusedError("pin_text", name=name)
         return texts
+
+    @staticmethod
+    def _normalized_desktop_profile(desktop_profile: str) -> str:
+        return desktop_profile.rstrip("\n") + "\n" if desktop_profile else ""
 
     @classmethod
     def _render_pins(
