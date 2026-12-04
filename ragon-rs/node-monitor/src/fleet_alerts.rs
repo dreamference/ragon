@@ -355,7 +355,6 @@ impl Alerts {
         }
         self.apply_observations(now, obs);
         let episodes = &self.state.episodes;
-        let parents = covering_parents(episodes);
         let ids: BTreeSet<&str> = recipients.iter().map(|r| r.id).collect();
         self.state
             .deliveries
@@ -388,25 +387,28 @@ impl Alerts {
             });
             let morning_due = *last < today;
             let near_morning = self.cfg.daily_min.abs_diff(self.cfg.quiet_end_min) <= 60;
+            let is_held = |ep: &Episode| {
+                let eligible_minute = minute_at(clock, ep.red_since.saturating_add(red_age));
+                let held_for_morning = near_morning
+                    && morning_due
+                    && episode_in_quiet_hours(&self.cfg, eligible_minute);
+                !ep.urgent && (quiet || held_for_morning)
+            };
+            let parents = covering_parents(episodes, &eligible, &delivery.paged, now, is_held);
             let due: BTreeSet<Key> = eligible
                 .iter()
                 .filter(|&key| {
                     let ep = &episodes[key];
-                    let eligible_minute = minute_at(clock, ep.red_since.saturating_add(red_age));
-                    let held_for_morning = near_morning
-                        && morning_due
-                        && episode_in_quiet_hours(&self.cfg, eligible_minute);
                     ep.class == Class::Critical
                         && !Self::silenced(ep, now)
                         && !delivery.paged.contains(key)
                         && !parents.contains_key(key)
-                        && (ep.urgent || (!quiet && !held_for_morning))
+                        && !is_held(ep)
                 })
                 .cloned()
                 .collect();
 
             delivery.queue_pages(now, &due);
-            let mut blocked_pages = carried.clone();
             let morning_ready = morning_due && minute >= self.cfg.daily_min && !quiet;
             if morning_ready && !awaiting_first_round && carried.is_empty() {
                 let grouping = delivery
@@ -430,10 +432,6 @@ impl Alerts {
                     });
                     delivery.last_morning_day = Some(today);
                     delivery.record_send(now, eligible.iter().cloned());
-                } else {
-                    // Hold nonurgent pages for the digest. Urgent pages can use their
-                    // own component and message slots as soon as their group is due.
-                    blocked_pages.extend(due.iter().filter(|key| !episodes[*key].urgent).cloned());
                 }
             }
 
@@ -442,7 +440,7 @@ impl Alerts {
                 clock,
                 episodes,
                 &parents,
-                &blocked_pages,
+                &carried,
                 awaiting_first_round,
                 &mut notices,
             );
@@ -518,12 +516,32 @@ fn severity<'a>(key: &'a Key, ep: &Episode) -> (bool, Class, u64, &'a Key) {
     (!ep.urgent, ep.class, ep.red_since, key)
 }
 
-/// Resolve each covered component to the highest red ancestor; reject dependency cycles.
-fn covering_parents(episodes: &BTreeMap<Key, Episode>) -> BTreeMap<Key, Key> {
+/// Resolve each covered component to its highest eligible, unsilenced critical red ancestor;
+/// reject dependency cycles.
+fn covering_parents(
+    episodes: &BTreeMap<Key, Episode>,
+    eligible: &BTreeSet<Key>,
+    paged: &BTreeSet<Key>,
+    now: u64,
+    is_held: impl Fn(&Episode) -> bool,
+) -> BTreeMap<Key, Key> {
+    let can_cover = |ancestor_id: &Key, ancestor: &Episode, child: &Episode| {
+        eligible.contains(ancestor_id)
+            && ancestor.class == Class::Critical
+            && !Alerts::silenced(ancestor, now)
+            && (!is_held(ancestor) || paged.contains(ancestor_id) || is_held(child))
+    };
     let mut parents = BTreeMap::new();
-    for (key, ep) in episodes {
+    for key in eligible {
+        let ep = &episodes[key];
+        if Alerts::silenced(ep, now) {
+            continue;
+        }
         let reach = (key.0.clone(), "reach".to_string());
-        if *key != reach && episodes.contains_key(&reach) {
+        if *key != reach
+            && let Some(reach_ep) = episodes.get(&reach)
+            && can_cover(&reach, reach_ep, ep)
+        {
             parents.insert(key.clone(), reach);
             continue;
         }
@@ -535,7 +553,9 @@ fn covering_parents(episodes: &BTreeMap<Key, Episode>) -> BTreeMap<Key, Key> {
                 covered_by = None;
                 break;
             }
-            covered_by = Some(id);
+            if can_cover(id, ancestor, ep) {
+                covered_by = Some(id);
+            }
             parent = ancestor.parent.as_ref();
         }
         if let Some(ancestor) = covered_by {
@@ -543,6 +563,12 @@ fn covering_parents(episodes: &BTreeMap<Key, Episode>) -> BTreeMap<Key, Key> {
         }
     }
     parents
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum GroupRank<'a> {
+    Page((bool, Class, u64, &'a Key)),
+    Recovery((bool, std::cmp::Reverse<u64>, &'a Key)),
 }
 
 impl Delivery {
@@ -582,6 +608,7 @@ impl Delivery {
             group.pages.retain(|key| due.contains(key));
             queued.extend(group.pages.iter().cloned());
         }
+        self.groups.retain(|group| !group.is_empty());
         for key in due.difference(&queued) {
             self.group_at(now).pages.insert(key.clone());
         }
@@ -598,18 +625,53 @@ impl Delivery {
         notices: &mut Vec<Notice<'a>>,
     ) {
         let now = clock.now();
-        // A later tick or rate slot can delay a group without changing its membership.
-        for mut group in std::mem::take(&mut self.groups) {
+        for group in &mut self.groups {
             group.pages.retain(|key| !self.paged.contains(key));
             // Also reconcile checkpoints written with the old recovery queue.
             group
                 .recoveries
                 .retain(|recovery| !episodes.contains_key(&recovery.key));
-            if now < group.deadline() {
-                self.groups.push(group);
-                continue;
-            }
+        }
+        self.groups.retain(|group| !group.is_empty());
 
+        // A later tick or rate slot can delay a group without changing its membership;
+        // overdue groups drain worst-first so earlier recoveries cannot starve critical pages.
+        while self.message_sends.len() < MAX_MESSAGES_PER_HOUR {
+            let best = self
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| now >= group.deadline())
+                .filter_map(|(idx, group)| {
+                    let best_page = group
+                        .pages
+                        .iter()
+                        .filter(|key| !blocked_pages.contains(*key) && self.can_send(key))
+                        .map(|key| GroupRank::Page(severity(key, &episodes[key])))
+                        .min();
+                    let rank = best_page.or_else(|| {
+                        group
+                            .recoveries
+                            .iter()
+                            .filter(|r| !awaiting_first_round && self.can_send(&r.key))
+                            .map(|r| {
+                                GroupRank::Recovery((
+                                    !r.urgent,
+                                    std::cmp::Reverse(r.event.red_secs),
+                                    &r.key,
+                                ))
+                            })
+                            .min()
+                    })?;
+                    Some(((rank, group.start), idx))
+                })
+                .min_by(|a, b| a.0.cmp(&b.0))
+                .map(|(_, idx)| idx);
+            let Some(idx) = best else {
+                break;
+            };
+
+            let mut group = self.groups.remove(idx);
             let mut keys = Vec::new();
             group.pages.retain(|key| {
                 if blocked_pages.contains(key) || !self.can_send(key) {
@@ -655,13 +717,13 @@ impl Delivery {
                 events.push(recovery.event);
             }
 
+            if !group.is_empty() {
+                self.groups.insert(idx, group);
+            }
             if !events.is_empty() {
                 events[0].ring = events.iter().any(|e| e.ring);
                 self.record_send(now, keys);
                 notices.push(Notice { recipient, events });
-            }
-            if !group.is_empty() {
-                self.groups.push(group);
             }
         }
     }
@@ -693,6 +755,13 @@ fn morning(
     now: u64,
     today: i64,
 ) -> Vec<Event> {
+    let paged_before = delivery.paged.clone();
+    let already_paged = |key: &Key| {
+        paged_before.contains(key)
+            || parents
+                .get(key)
+                .is_some_and(|parent| paged_before.contains(parent))
+    };
     let mut reds: Vec<_> = eligible.iter().collect();
     reds.sort_by_key(|key| {
         let ep = &episodes[*key];
@@ -710,9 +779,7 @@ fn morning(
         let ep = &episodes[key];
         let mut e = Event::new(Kind::MorningFirst, key, day(ep), &ep.reason);
         e.more = (live - 1) as u32;
-        e.fresh = ep.class == Class::Critical
-            && !delivery.paged.contains(key)
-            && !parents.contains_key(key);
+        e.fresh = ep.class == Class::Critical && !already_paged(key);
         e
     };
     first.ring = reds[..live].iter().any(|key| {
@@ -724,10 +791,7 @@ fn morning(
         let ep = &episodes[key];
         let (kind, reason) = if Alerts::silenced(ep, now) {
             (Kind::Silenced, ep.silence_reason.as_str())
-        } else if ep.class == Class::Critical
-            && !parents.contains_key(key)
-            && delivery.paged.insert(key.clone())
-        {
+        } else if ep.class == Class::Critical && !already_paged(key) {
             (Kind::Red, ep.reason.as_str())
         } else {
             (Kind::StillRed, ep.reason.as_str())
@@ -737,6 +801,7 @@ fn morning(
         e.acked = ep.acked;
         if kind != Kind::Silenced && ep.class == Class::Critical {
             delivery.reported.insert(key.clone());
+            delivery.paged.insert(key.clone());
         }
         events.push(e);
     }
@@ -1555,5 +1620,261 @@ mod tests {
         let v = a.tick(&c, &[], &[ADMIN]);
         assert_eq!(v.len(), 1);
         assert_eq!(kinds(&v[0].events), [Kind::Red]);
+    }
+
+    #[test]
+    fn morning_cooldown_wait_never_holds_critical_page_or_drops_red_and_green() {
+        let c = Fake(Cell::new(8 * H - 300));
+        let mut a = alerts();
+        assert_eq!(
+            kinds(&tick(&mut a, &c, &[red("n", "disk", Class::Critical, true)])),
+            [Kind::Red]
+        );
+
+        // Non-urgent critical alert opens at 08:01 while digest waits on disk's cooldown.
+        c.0.set(8 * H + 60);
+        assert!(
+            a.tick(&c, &[red("n", "backup", Class::Critical, false)], &[ADMIN])
+                .is_empty()
+        );
+        c.0.set(8 * H + 60 + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].component, "backup");
+
+        // Outage clears before the digest sends; neither red nor green is dropped.
+        c.0.set(8 * H + 600);
+        assert!(a.tick(&c, &[green("n", "backup")], &[ADMIN]).is_empty());
+
+        c.0.set(9 * H - 300 + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::MorningFirst, Kind::StillRed]);
+        assert_eq!(v[0].events[1].component, "disk");
+
+        c.0.set(9 * H + 60 + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Green]);
+        assert_eq!(v[0].events[0].component, "backup");
+    }
+
+    #[test]
+    fn overdue_rate_held_groups_drain_worst_first_ahead_of_recoveries_and_lower_pages() {
+        let c = Fake(Cell::new(10 * H));
+        let mut a = alerts();
+        for n in 0..6 {
+            c.0.set(10 * H + n * 60);
+            assert_eq!(
+                kinds(&tick(
+                    &mut a,
+                    &c,
+                    &[red("n", &format!("old-{n}"), Class::Critical, n == 5)]
+                )),
+                [Kind::Red]
+            );
+        }
+
+        // Fill all 6 hourly message slots between 12:00:30 and 12:05:30.
+        for n in 0..6 {
+            c.0.set(12 * H + n * 60);
+            assert_eq!(
+                kinds(&tick(
+                    &mut a,
+                    &c,
+                    &[red("n", &format!("cap-{n}"), Class::Critical, true)]
+                )),
+                [Kind::Red]
+            );
+        }
+
+        // Queue six staggered recoveries, then a non-urgent critical red, then an urgent red.
+        for n in 0..6 {
+            c.0.set(12 * H + (10 + n) * 60);
+            assert!(a.tick(&c, &[green("n", &format!("old-{n}"))], &[ADMIN]).is_empty());
+        }
+        c.0.set(12 * H + 16 * 60);
+        assert!(
+            a.tick(&c, &[red("node-b", "backup", Class::Critical, false)], &[ADMIN])
+                .is_empty()
+        );
+        c.0.set(12 * H + 17 * 60);
+        assert!(
+            a.tick(&c, &[red("node-c", "reach", Class::Critical, true)], &[ADMIN])
+                .is_empty()
+        );
+
+        // First reopened slot at 13:00:30 goes to urgent critical Red, not FIFO recoveries.
+        c.0.set(13 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].component, "reach");
+
+        // Second reopened slot at 13:01:30 goes to non-urgent critical Red ahead of recoveries.
+        c.0.set(13 * H + 60 + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].component, "backup");
+
+        // Next reopened slot goes to the urgent recovery (`old-5`) ahead of earlier non-urgent ones.
+        c.0.set(13 * H + 2 * 60 + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Green]);
+        assert_eq!(v[0].events[0].component, "old-5");
+    }
+
+    #[test]
+    fn notice_and_silenced_parents_do_not_suppress_critical_children() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+
+        let notice_parent = red("a", "runtime", Class::Notice, false);
+        let mut child_of_notice = red("a", "service", Class::Critical, false);
+        child_of_notice.parent = Some(("a".into(), "runtime".into()));
+
+        let silenced_parent = red("b", "docker", Class::Critical, false);
+        let mut child_of_silenced = red("b", "model", Class::Critical, false);
+        child_of_silenced.parent = Some(("b".into(), "docker".into()));
+
+        let silenced_reach = red("c", "reach", Class::Critical, true);
+        let child_of_reach = red("c", "backup", Class::Critical, false);
+
+        assert!(
+            a.tick(
+                &c,
+                &[silenced_parent.clone(), silenced_reach.clone()],
+                &[ADMIN]
+            )
+            .is_empty()
+        );
+        assert!(a.silence("b", "docker", 2 * D, "maintenance"));
+        assert!(a.silence("c", "reach", 2 * D, "maintenance"));
+
+        let v = tick(
+            &mut a,
+            &c,
+            &[notice_parent, child_of_notice, child_of_silenced, child_of_reach],
+        );
+        let comps: Vec<_> = v.iter().map(|e| (&e.node[..], &e.component[..])).collect();
+        assert_eq!(
+            comps,
+            [("a", "service"), ("b", "model"), ("c", "backup")]
+        );
+        assert!(v.iter().all(|e| e.kind == Kind::Red));
+    }
+
+    #[test]
+    fn delayed_admin_pages_24h_child_under_younger_parent_without_duplicate_red() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let admins = [
+            ADMIN,
+            Recipient {
+                id: "delayed",
+                timing: Timing::After24Hours,
+            },
+        ];
+
+        let mut model = red("a", "model", Class::Critical, false);
+        model.parent = Some(("a".into(), "docker".into()));
+        let backup = red("b", "backup", Class::Critical, false);
+        assert!(a.tick(&c, &[model, backup], &admins).is_empty());
+        c.0.set(12 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "operator");
+
+        // Morning digest on day 1 before 24h has elapsed for delayed admin.
+        at(&c, 1, 8, 0);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 2);
+
+        // Two hours before the 24h mark, both explicit and reach parents turn red (< 24h).
+        c.0.set(D + 10 * H);
+        let parents_obs = [
+            red("a", "docker", Class::Critical, false),
+            red("b", "reach", Class::Critical, true),
+        ];
+        assert!(a.tick(&c, &parents_obs, &admins).is_empty());
+        c.0.set(D + 10 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "operator");
+
+        // At 24h, delayed admin receives the due child pages despite < 24h red parents.
+        c.0.set(D + 12 * H);
+        assert!(a.tick(&c, &[], &admins).is_empty());
+        c.0.set(D + 12 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "delayed");
+        assert_eq!(kinds(&v[0].events), [Kind::Red, Kind::Red]);
+        let comps: Vec<_> = v[0].events.iter().map(|e| e.component.as_str()).collect();
+        assert_eq!(comps, ["model", "backup"]);
+
+        // Clearing the < 24h parents does not trigger duplicate Red pages for delayed admin.
+        c.0.set(D + 14 * H);
+        assert!(
+            a.tick(&c, &[green("a", "docker"), green("b", "reach")], &admins)
+                .is_empty()
+        );
+        c.0.set(D + 14 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "operator");
+        assert_eq!(kinds(&v[0].events), [Kind::Green, Kind::Green]);
+    }
+
+    #[test]
+    fn morning_records_covered_children_as_paged_so_parent_recovery_never_duplicates_red() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let docker = red("a", "docker", Class::Critical, false);
+        let mut model = red("a", "model", Class::Critical, false);
+        model.parent = Some(("a".into(), "docker".into()));
+        let v = tick(&mut a, &c, &[docker.clone(), model.clone()]);
+        assert_eq!(kinds(&v), [Kind::Red]);
+        assert_eq!(v[0].component, "docker");
+        assert_eq!(v[0].children, 1);
+
+        at(&c, 1, 8, 0);
+        let v = tick(&mut a, &c, &[docker, model]);
+        assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::StillRed, Kind::StillRed]);
+
+        at(&c, 1, 10, 0);
+        let v = tick(&mut a, &c, &[green("a", "docker")]);
+        assert_eq!(kinds(&v), [Kind::Green]);
+        assert_eq!(v[0].component, "docker");
+
+        // Also check quiet-hours 24h child under < 24h parent delivered first via morning digest.
+        let delayed = [Recipient {
+            id: "delayed",
+            timing: Timing::After24Hours,
+        }];
+        let mut a2 = alerts();
+        at(&c, 0, 6, 30);
+        let mut child = red("a", "model", Class::Critical, false);
+        child.parent = Some(("a".into(), "docker".into()));
+        assert!(a2.tick(&c, &[child], &delayed).is_empty());
+        at(&c, 0, 8, 0);
+        assert_eq!(a2.tick(&c, &[], &delayed).len(), 1);
+        at(&c, 1, 5, 0);
+        assert!(a2.tick(&c, &[red("a", "docker", Class::Critical, false)], &delayed).is_empty());
+        at(&c, 1, 6, 30);
+        assert!(a2.tick(&c, &[], &delayed).is_empty());
+        at(&c, 1, 8, 0);
+        let v = a2.tick(&c, &[], &delayed);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::MorningFirst, Kind::Red]);
+        assert!(v[0].events[0].fresh);
+        assert_eq!(v[0].events[1].component, "model");
+        at(&c, 1, 10, 0);
+        assert!(a2.tick(&c, &[green("a", "docker")], &delayed).is_empty());
+        c.0.set(c.now() + GROUP_SECS);
+        assert!(a2.tick(&c, &[], &delayed).is_empty());
     }
 }
