@@ -271,7 +271,11 @@ where
         return ctx.skip(SKIP_FULL_ACCESS_AIRGAPPED);
     }
 
-    // Step 2: the working copy.
+    // Step 2: the working copy. If the automation was removed while the app-server started, stop
+    // before making a worktree or `memory.md` (which would recreate folders outside the trash).
+    if !input.store.automation_toml_path(&input.automation.id).is_file() {
+        return ctx.skip("automation was removed");
+    }
     let git = worktree::is_git_repo(project);
     let mut managed: Option<(PathBuf, String)> = None;
     let thread_cwd: PathBuf = if git && input.automation.sidecar.effective_run_in() == RunMode::Worktree {
@@ -283,7 +287,7 @@ where
         }
         managed = Some((dest.clone(), branch.clone()));
         if let Err(e) = worktree::add(project, &dest, &branch) {
-            cleanup(project, managed.as_ref());
+            cleanup(&mut ctx, project, managed.as_ref());
             return ctx.fail(e);
         }
         ctx.rec.worktree = Some(dest.to_string_lossy().into_owned());
@@ -294,12 +298,16 @@ where
     } else {
         project.to_path_buf()
     };
+    if !input.store.automation_toml_path(&input.automation.id).is_file() {
+        cleanup(&mut ctx, project, managed.as_ref());
+        return ctx.skip("automation was removed");
+    }
     let before = git.then(|| worktree::snapshot(&thread_cwd));
 
     let memory_path = match input.store.ensure_memory_file(&input.automation.id) {
         Ok(p) => p,
         Err(e) => {
-            cleanup(project, managed.as_ref());
+            cleanup(&mut ctx, project, managed.as_ref());
             return ctx.fail(format!("memory.md: {e}"));
         }
     };
@@ -334,7 +342,7 @@ where
     let started = match client.request("thread/start", params, SETUP_WAIT) {
         Ok(v) => v,
         Err(e) => {
-            cleanup(project, managed.as_ref());
+            cleanup(&mut ctx, project, managed.as_ref());
             return ctx.fail(format!("thread/start: {e}"));
         }
     };
@@ -349,13 +357,11 @@ where
     // The default may only be known now (a profile, project trust). At `on` only a sandbox that
     // keeps the network away is accepted; an unknown one is refused, as full access is.
     if airgapped && !policy_is_contained(&sandbox) {
-        cleanup(project, managed.as_ref());
-        ctx.rec.worktree = None;
-        ctx.rec.branch = None;
+        cleanup(&mut ctx, project, managed.as_ref());
         return ctx.skip(SKIP_FULL_ACCESS_AIRGAPPED);
     }
     let Some(thread_id) = ctx.rec.thread_id.clone() else {
-        cleanup(project, managed.as_ref());
+        cleanup(&mut ctx, project, managed.as_ref());
         return ctx.fail("thread/start returned no thread id");
     };
 
@@ -372,7 +378,7 @@ where
     let turn_id = match client.request("turn/start", turn, SETUP_WAIT) {
         Ok(v) => v.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned),
         Err(e) => {
-            cleanup(project, managed.as_ref());
+            cleanup(&mut ctx, project, managed.as_ref());
             return ctx.fail(format!("turn/start: {e}"));
         }
     };
@@ -403,9 +409,11 @@ where
     ctx.end(end.state, end.error)
 }
 
-fn cleanup(project: &Path, managed: Option<&(PathBuf, String)>) {
+fn cleanup(ctx: &mut Ctx<'_>, project: &Path, managed: Option<&(PathBuf, String)>) {
     if let Some((dest, branch)) = managed {
         worktree::remove(project, dest, branch);
+        ctx.rec.worktree = None;
+        ctx.rec.branch = None;
     }
 }
 

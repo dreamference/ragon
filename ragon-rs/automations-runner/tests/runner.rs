@@ -649,6 +649,8 @@ fn a_worktree_is_removed_when_the_run_cannot_start_the_turn() {
     };
     let rec = run(&input, &FakeHost { airgapped: false }, |_, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })));
     assert_eq!(rec.state, RunState::Failed);
+    assert!(rec.worktree.is_none());
+    assert!(rec.branch.is_none());
     assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
     let branches = Command::new("git").args(["branch", "--list", "automation/*"]).current_dir(&fx.project).output().unwrap();
     assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
@@ -680,4 +682,86 @@ fn a_worktree_that_is_already_there_is_left_alone() {
     assert!(wt.join("found.txt").exists());
     let branches = Command::new("git").args(["branch", "--list", "automation/*"]).current_dir(&fx.project).output().unwrap();
     assert!(String::from_utf8_lossy(&branches.stdout).contains("automation/daily-check/run-1"));
+}
+
+#[test]
+fn a_removed_automation_is_skipped_without_recreating_its_folder_or_worktree() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let (transport, log) = spawn_stub(Stub::new(Turn::Complete { text: "ok", touch: true }));
+    let input = RunInput {
+        store: &fx.store,
+        automation: &auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| {
+        fx.store.remove_to_trash("daily-check", 1_800_000_000_000).unwrap();
+        Ok(Client::new(transport))
+    });
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("automation was removed"));
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.store.automation_dir("daily-check").exists());
+    assert!(!fx.codex_home.join("session-worktrees").join("run-1").exists());
+}
+
+#[test]
+fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records() {
+    use ragon_automations::RunRecord;
+    use ragon_automations_runner::cli::{Args, resolve_run};
+
+    let fx = fixture();
+    let _auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let starting = RunRecord::starting(
+        "run-sched-1".to_owned(),
+        "daily-check".to_owned(),
+        1_799_999_000_000,
+        1_799_999_001_000,
+        Some("node-primary".to_owned()),
+    );
+    fx.store.save_run(&starting).unwrap();
+
+    let args = Args {
+        run_id: "run-sched-1".to_owned(),
+        automation: None,
+        codex_home: fx.codex_home.clone(),
+        cwd_index: 0,
+        task_memory: None,
+    };
+    let (loaded, run_id, scheduled_ms, machine) = resolve_run(&fx.store, &args, 1_800_000_000_000).unwrap();
+    assert_eq!(loaded.id, "daily-check");
+    assert_eq!(run_id, "run-sched-1");
+    assert_eq!(scheduled_ms, 1_799_999_000_000);
+    assert_eq!(machine.as_deref(), Some("node-primary"));
+
+    // Mismatched --automation against an existing starting record is refused.
+    let mismatch = Args {
+        automation: Some("other-id".to_owned()),
+        ..Args {
+            run_id: "run-sched-1".to_owned(),
+            automation: None,
+            codex_home: fx.codex_home.clone(),
+            cwd_index: 0,
+            task_memory: None,
+        }
+    };
+    assert!(resolve_run(&fx.store, &mismatch, 1_800_000_000_000).is_err());
+
+    // A corrupt run file on disk is refused, never treated as missing.
+    let corrupt_path = fx.store.run_record_path("daily-check", "run-corrupt");
+    std::fs::write(&corrupt_path, b"{not-json").unwrap();
+    let corrupt_args = Args {
+        run_id: "run-corrupt".to_owned(),
+        automation: Some("daily-check".to_owned()),
+        codex_home: fx.codex_home.clone(),
+        cwd_index: 0,
+        task_memory: None,
+    };
+    assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
 }

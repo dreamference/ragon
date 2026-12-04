@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use ragon_automations::{AutomationStore, RunState, make_run_id};
+use ragon_automations::{
+    AutomationError, AutomationStore, LoadedAutomation, RunState, validate_automation_id,
+};
 
 use crate::appserver::{ChildTransport, Client};
 use crate::env::run_env;
@@ -71,6 +73,51 @@ pub fn app_server_command(limits: &Limits, scope_unit: Option<&str>) -> Vec<Stri
     }
 }
 
+/// Resolves the run record and automation from the store before starting `run`.
+pub fn resolve_run(
+    store: &AutomationStore,
+    parsed: &Args,
+    now_ms: i64,
+) -> Result<(LoadedAutomation, String, i64, Option<String>), String> {
+    validate_automation_id(&parsed.run_id).map_err(|e| format!("invalid run id: {e}"))?;
+    let existing = match store.find_run(&parsed.run_id) {
+        Ok(r) => Some(r),
+        Err(AutomationError::NotFound(_)) => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    if existing.as_ref().is_some_and(|r| r.state != RunState::Starting) {
+        return Err(format!(
+            "run {} already started; refusing to run it twice",
+            parsed.run_id
+        ));
+    }
+    if let (Some(rec), Some(arg_id)) = (&existing, &parsed.automation)
+        && rec.automation_id != *arg_id
+    {
+        return Err(format!(
+            "run {} belongs to automation {}, not {}",
+            parsed.run_id, rec.automation_id, arg_id
+        ));
+    }
+    let Some(automation_id) = existing
+        .as_ref()
+        .map(|r| r.automation_id.clone())
+        .or_else(|| parsed.automation.clone())
+    else {
+        return Err(format!(
+            "no run record for {}; pass --automation",
+            parsed.run_id
+        ));
+    };
+    let loaded = store.load(&automation_id).map_err(|e| e.to_string())?;
+    let scheduled_at_ms = existing.as_ref().map_or(now_ms, |r| r.scheduled_at_ms);
+    let machine = existing
+        .as_ref()
+        .and_then(|r| r.machine.clone())
+        .or_else(|| loaded.sidecar.node.clone());
+    Ok((loaded, parsed.run_id.clone(), scheduled_at_ms, machine))
+}
+
 /// Runs `run-one`; returns the exit code.
 pub fn main_with(args: &[String]) -> i32 {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -83,36 +130,28 @@ pub fn main_with(args: &[String]) -> i32 {
     };
     let store = AutomationStore::new(&parsed.codex_home);
     let host = SystemHost;
-    let existing = store.find_run(&parsed.run_id).ok();
-    if existing.as_ref().is_some_and(|r| r.state != RunState::Starting) {
-        eprintln!("run-one: run {} already started; refusing to run it twice", parsed.run_id);
-        return 2;
-    }
-    let Some(automation_id) = existing.as_ref().map(|r| r.automation_id.clone()).or(parsed.automation.clone()) else {
-        eprintln!("run-one: no run record for {}; pass --automation", parsed.run_id);
-        return 2;
-    };
-    let loaded = match store.load(&automation_id) {
-        Ok(l) => l,
+    let now = host.now_ms();
+    let (loaded, run_id, scheduled_at_ms, machine) = match resolve_run(&store, &parsed, now) {
+        Ok(resolved) => resolved,
         Err(e) => {
             eprintln!("run-one: {e}");
             return 2;
         }
     };
+    let automation_id = loaded.id.clone();
     let cwds = loaded.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default();
     let Some(project) = cwds.get(parsed.cwd_index) else {
         eprintln!("run-one: the automation has no project number {}", parsed.cwd_index);
         return 2;
     };
-    let now = host.now_ms();
     let limits = Limits::new(loaded.sidecar.max_minutes, parsed.task_memory.as_deref());
     let input = RunInput {
         store: &store,
         automation: &loaded,
-        run_id: if parsed.run_id.is_empty() { make_run_id(now) } else { parsed.run_id.clone() },
-        scheduled_at_ms: existing.map_or(now, |r| r.scheduled_at_ms),
+        run_id,
+        scheduled_at_ms,
         project: PathBuf::from(project),
-        machine: loaded.sidecar.node.clone(),
+        machine,
         limits: limits.clone(),
         deadline_override: None,
     };
