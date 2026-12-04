@@ -1760,6 +1760,7 @@ mod tests {
         for name in [
             "fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code",
             "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle",
+            "fleet.export",
         ] {
             assert!(mint(name).is_err(), "{name}");
         }

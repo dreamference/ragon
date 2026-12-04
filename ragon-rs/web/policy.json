@@ -3083,6 +3083,13 @@
           "accounts": "bool"
         },
         "risk": "risky",
+        "when": [
+          {
+            "field": "accounts",
+            "equals": true,
+            "risk": "danger"
+          }
+        ],
         "long": false,
         "root": "none",
         "network": false,
