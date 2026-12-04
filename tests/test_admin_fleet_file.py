@@ -23,7 +23,8 @@ def collectors():
 def test_the_file_is_encrypted_and_holds_nothing_readable():
     blob = FleetFile.export(PASS, collectors(), accounts=True)
     assert json.loads(blob)["format"] == "ragon-fleet"
-    for word in (b"n1", b"pbkdf2", b"secret-hash", b"ann", PASS.encode()):
+    # "n1" quoted, as the plain JSON holds it: two bare base64 characters turn up by chance in ~1 run in 10
+    for word in (b'"n1"', b"pbkdf2", b"secret-hash", b"ann", PASS.encode()):
         assert word not in blob
     assert FleetFile.export(PASS, collectors(), accounts=True) != blob  # fresh salt and nonce
 
