@@ -8,6 +8,7 @@ import importlib
 import json
 import os
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -91,7 +92,10 @@ def test_start_writes_the_record_and_starts_the_template_unit(manager):
     assert ["daemon-reload"] in manager.calls
     template = (AdminJobs.unit_dir() / "ragon-admin-job@.service").read_text()
     assert f"ExecStart={ADMIN_BIN} admin-exec --job %i" in template
-    assert f"StandardOutput=append:{AdminJobs.jobs_dir()}/%i/log.txt" in template
+    assert "StandardOutput=journal" in template
+    assert "StandardError=journal" in template
+    assert "StandardOutput=append:" not in template
+    assert "StandardError=append:" not in template
     for cap in ("MemoryMax=8G", "MemorySwapMax=0", "RuntimeMaxSec=28800", "TasksMax=4096"):
         assert cap in template
     assert "{" not in template
@@ -641,6 +645,93 @@ def test_capping_preserves_a_concurrent_log_hook_append(manager, monkeypatch):
         pending[0].result(timeout=5)
 
     assert path.read_text().endswith("recent line\nconcurrent line\n")
+
+
+def test_capping_preserves_a_concurrent_unit_output_append(manager, monkeypatch):
+    monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 1000)
+    job_id = start(inputs={"model": "m1", "token": SECRET}, secret_fields=("token",))["id"]
+    path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
+    path.write_text("old line\n" * 200 + "recent line\n")
+    writer_blocked = Event()
+    lock = jobs_module.FileLock.lock
+    open_path = Path.open
+    armed = False
+
+    def observe_contention(handle, wait=True):
+        try:
+            lock(handle, wait=False)
+        except BlockingIOError:
+            writer_blocked.set()
+            lock(handle, wait=wait)
+
+    def open_log(self, *args, **kwargs):
+        nonlocal armed
+        handle = open_path(self, *args, **kwargs)
+        if armed and self == path and args == ("r+b",):
+            armed = False
+            write = handle.write
+
+            def write_after_unit_output(data):
+                # Capper has read the tail; emit raw unit stdout/stderr on fds 1 and 2 before
+                # rewrite and truncate so unserialized unit descriptors would be truncated away.
+                os.write(1, f"unit stdout {SECRET}\n".encode())
+                os.write(2, b"unit stderr line\n")
+                assert writer_blocked.wait(timeout=5)
+                return write(data)
+
+            monkeypatch.setattr(handle, "write", write_after_unit_output)
+        return handle
+
+    monkeypatch.setattr(Path, "open", open_log)
+    monkeypatch.setattr(jobs_module.FileLock, "lock", observe_contention)
+
+    def function(inputs, progress, log):
+        nonlocal armed
+        armed = True
+        assert AdminJobs.cap_log(job_id, cap=1000)
+        return {"ok": True}
+
+    assert AdminJobs.execute(job_id, function) == 0
+    text = path.read_text()
+    assert len(text.encode()) <= 1000
+    assert SECRET not in text
+    lines = text.splitlines()
+    recent_at = lines.index("recent line")
+    assert set(lines[recent_at + 1 :]) == {"unit stdout <secret>", "unit stderr line"}
+
+
+def test_unit_stdout_and_stderr_are_captured_scrubbed_and_capped(manager, monkeypatch):
+    monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 2048)
+    record = start(inputs={"model": "m1", "token": SECRET}, secret_fields=("token",))
+
+    def function(inputs, progress, log):
+        for n in range(250):
+            print(f"stdout chunk {n}")
+        sys.stdout.write("split ")
+        print(f"stderr chunk with {inputs['token']}", file=sys.stderr)
+        sys.stdout.write("stdout line\n")
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.write('child out\\n'); sys.stdout.flush(); "
+                "sys.stderr.write('child err\\n')",
+            ],
+            check=True,
+        )
+        return {"ok": True}
+
+    assert AdminJobs.execute(record["id"], function) == 0
+    text, _ = AdminJobs.read_log(record["id"])
+    assert len(text.encode()) <= 2048
+    assert SECRET not in text
+    tail_lines = text.splitlines()[-4:]
+    assert set(tail_lines) == {
+        "stderr chunk with <secret>",
+        "split stdout line",
+        "child out",
+        "child err",
+    }
 
 
 def test_the_log_hook_applies_the_five_megabyte_cap(manager, monkeypatch):

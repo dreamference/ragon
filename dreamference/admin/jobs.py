@@ -20,12 +20,16 @@ import json
 import os
 import re
 import secrets
+import selectors
 import stat
 import subprocess
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from io import TextIOWrapper
 from pathlib import Path
+from threading import Thread
 from typing import Any, Final, TypeVar, cast
 
 from dreamference.config.file_lock import FileLock
@@ -55,6 +59,7 @@ FINAL_STATES: Final[tuple[str, ...]] = (
 ACTIVE_UNIT_STATES: Final[tuple[str, ...]] = ("active", "activating", "deactivating", "reloading")
 
 LOG_CAP_BYTES: Final[int] = 5 * 1024 * 1024
+UNIT_LINE_MAX_BYTES: Final[int] = 64 * 1024
 KEEP_JOBS: Final[int] = 200
 KEEP_AGE: Final[timedelta] = timedelta(days=90)
 # A queued job whose unit has not come up within this time never will (a failed start).
@@ -684,6 +689,191 @@ class AdminJobs:
         return hook
 
     @classmethod
+    def _append_log(
+        cls,
+        job_id: str,
+        lines: Sequence[str],
+        hidden: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Appends scrubbed lines to `log.txt` and enforces the cap under one job lock."""
+        secrets_map = hidden or {}
+        payload = "".join(cls.scrub(str(line).rstrip("\n"), secrets_map) + "\n" for line in lines)
+        if not payload:
+            return
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        path = cls.job_dir(job_id) / LOG_FILE
+        with cls.locked(job_id):
+            with os.fdopen(cls.private_open(path, flags), "a", encoding="utf-8") as handle:
+                handle.write(payload)
+            cls._cap_log_unlocked(path, LOG_CAP_BYTES)
+
+    @staticmethod
+    def _take_lines(pending: bytearray, *, flush_all: bool = False) -> list[str]:
+        """Extracts complete lines (or over-cap fragments) from `pending`."""
+        lines: list[str] = []
+        while True:
+            newline = pending.find(b"\n")
+            if newline < 0:
+                break
+            lines.append(bytes(pending[:newline]).decode("utf-8", "replace"))
+            del pending[: newline + 1]
+        if (flush_all and pending) or len(pending) >= UNIT_LINE_MAX_BYTES:
+            lines.append(bytes(pending).decode("utf-8", "replace"))
+            pending.clear()
+        return lines
+
+    @staticmethod
+    def _read_pipe_chunk(read_fd: int) -> bytes:
+        """Reads up to 4 KiB from `read_fd`, returning `b""` on EOF or OS error."""
+        try:
+            return os.read(read_fd, 4096)
+        except OSError:
+            return b""
+
+    @classmethod
+    def _drain_ready_key(
+        cls,
+        selector: selectors.BaseSelector,
+        key: selectors.SelectorKey,
+        job_id: str,
+        hidden: Mapping[str, Any],
+    ) -> None:
+        """Reads one ready pipe descriptor and appends complete lines under the job lock."""
+        read_fd = int(key.fd)
+        pending: bytearray = key.data
+        chunk = cls._read_pipe_chunk(read_fd)
+        if not chunk:
+            selector.unregister(read_fd)
+            with suppress(OSError):
+                cls._append_log(job_id, cls._take_lines(pending, flush_all=True), hidden)
+            with suppress(OSError):
+                os.close(read_fd)
+            return
+        pending.extend(chunk)
+        with suppress(OSError):
+            cls._append_log(job_id, cls._take_lines(pending), hidden)
+
+    @classmethod
+    def _drain_unit_output(
+        cls, read_fds: Sequence[int], job_id: str, hidden: Mapping[str, Any]
+    ) -> None:
+        """Drains captured unit stdout and stderr pipes into the serialized job log."""
+        selector = selectors.DefaultSelector()
+        try:
+            for read_fd in read_fds:
+                selector.register(read_fd, selectors.EVENT_READ, bytearray())
+            while selector.get_map():
+                for key, _ in selector.select():
+                    cls._drain_ready_key(selector, key, job_id, hidden)
+        finally:
+            for key in list(selector.get_map().values()):
+                with suppress(OSError):
+                    os.close(int(key.fd))
+            selector.close()
+
+    @staticmethod
+    def _redirect_standard_fds(mapping: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+        """Redirects open OS descriptors in `mapping` `(target_fd, source_fd)` and saves originals."""
+        saved_fds: list[tuple[int, int]] = []
+        for target_fd, source_fd in mapping:
+            try:
+                saved = os.dup(target_fd)
+            except OSError:
+                continue
+            try:
+                os.dup2(source_fd, target_fd)
+            except OSError:
+                os.close(saved)
+                raise
+            saved_fds.append((target_fd, saved))
+        return saved_fds
+
+    @staticmethod
+    def _restore_standard_fds(saved_fds: Sequence[tuple[int, int]]) -> None:
+        """Restores OS descriptors saved by `_redirect_standard_fds`."""
+        for target_fd, saved in saved_fds:
+            try:
+                os.dup2(saved, target_fd)
+            finally:
+                os.close(saved)
+
+    @staticmethod
+    def _open_pipe_stream(write_fd: int) -> TextIOWrapper:
+        """Wraps `write_fd` in a write-through UTF-8 text stream that owns the descriptor."""
+        stream = cast(
+            TextIOWrapper,
+            os.fdopen(write_fd, "w", encoding="utf-8", errors="replace", buffering=1),
+        )
+        stream.reconfigure(write_through=True)
+        return stream
+
+    @classmethod
+    @contextmanager
+    def unit_output(cls, job_id: str, hidden: Mapping[str, Any] | None = None) -> Iterator[None]:
+        """Routes unit stdout and stderr through the locked, scrubbed and capped job log.
+
+        Redirects OS descriptors 1 and 2 (inherited by child processes) and Python's
+        `sys.stdout` and `sys.stderr` onto pipes drained under `locked(job_id)`.
+
+        Args:
+            job_id: The job's id.
+            hidden: The job's secret inputs, scrubbed from every line.
+
+        Yields:
+            None: While stdout and stderr are routed to the job log.
+        """
+        cls.job_dir(job_id)
+        for existing in (sys.stdout, sys.stderr):
+            if existing is not None:
+                with suppress(OSError, ValueError):
+                    existing.flush()
+        out_read, out_write = os.pipe()
+        try:
+            err_read, err_write = os.pipe()
+        except OSError:
+            os.close(out_read)
+            os.close(out_write)
+            raise
+        reader = Thread(
+            target=cls._drain_unit_output,
+            args=((out_read, err_read), job_id, dict(hidden or {})),
+            name=f"admin-job-log-{job_id}",
+            daemon=True,
+        )
+        reader.start()
+        raw_writes = [out_write, err_write]
+        streams: list[TextIOWrapper] = []
+        saved_fds: list[tuple[int, int]] = []
+        old_stdout, old_stderr = sys.stdout, sys.stderr
+        try:
+            out_stream = cls._open_pipe_stream(out_write)
+            raw_writes.remove(out_write)
+            streams.append(out_stream)
+            err_stream = cls._open_pipe_stream(err_write)
+            raw_writes.remove(err_write)
+            streams.append(err_stream)
+            saved_fds = cls._redirect_standard_fds(
+                ((1, out_stream.fileno()), (2, err_stream.fileno()))
+            )
+            sys.stdout = out_stream
+            sys.stderr = err_stream
+            yield
+        finally:
+            for stream in streams:
+                with suppress(OSError, ValueError):
+                    stream.flush()
+            sys.stdout = old_stdout
+            sys.stderr = old_stderr
+            cls._restore_standard_fds(saved_fds)
+            for stream in streams:
+                with suppress(OSError, ValueError):
+                    stream.close()
+            for fd in raw_writes:
+                with suppress(OSError):
+                    os.close(fd)
+            reader.join(timeout=5.0)
+
+    @classmethod
     def log_hook(
         cls, job_id: str, hidden: Mapping[str, Any] | None = None
     ) -> Callable[[str], None]:
@@ -694,12 +884,7 @@ class AdminJobs:
         """
 
         def hook(line: str) -> None:
-            text = cls.scrub(str(line).rstrip("\n"), hidden or {})
-            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            path = cls.job_dir(job_id) / LOG_FILE
-            with cls.locked(job_id), os.fdopen(cls.private_open(path, flags), "a") as handle:
-                handle.write(text + "\n")
-            cls.cap_log(job_id)
+            cls._append_log(job_id, [str(line).rstrip("\n")], hidden)
 
         return hook
 
@@ -710,9 +895,8 @@ class AdminJobs:
         The runner's job mode calls this with the action's function. The function gets the
         inputs (secrets restored), the progress hook and the log hook, and returns the result
         envelope; `ok: false` or an exception make the job `failed`. Every secret input's value
-        is scrubbed from the log, the stage, the error and the result before they are written.
-        The unit's own stdout and stderr also append to the log unfiltered: functions report
-        through the log hook and never print their inputs.
+        is scrubbed from the log, the stage, the error and the result before they are written,
+        and the unit's stdout and stderr are routed through the same serialized log writer.
 
         Args:
             job_id: The job's id.
@@ -735,7 +919,8 @@ class AdminJobs:
         inputs = {**record.get("inputs", {}), **hidden}
         log = cls.log_hook(job_id, hidden)
         try:
-            result = dict(function(inputs, progress=cls.progress_hook(job_id, hidden), log=log))
+            with cls.unit_output(job_id, hidden):
+                result = dict(function(inputs, progress=cls.progress_hook(job_id, hidden), log=log))
         except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
             message = cls.scrub(str(error), hidden)
             log(f"error: {type(error).__name__}: {message}")
@@ -747,12 +932,30 @@ class AdminJobs:
         cls.cap_log(job_id)
         return 0 if ended and ended.get("state") == STATE_DONE else 1
 
+    @staticmethod
+    def _cap_log_unlocked(path: Path, cap: int) -> bool:
+        """Cuts `path` in place to its last `cap` bytes on a line boundary (caller holds lock)."""
+        if path.stat().st_size <= cap:
+            return False
+        with path.open("r+b") as handle:
+            if handle.seek(0, os.SEEK_END) <= cap:
+                return False
+            handle.seek(-cap, os.SEEK_END)
+            tail = handle.read()
+            newline = tail.find(b"\n")
+            if 0 <= newline < len(tail) - 1:
+                tail = tail[newline + 1 :]
+            handle.seek(0)
+            handle.write(tail)
+            handle.truncate()
+        return True
+
     @classmethod
     def cap_log(cls, job_id: str, cap: int | None = None) -> bool:
         """Keeps the end of the log when it passes its cap, cut at a line start.
 
-        The log hook shares the job lock with this rewrite. Rewriting in place keeps the
-        unit's appending descriptor attached to the same file.
+        The log hook and captured unit output share the job lock with this rewrite. Rewriting
+        in place keeps open readers attached to the same file.
 
         Args:
             job_id: The job's id.
@@ -766,20 +969,10 @@ class AdminJobs:
         try:
             if path.stat().st_size <= cap:
                 return False
-            with cls.locked(job_id), path.open("r+b") as handle:
-                if handle.seek(0, os.SEEK_END) <= cap:
-                    return False
-                handle.seek(-cap, os.SEEK_END)
-                tail = handle.read()
-                newline = tail.find(b"\n")
-                if 0 <= newline < len(tail) - 1:
-                    tail = tail[newline + 1 :]
-                handle.seek(0)
-                handle.write(tail)
-                handle.truncate()
+            with cls.locked(job_id):
+                return cls._cap_log_unlocked(path, cap)
         except OSError:
             return False
-        return True
 
     @classmethod
     def read_log(cls, job_id: str, offset: int = 0) -> tuple[str, int]:
