@@ -803,6 +803,18 @@ fn extract_command(
             return Ok(ExitCode::from(1));
         }
     };
+    write_extract_output(&mut out, file, &extracted, range, max_chars, json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn write_extract_output(
+    out: &mut impl Write,
+    file: &std::path::Path,
+    extracted: &ragon_docs::extract::Extracted,
+    range: Option<(u32, u32)>,
+    max_chars: usize,
+    json: bool,
+) -> Result<()> {
     let count = extracted.pages.unwrap_or(0);
     let name = file
         .file_name()
@@ -838,7 +850,7 @@ fn extract_command(
                 "pages": pages, "needs_ocr": scans, "next_page": next, "truncated": cut,
             }))?
         )?;
-        return Ok(ExitCode::SUCCESS);
+        return Ok(());
     }
     let title = extracted
         .title
@@ -890,7 +902,7 @@ fn extract_command(
             )?;
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// One JSON line per question: its id, the ranked chunks (document path and text) and the
@@ -1039,5 +1051,39 @@ mod tests {
         assert_eq!((shown.len(), next, cut), (1, Some(3), true));
         let (shown, next, cut) = select_units(&pdf, Some((2, 3)), 1000);
         assert_eq!((shown.len(), next, cut), (2, None, false));
+    }
+
+    #[test]
+    fn extract_json_includes_unit_locations_for_non_paginated_and_paginated_files() {
+        let mut sheet_unit = unit(None, "Q1 | 100");
+        sheet_unit.loc = "sheet Forecast, rows 1-1".into();
+        let mut page_unit = unit(Some(2), "Page body");
+        page_unit.loc = "p.2".into();
+        let extracted = ragon_docs::extract::Extracted {
+            units: vec![sheet_unit, page_unit],
+            pages: None,
+            needs_ocr: Vec::new(),
+            pages_read: None,
+            title: None,
+        };
+        let mut out = Vec::new();
+        write_extract_output(
+            &mut out,
+            std::path::Path::new("budget.xlsx"),
+            &extracted,
+            None,
+            4000,
+            true,
+        )
+        .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(payload["file"], "budget.xlsx");
+        assert_eq!(
+            payload["pages"],
+            serde_json::json!([
+                {"page": null, "text": "Q1 | 100", "location": "sheet Forecast, rows 1-1"},
+                {"page": 2, "text": "Page body", "location": "p.2"},
+            ])
+        );
     }
 }
