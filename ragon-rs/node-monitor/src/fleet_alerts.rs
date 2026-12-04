@@ -125,23 +125,7 @@ impl Default for Config {
     }
 }
 
-/// Reads `[monitor.fleet] enabled` from config text; stands in for FM-09's switch until it lands.
-pub fn fleet_enabled(config_toml: &str) -> bool {
-    let mut in_section = false;
-    for line in config_toml.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.starts_with('[') {
-            in_section = line == "[monitor.fleet]";
-        } else if in_section {
-            if let Some((k, v)) = line.split_once('=') {
-                if k.trim() == "enabled" {
-                    return v.trim() == "true";
-                }
-            }
-        }
-    }
-    false
-}
+pub use crate::fleet_config::fleet_enabled;
 
 pub type Key = (String, String);
 
@@ -265,14 +249,14 @@ impl Alerts {
                     ep.sent = true;
                     let d = (today - local_day(clock, ep.red_since)) as u32 + 1;
                     out.push(Event::new(Kind::Red, &key, d, &ep.reason));
-                } else if new && silenced {
+                } else if new && silenced && ep.class == Class::Critical {
                     // Told by its silence; it lists as "still red" and gets a green line later.
                     ep.sent = true;
                 }
             } else if let Some(ep) = self.state.episodes.remove(&key) {
                 if ep.sent && !Self::silenced(&ep, now) {
                     let secs = now.saturating_sub(ep.red_since);
-                    let days = (secs / 86_400) as u32;
+                    let days = ((secs / 86_400) as u32).max(1);
                     let mut e = Event::new(Kind::Green, &key, days, &ep.reason);
                     e.red_secs = secs;
                     e.ring = false;
@@ -303,6 +287,18 @@ impl Alerts {
         out
     }
 
+    /// Every silence, with its reason, so a silence is never invisible (§8.7).
+    fn silence_lines(&self, reds: &[(Key, u32)], now: u64, out: &mut Vec<Event>) {
+        for (k, d) in reds {
+            let ep = &self.state.episodes[k];
+            if Self::silenced(ep, now) {
+                let mut e = Event::new(Kind::Silenced, k, *d, &ep.silence_reason);
+                e.ring = false;
+                out.push(e);
+            }
+        }
+    }
+
     /// The morning message: the first event names the worst red; one line per red follows.
     fn morning(&mut self, clock: &dyn Clock, now: u64, today: i64) -> Vec<Event> {
         let mut reds: Vec<(Key, u32)> = Vec::new();
@@ -318,17 +314,21 @@ impl Alerts {
                 .cmp(&(sb, !eb.urgent, eb.class, eb.red_since, &b.0))
         });
         let mut out = Vec::new();
-        let Some((wk, wd)) = reds.first().cloned() else {
+        let live = reds.iter().filter(|(k, _)| !Self::silenced(&eps[k], now)).count();
+        let head = if live == 0 { None } else { reds.first().cloned() };
+        let Some((wk, wd)) = head else {
             let mut e = Event::new(Kind::MorningFirst, &(String::new(), String::new()), 0, "");
             e.ring = false;
-            return vec![e];
+            let mut out = vec![e];
+            self.silence_lines(&reds, now, &mut out);
+            return out;
         };
         let ring = reds.iter().any(|(k, _)| {
             let ep = &eps[k];
             ep.class == Class::Critical && !ep.acked && !Self::silenced(ep, now)
         });
         let mut first = Event::new(Kind::MorningFirst, &wk, wd, &eps[&wk].reason);
-        first.more = reds.len() as u32 - 1;
+        first.more = live as u32 - 1;
         first.fresh = eps[&wk].class == Class::Critical && !eps[&wk].sent && !Self::silenced(&eps[&wk], now);
         first.ring = ring;
         out.push(first);
@@ -346,15 +346,7 @@ impl Alerts {
             e.acked = ep.acked;
             out.push(e);
         }
-        // Every silence, with its reason, so a silence is never invisible (§8.7).
-        for (k, d) in &reds {
-            let ep = &self.state.episodes[k];
-            if Self::silenced(ep, now) {
-                let mut e = Event::new(Kind::Silenced, k, *d, &ep.silence_reason);
-                e.ring = false;
-                out.push(e);
-            }
-        }
+        self.silence_lines(&reds, now, &mut out);
         out
     }
 }
@@ -563,7 +555,7 @@ mod tests {
         at(&c, 1, 8, 0);
         let v = a.tick(&c, &r);
         assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::Silenced]);
-        assert!(!v[0].ring && v[0].component == "backup");
+        assert!(!v[0].ring && v[0].node.is_empty());
         assert_eq!(v[1].reason, "planned move");
     }
 
