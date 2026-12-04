@@ -12,6 +12,9 @@ use serde::Serialize;
 use std::io;
 use std::path::Path;
 
+/// The database path relative to the node user's home.
+pub const DB_PATH: &str = ".local/share/dreamference/monitor/node/monitor.sqlite";
+
 /// Raw samples are kept this long (§5.2).
 pub const RAW_KEEP_SECS: i64 = 48 * 3600;
 /// 1-minute rollups are kept this long.
@@ -237,6 +240,15 @@ impl Store {
 
     /// Read one batch in delivery order from the existing database, without migrating it.
     pub fn read_notices(path: &Path, after: i64) -> io::Result<NoticeBatch> {
+        Self::read_notice_batch(path, after, None)
+    }
+
+    /// Read one recipient's batch and newest id from the same read-only snapshot.
+    pub fn read_recipient_notices(path: &Path, after: i64, recipient: &str) -> io::Result<NoticeBatch> {
+        Self::read_notice_batch(path, after, Some(recipient))
+    }
+
+    fn read_notice_batch(path: &Path, after: i64, recipient: Option<&str>) -> io::Result<NoticeBatch> {
         if !path.try_exists()? {
             return Ok(NoticeBatch::default());
         }
@@ -254,15 +266,19 @@ impl Store {
             return Ok(NoticeBatch::default());
         }
         let latest = tx
-            .query_row("SELECT MAX(id) FROM notice_outbox", [], |row| row.get(0))
+            .query_row(
+                "SELECT MAX(id) FROM notice_outbox WHERE ?1 IS NULL OR recipient = ?1",
+                [recipient],
+                |row| row.get(0),
+            )
             .map_err(err)?;
         let mut stmt = tx
             .prepare(
                 "SELECT id, ts, recipient, events FROM notice_outbox
-                 WHERE id > ?1 ORDER BY id LIMIT ?2",
+                 WHERE id > ?1 AND (?3 IS NULL OR recipient = ?3) ORDER BY id LIMIT ?2",
             )
             .map_err(err)?;
-        let mut rows = stmt.query(params![after, OUTBOX_BATCH_SIZE]).map_err(err)?;
+        let mut rows = stmt.query(params![after, OUTBOX_BATCH_SIZE, recipient]).map_err(err)?;
         let table = serde_json::from_str(EN_TABLE).map_err(io::Error::other)?;
         let mut notices = Vec::new();
         while let Some(row) = rows.next().map_err(err)? {
