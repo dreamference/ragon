@@ -292,37 +292,75 @@ def test_a_member_hop_verifies_against_the_key_the_move_wrote(group):
     assert pem.stat().st_mode & 0o777 == 0o644
 
 
+def primaries(run: FakeGroup) -> list[str]:
+    """The nodes that hold the primary role."""
+    found = []
+    for node, home in run.homes.items():
+        with at(home):
+            if NodeSettings.auth_primary():
+                found.append(node)
+    return found
+
+
 def test_a_mocked_failure_at_each_step_rolls_every_node_back(tmp_path, signing_keys, monkeypatch):
     """T35: a failure at any call of the move rolls every node back.
 
-    The failure comes before the call runs or with its answer lost; every node ends exactly as it
-    was (every file byte for byte, every helper pin, every bridge).
+    Every call up to and including the seal fails once before it runs and once with its answer
+    lost; every node ends exactly as it was (every file byte for byte, every helper pin, every
+    bridge). The one exception is a lost answer of the seal itself: the seal took, so the move is
+    complete, and rolling back would make a second primary.
     """
     clean = FakeGroup(tmp_path / "clean", signing_keys, monkeypatch)
     assert clean.move()["ok"]
-    steps_end = next(i for i, call in enumerate(clean.calls) if call[2] == mp.FORGET)
     seal = next(i for i, call in enumerate(clean.calls) if call[2] == mp.SEAL)
-    assert steps_end > 30, "the move made fewer calls than its steps need"
+    assert clean.calls[seal + 1 :] == [(OLD, OLD, mp.FORGET)], "the seal is not the last change"
+    assert seal > 30, "the move made fewer calls than its steps need"
 
-    for index in range(steps_end):
+    for index in range(seal + 1):
         for lost in (False, True):
             run = FakeGroup(tmp_path / f"run-{index}-{lost}", signing_keys, monkeypatch)
             before = run.state()
             run.fail_at, run.lost = index, lost
             answer = run.move()
             label = f"call {index} {clean.calls[index]} lost={lost}"
+            assert run.locked == [], label
+            assert len(primaries(run)) == 1, label
+            assert not (run.bridges[OLD] and run.bridges[NEW]), label
+            if lost and index == seal:
+                assert answer["ok"], label
+                assert answer["primary"] == NEW, label
+                assert primaries(run) == [NEW], label
+                assert not run.accepts(OLD, NEW), label
+                continue
             assert not answer["ok"], label
             assert answer["primary"] == OLD, label
-            assert run.locked == [], label
-            if lost and index == seal:
-                # The new primary sealed itself and the answer never came: nobody else may
-                # command it now, so the page names the manual step instead of claiming success.
-                assert answer["manual"], label
-                assert NEW in answer["summary"], label
-                continue
             assert answer["manual"] == [], label
             assert "rolled back" in answer["summary"], label
             assert run.state() == before, label
+
+
+def test_a_lost_seal_with_the_new_primary_gone_rolls_nothing_back(group):
+    """A lost seal with the new primary gone rolls nothing back.
+
+    The move may be complete, so nothing is rolled back (that could leave two primaries) and the
+    last step is left manual.
+    """
+    real = group.execute
+
+    def gone(signer: str, node: str, action: str, inputs: dict) -> dict:
+        if node == NEW and any(call[2] == mp.SEAL for call in group.calls):
+            if action == mp.SEAL:
+                real(signer, node, action, inputs)
+            raise ConnectionError(node)
+        return real(signer, node, action, inputs)
+
+    group.execute = gone
+    answer = group.move()
+    assert not answer["ok"]
+    assert answer["primary"] == NEW
+    assert "Nothing was rolled back" in answer["summary"]
+    assert answer["manual"] == [f"On {NEW}: rm ~/.config/dreamference/primary-jwt.pub.pem"]
+    assert primaries(group) == [NEW]
 
 
 def test_nothing_starts_when_a_node_is_busy_or_the_target_is_wrong(group):

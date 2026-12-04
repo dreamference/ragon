@@ -121,6 +121,11 @@ TEXT: Final[dict[str, str]] = {
     "rolled_back": "Every change was rolled back; {old} is still the primary.",
     "not_rolled_back": "Not rolled back on {nodes}. Run the steps below at each of them.",
     "manual_restore": "On {node}: ragon-admin node primary {old}",
+    "manual_seal": "On {node}: rm ~/.config/dreamference/primary-jwt.pub.pem",
+    "unknown_seal": (
+        "{new} is the primary and every node follows it, but {new} did not confirm its last step:"
+        " it may still take orders from {old}. Nothing was rolled back."
+    ),
     "manual_helper": "On {node}: sudo ragon-admin host root-helper install",
     "moved": "{new} is the primary now; every node follows it and {old} is a secondary.",
     "reconnect": "Open Admin mode on {new} to continue.",
@@ -270,6 +275,8 @@ class MovePrimary:
                 )
                 move["log"](summary)
                 move["lines"].append({"step": name, "ok": False, "summary": summary})
+                if move.get("unknown"):
+                    return cls.unknown(move, summary)
                 left = cls.roll_back(move)
                 cls.forget(move)
                 tail = (
@@ -294,6 +301,25 @@ class MovePrimary:
             ok=True,
             summary=f"{summary} {TEXT['reconnect'].format(new=move['target'])}",
             primary=move["target"],
+            steps=move["lines"],
+            manual=move["manual"],
+        )
+
+    @classmethod
+    def unknown(cls, move: dict[str, Any], summary: str) -> Answer:
+        """The seal's answer was lost and the new primary does not answer: no roll back.
+
+        Every other change is done (the new primary is the only primary, every node follows it),
+        so rolling back could leave two primaries; the admin finishes the last step by hand.
+        """
+        new, old = move["target"], move["own"]
+        cls.forget(move)
+        line = TEXT["manual_seal"].format(node=new)
+        move["manual"].append(line)
+        return cls.answer(
+            ok=False,
+            summary=f"{summary} {TEXT['unknown_seal'].format(new=new, old=old)}",
+            primary=new,
             steps=move["lines"],
             manual=move["manual"],
         )
@@ -406,8 +432,8 @@ class MovePrimary:
     def forget(cls, move: dict[str, Any]) -> None:
         """Deletes every node's copies once the move ended; best effort, a copy left is private."""
         for node in move.get("snapped", []):
-            if node == move["target"] and move.get("sealed"):
-                continue  # the new primary deleted its copies when it sealed
+            if move.get("sealed") and (node == move["target"] or node in move["forgotten"]):
+                continue  # deleted before the seal, or by the new primary as it sealed
             with contextlib.suppress(MovePrimary.StepError):
                 cls.ask(move, node, FORGET, {"move": move["id"]})
 
@@ -545,9 +571,27 @@ class MovePrimary:
         for node in move["members"]:
             move["forgotten"].append(node)  # a lost answer may still have deleted them
             cls.ask(move, node, FORGET, {"move": move["id"]})
-        cls.restore_later(move, move["target"])
-        cls.ask(move, move["target"], SEAL, {"move": move["id"]})
+        try:
+            cls.ask(move, move["target"], SEAL, {"move": move["id"]})
+        except MovePrimary.StepError:
+            # A lost answer may hide a seal that took: then the old primary must not roll back
+            # (it would become a second primary beside the sealed one).
+            sealed = cls.sealed(move)
+            if sealed is None:
+                move["unknown"] = True
+            if not sealed:
+                raise
         move["sealed"] = True
+
+    @classmethod
+    def sealed(cls, move: dict[str, Any]) -> bool | None:
+        """Whether the new primary refuses the old primary now; None when it does not answer."""
+        transport: FleetTransport = move["transport"]
+        try:
+            answer = dict(transport.run(move["target"], CHECK, {}))
+        except Exception:  # noqa: BLE001 - an unreachable node is the third answer
+            return None
+        return not answer.get("ok")
 
     # ----- each node's side [key]
 
