@@ -106,6 +106,7 @@ class NodeAdvertiser:
             remote=cls.remote_name(),
             auth_primary=NodeSettings.auth_primary(),
             platform=platform,
+            display_name=NodeSettings.display_name(),
         )
         # The advertisement first, the binds only once it is in place: a node whose web UI is on
         # the LAN but which nobody can find is the worst of both states.

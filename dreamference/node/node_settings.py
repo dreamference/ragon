@@ -21,7 +21,8 @@ PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
 SHORT_ID_CHARS: Final[int] = 8
 MAX_ROLE_JSON_DEPTH: Final[int] = 32
 HEX_CHARS: Final[frozenset[str]] = frozenset("0123456789abcdefABCDEF")
-DISALLOWED_NAME_CHARS: Final[frozenset[str]] = frozenset(".:/\\@")
+DISPLAY_NAME_RECORD: Final[str] = "display-name"
+DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
 # launcher asks for a sign-in; 0.9.8 shipped it off.
 DEFAULT_ACCOUNTS_ENABLED: Final[bool] = True
@@ -157,20 +158,20 @@ class NodeSettings:
 
     @classmethod
     def clean_display_name(cls, raw: str) -> str | None:
-        """Validates an advertised DNS-SD service instance `name` (`DREAMFERENCE_RAGON_NODE` §5.1).
-
-         `_ragon-node._tcp` has no `name=` TXT record: `NodeBrowser.parse` exposes the DNS-SD
-        instance name as `name` (`fields[3]`), the SRV target host (`*.local`) as `host`
-        (`fields[6]`), and the IP as `address` (`fields[7]`). This helper rejects empty strings,
-        whitespace, control characters, and `.` / `:` so a `host` or `address` is never printed.
-        """
-        trimmed = raw.strip()
-        if not trimmed or any(
-            not char.isprintable() or char.isspace() or char in DISALLOWED_NAME_CHARS
+        """Validate an explicit display name for a one-line bridge refusal."""
+        trimmed = raw.strip(" ")
+        if trimmed and all(
+            (char.isascii() and char.isalnum()) or char in DISPLAY_NAME_SEPARATORS
             for char in trimmed
         ):
-            return None
-        return trimmed
+            return trimmed
+        return None
+
+    @classmethod
+    def display_name(cls) -> str | None:
+        """Return the optional display_name set in this node's advertisement settings."""
+        value = cls._raw().get("display_name")
+        return cls.clean_display_name(value) if isinstance(value, str) else None
 
     @classmethod
     def primary_name(cls, timeout: int = PRIMARY_BROWSE_TIMEOUT_S) -> str:
@@ -180,7 +181,7 @@ class NodeSettings:
             timeout: Seconds for the mDNS browse, clamped to at most 2 s per spec §2.2.
 
         Returns:
-            str: The primary's advertised service instance name, or `node-<8 hex>`.
+            str: The primary's explicitly advertised display name, or `node-<8 hex>`.
         """
         pinned = cls.pinned_primary() or ""
         clamped = max(0, min(timeout, PRIMARY_BROWSE_TIMEOUT_S))
@@ -188,7 +189,7 @@ class NodeSettings:
 
         for entry in NodeBrowser.browse(timeout=clamped):
             if entry.get("node") == pinned:
-                cleaned = cls.clean_display_name(entry.get("name", ""))
+                cleaned = cls.clean_display_name(entry.get(DISPLAY_NAME_RECORD, ""))
                 if cleaned is not None:
                     return cleaned
         return cls.short_id(pinned)
@@ -270,13 +271,13 @@ def _parse_role_bytes(raw_bytes: bytes) -> dict[str, object] | None:
 
 
 def _exceeds_json_depth(root: dict[str, object]) -> bool:
-    stack: list[tuple[dict[object, object] | list[object], int]] = [
-        (value, 1) for value in root.values() if isinstance(value, (dict, list))
-    ]
+    stack: list[tuple[object, int]] = [(value, 1) for value in root.values()]
     while stack:
         current, depth = stack.pop()
         if depth > MAX_ROLE_JSON_DEPTH:
             return True
-        iterable = current.values() if isinstance(current, dict) else current
-        stack.extend((item, depth + 1) for item in iterable if isinstance(item, (dict, list)))
+        if isinstance(current, dict):
+            stack.extend((item, depth + 1) for item in current.values())
+        elif isinstance(current, list):
+            stack.extend((item, depth + 1) for item in current)
     return False

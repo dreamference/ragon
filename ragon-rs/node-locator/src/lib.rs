@@ -987,17 +987,16 @@ pub fn short_node_id(node_id: &str) -> String {
     }
 }
 
-/// Validates a DNS-SD `_ragon-node._tcp` service instance `name` (`DREAMFERENCE_RAGON_NODE` §5.1)
-/// for display, rejecting empty strings, control characters, whitespace, and any `.` or `:` so a
-/// `.local`/FQDN `host` or IPv4/IPv6 `address` is never printed (`BRIDGES_ON_PRIMARY` §2.2).
+/// Optional TXT record for a display name supplied independently of the service instance.
+pub const DISPLAY_NAME_RECORD: &str = "display-name";
+
+/// Validates an explicit display name for a one-line bridge refusal.
 pub fn clean_display_node_name(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim_matches(' ');
     if trimmed.is_empty()
-        || trimmed.chars().any(|c| {
-            c.is_control()
-                || c.is_whitespace()
-                || matches!(c, '.' | ':' | '/' | '\\' | '@')
-        })
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
     {
         return None;
     }
@@ -2031,11 +2030,11 @@ mod tests {
             assert_eq!(node_role(&home), NodeRole::Single, "{broken}");
         }
 
-        // Invalid UTF-8 bytes and excessive nesting (>32 levels) warn and return Single.
-        std::fs::write(&file, [0xff_u8, 0xfe, b'{', b'}']).unwrap();
-        assert_eq!(node_role(&home), NodeRole::Single);
+        // Excessive nesting (>32 levels) warns and returns Single.
         let ok_depth = format!("{{\"a\": {}{}}}", "[".repeat(32), "]".repeat(32));
         assert_eq!(parse_node_role(&ok_depth), Some(NodeRole::Single));
+        let scalar_too_deep = format!("{{\"a\": {}0{}}}", "[".repeat(32), "]".repeat(32));
+        assert_eq!(parse_node_role(&scalar_too_deep), None);
         let too_deep = format!("{{\"a\": {}{}}}", "[".repeat(33), "]".repeat(33));
         assert_eq!(parse_node_role(&too_deep), None);
         std::fs::write(&file, &too_deep).unwrap();

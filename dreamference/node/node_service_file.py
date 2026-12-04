@@ -12,6 +12,8 @@ from html import escape, unescape
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.node.node_settings import DISPLAY_NAME_RECORD
+
 SERVICE_TYPE: Final[str] = "_ragon-node._tcp"
 # The forge's own record beside the node's (specs/DREAMFERENCE_RAGON_FORGEJO.md §2.1).
 FORGE_SERVICE_TYPE: Final[str] = "_ragon-forge._tcp"
@@ -53,6 +55,7 @@ class NodeServiceFile:
         forge: tuple[str, int] | None = None,
         auth_primary: bool = False,
         platform: str | None = None,
+        display_name: str | None = None,
     ) -> str:
         """Renders the service file.
 
@@ -71,6 +74,7 @@ class NodeServiceFile:
             auth_primary: Whether the node is the authentication primary; adds `auth=primary`
                 (specs/DREAMFERENCE_AUTH.md §7).
             platform: The node's GPU platform (`gb10`, `strix-halo-linux`); None leaves it out.
+            display_name: Optional name set explicitly for bridge refusal messages.
 
         Returns:
             str: The file's exact text. The instance name is the host name (`%h`).
@@ -91,6 +95,8 @@ class NodeServiceFile:
             records.append(f"auth={AUTH_PRIMARY}")
         if platform:
             records.append(f"platform={platform}")
+        if display_name:
+            records.append(f"{DISPLAY_NAME_RECORD}={display_name}")
         lines = [
             "<?xml version=\"1.0\" standalone='no'?>",
             '<!DOCTYPE service-group SYSTEM "avahi-service.dtd">',
@@ -271,6 +277,7 @@ class NodeServiceFile:
             platform=(current.get("platform") or None)
             if platform is KEEP
             else (str(platform) if platform else None),
+            display_name=current.get(DISPLAY_NAME_RECORD),
         )
         try:
             if cls.service_path.read_text() == text:

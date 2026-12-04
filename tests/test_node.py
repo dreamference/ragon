@@ -3947,28 +3947,25 @@ def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(cap
         if case["content"] is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(case["content"], encoding="utf-8")
+        elif "content_hex" in case:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes.fromhex(case["content_hex"]))
         assert NodeSettings.role() == case["role"], case["name"]
         assert NodeSettings.pinned_primary() == case["primary_id"], case["name"]
         err = capsys.readouterr().err
-        if case["name"] == "malformed":
+        if case["name"] in {"malformed", "invalid_utf8"}:
             assert "malformed" in err and "single" in err
         else:
             assert err == "", case["name"]
 
-    # Invalid UTF-8 bytes and deep nesting (>32 levels, or Python RecursionError depth) warn and return single.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"\xff\xfe{}")
-    capsys.readouterr()
-    assert NodeSettings.role() == ROLE_SINGLE
-    assert "malformed" in capsys.readouterr().err
-
+    # Check the nesting limit and Python recursion-error path.
     path.write_text('{"a": ' + ("[" * 32) + ("]" * 32) + "}", encoding="utf-8")
     capsys.readouterr()
     assert NodeSettings.role() == ROLE_SINGLE
     assert capsys.readouterr().err == ""
 
-    for deep in (33, 2000):
-        path.write_text('{"a": ' + ("[" * deep) + ("]" * deep) + "}", encoding="utf-8")
+    for deep, value in ((32, "0"), (33, ""), (2000, "")):
+        path.write_text('{"a": ' + ("[" * deep) + value + ("]" * deep) + "}", encoding="utf-8")
         capsys.readouterr()
         assert NodeSettings.role() == ROLE_SINGLE
         assert "malformed" in capsys.readouterr().err
@@ -3999,26 +3996,38 @@ def test_node_settings_primary_name_clamps_timeout_and_rejects_hosts_and_address
     assert NodeSettings.short_id("host.local") == "node-unknown"
     assert NodeSettings.short_id("short") == "node-unknown"
 
+    line = f'=;eth0;IPv4;legacy-instance;_ragon-node._tcp;local;legacy-instance.local;192.0.2.10;8000;"node={pin}"'
     monkeypatch.setattr(
         NodeBrowser,
         "browse",
-        classmethod(
-            lambda cls, timeout=6: [
-                {
-                    "node": pin,
-                    "name": "primary-box",
-                    "host": "primary-box.local",
-                    "address": "192.0.2.10",
-                }
-            ]
-        ),
+        classmethod(lambda cls, timeout=6: NodeBrowser.parse(line)),
     )
-    assert NodeSettings.primary_name() == "primary-box"
+    assert NodeSettings.primary_name() == "node-7c1e0c7a"
+    line += ' "display-name=Test Primary"'
+    assert NodeSettings.primary_name() == "Test Primary"
 
-    for bad_name in ("primary-box.local", "192.0.2.10", "fe80::1"):
-        monkeypatch.setattr(
-            NodeBrowser,
-            "browse",
-            classmethod(lambda cls, timeout=6, n=bad_name: [{"node": pin, "name": n}]),
-        )
-        assert NodeSettings.primary_name() == "node-7c1e0c7a"
+
+@pytest.mark.parametrize("name", ["legacy-instance.local", "192.0.2.10", "fe80::1", "two\nlines"])
+def test_node_settings_primary_name_rejects_invalid_explicit_display_name(monkeypatch, name):
+    from dreamference.node import NodeBrowser
+
+    pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
+    NodeSettings.set_pinned_primary(pin)
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(lambda cls, timeout=6: [{"node": pin, "display-name": name}]),
+    )
+    assert NodeSettings.primary_name() == "node-7c1e0c7a"
+
+
+def test_explicit_node_display_name_survives_service_updates(tmp_path, monkeypatch):
+    service = tmp_path / "ragon-node.service"
+    monkeypatch.setattr(NodeServiceFile, "service_path", service)
+    NodeSettings.path().parent.mkdir(parents=True, exist_ok=True)
+    NodeSettings.path().write_text('{"display_name": "Test Primary"}')
+    service.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "1.0", display_name=NodeSettings.display_name())
+    )
+    assert NodeServiceFile.update(state="ready") is True
+    assert (NodeServiceFile.read() or {})["display-name"] == "Test Primary"
