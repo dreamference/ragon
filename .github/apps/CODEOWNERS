@@ -153,6 +153,9 @@
 /ragon-rs/web/                                   @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
+/ragon-rs/src/browser_turns.rs                   @dreamference/agent
+/ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
+/codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-web-rs/                                   @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web

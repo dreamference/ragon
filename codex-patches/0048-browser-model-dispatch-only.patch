@@ -1,0 +1,6 @@
+--- a/codex-rs/codex-mcp/src/runtime.rs
++++ b/codex-rs/codex-mcp/src/runtime.rs
+@@ -653,2 +653,3 @@
+     ) -> anyhow::Result<CallToolResult> {
++        anyhow::ensure!(server != "ragon_browser");
+         self.latest_connections()

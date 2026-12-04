@@ -495,15 +495,15 @@ fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, c
         return None;
     }
     let command = format!("{} browser turn-ended {}", shell_word(exe.to_str()?), shell_word(channel));
-    for event in ["Stop", "Interrupt"] {
-        plan.groups.push(Group {
-            event: event.into(),
-            matcher: None,
-            handlers: vec![Handler { command: command.clone(), timeout: 1, status_message: None }],
-            trusted: true,
-            context_limit: None,
-        });
-    }
+    // Codex can continue after a Stop hook. The lifecycle extension owns completion
+    // and also handles abort when the optional command hook is disabled.
+    plan.groups.push(Group {
+        event: "Interrupt".into(),
+        matcher: None,
+        handlers: vec![Handler { command, timeout: 1, status_message: None }],
+        trusted: true,
+        context_limit: None,
+    });
     Some(format!("mcp_servers.ragon_browser.env.{}={}", ragon_browser::CHANNEL_ENV, toml_string(channel)))
 }
 
@@ -841,19 +841,17 @@ mod tests {
         let hooks = &parsed["hooks"];
         assert_eq!(hooks["Stop"][0]["hooks"][0]["command"].as_str(), Some("./project-hook"));
         let state = hooks["state"].as_table().unwrap();
-        assert_eq!(state.len(), 2);
+        assert_eq!(hooks["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(state.len(), 1);
 
-        for (event, position) in [("Stop", 1), ("Interrupt", 0)] {
-            let group = &hooks[event][position];
-            assert_eq!(group["hooks"][0]["command"].as_str(), Some("'/opt/Ragon Tools/ragon' browser turn-ended '/opt/Ragon Data/browser/turns/1234567890abcdefabcdef12'"));
-            let label = event_label(event);
-            let key = format!("{}:{label}:{position}:0", session_flags_source(false));
-            let identity = toml::Value::try_from(Identity {
-                event_name: &label,
-                group: group.clone().try_into().unwrap(),
-            }).unwrap();
-            assert_eq!(state[&key]["trusted_hash"].as_str(), Some(codex_config::version_for_toml(&identity).as_str()));
-        }
+        let group = &hooks["Interrupt"][0];
+        assert_eq!(group["hooks"][0]["command"].as_str(), Some("'/opt/Ragon Tools/ragon' browser turn-ended '/opt/Ragon Data/browser/turns/1234567890abcdefabcdef12'"));
+        let key = format!("{}:interrupt:0:0", session_flags_source(false));
+        let identity = toml::Value::try_from(Identity {
+            event_name: "interrupt",
+            group: group.clone().try_into().unwrap(),
+        }).unwrap();
+        assert_eq!(state[&key]["trusted_hash"].as_str(), Some(codex_config::version_for_toml(&identity).as_str()));
     }
 
     #[test]
