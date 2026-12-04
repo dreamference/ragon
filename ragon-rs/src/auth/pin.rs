@@ -36,16 +36,68 @@ fn canonical(pem: &str) -> String {
 /// The store cannot be written.
 pub fn check_or_pin(codex_home: &Path, node_id: &str, presented: &str) -> anyhow::Result<Outcome> {
     let target = path(codex_home, node_id);
-    if let Ok(stored) = std::fs::read_to_string(&target) {
-        return Ok(if canonical(&stored) == canonical(presented) { Outcome::Known(target) } else { Outcome::Changed });
+    let _lock = lock_pins(&target)?;
+    match held_matches(&target, presented)? {
+        Some(true) => Ok(Outcome::Known(target)),
+        Some(false) => Ok(Outcome::Changed),
+        None => {
+            write_private(&target, presented.as_bytes())?;
+            Ok(Outcome::Pinned(target))
+        }
     }
-    write_private(&target, presented.as_bytes())?;
-    Ok(Outcome::Pinned(target))
 }
 
-/// Forgets a node's pin (`ragon login --reset-pin`). Returns whether there was one.
+fn lock_pins(target: &Path) -> anyhow::Result<std::fs::File> {
+    let dir = target.parent().context("a pin has no folder")?;
+    std::fs::create_dir_all(dir)?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".pins.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn held_matches(path: &Path, presented: &str) -> std::io::Result<Option<bool>> {
+    match std::fs::read_to_string(path) {
+        Ok(stored) => Ok(Some(canonical(&stored) == canonical(presented))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Check both certificates before adding either. An old bundle cannot erase a held pin.
+pub(crate) fn bundle_pins(home: &Path, id: &str, gate: &str, web: &str) -> anyhow::Result<()> {
+    let target = path(home, id);
+    let _lock = lock_pins(&target)?;
+    let web_path = target.with_file_name("web-ca.pem");
+    let pins = [(&target, gate), (&web_path, web)];
+    let mut missing = Vec::new();
+    for (path, pem) in pins {
+        if pem.is_empty() { continue; }
+        match held_matches(path, pem)? {
+            Some(false) => anyhow::bail!("The join file's certificate for {id} differs from the one this computer holds. Ask the node's owner."),
+            None => missing.push((path, pem)),
+            _ => {}
+        }
+    }
+    for (path, pem) in missing {
+        write_private(path, pem.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Forgets the node's local web and gate pins. Returns whether a pin was removed.
 pub fn reset(codex_home: &Path, node_id: &str) -> bool {
-    std::fs::remove_file(path(codex_home, node_id)).is_ok()
+    let gate = path(codex_home, node_id);
+    let Ok(_lock) = lock_pins(&gate) else { return false };
+    let removed_web = match std::fs::remove_file(gate.with_file_name("web-ca.pem")) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return false,
+    };
+    match std::fs::remove_file(gate) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => removed_web,
+        Err(_) => false,
+    }
 }
 
 /// Writes a file only the current user can read, making its folders.
@@ -139,5 +191,35 @@ pub fn import_into_trust_store(pem: &Path, node_id: &str) {
     for command in trust_commands(std::env::consts::OS, &home, pem, &name) {
         let Some((program, args)) = command.split_first() else { continue };
         let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_joins_never_mix_two_nodes_pins() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let start = std::sync::Barrier::new(2);
+        let claim = |value| {
+            start.wait();
+            bundle_pins(root, "id", value, value).is_ok()
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| claim("first"));
+            let second = scope.spawn(|| claim("second"));
+            assert_ne!(first.join().unwrap(), second.join().unwrap());
+        });
+        let gate = path(root, "id");
+        let held = std::fs::read_to_string(&gate).unwrap();
+        bundle_pins(root, "id", "", "").unwrap();
+        assert_eq!(std::fs::read_to_string(&gate).unwrap(), held);
+        let web = gate.with_file_name("web-ca.pem");
+        assert_eq!(std::fs::read_to_string(&web).unwrap(), held);
+        assert!(reset(root, "id"));
+        assert!(!gate.exists() && !web.exists());
+        assert!(!reset(root, "id"));
     }
 }
