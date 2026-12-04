@@ -2,11 +2,11 @@
 
 specs/DREAMFERENCE_FIT_CARD.md §5 and §10 (row R5). The release workflow runs
 
-    fit_table.py build --release X.Y.Z          fills release/fit-table.json
     fit_embed.py --release X.Y.Z --out dist     writes dist/fit.sh and dist/fit.ps1
 
-so the table in the published scripts is the release's own, never the seed that sits in the
-repository. Nothing is fetched: the scripts carry their table (no network command, §6.1).
+It reads release/fit-table.json, stamps the release version into it and embeds it, so the table
+in the published scripts is the release's own and names the release it ships in.
+Nothing is fetched: the scripts carry their table (no network command, §6.1).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ SINGLE_QUOTE: Final = "'"
 HERE_STRING_END: Final = "\n'@"
 ID_KEY: Final = "id"
 FAMILY_KEY: Final = "family"
+RELEASE_RE: Final = re.compile(r"\d+\.\d+\.\d+")
 
 SH_BLOCK = re.compile(r"(# --- fit-table begin ---\n).*?(\n# --- fit-table end ---)", re.S)
 PS1_BLOCK = re.compile(
@@ -103,18 +104,21 @@ def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
 
     Args:
         table_path: The release table (release/fit-table.json after `fit_table.py build`).
-        release: The release version the table must carry.
+        release: The release version stamped into the embedded table.
         out: The directory the two assets are written to.
 
     Returns:
         The two written paths.
 
     Raises:
-        ValueError: If the table is for another release or a script cannot hold it.
+        ValueError: If the table is missing or unreadable, the release is not X.Y.Z, or a script
+            cannot hold the table.
     """
-    table = json.loads(table_path.read_text(encoding="utf-8"))
-    if table.get("release") != release:
-        raise ValueError(f"the table is for release {table.get('release')!r}, not {release!r}")
+    if not RELEASE_RE.fullmatch(release):
+        raise ValueError(f"the release {release!r} is not X.Y.Z")
+    if not table_path.is_file():
+        raise ValueError(f"the release table {table_path} does not exist")
+    table = {**json.loads(table_path.read_text(encoding="utf-8")), "release": release}
     sh_text = sh_layout(table)
     if SINGLE_QUOTE in sh_text:
         raise ValueError("the table holds a single quote, which fit.sh's quoting cannot carry")
@@ -153,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         paths = build_assets(args.table, args.release, args.out)
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, json.JSONDecodeError) as error:
         sys.stderr.write(f"❌ {error}\n")
         return 1
     for path in paths:

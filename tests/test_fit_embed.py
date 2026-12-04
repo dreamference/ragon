@@ -66,9 +66,16 @@ def test_the_text_outside_the_markers_is_unchanged(tmp_path: Path) -> None:
         assert _stripped(block, out.read_text()) == _stripped(block, source.read_text())
 
 
-def test_a_table_for_another_release_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"not '9\.9\.9'"):
-        fit_embed.build_assets(_table(tmp_path, "0.9.1"), "9.9.9", tmp_path / "dist")
+def test_the_release_is_stamped_into_the_table(tmp_path: Path) -> None:
+    sh_path, _ = fit_embed.build_assets(_table(tmp_path, "0.9.1"), "9.9.9", tmp_path / "dist")
+    assert 'release": "9.9.9"' in sh_path.read_text()
+
+
+def test_a_bad_release_or_missing_table_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"X\.Y\.Z"):
+        fit_embed.build_assets(_table(tmp_path), "v9", tmp_path / "dist")
+    with pytest.raises(ValueError, match="does not exist"):
+        fit_embed.build_assets(tmp_path / "none.json", "9.9.9", tmp_path / "dist")
 
 
 def test_a_single_quote_in_the_table_is_refused(tmp_path: Path) -> None:
@@ -100,7 +107,34 @@ def test_the_embedded_sh_answers_with_its_own_table(tmp_path: Path) -> None:
     assert answer["release"] == "9.9.9" and answer["tier"] == "full"
 
 
-def test_the_release_workflow_publishes_the_assets() -> None:
+def _python_dist_run_text() -> str:
     build = (ROOT / ".github" / "workflows" / "release-build.yml").read_text()
-    assert "scripts/fit_table.py build" in build and "scripts/fit_embed.py" in build
-    assert re.search(r"--out dist\b", build)
+    return build.split("\n  python-dist:", 1)[1].split("\n  desktop:", 1)[0]
+
+
+def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end(
+    tmp_path: Path,
+) -> None:
+    """Run the workflow's own fit_embed command line against a fixture table."""
+    job = _python_dist_run_text()
+    scripts = re.findall(r"^\s*python (scripts/\S+\.py)(.*)$", job, re.M)
+    assert scripts, "python-dist invokes no script"
+    for script, _ in scripts:
+        assert (ROOT / script).is_file(), f"the workflow runs {script}, which does not exist"
+    embed_calls = [args for script, args in scripts if script == "scripts/fit_embed.py"]
+    assert len(embed_calls) == 1
+    assert re.search(r"--out dist\b", embed_calls[0])
+    args = (
+        embed_calls[0]
+        .replace('"$VERSION"', "9.9.9")
+        .replace("--out dist", f"--out {tmp_path}/dist")
+    )
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "fit_embed.py"), *args.split(),
+         "--table", str(_table(tmp_path, "0.0.1"))],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert 'release": "9.9.9"' in (tmp_path / "dist" / "fit.sh").read_text()
+    ps1 = (tmp_path / "dist" / "fit.ps1").read_text()
+    assert '"release": "9.9.9"' in ps1
