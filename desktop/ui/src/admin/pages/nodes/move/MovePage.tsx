@@ -44,11 +44,16 @@ export function MoveBody({ state, primary, onPick, onStart, onBack, onProof }: {
 /** The move-primary wizard on the primary: choose, confirm (with the password), then follow the job to its end. */
 export function MovePage({ nodes, primary, transport }: { nodes: NodeInfo[]; primary: string; transport: MoveTransport }) {
   const [state, setState] = useState<MoveState>(() => choose(nodes, primary));
+  const [tick, setTick] = useState(0);
+  // While the job runs (and while the primary is out of reach, spec 4.6) the job is read again
+  // every few seconds: an unchanged answer bumps the tick so the next read is scheduled.
   useEffect(() => {
     if (state.phase !== "running") return;
-    const timer = setTimeout(() => { void follow(transport, primary, state).then(setState); }, FOLLOW_MS);
+    const timer = setTimeout(() => {
+      void follow(transport, primary, state).then(next => (next === state ? setTick(n => n + 1) : setState(next)));
+    }, FOLLOW_MS);
     return () => clearTimeout(timer);
-  }, [state, transport, primary]);
+  }, [state, tick, transport, primary]);
   const target = "target" in state ? state.target : "";
   return <MoveBody state={state} primary={primary}
     onPick={id => setState(confirm(nodes, primary, id))}
