@@ -354,6 +354,8 @@ pub enum AgentEvent {
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
+    /// An `item/tool/call` for `codex_app.automation_update` (§3.3, §5).
+    AutomationToolCall { id: Value, thread: String, arguments: Value },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
     Uploaded { thread: String, uploads: Vec<Uploaded> },
     /// Where a `/night add` task may go: (path, name).
@@ -498,8 +500,12 @@ pub enum Action {
     /// Start a turn: the text, and each image the model is shown (`localImage`).
     StartTurn { thread: String, text: String, images: Vec<String> },
     Interrupt { thread: String, turn: String },
-    /// A JSON-RPC response to a server request: `{decision: accept|decline}`.
+    /// A JSON-RPC response to a server request: `{decision: accept|decline}` or `DynamicToolResponse`.
     AnswerApproval { id: Value, result: Value },
+    /// Read `/api/automations` for a `view` call of `automation_update`.
+    AutomationView { id: Value, filter_id: Option<String> },
+    /// Carry out a confirmed `create`, `update` or `delete` of `automation_update` after YES.
+    AutomationMutate { id: Value, method: &'static str, path: String, body: Option<Value> },
     /// The persistent part of the state changed.
     Save,
     /// The status line (linked mode only, §19.8).
@@ -533,6 +539,13 @@ pub struct ThreadRef {
 }
 
 #[derive(Clone, Debug)]
+struct PendingAutomation {
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+}
+
+#[derive(Clone, Debug)]
 struct Approval {
     id: Value,
     text: String,
@@ -541,6 +554,18 @@ struct Approval {
     /// The bridge's own question, not the agent's: a file to send back (§19.6) or a Night Shift
     /// task to queue (§19.7).
     local: Option<Local>,
+    /// A pending `automation_update` mutation (`create`, `update`, `delete`) waiting for YES/NO.
+    automation: Option<PendingAutomation>,
+}
+
+impl Approval {
+    fn declined_payload(&self, decision: &str, reason: &str) -> Value {
+        if self.automation.is_some() {
+            crate::automation_tool::tool_reply(false, reason)
+        } else {
+            json!({ "decision": decision })
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -756,13 +781,28 @@ impl Bridge {
                         Some(Local::Night { task, repos }) if input == Input::Yes => {
                             // Several repositories: YES names none, so the question stays.
                             actions.push(Action::Notice(format!("Reply with the repository's number (1–{}), or NO.", repos.len())));
-                            self.approvals.push_front(Approval { id: Value::Null, text: String::new(), deadline_ms: approval.deadline_ms, shown: true, local: Some(Local::Night { task, repos }) });
+                            self.approvals.push_front(Approval { id: Value::Null, text: String::new(), deadline_ms: approval.deadline_ms, shown: true, local: Some(Local::Night { task, repos }), automation: None });
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
                         None => {
-                            let decision = if input == Input::Yes { "accept" } else { "decline" };
-                            actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": decision }) });
+                            let yes = input == Input::Yes;
+                            match (approval.automation, yes) {
+                                (Some(auto), true) => {
+                                    actions.push(Action::AutomationMutate { id: approval.id, method: auto.method, path: auto.path, body: auto.body });
+                                }
+                                (Some(_), false) => {
+                                    actions.push(Action::AnswerApproval {
+                                        id: approval.id,
+                                        result: crate::automation_tool::tool_reply(false, "The user declined the scheduled automation change."),
+                                    });
+                                    actions.push(Action::Notice("Declined.".to_string()));
+                                }
+                                (None, _) => {
+                                    let decision = if yes { "accept" } else { "decline" };
+                                    actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": decision }) });
+                                }
+                            }
                         }
                     }
                     self.show_next_approval(&mut actions);
@@ -966,7 +1006,8 @@ impl Bridge {
         self.queue.clear();
         while let Some(approval) = self.approvals.pop_front() {
             if approval.local.is_none() {
-                actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) });
+                let result = approval.declined_payload("cancel", "Stopped.");
+                actions.push(Action::AnswerApproval { id: approval.id, result });
             }
         }
         match &mut self.phase {
@@ -1009,7 +1050,8 @@ impl Bridge {
             self.queue.clear();
             while let Some(approval) = self.approvals.pop_front() {
                 if approval.local.is_none() {
-                    actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) });
+                    let result = approval.declined_payload("cancel", "The thread is air-gapped.");
+                    actions.push(Action::AnswerApproval { id: approval.id, result });
                 }
             }
             actions.push(Action::Typing(false));
@@ -1080,8 +1122,8 @@ impl Bridge {
                     actions.extend(self.run(thread, message, now));
                 }
             }
-            AgentEvent::ThreadFailed { error } if error.contains("no prompt named \"chat\"") && matches!(self.phase, Phase::Opening { fresh: true, .. }) => {
-                // A `ragon web` from before the phone prompt: an Ask thread, as before.
+            AgentEvent::ThreadFailed { error } if (error.contains("no prompt named \"chat\"") || error.contains("window tool")) && matches!(self.phase, Phase::Opening { fresh: true, .. }) => {
+                // A `ragon web` from before the phone prompt or windowTools: an Ask thread, as before.
                 actions.push(Action::StartAskThread);
             }
             AgentEvent::ThreadFailed { error } => {
@@ -1219,7 +1261,7 @@ impl Bridge {
                     let list: Vec<String> = repos.iter().enumerate().map(|(n, (_, name))| format!("{}. {name}", n + 1)).collect();
                     format!("Queue this for Night Shift tonight?\n\n{preview}\n\nReply with the repository's number, or NO:\n{}", list.join("\n"))
                 };
-                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::Night { task, repos }) });
+                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::Night { task, repos }), automation: None });
                 self.show_next_approval(&mut actions);
             }
             AgentEvent::Made { thread, files, answer } => {
@@ -1239,7 +1281,7 @@ impl Bridge {
                         continue;
                     }
                     let text = format!("Ragon made {name} ({}). Reply YES to get it here, or NO.", size(bytes));
-                    self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::File { thread: thread.clone(), name }) });
+                    self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::File { thread: thread.clone(), name }), automation: None });
                 }
                 self.show_next_approval(&mut actions);
             }
@@ -1332,8 +1374,43 @@ impl Bridge {
                         text.push_str(&format!("\n({})", reason.trim()));
                     }
                     text.push_str("\nReply YES or NO.");
-                    self.approvals.push_back(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None });
+                    self.approvals.push_back(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None });
                     self.show_next_approval(&mut actions);
+                }
+            }
+            AgentEvent::AutomationToolCall { id, thread, arguments } => {
+                if self.airgapped() {
+                    actions.push(Action::AnswerApproval {
+                        id,
+                        result: crate::automation_tool::tool_reply(false, "Ragon is air-gapped."),
+                    });
+                } else {
+                    match crate::automation_tool::parse_call(&arguments, Some(&thread)) {
+                        Err(err) => {
+                            actions.push(Action::AnswerApproval {
+                                id,
+                                result: crate::automation_tool::tool_reply(false, err),
+                            });
+                        }
+                        Ok(crate::automation_tool::AutomationOp::View { id: filter_id }) => {
+                            actions.push(Action::AutomationView { id, filter_id });
+                        }
+                        Ok(op) => {
+                            if let (Some(text), Some((method, path, body))) =
+                                (crate::automation_tool::phone_question(&op), crate::automation_tool::mutation_request(&op))
+                            {
+                                self.approvals.push_back(Approval {
+                                    id,
+                                    text,
+                                    deadline_ms: now + APPROVAL_MS,
+                                    shown: false,
+                                    local: None,
+                                    automation: Some(PendingAutomation { method, path, body }),
+                                });
+                                self.show_next_approval(&mut actions);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1351,7 +1428,8 @@ impl Bridge {
                 self.status = None;
                 while let Some(approval) = self.approvals.pop_front() {
                     if approval.local.is_none() {
-                        actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "cancel" }) });
+                        let result = approval.declined_payload("cancel", "Ragon is air-gapped.");
+                        actions.push(Action::AnswerApproval { id: approval.id, result });
                     }
                 }
                 if let Phase::Running { thread, turn, stopping, .. } = &mut self.phase {
@@ -1474,7 +1552,8 @@ impl Bridge {
                 };
                 actions.push(Action::Notice(line.to_string()));
             } else {
-                actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": "decline" }) });
+                let result = approval.declined_payload("decline", "No reply in 10 minutes; declined.");
+                actions.push(Action::AnswerApproval { id: approval.id, result });
                 actions.push(Action::Notice("No reply in 10 minutes, so I declined it.".to_string()));
             }
             self.show_next_approval(&mut actions);
@@ -2458,5 +2537,80 @@ mod tests {
         let capped_inline = auto_report_text(&inline_link_only).unwrap();
         assert_eq!(capped_inline.chars().count(), AUTO_REPORT_CHARS);
         assert!(capped_inline.ends_with("…\nragon://automations/run-9"), "{capped_inline}");
+    }
+
+    #[test]
+    fn automation_update_views_directly_and_asks_yes_no_before_create_update_or_delete() {
+        let mut b = connected();
+        b.on_message(msg("schedule a daily lint", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 1);
+
+        // View needs no YES/NO.
+        let view = b.on_agent(
+            AgentEvent::AutomationToolCall { id: json!(11), thread: "t1".to_string(), arguments: json!({ "mode": "view" }) },
+            2,
+        );
+        assert_eq!(view, vec![Action::AutomationView { id: json!(11), filter_id: None }]);
+
+        // Invalid weekday (#36225) fails immediately without asking YES/NO.
+        let bad = b.on_agent(
+            AgentEvent::AutomationToolCall {
+                id: json!(12),
+                thread: "t1".to_string(),
+                arguments: json!({ "mode": "create", "name": "Bad", "prompt": "x", "rrule": "FREQ=WEEKLY;BYDAY=MON" }),
+            },
+            3,
+        );
+        assert!(matches!(&bad[0], Action::AnswerApproval { id, result } if *id == json!(12) && result["success"] == false));
+
+        // Create asks YES/NO; NO declines without mutating.
+        let create = b.on_agent(
+            AgentEvent::AutomationToolCall {
+                id: json!(13),
+                thread: "t1".to_string(),
+                arguments: json!({ "mode": "create", "name": "Daily Lint", "prompt": "Run clippy.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }),
+            },
+            4,
+        );
+        assert!(notices(&create)[0].contains("Daily Lint") && notices(&create)[0].ends_with("Reply YES or NO."));
+        let no = b.on_message(msg("no", 2), 5);
+        assert!(no.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(13) && result["success"] == false)));
+        assert!(!no.iter().any(|a| matches!(a, Action::AutomationMutate { .. })));
+
+        // Update asks YES/NO; YES mutates only the supplied field.
+        let upd = b.on_agent(
+            AgentEvent::AutomationToolCall {
+                id: json!(14),
+                thread: "t1".to_string(),
+                arguments: json!({ "mode": "update", "id": "daily-lint", "status": "PAUSED" }),
+            },
+            6,
+        );
+        assert!(notices(&upd)[0].contains("daily-lint") && notices(&upd)[0].contains("status=PAUSED"));
+        let yes = b.on_message(msg("yes", 3), 7);
+        assert!(yes.contains(&Action::AutomationMutate {
+            id: json!(14),
+            method: "PATCH",
+            path: "/api/automations/daily-lint".to_string(),
+            body: Some(json!({ "status": "PAUSED" })),
+        }));
+
+        // Delete asks YES/NO; YES sends DELETE.
+        let del = b.on_agent(
+            AgentEvent::AutomationToolCall {
+                id: json!(15),
+                thread: "t1".to_string(),
+                arguments: json!({ "mode": "delete", "id": "daily-lint" }),
+            },
+            8,
+        );
+        assert!(notices(&del)[0].contains("Delete scheduled automation `daily-lint`?"));
+        let yes_del = b.on_message(msg("yes", 4), 9);
+        assert!(yes_del.contains(&Action::AutomationMutate {
+            id: json!(15),
+            method: "DELETE",
+            path: "/api/automations/daily-lint".to_string(),
+            body: None,
+        }));
     }
 }

@@ -27,7 +27,7 @@ struct Log {
 
 impl Log {
     fn methods(&self) -> Vec<String> {
-        self.requests.lock().unwrap().iter().filter(|(m, _)| m != "web").map(|(m, _)| m.clone()).collect()
+        self.requests.lock().unwrap().iter().filter(|(m, _)| m != "web" && m != "webRequest").map(|(m, _)| m.clone()).collect()
     }
     fn params(&self, method: &str) -> Vec<Value> {
         self.requests.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
@@ -154,10 +154,12 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                 }
                 AgentCommand::WebRequest { method, path, body, reply } => {
                     agent_log.requests.lock().unwrap().push(("web_request".to_string(), json!({ "method": method, "path": path, "body": body })));
-                    let answer = if method == "PATCH" && path == "/api/automations/daily" {
-                        Ok(json!({ "automation": { "id": "daily" } }))
-                    } else {
-                        Err("not found".to_string())
+                    let answer = match (method.as_str(), path.as_str()) {
+                        ("GET", "/api/automations") => Ok(json!({ "machine": "node-1", "automations": [{ "id": "daily-check", "name": "Daily Check" }] })),
+                        ("POST", "/api/automations") => Ok(json!({ "automation": { "id": "daily-check", "file": body } })),
+                        ("PATCH", p) if p.starts_with("/api/automations/") => Ok(json!({ "automation": { "id": &p["/api/automations/".len()..], "patch": body } })),
+                        ("DELETE", p) if p.starts_with("/api/automations/") => Ok(json!({ "deleted": &p["/api/automations/".len()..] })),
+                        _ => Err(format!("unexpected {method} {path}")),
                     };
                     let _ = reply.send(answer);
                 }
@@ -286,7 +288,7 @@ async fn a_first_message_starts_an_ask_thread_and_streams_the_answer() {
     assert_eq!(next(&mut rig.telegram).await, Outbound::Draft { chat: CHAT.into(), text: String::new() });
     settle().await;
     assert_eq!(rig.log.methods(), vec!["thread/start", "thread/name/set", "turn/start"]);
-    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat" }));
+    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
     assert_eq!(rig.log.params("thread/name/set")[0]["name"], "What is the weather in Paris today?");
     assert_eq!(rig.log.params("turn/start")[0]["input"][0]["text"], "What is the weather in Paris today?");
 
@@ -705,7 +707,7 @@ async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
     rig.inbound.send(text(CHAT, "hello")).unwrap();
     settle().await;
     let starts = rig.log.params("thread/start");
-    assert_eq!(starts, vec![json!({ "prompt": "chat" }), json!({ "prompt": "ask" })]);
+    assert_eq!(starts, vec![json!({ "prompt": "chat", "windowTools": ["automation_update"] }), json!({ "prompt": "ask" })]);
     assert_eq!(rig.log.params("turn/start").len(), 1);
 }
 
@@ -1608,4 +1610,106 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+}
+
+#[tokio::test]
+async fn automation_update_views_at_once_and_asks_yes_no_before_create_update_or_delete() {
+    let mut rig = rig("auto-tool", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "set up a daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    // View runs without asking YES/NO.
+    rig.events
+        .send(json!({
+            "id": 401,
+            "method": "item/tool/call",
+            "params": { "threadId": "th1", "turnId": "tu1", "callId": "c1", "namespace": "codex_app", "tool": "automation_update", "arguments": { "mode": "view" } }
+        }))
+        .unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("web_request"), vec![json!({ "method": "GET", "path": "/api/automations", "body": null })]);
+    assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(401));
+    assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], true);
+
+    // Create asks YES/NO first; NO writes nothing.
+    rig.events
+        .send(json!({
+            "id": 402,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c2",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Daily Check", "prompt": "Run checks.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: ask_text, options, .. } = next(&mut rig.telegram).await else { panic!("expected approval card") };
+    assert!(ask_text.contains("Daily Check") && ask_text.contains("Reply YES or NO."), "{ask_text}");
+    assert_eq!(options, vec!["Yes".to_string(), "No".to_string()]);
+    assert_eq!(rig.log.params("web_request").len(), 1, "nothing written before YES");
+
+    rig.inbound.send(text(CHAT, "NO")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(rig.log.params("web_request").len(), 1, "NO writes nothing");
+    assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(402));
+    assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+
+    // Update asks YES/NO; YES patches only the supplied field.
+    rig.events
+        .send(json!({
+            "id": 403,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c3",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "update", "id": "daily-check", "status": "PAUSED" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: upd_text, .. } = next(&mut rig.telegram).await else { panic!("expected update approval") };
+    assert!(upd_text.contains("daily-check") && upd_text.contains("status=PAUSED"), "{upd_text}");
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(
+        rig.log.params("web_request").last().unwrap(),
+        &json!({ "method": "PATCH", "path": "/api/automations/daily-check", "body": { "status": "PAUSED" } })
+    );
+    assert_eq!(rig.log.responses.lock().unwrap()[2].0, json!(403));
+    assert_eq!(rig.log.responses.lock().unwrap()[2].1["success"], true);
+
+    // Delete asks YES/NO; YES sends DELETE.
+    rig.events
+        .send(json!({
+            "id": 404,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c4",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "delete", "id": "daily-check" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: del_text, .. } = next(&mut rig.telegram).await else { panic!("expected delete approval") };
+    assert!(del_text.contains("Delete scheduled automation `daily-check`?"), "{del_text}");
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(
+        rig.log.params("web_request").last().unwrap(),
+        &json!({ "method": "DELETE", "path": "/api/automations/daily-check", "body": null })
+    );
+    assert_eq!(rig.log.responses.lock().unwrap()[3].0, json!(404));
+    assert_eq!(rig.log.responses.lock().unwrap()[3].1["success"], true);
 }

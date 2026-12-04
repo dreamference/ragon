@@ -789,7 +789,7 @@ impl Daemon {
                     let _ = self.signal.call("sendReceipt", rpc::receipt_params(&owner, timestamp)).await;
                 }
             }
-            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat" }), Pending::OpenThread).await,
+            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": ["automation_update"] }), Pending::OpenThread).await,
             Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
@@ -905,6 +905,38 @@ impl Daemon {
                 {
                     self.disconnect().await;
                 }
+            }
+            Action::AutomationView { id, filter_id } => {
+                let result = match agent::web_request(self.config.port, &self.cookie, "GET", "/api/automations", None).await {
+                    Ok(list) => match crate::automation_tool::format_view_response(&list, filter_id.as_deref()) {
+                        Ok(text) => crate::automation_tool::tool_reply(true, text),
+                        Err(err) => crate::automation_tool::tool_reply(false, err),
+                    },
+                    Err(err) => crate::automation_tool::tool_reply(false, err),
+                };
+                if let Some(agent) = self.agent.as_mut()
+                    && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
+                {
+                    self.disconnect().await;
+                }
+            }
+            Action::AutomationMutate { id, method, path, body } => {
+                let (result, notice) = match agent::web_request(self.config.port, &self.cookie, method, &path, body.as_ref()).await {
+                    Ok(res) => (
+                        crate::automation_tool::tool_reply(true, serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string())),
+                        "Approved.".to_string(),
+                    ),
+                    Err(err) => (
+                        crate::automation_tool::tool_reply(false, err.clone()),
+                        format!("Scheduled automation failed: {err}"),
+                    ),
+                };
+                if let Some(agent) = self.agent.as_mut()
+                    && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
+                {
+                    self.disconnect().await;
+                }
+                self.send_text(&Styled::plain(&notice)).await;
             }
             Action::Save => self.save_conversation(),
             Action::CheckUse { thread, title } => {
