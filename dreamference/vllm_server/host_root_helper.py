@@ -41,6 +41,9 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
+
 from dreamference.vllm_server.host_root_helper_refusal import HelperRefusedError
 
 HELPER_PATH: Final[str] = "/usr/local/sbin/ragon-node-root"
@@ -612,6 +615,9 @@ case "$verb" in
     primary-key)
         work=$(mktemp -d)
         need_ticket primary-key "$@"
+        printf '%s\n' "$2" > "$work/replacement.pub"
+        ssh-keygen -l -f "$work/replacement.pub" > /dev/null 2>&1 \
+            || die "refused: invalid replacement ticket key"
         awk -v key="$2" '
             /^pinned_ticket_key\(\) \{$/ { print; getline; print; print key; skip = 1; next }
             skip && $0 == "@PIN_END@" { skip = 0 }
@@ -765,13 +771,14 @@ class HostRootHelper:
         """
         from dreamference.hardware.adapter_signature import RELEASE_KEYS
 
-        if ticket_key is not None and not SSH_PUBLIC_KEY.fullmatch(ticket_key.strip()):
-            raise HelperRefusedError("ticket_key")
+        if ticket_key is not None:
+            ticket_key = ticket_key.strip()
+            cls._validate_ticket_key(ticket_key)
         if node_id is not None and not NODE_ID.fullmatch(node_id):
             raise ValueError(f"not a node id: {node_id!r}")
         texts = {
             "release_keys": "".join(f"{key}\n" for key in RELEASE_KEYS),
-            "ticket_key": "" if ticket_key is None else ticket_key.strip() + "\n",
+            "ticket_key": "" if ticket_key is None else ticket_key + "\n",
             "desktop_profile": cls._normalized_desktop_profile(desktop_profile),
             "packages": "".join(f"{name}\n" for name in PACKAGES),
             "node_id": "" if node_id is None else node_id + "\n",
@@ -782,6 +789,19 @@ class HostRootHelper:
             if PIN_END in text.splitlines() or NUL in text:
                 raise HelperRefusedError("pin_text", name=name)
         return texts
+
+    @staticmethod
+    def _validate_ticket_key(line: str) -> None:
+        if not SSH_PUBLIC_KEY.fullmatch(line):
+            raise HelperRefusedError("ticket_key")
+        key_text = " ".join(line.split(" ", 2)[:2]).encode("ascii")
+        try:
+            key = load_ssh_public_key(key_text)
+        except (ValueError, UnsupportedAlgorithm) as error:
+            raise HelperRefusedError("ticket_key") from error
+        # Reject encodings OpenSSH may refuse even when the decoded key is valid.
+        if key.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH) != key_text:
+            raise HelperRefusedError("ticket_key")
 
     @staticmethod
     def _normalized_desktop_profile(desktop_profile: str) -> str:

@@ -170,6 +170,10 @@ PROFILE = 'abi <abi/4.0>,\nprofile ragon-desktop-dev "/opt/ragon/ragon" flags=(u
 TICKET_KEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID9fepZtRT+cn9Roml1KUiajE3qErFfCPwUzhS4S6WsK admin-ticket"
 )
+INVALID_TICKET_KEY_BLOBS = (
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=",  # Algorithm only.
+    TICKET_KEY.replace("ssh-ed25519", "ecdsa-sha2-nistp256"),  # Mismatched algorithm.
+)
 # What `ssh-keygen -lf` prints for the two keys.
 TICKET_PRINT = "SHA256:N1oMmtO8qZzuB5q2ztMRtwwnTAMOg3Q/MoQsm3Mdw6U"
 RELEASE_PRINT = "SHA256:jJFz+58pRIsOwhybW+1STmSODE+gA2rz9OnqIsVxukI"
@@ -650,6 +654,7 @@ def test_the_pinned_blocks_print_exactly_the_pinned_text_under_sh(tmp_path):
         TICKET_KEY + "\nssh-ed25519 AAAA second",
         "ssh-rsa AAAAB3NzaC1yc2E= old",
         TICKET_KEY.replace("admin-ticket", "x'; reboot #"),
+        *INVALID_TICKET_KEY_BLOBS,
     ],
 )
 def test_a_ticket_key_that_is_not_one_public_key_line_is_refused(
@@ -725,6 +730,24 @@ def test_the_helper_s_key_pattern_for_grep_is_the_one_python_checks_with(helper)
     for line in (TICKET_KEY, "ecdsa-sha2-nistp256 AAAAB3Nz=", "ssh-rsa AAAA", "x y"):
         result = helper("primary-key", "set", line)
         assert result.returncode == (1 if SSH_PUBLIC_KEY.fullmatch(line) else 2)
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+@pytest.mark.parametrize("bad", INVALID_TICKET_KEY_BLOBS)
+def test_signed_rotation_rejects_an_invalid_public_key_and_keeps_the_old_pin(
+    tmp_path, monkeypatch, bad
+):
+    box = Box(tmp_path, monkeypatch)
+    before = box.script_path.read_text()
+
+    result = box.verb("primary-key", ["set", bad])
+
+    assert result.returncode == 1
+    assert "invalid replacement ticket key" in result.stderr
+    assert box.script_path.read_text() == before
+    rotation = box.verb("primary-key", ["set", box.other_pub], job="job-2")
+    assert rotation.returncode == 0, rotation.stderr
+    assert box.pinned("ticket_key") == box.other_pub + "\n"
 
 
 @pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
