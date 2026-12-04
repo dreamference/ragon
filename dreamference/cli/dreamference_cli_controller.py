@@ -1902,7 +1902,7 @@ class DreamferenceCLIController:
         )
 
         # Command: ragon-admin diffusion-model. Absent while diffusion is switched off
-        # (DIFFUSION_ENABLED), so it is neither listed nor accepted.
+        # in Labs by default, so it is neither listed nor accepted.
         diffusion_on = ModelMatrixRegistry.diffusion_enabled()
         diffusion_model_parser = None
         if diffusion_on:
