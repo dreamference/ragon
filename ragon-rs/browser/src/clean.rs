@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+const METRICS_CONSENT_FILE: &str = "Consent To Send Stats";
+#[cfg(target_os = "macos")]
+const CRASHPAD_DIRECTORY: &str = "Ragon Crashpad";
 const BACKGROUND_OFF_SWITCHES: &[&str] = &[
     // Chromium also uses this switch to skip Safe Browsing list updates.
     "--disable-background-networking",
@@ -91,7 +94,14 @@ impl CleanBrowser {
         #[cfg(target_os = "linux")]
         command.arg("--disable-crashpad-for-testing");
         #[cfg(target_os = "macos")]
-        command.arg("--use-mock-keychain");
+        {
+            // Crashpad starts before Chromium applies Local State. Use the clean profile's
+            // own database and Chromium's unattended upload check in both display modes.
+            command
+                .arg("--use-mock-keychain")
+                .env("BREAKPAD_DUMP_LOCATION", CRASHPAD_DIRECTORY)
+                .env("CHROME_HEADLESS", "1");
+        }
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -424,6 +434,16 @@ impl Profile {
     fn prepare(&self) -> io::Result<File> {
         let profile =
             owned_dir(&self.root, "profile", true, 0o077)?.expect("profile creation requested");
+        // Branded Chrome checks this separate consent marker before reading Local State.
+        // Unlink only from the locked clean profile, and abort on an unexpected error.
+        match unlinkat(&profile, METRICS_CONSENT_FILE, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => (),
+            Err(error) => return Err(error.into()),
+        }
+        #[cfg(target_os = "macos")]
+        owned_dir(&profile, CRASHPAD_DIRECTORY, true, 0o077)?
+            .expect("Crashpad directory creation requested");
+
         let default = owned_dir(&profile, "Default", true, 0o022)?
             .expect("Chromium Default creation requested");
         apply_preferences(
@@ -437,6 +457,10 @@ impl Profile {
                 (&["autofill", "credit_card_enabled"], false.into()),
                 (&["signin", "allowed"], false.into()),
                 (&["signin", "allowed_on_next_startup"], false.into()),
+                // SessionStartupPref::kPrefValueNewTab lets the explicit about:blank win.
+                (&["session", "restore_on_startup"], 5.into()),
+                // Chromium can append pinned tabs even when an explicit URL is given.
+                (&["pinned_tabs"], json!([])),
                 // Chromium's NetworkPredictionOptions::kDisabled.
                 (&["net", "network_prediction_options"], 2.into()),
             ],
@@ -446,6 +470,8 @@ impl Profile {
             "Local State",
             &[
                 (&["dns_over_https", "mode"], "off".into()),
+                // Chromium treats a recorded restart as a request to restore the session.
+                (&["was", "restarted"], false.into()),
                 (
                     &["user_experience_metrics", "reporting_enabled"],
                     false.into(),
@@ -725,6 +751,8 @@ done
 printf '%s\n' "$@" > "$profile/launch-args"
 cp "$profile/Default/Preferences" "$profile/launch-preferences"
 cp "$profile/Local State" "$profile/launch-local-state"
+[[ ! -e "$profile/Consent To Send Stats" && ! -L "$profile/Consent To Send Stats" ]]
+printf '%s\n' "${CHROME_HEADLESS:-}" "${BREAKPAD_DUMP_LOCATION:-}" > "$profile/launch-crash-env"
 printf '%s\n' "${headless:-false}" > "$profile/headless"
 IFS= read -r -d '' request <&3
 [[ "$request" = *'"method":"Browser.getVersion"'* ]]
@@ -747,6 +775,7 @@ printf 'closed\n' >> "$profile/session"
             json!({
                 "dns_over_https": {"mode": "off"},
                 "user_experience_metrics": {"reporting_enabled": false},
+                "was": {"restarted": false},
             })
         );
         assert_eq!(
@@ -758,6 +787,8 @@ printf 'closed\n' >> "$profile/session"
                 "autofill": {"profile_enabled": false, "credit_card_enabled": false},
                 "signin": {"allowed": false, "allowed_on_next_startup": false},
                 "net": {"network_prediction_options": 2},
+                "pinned_tabs": [],
+                "session": {"restore_on_startup": 5},
             })
         );
         assert_eq!(
@@ -779,6 +810,10 @@ printf 'closed\n' >> "$profile/session"
             "closed\n"
         );
 
+        fs::write(profile.join(METRICS_CONSENT_FILE), "").unwrap();
+        let storage = profile.join("Default/Local Storage");
+        fs::create_dir(&storage).unwrap();
+        fs::write(storage.join("site-data"), "keep").unwrap();
         fs::write(
             profile.join("Default/Preferences"),
             json!({
@@ -789,6 +824,7 @@ printf 'closed\n' >> "$profile/session"
                 "signin": {"allowed": true, "allowed_on_next_startup": true},
                 "net": {"network_prediction_options": 0},
                 "session": {"restore_on_startup": 1},
+                "pinned_tabs": [{"url": "https://example.test/"}],
             })
             .to_string(),
         )
@@ -799,6 +835,7 @@ printf 'closed\n' >> "$profile/session"
                 "dns_over_https": {"mode": "automatic"},
                 "user_experience_metrics": {"reporting_enabled": true},
                 "profile": {"last_used": "Default"},
+                "was": {"restarted": true},
             })
             .to_string(),
         )
@@ -810,6 +847,7 @@ printf 'closed\n' >> "$profile/session"
             json!({
                 "dns_over_https": {"mode": "off"},
                 "user_experience_metrics": {"reporting_enabled": false},
+                "was": {"restarted": false},
                 "profile": {"last_used": "Default"},
             })
         );
@@ -822,8 +860,13 @@ printf 'closed\n' >> "$profile/session"
                 "autofill": {"profile_enabled": false, "credit_card_enabled": false},
                 "signin": {"allowed": false, "allowed_on_next_startup": false},
                 "net": {"network_prediction_options": 2},
-                "session": {"restore_on_startup": 1},
+                "pinned_tabs": [],
+                "session": {"restore_on_startup": 5},
             })
+        );
+        assert_eq!(
+            fs::read_to_string(storage.join("site-data")).unwrap(),
+            "keep"
         );
         assert_eq!(
             fs::read_to_string(profile.join("headless")).unwrap(),
@@ -853,6 +896,7 @@ printf 'closed\n' >> "$profile/session"
     fn assert_background_off(profile: &Path) {
         let captured = fs::read_to_string(profile.join("launch-args")).unwrap();
         let args: Vec<_> = captured.lines().collect();
+        assert_eq!(args.last(), Some(&"about:blank"));
         for expected in [
             "--disable-background-networking",
             "--disable-component-update",
@@ -870,6 +914,14 @@ printf 'closed\n' >> "$profile/session"
             "--use-mock-keychain",
         ] {
             assert!(args.contains(&expected), "missing {expected}");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(profile.join(CRASHPAD_DIRECTORY).is_dir());
+            assert_eq!(
+                fs::read_to_string(profile.join("launch-crash-env")).unwrap(),
+                format!("1\n{CRASHPAD_DIRECTORY}\n")
+            );
         }
         let disabled_features: Vec<_> = args
             .iter()
