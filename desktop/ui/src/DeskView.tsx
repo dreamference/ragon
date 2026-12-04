@@ -147,11 +147,13 @@ export function DeskWorkspace(props: DeskWorkspaceProps) {
   };
 
   return <DeskWorkspaceContent {...props} snapshot={snap} openDirs={openDirs} selectFile={selectFile}
+    previewRevision={turns.findLast((turn) => turn.status === "completed")?.id}
     toggleSubfolder={toggleSubfolder} refresh={() => void session.refresh()} />;
 }
 
 export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "initialEntries"> & {
   snapshot: DeskSnapshot;
+  previewRevision?: string;
   openDirs: ReadonlySet<string>;
   selectFile: (path: string) => void;
   toggleSubfolder: (path: string) => void;
@@ -248,7 +250,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
             {shownFile ? (
               artifactKind(shownFile) ? (
                 <ArtifactView
-                  key={shownFile}
+                  key={shownFile + (props.previewRevision ?? "")}
                   path={shownFile}
                   line={null}
                   root={root}

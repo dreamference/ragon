@@ -8,7 +8,7 @@ import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import { ScriptedServer } from "./scripted-server";
-import { initialState, reduce } from "./store";
+import { initialState, reduce, type TurnView } from "./store";
 
 const root = "/work/documents";
 const file = (fileName: string) => ({ fileName, isFile: true, isDirectory: false });
@@ -118,6 +118,36 @@ describe("the plain Work view", () => {
       expect(html).toContain("Show details");
     } finally {
       stop();
+      session.stop();
+    }
+  });
+
+  it("keeps the preview on the latest output, including an opaque script or an unopened subfolder", async () => {
+    let entries = [file("budget.csv"), { fileName: "exports", isFile: false, isDirectory: true }];
+    const server = new ScriptedServer({
+      "fs/readDirectory": ({ path }) => ({ entries: path === root ? entries : [file("report.docx")] }),
+      "fs/watch": () => ({}),
+      "fs/unwatch": () => ({}),
+    });
+    const session = new DeskFolderSession(root, server.client, server.listen);
+    const turn = (id: string, text: string): TurnView => ({
+      id, status: "completed", items: [command(id, text)], error: null, diff: null,
+    });
+
+    try {
+      await session.start();
+      const first = turn("first", `python3 -c 'doc.save("exports/report.docx")'`);
+      session.setTurns([first]);
+      await session.refresh(first);
+      expect(session.snapshot().selectedFile).toBe(root + "/exports/report.docx");
+
+      entries = [...entries, file("summary.docx")];
+      const second = turn("second", "python3 make_summary.py");
+      session.setTurns([first, second]);
+      await session.refresh(second);
+      expect(session.snapshot().selectedFile).toBe(root + "/summary.docx");
+      expect(session.snapshot().marks.get(root + "/summary.docx")).toBe("new");
+    } finally {
       session.stop();
     }
   });

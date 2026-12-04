@@ -363,28 +363,32 @@ export function deskFileList(
   return kept.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
 }
 
+function producedPaths(cwd: string, turn: TurnView): string[] {
+  return turn.items.flatMap((item) => {
+    if (item.type === "fileChange" && item.status === "completed") {
+      return item.changes.filter((change) => change.kind.type !== "delete").map((change) => deskPath(cwd, change.path));
+    }
+    if (item.type === "commandExecution" && item.source !== "userShell" && item.status === "completed" && item.exitCode === 0) {
+      return writtenDeskFiles(item.command, item.cwd);
+    }
+    if (item.type === "imageGeneration" && item.savedPath) return [deskPath(cwd, item.savedPath)];
+    return [];
+  }).filter((path) => visibleDeskFile(cwd, path));
+}
+
 /** The most recent produced file still present in the folder. */
 function lastProducedFile(
   cwd: string,
   turns: readonly TurnView[],
   marks: ReadonlyMap<string, DeskFileMark>,
   present: ReadonlySet<string>,
+  observed: ReadonlyMap<string, string>,
 ): string | null {
   for (const turn of [...turns].reverse()) {
-    for (const item of [...turn.items].reverse()) {
-      if (item.type === "fileChange" && item.status === "completed") {
-        for (const change of [...item.changes].reverse()) {
-          const path = deskPath(cwd, change.path);
-          if (change.kind.type !== "delete" && present.has(path)) return path;
-        }
-      } else if (item.type === "commandExecution" && item.source !== "userShell" && item.status === "completed" && item.exitCode === 0) {
-        const path = writtenDeskFiles(item.command, item.cwd).reverse().find((file) => present.has(file));
-        if (path) return path;
-      } else if (item.type === "imageGeneration" && item.savedPath) {
-        const path = deskPath(cwd, item.savedPath);
-        if (present.has(path)) return path;
-      }
-    }
+    const named = producedPaths(cwd, turn).reverse().find((file) => present.has(file));
+    if (named) return named;
+    const noticed = [...observed].reverse().find(([file, id]) => id === turn.id && present.has(file));
+    if (noticed) return noticed[0];
   }
   return [...marks].reverse().find(([path, mark]) => mark !== "removed" && present.has(path))?.[0] ?? null;
 }
@@ -603,6 +607,7 @@ export class DeskFolderSession {
   private listings: Record<string, FsReadDirectoryEntry[]> = {};
   private baseline = new Map<string, Set<string>>();
   private touched = new Set<string>();
+  private observed = new Map<string, string>();
   private chosenFile: string | null = null;
   private lastAutoFile: string | null = null;
   private turns: readonly TurnView[] = [];
@@ -635,13 +640,16 @@ export class DeskFolderSession {
       if (notification.method !== "fs/changed") return;
       const dir = this.watches.get(notification.params.watchId);
       if (!dir) return;
-      if (this.turns.some((turn) => turn.status === "inProgress")) {
+      const active = this.turns.find((turn) => turn.status === "inProgress");
+      if (active) {
         for (const raw of notification.params.changedPaths) {
           const path = deskPath(dir, raw);
-          if (visibleDeskFile(this.root, path)) this.touched.add(path);
+          if (!visibleDeskFile(this.root, path)) continue;
+          this.touched.add(path);
+          this.observe(path, active.id);
         }
       }
-      void this.readDir(dir);
+      void this.readDir(dir, active?.id);
     });
     await this.openSubfolder(this.root);
   }
@@ -668,7 +676,7 @@ export class DeskFolderSession {
     this.turns = turns;
     this.emit();
     if (latest && latest.status !== "inProgress" && (previous?.id !== latest.id || previous.status !== latest.status)) {
-      void this.refresh();
+      void this.refresh(latest);
     }
   }
 
@@ -690,19 +698,46 @@ export class DeskFolderSession {
     await this.readDir(dir);
   }
 
-  async refresh(): Promise<void> {
-    await Promise.all([this.root, ...Object.keys(this.listings).filter((dir) => dir !== this.root)].map((dir) => this.readDir(dir)));
+  async refresh(turn?: TurnView): Promise<void> {
+    const dirs = new Set([this.root, ...Object.keys(this.listings)]);
+    if (turn) {
+      // Also find outputs in subfolders that the user has not opened in the tree.
+      const parentLength = this.root.replace(/\/+$/, "").length;
+      const limit = dirs.size + 24;
+      for (const path of producedPaths(this.root, turn).slice(-16)) {
+        const folders = path.slice(parentLength + 1).split("/").slice(0, -1);
+        let dir = this.root;
+        for (const folder of folders) {
+          if (dirs.size >= limit) break;
+          dir = joinPath(dir, folder);
+          dirs.add(dir);
+        }
+      }
+    }
+    await Promise.all([...dirs].map((dir) => this.readDir(dir, turn?.id)));
   }
 
-  private async readDir(dir: string): Promise<void> {
+  private observe(path: string, turnId: string): void {
+    this.observed.delete(path);
+    this.observed.set(path, turnId);
+  }
+
+  private async readDir(dir: string, turnId?: string): Promise<void> {
     if (!this.stopListen) return;
     const read = Symbol();
     this.pendingReads.set(dir, read);
     try {
       const { entries } = await this.client.request("fs/readDirectory", { path: dir });
       if (this.pendingReads.get(dir) !== read) return;
+      const previous = this.listings[dir] ? deskFiles(dir, this.listings[dir]) : this.baseline.get(dir);
+      const files = deskFiles(dir, entries);
       this.listings = { ...this.listings, [dir]: entries };
-      if (!this.baseline.has(dir)) this.baseline.set(dir, deskFiles(dir, entries));
+      if (!this.baseline.has(dir)) this.baseline.set(dir, files);
+      if (turnId && previous) {
+        for (const path of files) {
+          if (!previous.has(path) && visibleDeskFile(this.root, path)) this.observe(path, turnId);
+        }
+      }
       this.emit();
     } catch {
       // A failed read is not evidence that the files were removed.
@@ -725,7 +760,7 @@ export class DeskFolderSession {
 
     const marks = deskChanges(this.root, this.turns, this.baseline, listings, this.touched);
     const present = new Set(Object.entries(listings).flatMap(([dir, entries]) => [...deskFiles(dir, entries)]));
-    const producedFile = lastProducedFile(this.root, this.turns, marks, present);
+    const producedFile = lastProducedFile(this.root, this.turns, marks, present, this.observed);
     return { listings, marks, present, producedFile };
   }
 
