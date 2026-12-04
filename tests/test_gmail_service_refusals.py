@@ -386,7 +386,10 @@ def test_an_attachment_error_from_the_account_holding_the_message_is_not_hidden(
     """Without an account prefix, "no attachment with that number" is not answered "not found"."""
     first = _Mailbox()
     second = _Mailbox()
-    answers = {id(first): None, id(second): {"error": "That message has no attachment with that number."}}
+    answers = {
+        id(first): None,
+        id(second): {"error": "That message has no attachment with that number."},
+    }
     monkeypatch.setattr(
         GmailSearchService,
         "_read_by_gmail_id",
