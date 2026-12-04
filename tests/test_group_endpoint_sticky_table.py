@@ -47,6 +47,22 @@ def test_cap_evicts_least_recently_used() -> None:
     assert [table.get("u", k) for k in "acd"] == ["n", "n", "n"]
 
 
+def test_idle_expiry_after_clock_moves_backwards() -> None:
+    clock = Clock()
+    table = StickyTable(clock=clock, idle_expiry_s=10)
+    table.put("u", "a", "n")
+    clock.now = 1001.0
+    table.put("u", "b", "n")
+    clock.now = 990.0
+    assert table.get("u", "a") == "n"
+    clock.now = 991.0
+    table.put("u", "c", "n")
+    assert table.keys_of("u") == [("b", "n", 1001.0), ("a", "n", 990.0), ("c", "n", 991.0)]
+
+    clock.now = 1000.0
+    assert table.keys_of("u") == [("b", "n", 1001.0), ("c", "n", 991.0)]
+
+
 def test_default_cap_is_100000() -> None:
     table = StickyTable(clock=Clock())
     for i in range(100_001):
