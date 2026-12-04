@@ -35,6 +35,7 @@ NONCE_MAX: Final[int] = 128
 SKEW_S: Final[int] = 5
 NO_ANSWER: Final[dict[str, Any]] = {"ok": False, "summary": "The runner gave no answer."}
 ENVELOPE_MAX_BYTES: Final[int] = 1_048_576
+TOKEN_MAX_CHARS: Final[int] = 16_384
 # The JSON objects, arrays and members (counted as `{`, `[`, `,`, `:`) an envelope past 1 MiB may
 # hold: a node step has a few dozen; base64 and a token contain none of these characters.
 LARGE_STRUCTURE_MAX: Final[int] = 512
@@ -135,6 +136,10 @@ class NodeAdminHop:
         def decode(part: str) -> bytes:
             return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
 
+        # A token is a few hundred bytes; its parts are decoded before the signature is checked,
+        # so a long one (inside a large node-step envelope) is refused before any decoding.
+        if len(token) > TOKEN_MAX_CHARS:
+            return None
         try:
             head_part, claims_part, signature_part = token.split(".")
             header = json.loads(decode(head_part))
@@ -148,7 +153,7 @@ class NodeAdminHop:
                 padding.PKCS1v15(),
                 hashes.SHA256(),
             )
-        except (ValueError, TypeError, OSError, InvalidSignature, UnicodeError):
+        except (ValueError, TypeError, OSError, InvalidSignature, UnicodeError, RecursionError):
             return None
         return claims if isinstance(claims, dict) else None
 

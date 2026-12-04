@@ -262,3 +262,22 @@ def test_a_node_step_cannot_read_or_cancel_a_job(member):
     envelope = _envelope("move-primary.check", {"job": job})
     assert _answer(envelope, verb="status", job=job)["refused"] == "changed"
     assert member == []
+
+
+def test_a_long_token_is_refused_before_it_is_decoded(member, monkeypatch):
+    import types
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("decoded")
+
+    payload = _b64(("[" + "{}," * 400_000 + "{}]").encode())
+    envelope = _envelope("move-primary.check", {})
+    envelope["token"] = envelope["token"].split(".")[0] + "." + payload + ".c2ln"
+    raw = json.dumps(envelope)
+    assert len(raw) > 1024 * 1024
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_hop.base64",
+        types.SimpleNamespace(urlsafe_b64decode=never, b64encode=base64.b64encode),
+    )
+    assert Hop.hop_answer(raw, "", "")["refused"] == "bad_signature"
+    assert member == []
