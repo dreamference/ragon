@@ -56,6 +56,8 @@ pub enum AgentCommand {
     MadeFile { thread: String, name: String, reply: oneshot::Sender<Result<Vec<u8>, String>> },
     /// A JSON call to one of `ragon web`'s own routes (Night Shift's): GET, or POST with a body.
     Web { path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
+    /// An HTTP JSON call with an explicit method (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web`.
+    WebRequest { method: String, path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
 }
 
 /// The hub's side of the connection.
@@ -99,6 +101,15 @@ impl AgentHandle {
         let (reply, answer) = oneshot::channel();
         self.tx
             .send(AgentCommand::Web { path: path.to_string(), body, reply })
+            .map_err(|_| "the bridge to ragon web has stopped".to_string())?;
+        answer.await.map_err(|_| "the connection to ragon web was lost".to_string())?
+    }
+
+    /// An HTTP JSON call (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web` (`/api/automations`).
+    pub async fn web_request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        let (reply, answer) = oneshot::channel();
+        self.tx
+            .send(AgentCommand::WebRequest { method: method.to_string(), path: path.to_string(), body, reply })
             .map_err(|_| "the bridge to ragon web has stopped".to_string())?;
         answer.await.map_err(|_| "the connection to ragon web was lost".to_string())?
     }
@@ -364,6 +375,7 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                             Some(AgentCommand::MadeFiles { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                             Some(AgentCommand::MadeFile { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                             Some(AgentCommand::Web { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
+                            Some(AgentCommand::WebRequest { reply, .. }) => { let _ = reply.send(Err(format!("ragon web is not reachable: {err}"))); }
                         },
                     }
                 }
@@ -399,6 +411,12 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                         let (port, cookie) = (session.port, session.cookie.clone());
                         tokio::spawn(async move {
                             let _ = reply.send(ragon_web_server::ask_client::web_json(port, &cookie, &path, body.as_ref()).await);
+                        });
+                    }
+                    Some(AgentCommand::WebRequest { method, path, body, reply }) => {
+                        let (port, cookie) = (session.port, session.cookie.clone());
+                        tokio::spawn(async move {
+                            let _ = reply.send(ragon_web_server::ask_client::web_request(port, &cookie, &method, &path, body.as_ref()).await);
                         });
                     }
                     Some(AgentCommand::MadeFile { thread, name, reply }) => {

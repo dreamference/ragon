@@ -101,8 +101,23 @@ impl Translator {
                     _ => Vec::new(),
                 }
             }
-            // A server request: approvals are the owner's to answer; anything else is declined here.
+            // A server request: approvals and `automation_update` are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
+                if method == "item/tool/call" {
+                    let ns = params.get("namespace").and_then(Value::as_str);
+                    let tool = params.get("tool").and_then(Value::as_str).unwrap_or_default();
+                    if crate::automation_tool::is_automation_tool(ns, tool) {
+                        return vec![Translated::Event(AgentEvent::AutomationToolCall {
+                            id: id.clone(),
+                            thread: thread_of(&params).unwrap_or_default(),
+                            arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                        })];
+                    }
+                    return vec![Translated::Respond(json!({
+                        "id": id,
+                        "result": crate::automation_tool::tool_reply(false, format!("Ragon does not offer `{tool}` on Signal."))
+                    }))];
+                }
                 let kind = match method {
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
@@ -357,20 +372,26 @@ pub async fn made_file(port: u16, cookie: &str, thread: &str, name: &str) -> Res
 
 /// A JSON request to one of `ragon web`'s routes (Night Shift's, §19.7): GET, or POST with a body.
 pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let method = if body.is_some() { "POST" } else { "GET" };
+    web_request(port, cookie, method, path, body).await
+}
+
+/// An HTTP JSON request (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web`, returning the JSON on 2xx.
+pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     let auth = credential_line(cookie);
-    let request = match body {
-        None => format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n"),
-        Some(body) => {
-            let body = body.to_string();
-            format!(
-                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-        }
+    let request = if method == "GET" && body.is_none() {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n")
+    } else {
+        let serialized = body.map(Value::to_string).unwrap_or_default();
+        let content_type = if body.is_some() { "Content-Type: application/json\r\n" } else { "" };
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{serialized}",
+            serialized.len()
+        )
     };
     let (status, _, raw) = http(port, request.as_bytes()).await?;
     let value: Value = serde_json::from_slice(&raw).map_err(|_| format!("ragon web answered HTTP {status} without JSON"))?;
-    if status == 200 {
+    if (200..300).contains(&status) {
         Ok(value)
     } else {
         Err(value.get("error").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("ragon web refused (HTTP {status})")))

@@ -905,8 +905,8 @@ impl Hub {
             return Ok(thread);
         }
         // `chat`: Ask with the phone block (RAGON_CHAT §16.3); `ask` from a `ragon web` without it.
-        let started = match self.agent_for(chat).request("thread/start", json!({ "prompt": "chat" })).await {
-            Err(err) if err.contains("no prompt named") => self.agent_for(chat).request("thread/start", json!({ "prompt": "ask" })).await?,
+        let started = match self.agent_for(chat).request("thread/start", json!({ "prompt": "chat", "windowTools": ["automation_update"] })).await {
+            Err(err) if err.contains("no prompt named") || err.contains("window tool") => self.agent_for(chat).request("thread/start", json!({ "prompt": "ask" })).await?,
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
@@ -1935,6 +1935,38 @@ impl Hub {
                     (text, options, replies, false)
                 }
             }
+            "item/tool/call" => {
+                let ns = params.get("namespace").and_then(Value::as_str);
+                let tool = params.get("tool").and_then(Value::as_str).unwrap_or_default();
+                if !ragon_web_server::automation_tool::is_automation_tool(ns, tool) {
+                    self.agent_for(&chat).respond(id, ragon_web_server::automation_tool::tool_reply(false, format!("Ragon does not offer `{tool}` on the phone.")));
+                    return;
+                }
+                let args = params.get("arguments").unwrap_or(&Value::Null);
+                let op = match ragon_web_server::automation_tool::parse_call(args, Some(&thread), None, None) {
+                    Ok(op) => op,
+                    Err(err) => {
+                        self.agent_for(&chat).respond(id, ragon_web_server::automation_tool::tool_reply(false, err));
+                        return;
+                    }
+                };
+                if let ragon_web_server::automation_tool::AutomationOp::View { id: filter_id } = op {
+                    let agent = self.agent_for(&chat);
+                    tokio::spawn(async move {
+                        let reply = match agent.web_request("GET", "/api/automations", None).await {
+                            Ok(list) => match ragon_web_server::automation_tool::format_view_response(&list, filter_id.as_deref()) {
+                                Ok(text) => ragon_web_server::automation_tool::tool_reply(true, text),
+                                Err(err) => ragon_web_server::automation_tool::tool_reply(false, err),
+                            },
+                            Err(err) => ragon_web_server::automation_tool::tool_reply(false, err),
+                        };
+                        agent.respond(id, reply);
+                    });
+                    return;
+                }
+                let Some(text) = ragon_web_server::automation_tool::phone_question(&op) else { return };
+                (text, vec!["Yes".to_string(), "No".to_string()], vec![Reply::Approve, Reply::Decline], false)
+            }
             _ => return,
         };
         self.next_approval += 1;
@@ -1971,6 +2003,9 @@ impl Hub {
             ("item/tool/requestUserInput", _) => {
                 let question = pending.params.pointer("/questions/0/id").and_then(Value::as_str).unwrap_or_default();
                 json!({ "answers": { question: { "answers": [] } } })
+            }
+            ("item/tool/call", _) => {
+                ragon_web_server::automation_tool::tool_reply(false, "The user declined the scheduled automation change.")
             }
             (_, Reply::Approve) => json!({ "decision": "accept" }),
             (_, _) => json!({ "decision": "decline" }),
@@ -2012,6 +2047,30 @@ impl Hub {
                 (Local::RepoConfirm { .. }, _) => "Cancelled.",
             };
             self.close(pending.chat, approval.to_string(), outcome);
+            return;
+        }
+        if pending.method == "item/tool/call" {
+            if matches!(reply, Reply::Approve)
+                && let Ok(op) = ragon_web_server::automation_tool::parse_call(pending.params.get("arguments").unwrap_or(&Value::Null), Some(&pending.thread), None, None)
+                && let Some((http_method, path, body)) = ragon_web_server::automation_tool::mutation_request(&op)
+            {
+                let agent = self.agent_for(&pending.chat);
+                let req_id = pending.request.clone();
+                tokio::spawn(async move {
+                    let result = match agent.web_request(http_method, &path, body).await {
+                        Ok(res) => ragon_web_server::automation_tool::tool_reply(
+                            true,
+                            serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string()),
+                        ),
+                        Err(err) => ragon_web_server::automation_tool::tool_reply(false, err),
+                    };
+                    agent.respond(req_id, result);
+                });
+                self.close(pending.chat, approval.to_string(), "Approved.");
+                return;
+            }
+            self.agent_for(&pending.chat).respond(pending.request.clone(), Self::payload(&pending, &Reply::Decline));
+            self.close(pending.chat, approval.to_string(), "Declined.");
             return;
         }
         let payload = Self::payload(&pending, &reply);
