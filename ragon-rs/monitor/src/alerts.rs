@@ -12,6 +12,36 @@ use serde::Serialize;
 
 use crate::checks::Finding;
 
+const HOUR: i64 = 3600;
+
+/// The hourly limit that would prevent a send.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RateLimit {
+    Component,
+    Total,
+}
+
+/// Keep only the sends that count against the current rolling window.
+pub fn expire_sends<K>(sent: &mut Vec<(i64, K)>, now: i64) {
+    sent.retain(|(at, _)| now.saturating_sub(*at) < HOUR);
+}
+
+/// Check a pruned component log and the number of messages those sends occupied.
+pub fn rate_limit<K: PartialEq>(
+    sent: &[(i64, K)],
+    key: &K,
+    messages: usize,
+    max_per_hour: usize,
+) -> Option<RateLimit> {
+    if sent.iter().any(|(_, sent)| sent == key) {
+        Some(RateLimit::Component)
+    } else if messages >= max_per_hour {
+        Some(RateLimit::Total)
+    } else {
+        None
+    }
+}
+
 /// One open episode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Episode {
@@ -72,7 +102,7 @@ impl Alerts {
             }
         }
         self.episodes.retain(|key, _| present.contains(key));
-        self.sent_log.retain(|(at, _)| now - at < 3600);
+        expire_sends(&mut self.sent_log, now);
         let mut outbox = Vec::new();
         let mut over_cap = 0;
         // Urgent first, then oldest first.
@@ -89,20 +119,21 @@ impl Alerts {
         }
         due.sort_by_key(|(key, urgent, opened)| (!urgent, *opened, key.clone()));
         for (key, urgent, _) in due {
-            if self.sent_log.iter().any(|(_, sent)| *sent == key) {
-                continue;
-            }
-            // An urgent alert (a usage limit, a failed release) is never held back by the cap.
-            if !urgent && self.sent_log.len() >= max_per_hour {
-                over_cap += 1;
-                continue;
+            match rate_limit(&self.sent_log, &key, self.sent_log.len(), max_per_hour) {
+                Some(RateLimit::Component) => continue,
+                // Session monitor urgent alerts bypass the total cap.
+                Some(RateLimit::Total) if !urgent => {
+                    over_cap += 1;
+                    continue;
+                }
+                _ => {}
             }
             let episode = self.episodes.get_mut(&key).expect("an open episode");
             outbox.push(episode.text.clone());
             episode.sent = Some(now);
             self.sent_log.push((now, key));
         }
-        if over_cap > 0 && self.overflow_sent.is_none_or(|at| now - at >= 3600) {
+        if over_cap > 0 && self.overflow_sent.is_none_or(|at| now.saturating_sub(at) >= HOUR) {
             outbox.push(format!("{over_cap} more alert{} in the monitor's summary", if over_cap == 1 { "" } else { "s" }));
             self.overflow_sent = Some(now);
         }
