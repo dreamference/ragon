@@ -479,6 +479,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/night/add", post(night_add))
         .route("/api/night/status", get(night_status))
         .route("/api/night/reports", get(night_reports))
+        .route("/api/automations", any(automations_route))
+        .route("/api/automations/{*rest}", any(automations_route))
         .route("/api/ask/file", get(ask_file))
         .route("/api/telegram/check", post(telegram_check))
         .route("/api/telegram/launch-pair", get(telegram_launch_pair_get).post(telegram_launch_pair_post))
@@ -612,7 +614,7 @@ pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/") || path == "/api/automations" || path.starts_with("/api/automations/")
 }
 
 fn secured(mut response: Response) -> Response {
@@ -1226,6 +1228,45 @@ async fn night_add(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     }
     let (queued, lines) = crate::night_phone::add(&server.config.launch, &repo, task).await;
     json_response(StatusCode::OK, json!({ "queued": queued, "lines": lines }))
+}
+
+/// `/api/automations/*` (automations.rs): behind the same credentials as `/api/night/*`; the router
+/// already refuses a `watch` device everything but a read.
+async fn automations_route(method: Method, uri: axum::http::Uri, body: axum::body::Bytes) -> Response {
+    let query: HashMap<String, String> = uri
+        .query()
+        .map(form_urlencoded_pairs)
+        .unwrap_or_default();
+    let (status, value) = crate::automations::answer(method.as_str(), uri.path(), &query, &body);
+    json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), value)
+}
+
+/// `a=b&c=d` into a map, percent-decoded (the keys the automations API reads are plain).
+fn form_urlencoded_pairs(raw: &str) -> HashMap<String, String> {
+    let decode = |part: &str| {
+        let bytes = part.replace('+', " ").into_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%'
+                && let Some(code) = bytes.get(index + 1..index + 3).and_then(|hex| std::str::from_utf8(hex).ok()).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                out.push(code);
+                index += 3;
+            } else {
+                out.push(bytes[index]);
+                index += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    raw.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(key), decode(value))
+        })
+        .collect()
 }
 
 /// The queue, for `/night status` on a phone.

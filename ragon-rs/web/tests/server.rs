@@ -141,6 +141,14 @@ const PROTECTED: &[(&str, &str)] = &[
     ("GET", "/api/monitor/status"),
     ("GET", "/status"),
     ("GET", "/api/night/reports"),
+    ("GET", "/api/automations"),
+    ("POST", "/api/automations"),
+    ("PATCH", "/api/automations/daily"),
+    ("DELETE", "/api/automations/daily"),
+    ("POST", "/api/automations/daily/run"),
+    ("GET", "/api/automations/runs?after=0"),
+    ("POST", "/api/automations/runs/run-1/read"),
+    ("GET", "/api/automations/reports"),
     ("GET", "/api/ask/file?thread=t&name=a"),
     ("GET", "/images/0123456789abcdef.jpg"),
     ("GET", "/docs/documents/1"),
@@ -644,6 +652,31 @@ async fn a_bridge_upload_reads_an_images_text_and_says_whether_the_model_takes_i
     assert!(plain.get("text").is_none() && plain.get("vision").is_none(), "{plain}");
 }
 
+/// `/api/automations/*` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1): 503 until the launcher installs
+/// the scheduler's handler, then the handler's status and body, with the query decoded and the body
+/// passed through.
+#[tokio::test]
+async fn the_automations_routes_answer_503_then_reach_the_installed_handler() {
+    let scratch = scratch("automations");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let get = |uri: &str| request("GET", uri).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, body) = call(&server, get("/api/automations")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    let installed = ragon_web_server::automations::install(std::sync::Arc::new(|method, path, query, body| {
+        path.starts_with("/api/automations").then(|| (201, json!({ "method": method, "path": path, "after": query.get("after"), "body": String::from_utf8_lossy(body) })))
+    }));
+    assert!(installed);
+    let post = request("POST", "/api/automations/daily/run").header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookie).body(Body::from("{}")).unwrap();
+    let (status, _, body) = call(&server, post).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let seen: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((seen["method"].as_str(), seen["path"].as_str(), seen["body"].as_str()), (Some("POST"), Some("/api/automations/daily/run"), Some("{}")));
+    let (_, _, body) = call(&server, get("/api/automations/runs?after=12%2B3")).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["after"], "12+3", "{body}");
+}
+
 /// Files back to a phone: the thread's changed files are listed and one is given, only from its
 /// folder, and never at a user-level `/airgapped on`.
 #[tokio::test]
@@ -1019,6 +1052,8 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("ANY", "/oauth/revoke", "/oauth/revoke"),
     ("ANY", "/ragon/v1/{*path}", "/ragon/v1/users/me/keys"),
     ("ANY", "/api/admin/{*rest}", "/api/admin/run"),
+    ("ANY", "/api/automations", "/api/automations"),
+    ("ANY", "/api/automations/{*rest}", "/api/automations/daily/run"),
     ("POST", "/pair", "/pair"),
     ("POST", "/devices/pair", "/devices/pair"),
     ("POST", "/devices/phone", "/devices/phone"),
