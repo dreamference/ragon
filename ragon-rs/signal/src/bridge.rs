@@ -177,12 +177,48 @@ pub fn auto_show_text(value: &Value, id: &str) -> String {
     format!("{name} ({id})\nStatus: {status_line}\nSchedule: {rrule}\nProjects: {projects_line}\nNotify: {notify}\nPrompt: {prompt}")
 }
 
+fn cap_report_with_footer(body: &str, footer: &str) -> String {
+    if body.chars().count() + footer.chars().count() <= AUTO_REPORT_CHARS {
+        return format!("{body}{footer}");
+    }
+    let keep = AUTO_REPORT_CHARS.saturating_sub(footer.chars().count() + 1);
+    let mut out: String = body.chars().take(keep).collect();
+    out.push('…');
+    out.push_str(footer);
+    out.chars().take(AUTO_REPORT_CHARS).collect()
+}
+
 /// One item from `/api/automations/reports` as Markdown for the conversation, cut at
 /// [`AUTO_REPORT_CHARS`] while keeping `ragon://automations/<run>` (§4.7).
 pub fn auto_report_text(report: &Value) -> Option<String> {
+    let explicit_link = report
+        .get("link")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            report
+                .get("run_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(|run_id| format!("ragon://automations/{run_id}"))
+        });
     if let Some(text) = report.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
         if text.chars().count() <= AUTO_REPORT_CHARS {
             return Some(text.to_string());
+        }
+        let link = explicit_link.or_else(|| {
+            text.rsplit_once('\n')
+                .map(|(_, tail)| tail.trim())
+                .filter(|tail| tail.starts_with("ragon://automations/"))
+                .map(str::to_string)
+        });
+        if let Some(link) = link {
+            let footer = format!("\n{link}");
+            let body = text.strip_suffix(&footer).unwrap_or(text);
+            return Some(cap_report_with_footer(body, &footer));
         }
         return Some(text.chars().take(AUTO_REPORT_CHARS).collect());
     }
@@ -204,21 +240,8 @@ pub fn auto_report_text(report: &Value) -> Option<String> {
         .and_then(|s| s.lines().find(|l| !l.trim().is_empty()))
         .map(str::trim)
         .unwrap_or("Completed");
-    let link = report
-        .get("link")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("ragon://automations/{run_id}"));
-    let body = format!("{header}\n{line}");
-    let footer = format!("\n{link}");
-    if body.chars().count() + footer.chars().count() <= AUTO_REPORT_CHARS {
-        return Some(format!("{body}{footer}"));
-    }
-    let keep = AUTO_REPORT_CHARS.saturating_sub(footer.chars().count() + 1);
-    let mut out: String = body.chars().take(keep).collect();
-    out.push('…');
-    out.push_str(&footer);
-    Some(out.chars().take(AUTO_REPORT_CHARS).collect())
+    let link = explicit_link.unwrap_or_else(|| format!("ragon://automations/{run_id}"));
+    Some(cap_report_with_footer(&format!("{header}\n{line}"), &format!("\n{link}")))
 }
 
 /// Files offered back after one answer, at most, and the largest Signal takes (100 MB, with room).
@@ -2420,5 +2443,20 @@ mod tests {
         let formatted = auto_report_text(&fallback).unwrap();
         assert_eq!(formatted.chars().count(), AUTO_REPORT_CHARS);
         assert!(formatted.ends_with("\nragon://automations/run-7"));
+
+        let oversized_text = json!({
+            "run_id": "run-8",
+            "text": format!("**Daily audit** (app)\n{}\nragon://automations/run-8", "y".repeat(4_000))
+        });
+        let capped_text = auto_report_text(&oversized_text).unwrap();
+        assert_eq!(capped_text.chars().count(), AUTO_REPORT_CHARS);
+        assert!(capped_text.ends_with("…\nragon://automations/run-8"), "{capped_text}");
+
+        let inline_link_only = json!({
+            "text": format!("**Daily audit**\n{}\nragon://automations/run-9", "z".repeat(4_000))
+        });
+        let capped_inline = auto_report_text(&inline_link_only).unwrap();
+        assert_eq!(capped_inline.chars().count(), AUTO_REPORT_CHARS);
+        assert!(capped_inline.ends_with("…\nragon://automations/run-9"), "{capped_inline}");
     }
 }
