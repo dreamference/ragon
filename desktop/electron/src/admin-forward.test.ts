@@ -89,36 +89,113 @@ describe("the forwarder checks in the main process", () => {
 });
 
 describe("the session and the trust root", () => {
-  it("keeps the token in memory only: no file in CODEX_HOME is read or written", async () => {
+  const username = "fixture-admin";
+  const jwt = (aud: string) => `fixture.${Buffer.from(JSON.stringify({
+    aud, sub: "fixture-user", preferred_username: username,
+    "https://ragon.dev/auth": { org: NODE, sid: 1 },
+    "https://api.openai.com/auth": { chatgpt_plan_type: "admin" },
+  })).toString("base64url")}.fixture`;
+  const server = { request: async () => ({ result: { type: "ragon", username, role: "admin" } }) };
+
+  function accountFixture() {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-conn-"));
+    const auth = { version: 2, active: NODE, entries: { [NODE]: { tokens: { access_token: jwt("ragon") } } } };
+    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
+    fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "https://primary.example:8000/backend-api/"');
+    fs.mkdirSync(path.join(home, "nodes", NODE), { recursive: true });
+    fs.writeFileSync(pinnedCaPath(home, NODE), CA);
+    return { home, auth };
+  }
+
+  it("obtains the web grant in main after account sign-in and clears it on a primary change", async () => {
+    const { home, auth } = accountFixture();
     try {
-      const session = new AdminSession();
+      const seen: AdminRequest[] = [];
+      const token = jwt("ragon-web");
+      const session = new AdminSession(() => home, home, async (request) => {
+        seen.push(request);
+        return { status: 200, body: JSON.stringify({ access_token: token }) };
+      });
       expect(await session.target()).toBeNull();
-      session.set(TARGET);
-      expect(await session.target()).toEqual(TARGET);
-      expect(fs.readdirSync(home)).toEqual([]);
-      // A file a tool could write under CODEX_HOME is not a source of the target.
-      fs.writeFileSync(path.join(home, "admin-connection.json"), JSON.stringify({ ...TARGET, pin: "ab".repeat(32) }));
-      expect(await new AdminSession().target()).toBeNull();
-      session.set({ ...TARGET, token: "" });
+      const result = await session.signIn(server, "signIn", username, "fixture-password");
+      expect(result).toEqual({ ok: true, username, role: "admin", mustChangePassword: false });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({
+        method: "POST", url: "https://primary.example:3100/api/auth/login", ca: CA,
+        headers: { Origin: "app://-" }, body: JSON.stringify({ username, password: "fixture-password" }),
+      });
+      expect(await session.target()).toEqual({ ...TARGET, token });
+      expect(fs.readFileSync(path.join(home, "auth.json"), "utf8")).toBe(JSON.stringify(auth));
+      const rejected = { request: async () => ({ error: { code: -32001, message: "Invalid credentials" } }) };
+      expect(await session.signIn(rejected, "signIn", username, "fixture-password")).toMatchObject({ ok: false });
+      expect(await session.target()).toEqual({ ...TARGET, token });
+      expect(seen).toHaveLength(1);
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ ...auth, active: "other-primary" }));
       expect(await session.target()).toBeNull();
-      session.set(TARGET);
-      session.clear();
+      fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify(auth));
       expect(await session.target()).toBeNull();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it("takes the CA from the node's entry in the pin store, by the launcher's folder name", async () => {
+  it("does not grant a non-admin account, and uses the local CA for a loopback gate", async () => {
+    const { home } = accountFixture();
+    try {
+      const seen: AdminRequest[] = [];
+      const session = new AdminSession(() => home, home, async (request) => {
+        seen.push(request);
+        return { status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }) };
+      });
+      const member = { request: async () => ({ result: { type: "ragon", username, role: "user" } }) };
+      await session.signIn(member, "signIn", username, "fixture-password");
+      expect(seen).toEqual([]);
+
+      fs.rmSync(pinnedCaPath(home, NODE));
+      const tls = path.join(home, ".local", "share", "dreamference", "tls");
+      fs.mkdirSync(tls, { recursive: true });
+      fs.writeFileSync(path.join(tls, "ca.pem"), CA);
+      await session.signIn(server, "signIn", username, "fixture-password");
+      expect(seen).toEqual([]);
+
+      fs.writeFileSync(path.join(home, "config.toml"), 'chatgpt_base_url = "http://localhost:8000/backend-api/"');
+      await session.signIn(server, "signIn", username, "fixture-password");
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatchObject({ url: "https://localhost:3100/api/auth/login", ca: CA });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a launcher-audience grant and discards an Admin grant that arrives after sign-out", async () => {
+    const { home } = accountFixture();
+    try {
+      const ordinary = new AdminSession(() => home, home, async () => ({
+        status: 200, body: JSON.stringify({ access_token: jwt("ragon") }),
+      }));
+      await ordinary.signIn(server, "signIn", username, "fixture-password");
+      expect(await ordinary.target()).toBeNull();
+
+      const session = new AdminSession(() => home, home, async () => {
+        session.clear();
+        return { status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }) };
+      });
+      await session.signIn(server, "signIn", username, "fixture-password");
+      expect(await session.target()).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the CA from the node's entry in the pin store, by the launcher's folder name", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "admin-ca-"));
     try {
-      expect(await pinnedCaFrom(home)(NODE)).toBeNull();
+      expect(pinnedCaFrom(home, NODE)).toBeNull();
       fs.mkdirSync(path.join(home, "nodes", NODE), { recursive: true });
       fs.writeFileSync(path.join(home, "nodes", NODE, "ca.pem"), CA);
-      expect(await pinnedCaFrom(home)(NODE)).toBe(CA);
+      expect(pinnedCaFrom(home, NODE)).toBe(CA);
       expect(pinnedCaPath(home, "../x y")).toBe(path.join(home, "nodes", "_x_y", "ca.pem"));
-      expect(await pinnedCaFrom(null)(NODE)).toBeNull();
+      expect(pinnedCaFrom(null, NODE)).toBeNull();
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

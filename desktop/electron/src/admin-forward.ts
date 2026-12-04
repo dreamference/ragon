@@ -176,7 +176,9 @@ export class AdminForwarder {
       headers["Content-Type"] = "application/json";
       headers["Content-Length"] = String(Buffer.byteLength(body));
     }
+    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     const reply = await this.transport({ method: route.method, url: base.toString(), ca, headers, body });
+    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     let parsed: unknown = null;
     if (reply.body.length > 0) {
       try {
@@ -191,8 +193,8 @@ export class AdminForwarder {
     return { status: reply.status, body: parsed };
   }
 
-  private sameSession(target: AdminTarget | null): boolean {
-    return target?.nodeId === this.session?.nodeId && target?.url === this.session?.url && target?.token === this.session?.token;
+  private sameSession(target: AdminTarget | null, other = this.session): boolean {
+    return target?.nodeId === other?.nodeId && target?.url === other?.url && target?.token === other?.token;
   }
 
   private remember(nodeId: string, list: string, answer: unknown): void {

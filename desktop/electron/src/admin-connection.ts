@@ -1,33 +1,156 @@
-// Where the Admin forwarder finds the primary (row A24).
-//
-// The token lives in the main process's memory only: nothing under CODEX_HOME holds it, because every
-// `ragon` session runs as the user and can read that folder (a tool must never hold an `aud ragon-web`
-// token). The sign-in calls `AdminSession.set` after it has the token and clears it on sign-out.
-// The trust root is the launcher's pin store, `<CODEX_HOME>/nodes/<node id>/ca.pem` (ragon-rs/src/auth/pin.rs):
-// the primary's certificate must chain to that pinned CA and carry the name that was dialled. The page reads none of it.
+// The desktop's Admin grant lives only in Electron main. The launcher owns the ordinary account
+// and records its selected gate and active primary. Reuse that selection and its existing CA.
 
 import fs from "node:fs";
 import path from "node:path";
+import { parse } from "smol-toml";
 
-import type { AdminTarget } from "./admin-forward";
+import { signIn, type Requester, type SignInMode, type SignInResult } from "../../shared/login";
+import { ADMIN_ORIGIN, pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
 
-/** The signed-in primary: its address, its node id (names the pinned CA) and the token. Memory only. */
-export class AdminSession {
-  private current: AdminTarget | null = null;
+const WEB_PORT = "3100";
+const RAGON_CLAIM = "https://ragon.dev/auth";
+const ROLE_CLAIM = "https://api.openai.com/auth";
 
-  /** Remembers the primary after sign-in; a malformed value disconnects. */
-  set(target: AdminTarget): void {
-    const ok = [target?.url, target?.nodeId, target?.token].every((value) => typeof value === "string" && value.length > 0);
-    this.current = ok ? { url: target.url, nodeId: target.nodeId, token: target.token } : null;
+interface Claims {
+  aud?: string;
+  sub?: string;
+  preferred_username?: string;
+  [RAGON_CLAIM]?: { org?: string; sid?: number };
+  [ROLE_CLAIM]?: { chatgpt_plan_type?: string };
+}
+
+function claims(token: unknown): Claims | null {
+  if (typeof token !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return null;
+  try {
+    return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+  } catch {
+    return null;
   }
+}
 
-  /** Sign-out: Admin mode is disconnected at once. */
+/** The backend URL the launcher wrote for the running app-server. */
+function adminGate(home: string | null): URL | null {
+  if (!home) return null;
+  try {
+    const backend = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).chatgpt_base_url;
+    if (typeof backend !== "string") return null;
+    const url = new URL(backend);
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) return null;
+    if (!["/backend-api", "/backend-api/"].includes(url.pathname) || url.username || url.password || url.search || url.hash) return null;
+    return new URL(url.origin);
+  } catch {
+    return null;
+  }
+}
+
+interface Primary {
+  gate: string;
+  url: string;
+  nodeId: string;
+  ca: string;
+  user: string;
+  subject: string;
+  accountSession: number;
+}
+
+function readPrimary(home: string | null, localHome: string, gate: URL | null): Primary | null {
+  if (!home || !gate) return null;
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
+    const nodeId = auth.active;
+    if (auth.version !== 2 || typeof nodeId !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(nodeId)) return null;
+    const identity = claims(auth.entries?.[nodeId]?.tokens?.access_token);
+    const account = identity?.[RAGON_CLAIM];
+    if (account?.org !== nodeId || typeof account.sid !== "number" || typeof identity?.sub !== "string" ||
+        typeof identity.preferred_username !== "string" || identity[ROLE_CLAIM]?.chatgpt_plan_type !== "admin") return null;
+
+    // The local launcher can use loopback HTTP. The web action still needs TLS and uses the
+    // machine's own CA, the same fallback the launcher uses for a local node.
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(gate.hostname);
+    const ca = pinnedCaFrom(home, nodeId) ??
+      (local ? readCa(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem")) : null);
+    if (!ca) return null;
+    const web = new URL(gate);
+    web.protocol = "https:";
+    web.port = WEB_PORT;
+    return { gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid };
+  } catch {
+    return null;
+  }
+}
+
+function samePrimary(left: Primary, right: Primary | null): boolean {
+  return left.gate === right?.gate && left.url === right.url && left.nodeId === right.nodeId && left.ca === right.ca &&
+    left.user === right.user && left.subject === right.subject && left.accountSession === right.accountSession;
+}
+
+export class AdminSession {
+  private current: { primary: Primary; target: AdminTarget } | null = null;
+  private generation = 0;
+
+  constructor(
+    private readonly home: () => string | null,
+    private readonly localHome: string,
+    private readonly transport: AdminTransport = pinnedHttps,
+  ) {}
+
+  /** Discard pending grants as well as the current session on a sign-out or node change. */
   clear(): void {
+    this.generation += 1;
     this.current = null;
   }
 
+  /** Keep the existing app-server sign-in result. Admin gets its own grant only after success. */
+  async signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult> {
+    const generation = ++this.generation;
+    const home = this.home();
+    const gate = adminGate(home);
+    const result = await signIn(server, mode, username, password);
+    if (!result.ok || generation !== this.generation) return result;
+    this.current = null;
+    if (result.role !== "admin" || result.mustChangePassword ||
+        home !== this.home() || gate?.href !== adminGate(home)?.href) return result;
+    const primary = readPrimary(home, this.localHome, gate);
+    if (!primary || primary.user !== result.username) return result;
+
+    try {
+      // The app-server already handled account creation. This is the existing web password grant.
+      const body = JSON.stringify({ username, password });
+      const reply = await this.transport({
+        url: new URL("/api/auth/login", primary.url).href,
+        method: "POST",
+        ca: primary.ca,
+        headers: { Origin: ADMIN_ORIGIN, "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+        body,
+      });
+      if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
+          !samePrimary(primary, this.readPrimary())) return result;
+      const token = JSON.parse(reply.body)?.access_token;
+      const grant = claims(token);
+      if (grant?.aud === "ragon-web" && grant.sub === primary.subject &&
+          grant[RAGON_CLAIM]?.org === primary.nodeId && grant[ROLE_CLAIM]?.chatgpt_plan_type === "admin") {
+        this.current = { primary, target: { url: primary.url, nodeId: primary.nodeId, token } };
+      }
+    } catch {
+      // Leave Admin disconnected if the pinned web grant is unavailable.
+    }
+    return result;
+  }
+
+  private readPrimary(): Primary | null {
+    const home = this.home();
+    return readPrimary(home, this.localHome, adminGate(home));
+  }
+
   async target(): Promise<AdminTarget | null> {
-    return this.current;
+    if (this.current && !samePrimary(this.current.primary, this.readPrimary())) this.clear();
+    return this.current?.target ?? null;
+  }
+
+  async caFor(nodeId: string): Promise<string | null> {
+    return this.current?.primary.nodeId === nodeId ? this.current.primary.ca : null;
   }
 }
 
@@ -37,15 +160,16 @@ export function pinnedCaPath(home: string, nodeId: string): string {
   return path.join(home, "nodes", safe, "ca.pem");
 }
 
+function readCa(file: string): string | null {
+  try {
+    const pem = fs.readFileSync(file, "utf8");
+    return pem.includes("BEGIN CERTIFICATE") ? pem : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The pinned CA (PEM) of `nodeId`, or null when the node was never pinned. */
-export function pinnedCaFrom(home: string | null): (nodeId: string) => Promise<string | null> {
-  return async (nodeId) => {
-    if (!home) return null;
-    try {
-      const pem = fs.readFileSync(pinnedCaPath(home, nodeId), "utf8");
-      return pem.includes("BEGIN CERTIFICATE") ? pem : null;
-    } catch {
-      return null;
-    }
-  };
+export function pinnedCaFrom(home: string | null, nodeId: string): string | null {
+  return home ? readCa(pinnedCaPath(home, nodeId)) : null;
 }

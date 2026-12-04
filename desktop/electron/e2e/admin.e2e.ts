@@ -18,9 +18,22 @@ import { main, open } from "./backlog-session";
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterAll(closeLeftovers);
 
-const TOKEN = "e2e.token.value";
 const NODE = "223e4567-e89b-42d3-a456-426614174111";
 const NONCE = "123e4567-e89b-42d3-a456-426614174000";
+
+const USER = "fixture-admin";
+const SESSION = { type: "account/signIn", mode: "signIn", username: USER, password: "fixture-password" };
+
+function grant(aud: string): string {
+  const claims = {
+    aud, sub: "fixture-user", preferred_username: USER,
+    "https://ragon.dev/auth": { org: NODE, sid: 1 },
+    "https://api.openai.com/auth": { chatgpt_plan_type: "admin" },
+  };
+  return "fixture." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".fixture";
+}
+
+const TOKEN = grant("ragon-web");
 
 interface Seen {
   method: string;
@@ -46,9 +59,14 @@ function pinNode(codexHome: string, pem: string): void {
   fs.writeFileSync(path.join(codexHome, "nodes", NODE, "ca.pem"), pem);
 }
 
-/** The sign-in's stand-in: the session goes in through the app's environment, never through a file in CODEX_HOME. */
-function sessionEnv(url: string): Record<string, string> {
-  return { RAGON_ADMIN_E2E_SESSION: JSON.stringify({ url, nodeId: NODE, token: TOKEN }) };
+/** Mock the launcher account and pin. The real main process still has to obtain its own grant. */
+function prepareSignIn(home: string, url: string, pem: string): void {
+  const codexHome = path.join(home, ".ragon");
+  pinNode(codexHome, pem);
+  fs.writeFileSync(path.join(codexHome, "config.toml"), "chatgpt_base_url = " + JSON.stringify(url + "/backend-api/"));
+  fs.writeFileSync(path.join(home, "account-sign-in.json"), JSON.stringify({
+    version: 2, active: NODE, entries: { [NODE]: { tokens: { access_token: grant("ragon") } } },
+  }));
 }
 
 async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; close: () => void }> {
@@ -59,9 +77,17 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
   const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert }, (request, response) => {
     seen.push({ method: request.method ?? "", url: request.url ?? "", authorization: request.headers.authorization, origin: request.headers.origin, host: request.headers.host });
     response.setHeader("content-type", "application/json");
+    if (request.url === "/api/auth/login") {
+      request.resume();
+      request.on("end", () => response.end(JSON.stringify({ access_token: TOKEN })));
+      return;
+    }
     response.end(JSON.stringify({ nodes: [{ id: NODE, name: "primary", lock: null }] }));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(3100, "127.0.0.1", resolve);
+  });
   return {
     url: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
     cert,
@@ -90,15 +116,16 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
   const stand = await primary();
   const session = await open({
     waitForThreads: false,
-    env: sessionEnv(stand.url),
-    prepare: (home) => {
-      const codexHome = path.join(home, ".ragon");
-      fs.mkdirSync(codexHome, { recursive: true });
-      pinNode(codexHome, stand.cert);
-    },
+    prepare: (home) => prepareSignIn(home, stand.url, stand.cert),
   });
   try {
     const { page } = session;
+    expect(await sendFromPage(page, { type: "admin/nodes" })).toHaveProperty("error");
+    const signedIn = await sendFromPage(page, SESSION);
+    expect(signedIn).toEqual({ ok: { ok: true, username: USER, role: "admin", mustChangePassword: false } });
+    expect(stand.seen.splice(0)).toEqual([
+      { method: "POST", url: "/api/auth/login", authorization: undefined, origin: "app://-", host: new URL(stand.url).host },
+    ]);
     // Refused in the main process, whatever the page says: the primary sees nothing.
     for (const message of [{ type: "admin/shell", cmd: "id" }, { type: "admin/run", node: NODE, action: "root.shell", inputs: {}, nonce: NONCE }, { type: "admin/nodes", extra: 1 }]) {
       const answer = await sendFromPage(page, message);
@@ -114,6 +141,15 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
 
     // The page never gets the token back.
     expect(JSON.stringify(listed)).not.toContain(TOKEN);
+
+    expect(await sendFromPage(page, { type: "account/signOut" })).toEqual({ ok: { ok: true, message: null } });
+    expect(await sendFromPage(page, { type: "admin/nodes" })).toHaveProperty("error");
+    expect(stand.seen).toHaveLength(1);
+
+    await sendFromPage(page, SESSION);
+    await sendFromPage(page, { type: "node/use", choice: "spark-2" });
+    expect(await sendFromPage(page, { type: "admin/nodes" })).toHaveProperty("error");
+    expect(stand.seen.map((request) => request.url)).toEqual(["/api/admin/nodes", "/api/auth/login"]);
   } finally {
     await session.close();
     stand.close();
@@ -125,16 +161,11 @@ test("a certificate that is not the pinned one gets no request", async () => {
   const stand = await primary();
   const session = await open({
     waitForThreads: false,
-    env: sessionEnv(stand.url),
-    prepare: (home) => {
-      const codexHome = path.join(home, ".ragon");
-      fs.mkdirSync(codexHome, { recursive: true });
-      pinNode(codexHome, OTHER_CA);
-    },
+    prepare: (home) => prepareSignIn(home, stand.url, OTHER_CA),
   });
   try {
-    const answer = await sendFromPage(session.page, { type: "admin/nodes" });
-    expect("error" in answer && answer.error).toMatch(/pin/);
+    expect(await sendFromPage(session.page, SESSION)).toHaveProperty("ok.ok", true);
+    expect(await sendFromPage(session.page, { type: "admin/nodes" })).toHaveProperty("error");
     expect(stand.seen).toEqual([]);
   } finally {
     await session.close();

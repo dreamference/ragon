@@ -23,7 +23,7 @@ import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, type WorkTarget } from "./args";
 import { webUrl } from "./links";
-import { AdminSession, pinnedCaFrom } from "./admin-connection";
+import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
 import { codexHome, findRagon } from "./bridge";
 import { officePreview } from "./office";
@@ -39,7 +39,6 @@ import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
-import { signIn } from "../../shared/login";
 import { accountState, signOut } from "./account";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
@@ -585,18 +584,8 @@ export async function main(options: MainOptions): Promise<void> {
   /** MCP bundles picked and shown, not installed yet (DESKTOP §16 B45): the token the page holds, to the file and the name it was shown. */
   const pickedBundles = new Map<string, { file: string; name: string }>();
 
-  // The signed-in primary lives in this process's memory only (admin-connection.ts); its CA is the launcher's pin store.
-  const adminSession = new AdminSession();
-  // The e2e's stand-in for the sign-in (admin.e2e.ts): a session handed in by the test's own environment, never by a file.
-  if (process.env.RAGON_ADMIN_E2E_SESSION) {
-    try {
-      adminSession.set(JSON.parse(process.env.RAGON_ADMIN_E2E_SESSION));
-    } catch {
-      adminSession.clear();
-    }
-    delete process.env.RAGON_ADMIN_E2E_SESSION;
-  }
-  const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, async (nodeId) => pinnedCaFrom(codexHome())(nodeId));
+  const adminSession = new AdminSession(codexHome, app.getPath("home"));
+  const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
   async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
@@ -676,7 +665,12 @@ export async function main(options: MainOptions): Promise<void> {
       case "node/use": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
-        return nodes.use(ragon, message.choice);
+        adminSession.clear();
+        try {
+          return await nodes.use(ragon, message.choice);
+        } finally {
+          adminSession.clear();
+        }
       }
       case "night/list": {
         const home = codexHome();
@@ -792,8 +786,9 @@ export async function main(options: MainOptions): Promise<void> {
         return accountState(ragon, app.getLocale());
       }
       case "account/signIn":
-        return signIn(server, message.mode, message.username, message.password);
+        return adminSession.signIn(server, message.mode, message.username, message.password);
       case "account/signOut":
+        adminSession.clear();
         return signOut(server, findRagon(resourcesPath()));
       case "work/stop":
         server.stop();

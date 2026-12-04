@@ -207,6 +207,16 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
   const p = m.params || {};
   const answer = (result) => say({ id: m.id, result });
   switch (m.method) {
+    case "account/ragon/signIn": {
+      const fixture = ${JSON.stringify(path.join(home, "account-sign-in.json"))};
+      if (!fs.existsSync(fixture)) return say({ id: m.id, error: { code: -32001, message: "No fixture account" } });
+      fs.copyFileSync(fixture, ${JSON.stringify(path.join(home, ".ragon", "auth.json"))});
+      return answer({ type: "ragon", username: p.username, role: "admin", mustChangePassword: false });
+    }
+    case "account/logout": {
+      fs.rmSync(${JSON.stringify(path.join(home, ".ragon", "auth.json"))}, { force: true });
+      return answer({});
+    }
     case "initialize": return answer({ userAgent: "stand-in" });
     case "project/list": return answer({ data: projects, nextCursor: null });
     case "project/create": {
