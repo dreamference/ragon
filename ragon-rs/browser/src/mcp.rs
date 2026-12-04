@@ -173,6 +173,51 @@ mod tests {
     }
 
     #[test]
+    fn managed_requirements_disable_the_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let user = home.path().join("config.toml");
+        let requirements = home.path().join("requirements.toml");
+        let input = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        for (user_config, managed_config, count) in [
+            (
+                "[features]\nbrowser_use = true",
+                "[feature_requirements]\nbrowser_use = false",
+                0,
+            ),
+            (
+                "[features]\nbrowser_use = true",
+                "allow_browser_and_computer_use = false\n[features]\nbrowser_use = true",
+                0,
+            ),
+            (
+                "[features]\nbrowser_use = true",
+                "allow_browser_and_computer_use = true\n[feature_requirements]\nbrowser_use = false",
+                0,
+            ),
+            (
+                "[features]\nbrowser_use = false",
+                "allow_browser_and_computer_use = true",
+                0,
+            ),
+            (
+                "allow_browser_and_computer_use = false\n[feature_requirements]\nbrowser_use = false",
+                "",
+                16,
+            ),
+        ] {
+            std::fs::write(&user, user_config).unwrap();
+            std::fs::write(&requirements, managed_config).unwrap();
+            let mut output = Vec::new();
+            run_with_feature(&input[..], &mut output, || {
+                BrowserConfig::load(home.path(), &requirements).map(|config| config.enabled())
+            })
+            .unwrap();
+            let reply: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), count);
+        }
+    }
+
+    #[test]
     fn bad_json_is_a_parse_error() {
         let mut out = Vec::new();
         run("{nope\n".as_bytes(), &mut out).unwrap();
