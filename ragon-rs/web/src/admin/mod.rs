@@ -163,9 +163,7 @@ impl Admin {
     /// A job ended: its node's change lock is let go, and every other lock it held (a move of the
     /// primary holds every node's).
     pub fn finished(&self, node: &str, job: &str) {
-        let mut state = self.state();
-        state.release(node, Some(job));
-        state.release_job(job);
+        self.state().release_job(node, job);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, lock::State> {
@@ -765,11 +763,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
     };
     match outcome {
         RunAnswer::Started { job } => {
-            let mut state = admin.state();
-            for each in &locked {
-                state.bind_job(each, &job);
-            }
-            drop(state);
+            admin.state().bind_group(&locked, &job);
             write("ok", Some(&job));
             let first = json!({ "ok": true, "job": job, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
