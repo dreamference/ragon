@@ -7,6 +7,7 @@ depend on the folder a command happened to be run from.
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Final, NoReturn
@@ -18,9 +19,10 @@ ROLE_SINGLE: Final[str] = "single"
 ROLE_PRIMARY: Final[str] = "primary"
 ROLE_SECONDARY: Final[str] = "secondary"
 PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
-SHORT_ID_CHARS: Final[int] = 8
+NODE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?:node-([0-9A-Fa-f]{8})|([0-9A-Fa-f]{8})-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})",
+)
 MAX_ROLE_JSON_DEPTH: Final[int] = 32
-HEX_CHARS: Final[frozenset[str]] = frozenset("0123456789abcdefABCDEF")
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 # Whether the node advertises the accounts service (`[accounts] enabled`). On from 0.9.9, so the
@@ -147,14 +149,10 @@ class NodeSettings:
         Returns:
             str: `node-<8 hex>` (never a host name, IP address, or non-hex string).
         """
-        trimmed = node_id.strip()
-        bare = trimmed.removeprefix("node-")
-        prefix: list[str] = []
-        for char in bare:
-            if char not in HEX_CHARS or len(prefix) >= SHORT_ID_CHARS:
-                break
-            prefix.append(char.lower())
-        return f"node-{''.join(prefix)}" if len(prefix) == SHORT_ID_CHARS else "node-unknown"
+        match = NODE_ID_PATTERN.fullmatch(node_id.strip())
+        if match is None:
+            return "node-unknown"
+        return f"node-{(match[1] or match[2]).lower()}"
 
     @classmethod
     def clean_display_name(cls, raw: str) -> str | None:

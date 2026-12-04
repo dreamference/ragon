@@ -973,18 +973,23 @@ pub fn node_role(home: &Path) -> NodeRole {
 /// Never echoes a host name, IP address, or non-hex identifier.
 pub fn short_node_id(node_id: &str) -> String {
     let trimmed = node_id.trim();
-    let bare = trimmed.strip_prefix("node-").unwrap_or(trimmed);
-    let prefix: String = bare
-        .chars()
-        .take_while(|c| c.is_ascii_hexdigit())
-        .take(8)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    if prefix.len() == 8 {
-        format!("node-{prefix}")
+    let hex = |part: &str, len| part.len() == len && part.bytes().all(|c| c.is_ascii_hexdigit());
+    let prefix = if let Some(short) = trimmed.strip_prefix("node-") {
+        hex(short, 8).then_some(short)
     } else {
-        "node-unknown".to_string()
-    }
+        let mut parts = trimmed.split('-');
+        let prefix = parts.next().filter(|part| hex(part, 8));
+        if [4, 4, 4, 12]
+            .into_iter()
+            .all(|len| parts.next().is_some_and(|part| hex(part, len)))
+            && parts.next().is_none()
+        {
+            prefix
+        } else {
+            None
+        }
+    };
+    prefix.map_or_else(|| "node-unknown".to_string(), |part| format!("node-{}", part.to_ascii_lowercase()))
 }
 
 /// Optional TXT record for a display name supplied independently of the service instance.
@@ -2049,6 +2054,7 @@ mod tests {
         assert_eq!(short_node_id("node-7c1e0c7a"), "node-7c1e0c7a");
         assert_eq!(short_node_id("host.local"), "node-unknown");
         assert_eq!(short_node_id("short"), "node-unknown");
+        assert_eq!(short_node_id("deadbeef.local"), "node-unknown");
         assert_eq!(clean_display_node_name("primary-box").as_deref(), Some("primary-box"));
         assert_eq!(clean_display_node_name("primary-box.local"), None);
         assert_eq!(clean_display_node_name("192.0.2.10"), None);
