@@ -57,6 +57,8 @@ ragon-masking = { path = "masking" }
 # switches it on (src/digest.rs).
 ragon-digest = { path = "digest" }
 ragon-node-locator = { path = "node-locator" }
+if-addrs = "0.15"
+ipnet = "2"
 # Code Mode's `exec` as a function on a server that drops custom tools: the launcher sets the
 # choice, Codex's core translates (patch 0020; src/exec_tool.rs).
 ragon-tools = { path = "tools" }
@@ -108,10 +110,15 @@ ragon-signal = { path = "signal" }
 # the sandbox let into a service window station over SSH (src/winsta.rs); the same windows-sys
 # release the Codex workspace already builds.
 [target.'cfg(windows)'.dependencies]
+socket2 = "0.5"
+winreg = "0.55"
 # `ragon uninstall` (src/uninstall.rs) takes its folder out of the user's Path in the registry and
 # tells running programs.
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_JobObjects",

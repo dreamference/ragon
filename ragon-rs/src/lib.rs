@@ -76,6 +76,7 @@ pub mod monitor;
 pub mod night;
 pub mod night_run;
 pub mod no_new_privs;
+mod destination;
 pub mod node;
 pub mod metal_recipe;
 pub mod model_registry;
