@@ -738,29 +738,39 @@ class AdminRunner:
         from dreamference.cli.monitor_command import MonitorCommand
         from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 
-        binary = MonitorCommand.executable()
-        days = _ENERGY_DAYS.get(inputs["period"])
-        if binary is None or days is None:
-            raise ValueError("Energy metrics or the requested period are unavailable")
-        result = subprocess.run(
-            [binary, "metrics", "--days", days],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-        report = json.loads(result.stdout)
         span = BackgroundQuietHours.read()
+        quiet_hours = {"from": f"{span[0]:%H:%M}", "to": f"{span[1]:%H:%M}"} if span else None
+        days = _ENERGY_DAYS.get(inputs["period"])
+        if days is None:
+            raise ValueError("The requested energy period is unavailable")
+        binary = MonitorCommand.executable()
+        if binary is not None:
+            try:
+                result = subprocess.run(
+                    [binary, "metrics", "--days", days],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                report = json.loads(result.stdout)
+                if isinstance(report["series"], list) and isinstance(
+                    report["energy_per_day"], list
+                ):
+                    return {
+                        "summary": "Energy readings",
+                        "fields": {
+                            "series": report["series"],
+                            "energy_per_day": report["energy_per_day"],
+                            "current": report.get("current"),
+                            "quiet_hours": quiet_hours,
+                        },
+                    }
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                pass
         return {
-            "summary": "Energy readings",
-            "fields": {
-                "series": report["series"],
-                "energy_per_day": report["energy_per_day"],
-                "current": report.get("current"),
-                "quiet_hours": {"from": f"{span[0]:%H:%M}", "to": f"{span[1]:%H:%M}"}
-                if span
-                else None,
-            },
+            "summary": "Energy readings unavailable",
+            "fields": {"quiet_hours": quiet_hours, "telemetry_unavailable": True},
         }
 
     @classmethod
