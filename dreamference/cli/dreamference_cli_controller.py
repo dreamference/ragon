@@ -2783,7 +2783,8 @@ class DreamferenceCLIController:
 
         # Command: ragon-admin admin-exec (hidden): the Admin mode runner, one request on standard
         # input and one result on standard output (specs/DREAMFERENCE_RAGON_ADMIN_UI.md section 4).
-        subparsers.add_parser(_ARG_ADMIN_EXEC, help=argparse.SUPPRESS)
+        admin_exec_parser = subparsers.add_parser(_ARG_ADMIN_EXEC, help=argparse.SUPPRESS)
+        admin_exec_parser.add_argument("--job")
 
         # Command: ragon-admin profile: forwards everything to the ragon-profile binary, which
         # owns the options (and rejects unknown ones). `benchmark_server` is not here any more;
@@ -4570,7 +4571,7 @@ class DreamferenceCLIController:
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
-            sys.exit(AdminRunner.main())
+            sys.exit(AdminRunner.run_job(args.job) if args.job else AdminRunner.main())
 
         # Loopback and the model server never go through a proxy a shell left set, for every request
         # made here and every process started from here (specs/DREAMFERENCE_RAGON_EGRESS.md §11).
