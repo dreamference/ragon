@@ -655,6 +655,7 @@ class OverTheHop:
 
         self.group = group
         self.calls: list[str] = []
+        self.actions: list[str] = []
         monkeypatch.setattr(MovePrimary, "WIRED", {})
         monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: Path.home().name))
         records = [{"node": node, "name": node, "user": "admin"} for node in GROUP]
@@ -687,6 +688,7 @@ class OverTheHop:
 
         assert command[2] == "admin-action" and timeout > 0
         self.calls.append(command[1])
+        self.actions.append(json.loads(data)["action"])
         out = io.StringIO()
         stream = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
         with at(self.group.homes[command[1]]), contextlib.redirect_stdout(out):
@@ -715,6 +717,67 @@ def test_a_move_over_the_real_hop_relays_through_the_new_primary(group, monkeypa
     with at(group.homes[OLD]):
         refused = wire.run(MEMBER, mp.CHECK, {})
     assert refused["refused"] == "bad_signature"
+
+
+def test_a_failure_at_each_call_of_the_real_wire_rolls_every_node_back(
+    tmp_path, signing_keys, monkeypatch
+):
+    """T35 over the real wire: each SSH call fails once before it runs and once with its answer lost.
+
+    Every node ends as it was, byte for byte, but for the hop's record of the nonces it has seen;
+    a relay's two calls are failed one by one, so the relay gate of a move being rolled back is
+    covered. A lost answer of the seal is the move complete.
+    """
+    clean = FakeGroup(tmp_path / "clean", signing_keys, monkeypatch)
+    hop = OverTheHop(clean, monkeypatch)
+    with at(clean.homes[OLD]):
+        assert MovePrimary.run({"primaryId": NEW}, MovePrimary.Wire(OLD), list(GROUP), OLD)["ok"]
+    calls = list(zip(hop.calls, hop.actions, strict=True))
+    seal = max(i for i, (_node, action) in enumerate(calls) if action == mp.SEAL)
+    assert mp.RELAY in hop.actions and seal > 10
+
+    def kept(state: dict) -> dict:
+        return {k: v for k, v in state["files"].items() if not k.endswith("admin-hop-nonces")}
+
+    for index in range(seal + 1):
+        for lost in (False, True):
+            run = FakeGroup(tmp_path / f"run-{index}-{lost}", signing_keys, monkeypatch)
+            hop = OverTheHop(run, monkeypatch)
+            before = kept(run.state())
+            real = hop.call
+
+            def failing(command, data, timeout, at_call=(index, lost, real, hop)):
+                index, lost, real, hop = at_call
+                if len(hop.calls) != index:
+                    return real(command, data, timeout)
+                if lost:
+                    real(command, data, timeout)
+                else:
+                    hop.calls.append(command[1])
+                raise ConnectionError(command[1])
+
+            monkeypatch.setattr(MovePrimary, "call", staticmethod(failing))
+            with at(run.homes[OLD]):
+                wire = MovePrimary.Wire(OLD)
+                answer = MovePrimary.run({"primaryId": NEW}, wire, list(GROUP), OLD)
+            label = f"call {index} {calls[index]} lost={lost}"
+            assert len(primaries(run)) == 1, label
+            if lost and index == seal:
+                assert answer["ok"] and primaries(run) == [NEW], label
+                continue
+            assert not answer["ok"], label
+            assert answer["primary"] == OLD and answer["manual"] == [], label
+            assert "rolled back" in answer["summary"], label
+            assert kept(run.state()) == before, label
+
+
+def test_the_wire_signs_nothing_but_a_node_step(group, monkeypatch):
+    hop = OverTheHop(group, monkeypatch)
+    with at(group.homes[OLD]):
+        for action in ("server.stop", "node.primary", ""):
+            with pytest.raises(ValueError):
+                MovePrimary.Wire(OLD).run(MEMBER, action, {})
+    assert hop.calls == []
 
 
 def test_the_wire_carries_a_node_step_of_about_86_mib(group, monkeypatch):
@@ -825,14 +888,15 @@ class Units:
         monkeypatch.setattr(MovePrimary, "systemctl", classmethod(lambda cls, *a: self.run(*a)))
 
     def run(self, *arguments: str) -> bool:
-        """One call: `is-active --quiet <unit>`, `stop <unit>` or `start <unit>`."""
+        """One call: `is-active --quiet`, `disable --now` or `enable --now`, then the unit."""
         self.calls.append(arguments)
         unit = arguments[-1]
         if arguments[0] == "is-active":
             return unit in self.active
+        assert arguments[:-1] in {("disable", "--now"), ("enable", "--now")}, arguments
         if unit == self.broken:
             return False
-        (self.active.discard if arguments[0] == "stop" else self.active.add)(unit)
+        (self.active.discard if arguments[0] == "disable" else self.active.add)(unit)
         return True
 
 
@@ -844,10 +908,22 @@ def set_up_bridges(*names: str) -> None:
         unit.write_text("[Unit]\n")
 
 
-def test_the_bridges_stop_under_the_move_and_start_again(tmp_path, monkeypatch):
+@pytest.fixture
+def two_bridges(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """The chat bridge and a second bridge unit, so a roll back between two can be seen."""
+    monkeypatch.setitem(mp.BRIDGE_UNITS, "matrix", "ragon-second.service")
+    return mp.BRIDGE_UNITS["chat"], mp.BRIDGE_UNITS["matrix"]
+
+
+def test_only_the_chat_bridge_moves_with_its_own_stop_and_start():
+    assert mp.BRIDGE_UNITS == {"chat": "ragon-chat.service"}
+    assert mp.BRIDGE_VERBS == {"stop": ("disable", "--now"), "start": ("enable", "--now")}
+
+
+def test_the_bridges_stop_under_the_move_and_start_again(tmp_path, monkeypatch, two_bridges):
     monkeypatch.setenv("HOME", str(tmp_path))
     MovePrimary.wire_here()
-    chat, matrix = mp.BRIDGE_UNITS["chat"], mp.BRIDGE_UNITS["matrix"]
+    chat, matrix = two_bridges
     units = Units(monkeypatch, {chat, matrix})
     set_up_bridges("chat", "matrix")
     move = {"move": "cd" * 8}
@@ -860,17 +936,17 @@ def test_the_bridges_stop_under_the_move_and_start_again(tmp_path, monkeypatch):
         "bridges": ["chat", "matrix"],
     }
     assert units.active == set()
-    assert not any(call[0] == "disable" for call in units.calls)
+    assert ("disable", "--now", chat) in units.calls  # off at the next boot too
     assert MovePrimary.node_step(mp.BRIDGES_START, move)["ok"] is True
     assert units.active == {chat, matrix}
 
 
 def test_a_bridge_not_set_up_is_not_started_and_a_failure_puts_the_others_back(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, two_bridges
 ):
     monkeypatch.setenv("HOME", str(tmp_path))
     MovePrimary.wire_here()
-    chat, matrix = mp.BRIDGE_UNITS["chat"], mp.BRIDGE_UNITS["matrix"]
+    chat, matrix = two_bridges
     units = Units(monkeypatch, set(), broken=matrix)
     set_up_bridges("chat")
     assert MovePrimary.node_step(mp.BRIDGES_START, {"bridges": ["matrix"]})["ok"] is False
@@ -878,7 +954,7 @@ def test_a_bridge_not_set_up_is_not_started_and_a_failure_puts_the_others_back(
     set_up_bridges("matrix")
     answer = MovePrimary.node_step(mp.BRIDGES_START, {"bridges": ["chat", "matrix"]})
     assert answer["ok"] is False and units.active == set()
-    assert ("stop", chat) in units.calls
+    assert ("disable", "--now", chat) in units.calls
     signal = MovePrimary.node_step(mp.BRIDGES_STOP, {"bridges": ["signal"]})
     assert signal == {"ok": False, "summary": mp.TEXT["bad_input"]}
 
