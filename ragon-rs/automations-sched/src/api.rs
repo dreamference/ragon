@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ragon_automations::{
     AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, LoadedAutomation, MAX_PROJECTS_PER_AUTOMATION,
-    MAX_STANDALONE_PROMPT_CHARS, NotifyPolicy, RunRecord, RunState, Sidecar, make_run_id, validate_heartbeat_prompt,
+    MAX_STANDALONE_PROMPT_CHARS, NO_FINDINGS_SENTINEL, NotifyPolicy, RunRecord, RunState, Sidecar, make_run_id, validate_heartbeat_prompt,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,6 +18,8 @@ use crate::engine::Control;
 pub const MAX_ACTIVE_STANDALONE: usize = 50;
 /// Active heartbeats per machine (§4.9).
 pub const MAX_ACTIVE_HEARTBEATS: usize = 20;
+/// The character cap of a report text (§4.7, the same as the morning report).
+pub const REPORT_CHARS: usize = 3_500;
 const ROUTE: &str = "/api/automations";
 
 /// A status and a JSON body.
@@ -339,6 +341,77 @@ impl Api {
         }
     }
 
+    /// The project(s) of an automation: the last path component of each cwd, joined with `, ` (§4.7).
+    fn project_names(cwds: &[String]) -> String {
+        cwds.iter()
+            .filter(|cwd| !cwd.is_empty())
+            .map(|cwd| {
+                std::path::Path::new(cwd)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| cwd.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The first non-empty line of `text`, trimmed.
+    fn first_line(text: &str) -> Option<String> {
+        text.lines().find(|line| !line.trim().is_empty()).map(|line| line.trim().to_string())
+    }
+
+    /// The one-line result of a run for a report (§4.7).
+    fn report_summary(record: &RunRecord) -> String {
+        match record.state {
+            RunState::NeedsApproval => record
+                .error
+                .as_deref()
+                .and_then(Self::first_line)
+                .or_else(|| record.final_message.as_deref().and_then(Self::first_line))
+                .unwrap_or_else(|| "Needs approval in Ragon".to_string()),
+            RunState::Skipped => record
+                .error
+                .as_deref()
+                .and_then(Self::first_line)
+                .or_else(|| record.skip_reason.as_deref().and_then(Self::first_line).map(|reason| format!("Skipped: {reason}")))
+                .unwrap_or_else(|| "Skipped".to_string()),
+            RunState::Failed => record
+                .error
+                .as_deref()
+                .and_then(Self::first_line)
+                .map(|err| if err.to_ascii_lowercase().starts_with("failed") { err } else { format!("Failed: {err}") })
+                .or_else(|| record.final_message.as_deref().and_then(Self::first_line))
+                .unwrap_or_else(|| "Failed".to_string()),
+            RunState::TimedOut => record.error.as_deref().and_then(Self::first_line).unwrap_or_else(|| "Timed out".to_string()),
+            _ => record
+                .final_message
+                .as_deref()
+                .and_then(Self::first_line)
+                .filter(|line| line != NO_FINDINGS_SENTINEL)
+                .or_else(|| record.diff_stat.as_deref().and_then(Self::first_line))
+                .unwrap_or_else(|| "Completed with no findings".to_string()),
+        }
+    }
+
+    /// The report text: automation name, project, one line of result, the link, cut at [`REPORT_CHARS`] (§4.7).
+    fn format_report_text(display_name: &str, project: &str, summary: &str, link: &str) -> String {
+        let header = if project.is_empty() {
+            format!("**{display_name}**")
+        } else {
+            format!("**{display_name}** ({project})")
+        };
+        let body = format!("{header}\n{summary}");
+        let footer = format!("\n{link}");
+        if body.chars().count() + footer.chars().count() <= REPORT_CHARS {
+            return format!("{body}{footer}");
+        }
+        let keep = REPORT_CHARS.saturating_sub(footer.chars().count() + 1);
+        let mut text: String = body.chars().take(keep).collect();
+        text.push('\u{2026}');
+        text.push_str(&footer);
+        text.chars().take(REPORT_CHARS).collect()
+    }
+
     /// Runs worth a push to the bridges after `?after=<ms>` (§4.7): findings, or all, or none, as
     /// each automation's `notify` says, and the inbox item of three skips. None at `/airgapped on`.
     fn reports(&self, query: &HashMap<String, String>) -> ApiResponse {
@@ -346,10 +419,11 @@ impl Api {
         if (self.airgapped)() {
             return reply(200, json!({ "reports": [], "latest": after, "airgapped": true }));
         }
-        let (runs, automations) = match (self.store.list_runs(None, Some(after)), self.store.list()) {
+        let (mut runs, automations) = match (self.store.list_runs(None, Some(after)), self.store.list()) {
             (Ok(runs), Ok(automations)) => (runs, automations),
             (Err(err), _) | (_, Err(err)) => return from_store(&err),
         };
+        runs.sort_by(|a, b| (Self::stamp(a), &a.run_id).cmp(&(Self::stamp(b), &b.run_id)));
         let mut latest = after;
         let mut reports = Vec::new();
         for record in runs {
@@ -358,6 +432,9 @@ impl Api {
                 continue;
             }
             let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
+            if automation.sidecar.is_night() || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine) {
+                continue;
+            }
             let wanted = match automation.sidecar.effective_notify() {
                 NotifyPolicy::Never => false,
                 NotifyPolicy::Always => record.state != RunState::Skipped || !record.archived,
@@ -368,6 +445,11 @@ impl Api {
             };
             latest = latest.max(Self::stamp(&record));
             if wanted {
+                let display_name = automation.file.as_ref().map(|file| file.name.clone()).filter(|name| !name.is_empty()).unwrap_or(record.automation_id.clone());
+                let project = Self::project_names(&automation.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default());
+                let summary = Self::report_summary(&record);
+                let link = format!("ragon://automations/{}", record.run_id);
+                let stamp = Self::stamp(&record);
                 reports.push(json!({
                     "run_id": record.run_id,
                     "automation_id": record.automation_id,
@@ -378,6 +460,11 @@ impl Api {
                     "error": record.error,
                     "skip_reason": record.skip_reason,
                     "ended_at_ms": record.ended_at_ms,
+                    "project": project,
+                    "summary": summary,
+                    "link": link,
+                    "text": Self::format_report_text(&display_name, &project, &summary, &link),
+                    "stamp_ms": stamp,
                 }));
             }
         }
