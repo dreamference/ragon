@@ -6,9 +6,14 @@
 // this way. Name and password go through as typed, untrimmed (the window checks the name first, as
 // the terminal form does; policy.json's `desktopAccount` names the fields). The error's code is
 // passed on with the server's words: the window says it in the user's language.
-// No Electron here, so this tests on its own.
+// Shared by the desktop app's main process and the editor extension's host
+// (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.1, §6). No Electron and no editor API here, so
+// this tests on its own.
 
-import type { AppServer } from "./server";
+/** The one thing sign-in needs of a running app-server: a request of the host's own (`AppServer.request`). */
+export interface Requester {
+  request(method: string, params: unknown): Promise<unknown>;
+}
 
 export type SignInMode = "signIn" | "create";
 
@@ -42,7 +47,7 @@ export function readSignIn(answer: unknown): SignInResult {
 }
 
 /** Signs in (or creates the account) through the running app-server; never throws. */
-export async function signIn(server: Pick<AppServer, "request">, mode: SignInMode, username: string, password: string): Promise<SignInResult> {
+export async function signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult> {
   try {
     return readSignIn(await server.request("account/ragon/signIn", signInParams(mode, username, password)));
   } catch (error) {

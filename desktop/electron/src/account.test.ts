@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountState, parseState, runRagon, signOut, withLocale, type Run } from "./account";
-import { signIn } from "./login";
+import { signIn } from "../../shared/login";
 import { vetDesktopAccount } from "../../shared/policy";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";

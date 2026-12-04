@@ -124,7 +124,7 @@ export function checkForm(mode: FormMode, fields: FormFields): FormCheck {
   return { kind: "send", username };
 }
 
-/** desktop/electron/src/login.ts: the server's codes (signin_rpc.rs). */
+/** desktop/shared/login.ts: the server's codes (signin_rpc.rs). */
 export const WRONG_CREDENTIALS = -32001;
 export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
