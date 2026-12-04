@@ -47,5 +47,11 @@
     "content_hex": "fffe7b7d",
     "role": "single",
     "primary_id": null
+  },
+  {
+    "name": "unpaired_surrogate",
+    "content": "{\n  \"extra\": \"\\ud800\",\n  \"primary\": \"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\"\n}\n",
+    "role": "single",
+    "primary_id": null
   }
 ]
