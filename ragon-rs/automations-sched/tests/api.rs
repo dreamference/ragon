@@ -188,3 +188,49 @@ fn runs_actions_and_reports() {
     assert!(silent.body["reports"].as_array().unwrap().is_empty(), "no notifications at /airgapped on");
     assert_eq!(silent.body["airgapped"], true);
 }
+
+#[test]
+fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
+    let rig = rig();
+    let mut app_auto = standalone("audit-deps");
+    app_auto["name"] = json!("Audit dependencies");
+    app_auto["cwds"] = json!(["/work/app", "/work/lib"]);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], app_auto).status, 201);
+
+    let mut night_auto = standalone("night-shift");
+    night_auto["sidecar"] = json!({ "kind": "night", "role": "window", "window_end": "07:00" });
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], night_auto).status, 201);
+    rig.store.save_run(&finished("run-night", "night-shift", NOW + 500, true)).unwrap();
+
+    // Scheduled earlier, ended later: reports follow completion stamp order, not scheduled order.
+    let mut slow = finished("run-slow", "audit-deps", NOW, true);
+    slow.ended_at_ms = Some(NOW + 9_000);
+    slow.final_message = Some("\n  Two vulnerable crates found  \n\nDetails follow".to_string());
+    rig.store.save_run(&slow).unwrap();
+
+    let mut huge = finished("run-fast", "audit-deps", NOW + 2_000, true);
+    huge.ended_at_ms = Some(NOW + 3_000);
+    huge.final_message = Some("x".repeat(5_000));
+    rig.store.save_run(&huge).unwrap();
+
+    let res = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(res.status, 200);
+    let items = res.body["reports"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "night kind uses /api/night/reports, not /api/automations/reports");
+    assert_eq!(items[0]["run_id"], "run-fast");
+    assert_eq!(items[1]["run_id"], "run-slow");
+
+    let capped = items[0]["text"].as_str().unwrap();
+    assert_eq!(capped.chars().count(), ragon_automations_sched::api::REPORT_CHARS);
+    assert!(capped.starts_with("**Audit dependencies** (app, lib)\n"));
+    assert!(capped.ends_with("\nragon://automations/run-fast"), "{capped}");
+
+    assert_eq!(items[1]["project"], "app, lib");
+    assert_eq!(items[1]["summary"], "Two vulnerable crates found");
+    assert_eq!(items[1]["link"], "ragon://automations/run-slow");
+    assert_eq!(items[1]["stamp_ms"], NOW + 9_000);
+    assert_eq!(
+        items[1]["text"],
+        "**Audit dependencies** (app, lib)\nTwo vulnerable crates found\nragon://automations/run-slow"
+    );
+}
