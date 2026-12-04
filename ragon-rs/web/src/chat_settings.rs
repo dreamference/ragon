@@ -10,6 +10,7 @@
 //! command_seconds = 60         # one command's time in a chat session, the same; 0: no limit
 //! night_repos = ["~/code/app"]  # where /night add may queue, besides every repository already queued in
 //! night_report_to = ["signal", "matrix"]  # which messengers get the morning report; [] for none
+//! automation_report_to = ["signal", "matrix"]  # which get scheduled automation reports (defaults to night_report_to); [] for none
 //! sync_notices_to = ["signal", "matrix"]  # which get sync's notices (a turn finished, an approval waits); [] for none
 //! telegram_mini_app_url = "https://…"  # ragon web over HTTPS on your own network, as Telegram's app (telegram_app.rs)
 //! ```
@@ -49,6 +50,9 @@ pub struct ChatSettings {
     /// Telegram only when named, because the report's repository and task names would then be on
     /// Telegram's servers (MOONSHOT §3.5).
     pub night_report_to: Vec<String>,
+    /// Which messengers get scheduled automation reports (AUTOMATIONS §4.7): defaults to
+    /// `night_report_to`.
+    pub automation_report_to: Vec<String>,
     /// Which messengers pass on sync's notices (specs/DREAMFERENCE_RAGON_SYNC.md §18.3): a turn
     /// on another device finished, or an approval waits there. The same default as the report, for
     /// the same reason: a notice names the thread's title.
@@ -64,6 +68,7 @@ impl Default for ChatSettings {
             command_timeout: Some(DEFAULT_COMMAND_TIMEOUT),
             night_repos: Vec::new(),
             night_report_to: vec!["signal".to_string(), "matrix".to_string()],
+            automation_report_to: vec!["signal".to_string(), "matrix".to_string()],
             sync_notices_to: vec!["signal".to_string(), "matrix".to_string()],
         }
     }
@@ -107,7 +112,12 @@ impl ChatSettings {
             settings.night_repos = repos;
         }
         if let Some(to) = strings("night_report_to") {
-            settings.night_report_to = to.into_iter().map(|m| m.to_ascii_lowercase()).collect();
+            let to: Vec<String> = to.into_iter().map(|m| m.to_ascii_lowercase()).collect();
+            settings.automation_report_to.clone_from(&to);
+            settings.night_report_to = to;
+        }
+        if let Some(to) = strings("automation_report_to") {
+            settings.automation_report_to = to.into_iter().map(|m| m.to_ascii_lowercase()).collect();
         }
         if let Some(to) = strings("sync_notices_to") {
             settings.sync_notices_to = to.into_iter().map(|m| m.to_ascii_lowercase()).collect();
@@ -133,6 +143,7 @@ impl ChatSettings {
             "toolCalls": self.tool_calls.unwrap_or(0),
             "commandSeconds": self.command_timeout.map_or(0, |timeout| timeout.as_secs()),
             "nightReportTo": self.night_report_to,
+            "automationReportTo": self.automation_report_to,
             "syncNoticesTo": self.sync_notices_to,
         })
     }
@@ -154,7 +165,12 @@ impl ChatSettings {
             settings.tool_calls = (calls > 0).then(|| calls.min(10_000) as u32);
         }
         if let Some(to) = value.get("nightReportTo").and_then(Value::as_array) {
-            settings.night_report_to = to.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            let to: Vec<String> = to.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            settings.automation_report_to.clone_from(&to);
+            settings.night_report_to = to;
+        }
+        if let Some(to) = value.get("automationReportTo").and_then(Value::as_array) {
+            settings.automation_report_to = to.iter().filter_map(Value::as_str).map(str::to_string).collect();
         }
         if let Some(to) = value.get("syncNoticesTo").and_then(Value::as_array) {
             settings.sync_notices_to = to.iter().filter_map(Value::as_str).map(str::to_string).collect();
@@ -185,7 +201,15 @@ mod tests {
         let night = ChatSettings::from_toml("[chat]\nnight_repos = [\"~/code/app\"]\nnight_report_to = [\"Telegram\", \"signal\"]\n");
         assert_eq!(night.night_repos, ["~/code/app"]);
         assert_eq!(night.night_report_to, ["telegram", "signal"]);
+        assert_eq!(night.automation_report_to, ["telegram", "signal"], "automation_report_to defaults to night_report_to");
         assert_eq!(ChatSettings::default().night_report_to, ["signal", "matrix"], "Telegram only when named");
+        assert_eq!(ChatSettings::default().automation_report_to, ["signal", "matrix"], "Telegram only when named");
+        assert_eq!(
+            ChatSettings::from_toml("[chat]\nnight_report_to = [\"telegram\"]\nautomation_report_to = [\"Matrix\"]\n").automation_report_to,
+            ["matrix"]
+        );
+        assert!(ChatSettings::from_toml("[chat]\nautomation_report_to = []\n").automation_report_to.is_empty());
+        assert_eq!(ChatSettings::from_json(&json!({ "nightReportTo": ["telegram"] })).automation_report_to, ["telegram"]);
         assert_eq!(ChatSettings::default().sync_notices_to, ["signal", "matrix"], "Telegram only when named");
         assert_eq!(ChatSettings::from_toml("[chat]\nsync_notices_to = [\"Telegram\"]\n").sync_notices_to, ["telegram"]);
         let settings = ChatSettings::from_toml("[chat]\nsync_notices_to = []\n");

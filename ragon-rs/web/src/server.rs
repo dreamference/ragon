@@ -560,12 +560,13 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // Ask thread made.
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
-    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_only_path(path))
+    let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
+    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
         && let Some(identity) = server.verify_served(token).await
-        && (!bridge_only_path(path) || identity.is_binding())
+        && (!bridge_call || identity.is_binding())
     {
         return secured(next.run(request).await);
     }
@@ -615,6 +616,23 @@ pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its 
 /// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
 pub fn bridge_only_path(path: &str) -> bool {
     matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/") || path == "/api/automations/reports"
+}
+
+/// The `/api/automations` calls a phone bridge's `/auto` commands and report polling make
+/// (AUTOMATIONS §3.3, §4.7): `list`/`show`, `reports`, `pause`/`resume` (`PATCH <id>`) and `run`
+/// (`POST <id>/run`), never `POST /api/automations` or `DELETE /api/automations/<id>`.
+fn bridge_automations_route(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/automations") else { return false };
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return false;
+    }
+    let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+    match (method, parts.as_slice()) {
+        (&Method::GET, [] | ["reports"]) => true,
+        (&Method::PATCH, [id]) if !matches!(*id, "runs" | "reports") => true,
+        (&Method::POST, [id, "run"]) if !matches!(*id, "runs" | "reports") => true,
+        _ => false,
+    }
 }
 
 fn secured(mut response: Response) -> Response {
