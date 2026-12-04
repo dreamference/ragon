@@ -14,7 +14,6 @@ import itertools
 import json
 import os
 import sqlite3
-import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -26,6 +25,7 @@ from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.node import move_primary as mp
 from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_admin_hop import NodeAdminHop
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_settings import NodeSettings
 
 
@@ -109,15 +109,19 @@ class FakeGroup:
         paths = MovePrimary.paths()
         MovePrimary.write(paths["signingKey"], key, 0o600)
         if node == OLD:
-            NodeSettings.set_self_primary()
+            NodeAdminRuntime.choose_primary(None)
             MovePrimary.ticket_public(paths["ticketKey"], paths["ticketPublic"])
             with contextlib.closing(sqlite3.connect(paths["accounts"])) as db:
                 db.execute("create table users (name text, role text)")
                 db.execute("insert into users values ('admin', 'admin')")
                 db.commit()
         else:
-            NodeSettings.set_pinned_primary(OLD)
-            MovePrimary.write(paths["primaryKey"], self.public(OLD).encode(), 0o644)
+            NodeAdminRuntime.choose_primary(OLD)
+            MovePrimary.write(
+                paths["primaryKey"],
+                NodeAdminRuntime.pin_bytes(OLD, self.public(OLD).encode()),
+                0o644,
+            )
         if node == MEMBER:
             MovePrimary.write(paths["accounts"], b"SQLite format 3\x00member", 0o600)
         if node != OTHER:
@@ -144,7 +148,11 @@ class FakeGroup:
             return False
         token = signer_for(key).sign({"iss": "ragon-primary", "node": node})
         with at(self.homes[node]):
-            return NodeAdminHop.hop_claims(token, time.time()) is not None
+            path = NodeAdminHop.primary_key_path()
+            return (
+                path.exists()
+                and NodeAdminHop.hop_claims(token, NodeAdminRuntime.read_pin(path)[1]) is not None
+            )
 
     # ----- FleetTransport
 
@@ -276,7 +284,10 @@ def test_the_move_hands_everything_to_the_new_primary_and_every_secondary_follow
         with at(group.homes[node]):
             assert NodeSettings.pinned_primary() == NEW
             assert not NodeSettings.auth_primary()
-            assert NodeAdminHop.primary_key_path().read_text() == new_key
+            assert NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path()) == (
+                NEW,
+                new_key.encode(),
+            )
     assert read_users(group.homes[NEW]) == [("admin", "admin")]
     assert group.bridges[NEW] == ["chat", "signal"]
     assert group.bridges[OLD] == []
@@ -606,7 +617,7 @@ def test_a_node_left_un_rolled_back_keeps_its_copies(group):
     assert answer["manual"] == [f"On {MEMBER}: ragon-admin node primary {OLD}"]
     copies = list(group.homes[MEMBER].joinpath(mp.STATE_DIR).glob("*/primaryKey"))
     assert len(copies) == 1
-    assert copies[0].read_text() == group.public(OLD)
+    assert NodeAdminRuntime.read_pin(copies[0]) == (OLD, group.public(OLD).encode())
     assert (NEW, MEMBER, mp.FORGET) not in group.calls
 
 
@@ -696,9 +707,9 @@ class OverTheHop:
         return out.getvalue().encode("utf-8")
 
 
-def pinned(group: FakeGroup, node: str) -> str:
+def pinned(group: FakeGroup, node: str) -> tuple[str, bytes]:
     """The primary key a node pins."""
-    return (group.homes[node] / ".config/dreamference/primary-jwt.pub.pem").read_text()
+    return NodeAdminRuntime.read_pin(group.homes[node] / ".config/dreamference/primary-jwt.pub.pem")
 
 
 def test_a_move_over_the_real_hop_relays_through_the_new_primary(group, monkeypatch):
@@ -709,7 +720,7 @@ def test_a_move_over_the_real_hop_relays_through_the_new_primary(group, monkeypa
     assert answer["ok"], answer
     assert answer["primary"] == NEW
     for node in (OLD, MEMBER, OTHER):
-        assert pinned(group, node) == group.public(NEW)
+        assert pinned(group, node) == (NEW, group.public(NEW).encode())
     assert read_users(group.homes[NEW]) == [("admin", "admin")]
     # A member that follows the new primary was reached only through the relay (two calls).
     relayed = [node for node in hop.calls if node == NEW]

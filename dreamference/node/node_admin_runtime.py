@@ -1,9 +1,11 @@
 """Production signing and paired SSH resolution for the primary's Admin runner."""
 
 import base64
+import contextlib
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final, TextIO
 
@@ -12,12 +14,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from dreamference.accounts.accounts_jwt import KEY_BITS, KEY_FILE, AccountsJwt
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_settings import NodeSettings
 
 # An OpenSSH public-key comment. Older receivers ignore it and still pair normally.
 PIN_COMMENT: Final[str] = "ragon-admin-primary-v1"
+PIN_HEADER: Final[bytes] = b"Primary-Node: "
 REQUEST_LIMIT: Final[int] = 8192
 SIGN: Final[str] = "sign"
 RESOLVE: Final[str] = "resolve"
@@ -48,50 +52,116 @@ class NodeAdminRuntime:
         )
         return f"{key.strip()} {PIN_COMMENT}:{primary}:{member}:{base64.b64encode(der).decode()}"
 
+    @staticmethod
+    def pin_bytes(primary: str, pem: bytes) -> bytes:
+        """One record so pairing, move snapshots and rollback carry the id with its key."""
+        return PIN_HEADER + primary.encode("ascii") + b"\n" + pem
+
+    @staticmethod
+    def read_pin(path: Path) -> tuple[str, bytes]:
+        """Reads the id and PEM from one snapshot. A legacy bare PEM has no id."""
+        record = path.read_bytes()
+        if record.startswith(b"-----BEGIN PUBLIC KEY-----"):
+            return "", record
+        line, _, pem = record.partition(b"\n")
+        primary = line.removeprefix(PIN_HEADER).decode("ascii")
+        if not line.startswith(PIN_HEADER) or not NODE_ID.fullmatch(primary):
+            raise ValueError("Invalid Admin primary pin.")
+        return primary, pem
+
+    @staticmethod
+    @contextlib.contextmanager
+    def pin_lock() -> Iterator[Path]:
+        """Serializes pairing with an operator changing the followed primary."""
+        from dreamference.node.node_admin_hop import NodeAdminHop
+
+        path = NodeAdminHop.primary_key_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a+b") as lock:
+            FileLock.lock(lock)
+            yield path
+
     @classmethod
-    def pin_pairing_key(cls, key: str, member: str | None) -> bool:
-        """Pins the key from authenticated node authorization, preserving any established pin."""
+    def choose_primary(cls, primary: str | None) -> bool:
+        """Sets the chosen role. Clears prior Admin trust before a role change can take effect."""
+        with cls.pin_lock() as path:
+            follows = NodeSettings.pinned_primary()
+            same = (
+                (not NodeSettings.auth_primary() and follows == primary)
+                if primary
+                else (NodeSettings.auth_primary() and not follows)
+            )
+            cleared = False
+            if path.exists():
+                # A pair may have been made before the operator chose the accounts primary.
+                # A repeat selection keeps its pin unless the pin names a different primary.
+                try:
+                    bound, _ = cls.read_pin(path)
+                except ValueError:
+                    bound = ""
+                cleared = not same or bool(primary and bound and bound != primary)
+            if cleared:
+                path.unlink()
+            if primary:
+                NodeSettings.set_pinned_primary(primary)
+            else:
+                NodeSettings.set_self_primary()
+            return cleared
+
+    @classmethod
+    def pairing_refusal(cls, key: str, member: str | None) -> str | None:
+        """Pins the key from authenticated node authorization, or explains the refusal."""
         comment = key.strip().split()[-1]
         if not comment.startswith(f"{PIN_COMMENT}:"):
-            return True
+            return None
+        invalid = "Could not pin the primary Admin signing key."
         try:
             _, primary, target, encoded = comment.split(":", 3)
-            pinned = NodeSettings.pinned_primary()
-            if (
-                not NODE_ID.fullmatch(primary)
-                or primary == target
-                or target != member
-                or NodeSettings.auth_primary()
-                or (pinned and pinned != primary)
-            ):
-                return False
+            if not NODE_ID.fullmatch(primary) or primary == target or target != member:
+                return invalid
             public = serialization.load_der_public_key(base64.b64decode(encoded, validate=True))
             if not isinstance(public, rsa.RSAPublicKey) or public.key_size < KEY_BITS:
-                return False
+                raise ValueError(invalid)
             pem = public.public_bytes(
                 serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
             )
-            from dreamference.node.node_admin_hop import NodeAdminHop
-
-            return cls.keep_pin(NodeAdminHop.primary_key_path(), pem)
+            with cls.pin_lock() as path:
+                conflict = cls.pairing_conflict(primary, path)
+                if conflict is not None:
+                    return conflict
+                return None if cls.keep_pin(path, primary, pem) else invalid
         except (OSError, ValueError):
-            return False
+            return invalid
 
-    @staticmethod
-    def keep_pin(path: Path, pem: bytes) -> bool:
-        """Creates the pin once or accepts a repeat pairing with exactly the same RSA key."""
-        path.parent.mkdir(parents=True, exist_ok=True)
+    @classmethod
+    def pairing_conflict(cls, primary: str, path: Path) -> str | None:
+        """Names the explicit role change when the accounts role or stored Admin pin conflicts."""
+        remedy = f"Run `ragon-admin node primary {primary}` here first, then repeat `node add`."
+        if NodeSettings.auth_primary():
+            return f"This node is itself an accounts primary. {remedy}"
+        follows = NodeSettings.pinned_primary()
+        if follows and follows != primary:
+            return f"This node follows {follows}. {remedy}"
+        if path.exists():
+            bound, _ = cls.read_pin(path)
+            if bound and bound != primary:
+                return f"This node holds the Admin pin for {bound}. {remedy}"
+        return None
+
+    @classmethod
+    def keep_pin(cls, path: Path, primary: str, pem: bytes) -> bool:
+        """Under the pin lock, create the record or upgrade a matching legacy PEM."""
+        if path.exists():
+            previous, key = cls.read_pin(path)
+            if key != pem or previous:
+                return (previous, key) == (primary, pem)
         descriptor, staged = tempfile.mkstemp(dir=path.parent)
         try:
-            # Close the staging file before linking it on Windows.
             with os.fdopen(descriptor, "wb") as file:
-                file.write(pem)
-            try:
-                os.link(staged, path)
-            except FileExistsError:
-                return path.read_bytes() == pem
+                file.write(cls.pin_bytes(primary, pem))
+            Path(staged).replace(path)
         finally:
-            Path(staged).unlink()
+            Path(staged).unlink(missing_ok=True)
         return True
 
     @staticmethod

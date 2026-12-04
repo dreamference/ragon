@@ -13,8 +13,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from dreamference.node.node_admin_hop import NodeAdminHop as Hop
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_pairing import KEY_COMMENT, KEY_RESTRICTIONS, NodePairing
 from dreamference.node.node_serve import NodeServe as Serve
+from dreamference.node.node_settings import NodeSettings
 
 NODE = "member-node"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -42,6 +44,7 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
     ttl=100,
     ticket="",
     act=None,
+    op="admin-action",
     now=None,
 ):
     inputs = inputs or {}
@@ -49,6 +52,8 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
     claims = {
         "iss": "ragon-primary",
         "sub": "admin-1",
+        "name": "a",
+        "op": act or op,
         "node": node,
         "act": act or action,
         "ih": Hop.hop_hash(action, inputs),
@@ -76,7 +81,8 @@ def member(tmp_path, monkeypatch):
     )
     path = Path.home() / ".config" / "dreamference" / "primary-jwt.pub.pem"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(pub)
+    NodeSettings.set_pinned_primary("primary")
+    path.write_bytes(NodeAdminRuntime.pin_bytes("primary", pub))
     monkeypatch.setattr(
         "dreamference.node.node_admin_hop.NodeIdentity.read", classmethod(lambda cls: NODE)
     )
@@ -97,6 +103,50 @@ def _answer(envelope, verb="", job=""):
 def test_a_good_envelope_runs_once(member):
     assert _answer(_envelope()) == {"ok": True, "summary": "done"}
     assert member == ["status"]
+
+
+@pytest.mark.parametrize("verb", ["", "start", "status", "log", "cancel"])
+def test_member_requires_the_signed_operation_and_account(verb):
+    operation = f"admin-job.{verb}" if verb else "admin-action"
+    action = "status"
+    claims = {
+        "op": operation,
+        "sub": "account",
+        "name": "operator",
+        "act": operation if verb and verb != "start" else action,
+        "ih": Hop.hop_hash(action, {}),
+    }
+    envelope = {"action": action, "admin": {"id": "account", "username": "operator"}}
+    assert Hop.hop_bound(envelope, claims, verb)
+    other_verb = "" if verb else "start"
+    assert not Hop.hop_bound(envelope, claims, other_verb)
+    for field in ("op", "name", "sub"):
+        assert not Hop.hop_bound(envelope, {**claims, field: "different"}, verb)
+    assert Hop.hop_bound({"action": action}, claims, verb) == (verb not in ("start", "cancel"))
+
+
+def test_catalogue_authority_requires_the_current_membership(member):
+    _, pem = NodeAdminRuntime.read_pin(Hop.primary_key_path())
+    for verb in ("", "start", "status", "log", "cancel"):
+        assert Hop.hop_primary("primary", pem, {"action": "status"}, verb)
+        assert not Hop.hop_primary("previous", pem, {"action": "status"}, verb)
+        assert not Hop.hop_primary("", pem, {"action": "status"}, verb)
+    NodeSettings.set_self_primary()
+    assert not Hop.hop_primary("primary", pem, {"action": "status"}, "")
+    assert not Hop.hop_primary("primary", pem, {"action": "move-primary.check"}, "")
+
+
+def test_authenticated_pairing_upgrades_a_matching_legacy_pin(member):
+    path = Hop.primary_key_path()
+    _, pem = NodeAdminRuntime.read_pin(path)
+    path.write_bytes(pem)
+    assert NodeAdminRuntime.read_pin(path) == ("", pem)
+    refusal = _answer(_envelope())
+    assert refusal["refused"] == "pair_again" and "current primary" in refusal["summary"]
+    with NodeAdminRuntime.pin_lock():
+        assert NodeAdminRuntime.keep_pin(path, "primary", pem)
+    assert NodeAdminRuntime.read_pin(path) == ("primary", pem)
+    assert _answer(_envelope())["ok"]
 
 
 def test_wrong_key_is_refused(member):
@@ -178,7 +228,10 @@ def test_a_plain_envelope_cannot_read_a_job(member):
 
 
 def test_job_start_needs_a_long_action(member):
-    assert _answer(_envelope("status", nonce="n6"), "start")["refused"] == "not_long"
+    assert (
+        _answer(_envelope("status", nonce="n6", op="admin-job.start"), "start")["refused"]
+        == "not_long"
+    )
 
 
 def test_serve_routes_the_operations(member, monkeypatch, capsys):
@@ -219,7 +272,7 @@ def test_a_node_step_is_never_a_job(member, monkeypatch):
     monkeypatch.setattr(
         "dreamference.admin.jobs.AdminJobs.start", classmethod(lambda *a: started.append(a))
     )
-    answer = _answer(_envelope("move-primary.snapshot", {}), verb="start")
+    answer = _answer(_envelope("move-primary.snapshot", {}, op="admin-job.start"), verb="start")
     assert answer["refused"] == "not_long" and started == []
 
 
@@ -354,9 +407,14 @@ def test_a_job_token_naming_a_node_step_only_reads_the_job(member, monkeypatch, 
     monkeypatch.setattr(
         AdminJobs, "read_log", classmethod(lambda cls, i, o: read.append(i) or ("", 0))
     )
-    monkeypatch.setattr(
-        AdminJobs, "cancel", classmethod(lambda cls, i, admin: read.append(i) or {"id": i})
-    )
+    cancelled_by = []
+
+    def cancel(cls, job_id, admin):
+        read.append(job_id)
+        cancelled_by.append(admin)
+        return {"id": job_id}
+
+    monkeypatch.setattr(AdminJobs, "cancel", classmethod(cancel))
     stepped = []
     monkeypatch.setattr(
         "dreamference.node.move_primary.MovePrimary.node_step",
@@ -366,11 +424,10 @@ def test_a_job_token_naming_a_node_step_only_reads_the_job(member, monkeypatch, 
     answer = _answer(envelope, verb=verb, job=job)
     assert answer["ok"] is True
     assert read == [job] and member == [] and stepped == []
+    assert cancelled_by == ([envelope["admin"]] if verb == "cancel" else [])
 
 
 def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypatch, capsys, member):
-    from dreamference.node.node_admin_runtime import NodeAdminRuntime
-    from dreamference.node.node_settings import NodeSettings
 
     pin = Hop.primary_key_path()
     pin.unlink()
@@ -389,19 +446,28 @@ def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypat
         return envelope
 
     envelope = sign(_envelope())
-    job = sign(_envelope("server.stop", nonce="n2"))
+    job = sign(_envelope("server.stop", nonce="n2", op="admin-job.start"))
     wrong_node = sign(_envelope(node="other", nonce="n3"))
+
+    monkeypatch.setattr(
+        "dreamference.node.node_serve.NodeIdentity.ensure", classmethod(lambda cls: NODE)
+    )
+    assert not Serve.authorize(pairing_key)
+    reason = capsys.readouterr().out
+    assert "itself an accounts primary" in reason and "node primary primary" in reason
+    NodeSettings.set_pinned_primary("previous")
+    assert not Serve.authorize(pairing_key)
+    reason = capsys.readouterr().out
+    assert "follows previous" in reason and "node add" in reason
 
     NodeSettings.set_pinned_primary("primary")
     monkeypatch.setattr(
         "dreamference.node.node_admin_hop.NodeIdentity.read", classmethod(lambda cls: NODE)
     )
-    monkeypatch.setattr(
-        "dreamference.node.node_serve.NodeIdentity.ensure", classmethod(lambda cls: NODE)
-    )
     assert not Serve.authorize(pairing_key.replace(f":{NODE}:", ":other:"))
     assert not pin.exists()
     assert Serve.authorize(pairing_key)
+    assert NodeAdminRuntime.read_pin(pin)[0] == "primary"
     capsys.readouterr()
     assert Serve.authorize(pairing_key)
     other_der = OTHER_KEY.public_key().public_bytes(
@@ -424,13 +490,12 @@ def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypat
     assert _answer(job, verb="start")["job"] == "0123456789abcdef"
     assert _answer(job, verb="start")["refused"] == "used"
     assert [request["action"] for request in starts] == ["server.stop"]
+    assert starts[0]["admin"] == job["admin"]
     assert member == ["status"]
 
 
 def test_t9_production_resolver_uses_paired_node_id_and_strict_ssh(monkeypatch):
-    from dreamference.node.node_admin_runtime import NodeAdminRuntime
     from dreamference.node.node_pairing import NodePairing
-    from dreamference.node.node_settings import NodeSettings
 
     NodeSettings.set_self_primary()
     path = NodePairing.record_path(NODE)
@@ -481,14 +546,14 @@ def test_windows_and_mac_members_take_the_hop_and_grey_what_they_cannot_do(
     assert _answer(envelope)["refused"] == "used"
     assert member == ["status"]
 
-    start = _envelope("server.start", nonce="start")
-    assert _answer(_envelope("server.start", key=OTHER_KEY), verb="start")["refused"] == (
-        "bad_signature"
-    )
+    start = _envelope("server.start", nonce="start", op="admin-job.start")
+    assert _answer(_envelope("server.start", key=OTHER_KEY, op="admin-job.start"), verb="start")[
+        "refused"
+    ] == ("bad_signature")
     grey = _answer(start, verb="start")
     assert grey["greyed"] is True and grey["reason"] == grey["summary"] and grey["ok"] is False
     assert _answer(start, verb="start")["refused"] == "used"
-    job = _answer(_envelope("model.download", nonce="download"), verb="start")
+    job = _answer(_envelope("model.download", nonce="download", op="admin-job.start"), verb="start")
     assert job["greyed"] is True and "jobs" in job["reason"] and job["ok"] is False
     assert AdminRunner.platform_answer("model.download", platform) is None
 
@@ -526,11 +591,14 @@ def test_windows_changes_serialize_without_a_posix_job_store(member, monkeypatch
         assert held
         assert _answer(_envelope("chat.start", key=OTHER_KEY))["refused"] == "bad_signature"
         assert _answer(nonces("chat.start"))["refused"] == "busy_now"
-        assert _answer(nonces("server.start"), verb="start")["refused"] == "busy_now"
+        assert (
+            _answer(nonces("server.start", op="admin-job.start"), verb="start")["refused"]
+            == "busy_now"
+        )
         assert _answer(nonces("status"))["ok"]
     assert member == ["status"]
 
-    start = nonces("server.start")
+    start = nonces("server.start", op="admin-job.start")
     grey = _answer(start, verb="start")
     assert grey["greyed"] and grey["reason"] == grey["summary"] and not grey["ok"]
     assert _answer(start, verb="start")["refused"] == "used"
@@ -568,9 +636,7 @@ def test_windows_nonce_lock_failure_replies_and_never_runs_the_action(monkeypatc
 
 
 def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeypatch, capsys):
-    from dreamference.node.node_admin_runtime import NodeAdminRuntime
     from dreamference.node.node_identity import NodeIdentity
-    from dreamference.node.node_settings import NodeSettings
 
     pin = Hop.primary_key_path()
     pin.unlink()
@@ -587,7 +653,7 @@ def test_windows_authorize_writes_a_restricted_command_for_a_native_path(monkeyp
     monkeypatch.setattr("sys.platform", "win32")
     assert Serve.authorize(key)
     capsys.readouterr()
-    assert pin.read_bytes() == expected_pin
+    assert NodeAdminRuntime.read_pin(pin) == ("primary", expected_pin)
     tag = Serve.key_tag(key)
     assert Serve.authorized_keys().read_text(encoding="utf-8").splitlines() == [
         rf'command="\"{executable}\" node serve-job --key {tag}",{KEY_RESTRICTIONS} '
@@ -687,13 +753,13 @@ class _Nonces:
     def __init__(self):
         self.n = 0
 
-    def __call__(self, action, inputs=None):
+    def __call__(self, action, inputs=None, *, op="admin-action"):
         self.n += 1
-        return _envelope(action, inputs, nonce=f"lock-{self.n}")
+        return _envelope(action, inputs, nonce=f"lock-{self.n}", op=op)
 
 
 def _started(units, nonces):
-    answer = _answer(nonces("server.stop"), verb="start")
+    answer = _answer(nonces("server.stop", op="admin-job.start"), verb="start")
     assert answer["ok"] is True, answer
     return answer["job"]
 
@@ -705,7 +771,7 @@ def test_a_member_job_holds_the_node_until_it_ends(member, units):
     job = _started(units, nonces)
     busy = _answer(nonces("chat.start"))
     assert busy["refused"] == "busy" and "a is running server.stop on this node" in busy["summary"]
-    assert _answer(nonces("server.stop"), verb="start")["refused"] == "busy"
+    assert _answer(nonces("server.stop", op="admin-job.start"), verb="start")["refused"] == "busy"
     # Reads never wait for the lock and never take it.
     assert _answer(nonces("status")) == {"ok": True, "summary": "done"}
     AdminJobs.update(job, lambda record: record.update(state="running") or True)
@@ -798,7 +864,10 @@ def test_two_changes_never_both_find_the_node_free(member, units):
     with AdminJobs.change_lock() as held:
         assert held
         assert _answer(nonces("chat.start"))["refused"] == "busy_now"
-        assert _answer(nonces("server.stop"), verb="start")["refused"] == "busy_now"
+        assert (
+            _answer(nonces("server.stop", op="admin-job.start"), verb="start")["refused"]
+            == "busy_now"
+        )
         assert _answer(nonces("status")) == {"ok": True, "summary": "done"}
     assert AdminJobs.records() == []
     assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}

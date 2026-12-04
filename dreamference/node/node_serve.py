@@ -226,8 +226,8 @@ class NodeServe:
             return False
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
-        if not NodeAdminRuntime.pin_pairing_key(public_key, NodeIdentity.ensure()):
-            _say("❌ Could not pin the primary Admin signing key.")
+        if reason := NodeAdminRuntime.pairing_refusal(public_key, NodeIdentity.ensure()):
+            _say(f"❌ {reason}")
             return False
         path = cls.authorized_keys()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

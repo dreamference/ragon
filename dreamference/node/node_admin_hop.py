@@ -19,11 +19,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_settings import NodeSettings
 
 REFUSAL: Final[str] = "ragon-admin node serve-job: that is not an admin operation."
 
+ADMIN: Final[str] = "admin"
 ADMIN_ACTION: Final[str] = "admin-action"
 ADMIN_JOB: Final[str] = "admin-job"
 START: Final[str] = "start"
@@ -51,7 +54,8 @@ HOP_TEXT: Final[dict[str, str]] = {
     "hop.expired": "The action envelope has expired.",
     "hop.used": "The action envelope was already used.",
     "hop.nonce_unavailable": "This node could not record the action envelope. Try again.",
-    "hop.changed": "The action's inputs are not the ones that were signed.",
+    "hop.changed": "The request does not match the signed action envelope.",
+    "hop.pair_again": "Pair this node again from its current primary.",
     "hop.no_primary_key": "This node holds no key of its primary; pair it from the primary first.",
     "hop.update_node": "This node runs {version}; update it to use this page.",
     "hop.bad_job": "The job id is not a job id.",
@@ -125,12 +129,12 @@ class NodeAdminHop:
         return Path.home() / ".config" / "dreamference" / PRIMARY_KEY_FILE
 
     @classmethod
-    def hop_claims(cls, token: str, now: float) -> dict | None:
+    def hop_claims(cls, token: str, pem: bytes) -> dict | None:
         """Checks the token's RS256 signature against the primary's key; the claims, or None.
 
         Args:
             token: A compact JWT.
-            now: The clock, epoch seconds (not used for the signature; kept for the callers' symmetry).
+            pem: The verification key from the same pin record used to check the role.
 
         Returns:
             dict | None: The claims, or None for any token that does not verify.
@@ -150,7 +154,7 @@ class NodeAdminHop:
             head_part, claims_part, signature_part = token.split(".")
             header = json.loads(decode(head_part))
             claims = json.loads(decode(claims_part))
-            key = serialization.load_pem_public_key(cls.primary_key_path().read_bytes())
+            key = serialization.load_pem_public_key(pem)
             # A header that is no JSON object (`[]`, a number) is a bad signature, not a crash.
             if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
                 return None
@@ -187,34 +191,72 @@ class NodeAdminHop:
         return fresh
 
     @classmethod
-    def hop_claims_checked(cls, envelope: dict, now: float) -> tuple[dict | None, dict | None]:
-        """The token's claims when the signature, the life and the node hold; else the refusal."""
-        if not cls.primary_key_path().is_file():
-            return None, cls.hop_refused("no_primary_key")
-        claims = cls.hop_claims(envelope["token"], now)
-        if claims is None or claims.get("iss") != ENVELOPE_ISSUER:
-            return None, cls.hop_refused("bad_signature")
-        expires, issued = claims.get("exp"), claims.get("iat")
-        if not isinstance(expires, (int, float)) or not isinstance(issued, (int, float)):
-            return None, cls.hop_refused("bad_envelope")
-        if expires <= now or issued > now + SKEW_S or expires - issued > ENVELOPE_LIFETIME_S:
-            return None, cls.hop_refused("expired")
-        own = NodeIdentity.read()
-        if not own or claims.get("node") != own:
-            return None, cls.hop_refused("wrong_node")
-        return claims, None
+    def hop_claims_checked(cls, envelope: dict, now: float, verb: str) -> dict | None:
+        """Checks signed fields before using the action or its move id to authorize the sender."""
+        try:
+            with NodeAdminRuntime.pin_lock() as path:
+                primary, pem = NodeAdminRuntime.read_pin(path)
+                claims = cls.hop_claims(envelope["token"], pem)
+                if claims is None or claims.get("iss") != ENVELOPE_ISSUER:
+                    return cls.hop_refused("bad_signature")
+                if refusal := cls.hop_target(claims, now):
+                    return refusal
+                if not cls.hop_bound(envelope, claims, verb):
+                    return cls.hop_refused("changed")
+                if not cls.hop_primary(primary, pem, envelope, verb):
+                    return cls.hop_refused("pair_again")
+        except (ValueError, OSError) as exc:
+            return cls.hop_refused(
+                "no_primary_key" if isinstance(exc, FileNotFoundError) else "pair_again"
+            )
+        return cls.hop_late(envelope, claims, "" if verb == START else verb, now)
 
     @classmethod
-    def hop_bound(cls, envelope: dict, claims: dict, scope: str) -> bool:
+    def hop_target(cls, claims: dict, now: float) -> dict | None:
+        """Checks the signed time window and recipient before accepting the primary's request."""
+        expires, issued = claims.get("exp"), claims.get("iat")
+        if not isinstance(expires, (int, float)) or not isinstance(issued, (int, float)):
+            return cls.hop_refused("bad_envelope")
+        if expires <= now or issued > now + SKEW_S or expires - issued > ENVELOPE_LIFETIME_S:
+            return cls.hop_refused("expired")
+        own = NodeIdentity.read()
+        if not own or claims.get("node") != own:
+            return cls.hop_refused("wrong_node")
+        return None
+
+    @classmethod
+    def hop_primary(cls, primary: str, pem: bytes, envelope: dict, verb: str) -> bool:
+        """A member follows the pin's id. After TAKE only node steps use the move's saved pin."""
+        if not NodeSettings.auth_primary():
+            return bool(primary and primary == NodeSettings.pinned_primary())
+        if verb or not cls.hop_step(envelope.get("action")):
+            return False
+        from dreamference.node.move_primary import MovePrimary
+
+        return MovePrimary.has_move_pin(primary, pem, envelope.get("inputs"))
+
+    @classmethod
+    def hop_bound(cls, envelope: dict, claims: dict, verb: str) -> bool:
         """Whether the action, its inputs and the ticket are exactly what the token binds."""
         action, inputs = envelope.get("action"), envelope.get("inputs", {})
         ticket = envelope.get("ticket") or ""
         if not (isinstance(action, str) and isinstance(inputs, dict) and isinstance(ticket, str)):
             return False
+        operation = f"{ADMIN_JOB}.{verb}" if verb else ADMIN_ACTION
+        subject, name = claims.get("sub"), claims.get("name")
+        if not isinstance(subject, str) or not isinstance(name, str):
+            return False
+        requires_admin = verb in (START, "cancel")
+        if requires_admin and not (subject and name):
+            return False
+        if requires_admin or ADMIN in envelope:
+            admin = cls.hop_admin(envelope)
+            if admin.get("id") != subject or admin.get("username") != name:
+                return False
         ticket_hash = hashlib.sha256(ticket.encode("utf-8")).hexdigest() if ticket else ""
         return (
-            claims.get("act") == (f"{ADMIN_JOB}.{scope}" if scope else action)
-            and isinstance(claims.get("sub"), str)
+            claims.get("op") == operation
+            and claims.get("act") == (operation if verb and verb != START else action)
             and hmac.compare_digest(str(claims.get("ih")), cls.hop_hash(action, inputs))
             and hmac.compare_digest(str(claims.get("th", "")), ticket_hash)
         )
@@ -240,26 +282,21 @@ class NodeAdminHop:
 
     @classmethod
     def hop_check(
-        cls, envelope: object, now: float, scope: str = ""
+        cls, envelope: object, now: float, verb: str = ""
     ) -> tuple[dict | None, dict | None]:
         """Checks an envelope: signature, node, expiry, nonce, inputs hash, ticket hash, catalogue.
 
         Args:
             envelope: The decoded envelope: `token`, `action`, `inputs`, `admin`, `ticket`.
             now: The clock, epoch seconds.
-            scope: For `admin-job`: `status`, `log`, `cancel` (the signed action is `admin-job.<scope>`).
+            verb: The job verb, or empty for an inline action.
 
         Returns:
             tuple: `(envelope, None)` when it holds, `(None, refusal answer)` when it does not.
         """
         if not isinstance(envelope, dict) or not isinstance(envelope.get("token"), str):
             return None, cls.hop_refused("bad_envelope")
-        claims, refusal = cls.hop_claims_checked(envelope, now)
-        if claims is None:
-            return None, refusal
-        if not cls.hop_bound(envelope, claims, scope):
-            return None, cls.hop_refused("changed")
-        refusal = cls.hop_late(envelope, claims, scope, now)
+        refusal = cls.hop_claims_checked(envelope, now, verb)
         if refusal is not None:
             return None, refusal
         return envelope, None
@@ -285,7 +322,7 @@ class NodeAdminHop:
         inputs = envelope.get("inputs") if isinstance(envelope, dict) else None
         if scope and not (isinstance(inputs, dict) and inputs.get("job") == job_id):
             return cls.hop_refused("changed")
-        checked, refusal = cls.hop_check(envelope, time.time() if now is None else now, scope)
+        checked, refusal = cls.hop_check(envelope, time.time() if now is None else now, verb)
         if checked is None:
             return refusal or cls.hop_refused("bad_envelope")
         if scope:
@@ -399,7 +436,7 @@ class NodeAdminHop:
     @staticmethod
     def hop_admin(envelope: dict) -> dict[str, Any]:
         """The admin the envelope names (`id`, `username`), an empty one when it names none."""
-        admin = envelope.get("admin")
+        admin = envelope.get(ADMIN)
         return admin if isinstance(admin, dict) else {}
 
     @classmethod

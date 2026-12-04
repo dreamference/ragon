@@ -105,6 +105,7 @@ STEPS: Final[tuple[str, ...]] = (
 TICKET_KEY_FILE: Final[str] = "admin-ticket"
 TICKET_LABEL: Final[str] = "ticket-key"
 STATE_DIR: Final[str] = ".local/state/dreamference/move-primary"
+MOVE_FIELD: Final[str] = "move"
 MOVE_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16,64}")
 NODE_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 PRIVATE_DIR_MODE: Final[int] = 0o700
@@ -356,6 +357,8 @@ class MovePrimary:
         claims = {
             "iss": ENVELOPE_ISSUER,
             "sub": str(admin.get("id", "")),
+            "name": str(admin.get("username", "")),
+            "op": "admin-action",
             "node": node,
             "act": action,
             "ih": NodeAdminHop.hop_hash(action, dict(inputs)),
@@ -996,7 +999,12 @@ class MovePrimary:
                 return {"ok": False, "summary": TEXT["not_wired"].format(step=action)}
         if handler is None:
             return {"ok": False, "summary": TEXT["unknown"]}
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
         try:
+            if action in (SNAPSHOT, RESTORE, TAKE, FOLLOW, FORGET, SEAL):
+                with NodeAdminRuntime.pin_lock():
+                    return dict(handler(inputs))
             return dict(handler(inputs))
         except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
             return {"ok": False, "summary": TEXT["bad_input"]}
@@ -1026,6 +1034,37 @@ class MovePrimary:
         if not MOVE_ID.fullmatch(move_id):
             raise ValueError(move_id)
         return Path.home() / STATE_DIR / move_id
+
+    @classmethod
+    def has_move_pin(cls, primary: str, pem: bytes, inputs: object) -> bool:
+        """Matches the former primary's key to the target's private snapshot while a move is open."""
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if not primary or not isinstance(inputs, dict):
+            return False
+        try:
+            # Relay, restore and seal name the move; CHECK and ticket steps do not.
+            folders = (
+                (cls.copy_dir(inputs),)
+                if MOVE_FIELD in inputs
+                else (Path.home() / STATE_DIR).glob("*")
+            )
+            for folder in folders:
+                copy = folder / "primaryKey"
+                # Only a target snapshot contains a signing key (or its absence marker).
+                target = (folder / "signingKey").is_file() or (
+                    folder / "signingKey.absent"
+                ).is_file()
+                if (
+                    MOVE_ID.fullmatch(folder.name)
+                    and target
+                    and copy.is_file()
+                    and NodeAdminRuntime.read_pin(copy) == (primary, pem)
+                ):
+                    return True
+        except (OSError, ValueError):
+            return False
+        return False
 
     @classmethod
     def node_snapshot(cls, inputs: Mapping[str, Any]) -> Answer:
@@ -1194,6 +1233,7 @@ class MovePrimary:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
 
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_settings import NodeSettings
 
         primary = str(inputs["primaryId"])
@@ -1202,26 +1242,31 @@ class MovePrimary:
         pem = str(inputs["jwtKey"]).encode("ascii")
         if not isinstance(serialization.load_pem_public_key(pem), rsa.RSAPublicKey):
             raise ValueError("jwtKey")
-        cls.write(cls.paths()["primaryKey"], pem, PUBLIC_MODE)
+        cls.write(cls.paths()["primaryKey"], NodeAdminRuntime.pin_bytes(primary, pem), PUBLIC_MODE)
         NodeSettings.set_pinned_primary(primary)
         return {"ok": True}
 
     @classmethod
     def node_check(cls, inputs: Mapping[str, Any]) -> Answer:
         """What this node follows, whether it pins the given key, whether it has a root helper."""
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_settings import NodeSettings
 
         paths = cls.paths()
         pinned = paths["primaryKey"]
         expected = str(inputs.get("jwtKey") or "").encode("ascii")
         primary = NodeSettings.auth_primary()
+        follows = None if primary else NodeSettings.pinned_primary()
+        key_matches = bool(expected and follows and pinned.exists()) and (
+            pinned.read_bytes() == NodeAdminRuntime.pin_bytes(str(follows), expected)
+        )
         public = paths["ticketPublic"]
         return {
             "ok": True,
             "steps": [step for step in NODE_STEPS if step not in NOT_HERE or step in cls.WIRED],
             "primary": primary,
-            "follows": None if primary else NodeSettings.pinned_primary(),
-            "keyMatches": bool(expected) and pinned.exists() and pinned.read_bytes() == expected,
+            "follows": follows,
+            "keyMatches": key_matches,
             "helper": cls.helper_installed(),
             "ticketKey": public.read_text(encoding="ascii").strip()
             if primary and public.exists()
