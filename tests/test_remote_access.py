@@ -1072,6 +1072,8 @@ def test_failed_management_check_retries_the_enrolled_legacy_peer(monkeypatch, s
     assert RemoteAccess.setup(BOX, yes=True) == 1
     assert RemoteSettings.read()["overlay_name"] == name
     assert (name in ModelGateTls.names()) == (failure != "suffix")
+    assert RemoteAccess.setup(BOX, yes=True, box_only=True) == 0
+    assert RemoteSettings.read()["overlay_name"] == name
     peers[:] = [peer]
     assert RemoteAccess.setup(BOX, yes=True) == 0
     assert name in ModelGateTls.names()
