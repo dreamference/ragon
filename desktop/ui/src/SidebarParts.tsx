@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { STATE_LABELS, type AttentionEntry } from "./attention";
 import { Icon, type IconName } from "./icons";
+import { moveHighlight } from "./searchpalette";
 import type { Thread } from "./protocol/v2/Thread";
 
 /** A place that can sit on the rail or in its More menu. */
@@ -233,45 +234,52 @@ export function ActivitySidebar(props: {
 export interface PaletteChat { id: string; title: string; key: string | null; summary?: string }
 
 /** The centred search palette (R14): chats, Quick actions, Settings. */
-export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
+export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; key?: string | null; run: () => void }[]; settingsKey?: string | null; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
   const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
   const needle = query.trim().toLowerCase();
   const chats = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
   const actions = props.actions.filter((action) => !needle || action.label.toLowerCase().includes(needle));
   const settings = !needle || "settings".includes(needle);
-  const first = () => {
-    if (chats[0]) props.onOpenChat(chats[0].id);
-    else if (actions[0]) actions[0].run();
-    else if (settings) props.onSettings();
-    else return;
-    props.onClose();
-  };
+  // One list the arrow keys walk: chats, quick actions, then Settings (APP_UI_MATCH F023).
+  const rows: { id: string; run: () => void }[] = [
+    ...chats.map((chat) => ({ id: `chat:${chat.id}`, run: () => props.onOpenChat(chat.id) })),
+    ...actions.map((action) => ({ id: `action:${action.id}`, run: action.run })),
+    ...(settings ? [{ id: "settings", run: props.onSettings }] : []),
+  ];
+  const at = rows.length ? Math.min(active, rows.length - 1) : -1;
+  const run = (row: { run: () => void } | undefined) => { if (!row) return; props.onClose(); row.run(); };
+  const cls = (id: string) => `palette-option${rows[at]?.id === id ? " active" : ""}`;
   return (
     <div className="dialog-backdrop palette-backdrop" onClick={props.onClose}>
       <section className="dialog palette" role="dialog" aria-label="Search" onClick={(event) => event.stopPropagation()}>
         <label className="palette-field">
           <Icon name="search" size={16} />
-          <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => { if (event.key === "Enter") first(); if (event.key === "Escape") props.onClose(); }} />
+          <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => { setQuery(event.target.value); setActive(0); }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") run(rows[Math.max(at, 0)]);
+              else if (event.key === "Escape") props.onClose();
+              else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); setActive(moveHighlight(at, rows.length, event.key)); }
+            }} />
         </label>
         <div className="palette-list" role="listbox" aria-label="Results">
           {chats.length ? <h3 className="palette-group">Chats</h3> : null}
           {chats.map((chat) => (
-            <button key={chat.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onOpenChat(chat.id); }}>
+            <button key={chat.id} role="option" aria-selected={rows[at]?.id === `chat:${chat.id}`} className={cls(`chat:${chat.id}`)} onClick={() => run({ run: () => props.onOpenChat(chat.id) })}>
               <span className="palette-title">{chat.title}{chat.summary ? <span className="palette-summary">{chat.summary}</span> : null}</span>{chat.key ? <kbd>{chat.key}</kbd> : null}
             </button>
           ))}
           {actions.length ? <h3 className="palette-group">Quick actions</h3> : null}
           {actions.map((action) => (
-            <button key={action.id} role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); action.run(); }}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span></button>
+            <button key={action.id} role="option" aria-selected={rows[at]?.id === `action:${action.id}`} className={cls(`action:${action.id}`)} onClick={() => run(action)}><Icon name={action.icon} size={14} /><span className="palette-title">{action.label}</span>{action.key ? <kbd>{action.key}</kbd> : null}</button>
           ))}
           {settings ? (
             <>
               <h3 className="palette-group">Settings</h3>
-              <button role="option" aria-selected="false" className="palette-option" onClick={() => { props.onClose(); props.onSettings(); }}><Icon name="settings" size={14} /><span className="palette-title">Settings</span></button>
+              <button role="option" aria-selected={rows[at]?.id === "settings"} className={cls("settings")} onClick={() => run({ run: props.onSettings })}><Icon name="settings" size={14} /><span className="palette-title">Settings</span>{props.settingsKey ? <kbd>{props.settingsKey}</kbd> : null}</button>
             </>
           ) : null}
-          {!chats.length && !actions.length && !settings ? <p className="empty small">Nothing matches.</p> : null}
+          {!rows.length ? <p className="empty small">Nothing matches.</p> : null}
         </div>
       </section>
     </div>

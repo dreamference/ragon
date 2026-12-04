@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { effortWord, modelChipLabel } from "./composer";
 import { matchProjects, projectChipName } from "./StartRow";
 import { statusLines } from "./StatusButton";
+import { latestTurnError } from "./store";
 
 import keymap from "./keymap.json";
 
@@ -105,5 +106,15 @@ describe("R9: the status button holds what the chips held", () => {
     expect(lines.map((line) => line.key)).toEqual(["working", "node", "airgap", "context"]);
     expect(lines.find((line) => line.key === "context")?.action?.label).toBe("Compress");
     expect(lines.some((line) => line.tone === "warn")).toBe(true);
+  });
+});
+
+describe("F130: a failed turn is marked on its chat's row", () => {
+  const turn = (status: string, message: string | null) => ({ id: "t", status, items: [], error: message ? { message } : null, diff: null }) as never;
+  it("reads the latest turn's error and ignores a running turn", () => {
+    expect(latestTurnError(undefined)).toBeNull();
+    expect(latestTurnError({ turns: [turn("failed", "refused model")] })).toBe("refused model");
+    expect(latestTurnError({ turns: [turn("failed", "old"), turn("completed", null)] })).toBeNull();
+    expect(latestTurnError({ turns: [turn("inProgress", "retrying")] })).toBeNull();
   });
 });

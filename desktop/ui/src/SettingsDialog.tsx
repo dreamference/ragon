@@ -357,6 +357,7 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
   return (
     <>
       <h3>Keyboard shortcuts</h3>
+      <p className="shortcut-note">Number keys: {shortcutLabel("goToChat1").replace(/1$/, "")}1 to 9 open the chat at that place in the sidebar, {shortcutLabel("focusTab1").replace(/1$/, "")}1 to 9 the tab at that place in the pane.</p>
       <div className="shortcut-search">
         <input type="search" value={query} placeholder="Search shortcuts" aria-label="Search shortcuts"
           onChange={(event) => { setQuery(event.target.value); setByKeys(false); }} />

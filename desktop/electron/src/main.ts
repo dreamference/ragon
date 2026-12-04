@@ -63,6 +63,7 @@ import { PetStatus, fitPet, openPet, petImage, type PetSize, type PetState } fro
 import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, quickPrompt, quickSize, shortcutsWork, type QuickStatus } from "./quick";
 import type { SiteChoice } from "./preview-rules";
 import { openWork } from "./work";
+import { openAbout } from "./about";
 import { themeChoice, windowColours, type Theme } from "./theme";
 
 export interface MainOptions {
@@ -287,6 +288,7 @@ export async function main(options: MainOptions): Promise<void> {
     return openWindow({ kind: "full", view: view ?? (source ? appWindows.get(source.webContents.id)?.view : undefined) ?? "ask", bounds });
   };
   let quitting = false;
+  let aboutWindow: BrowserWindow | null = null;
   app.on("before-quit", () => {
     quitting = true;
     session.freeze();
@@ -302,6 +304,13 @@ export async function main(options: MainOptions): Promise<void> {
       target.show();
       target.focus();
       send(target, { channel: "command", payload: command });
+    },
+    // Help › About: one small window, shown again rather than opened twice; OK, Escape or its close box end it.
+    showAbout: () => {
+      if (aboutWindow && !aboutWindow.isDestroyed()) return aboutWindow.show();
+      const about = openAbout(app.getName(), app.getVersion(), shownTheme(), BrowserWindow.getFocusedWindow() ?? undefined);
+      aboutWindow = about;
+      about.on("closed", () => { aboutWindow = null; });
     },
     // Help › Show Logs: $CODEX_HOME/log, where `ragon app` writes ragon-app.log and ragon writes its own.
     showLogs: () => {

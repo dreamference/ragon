@@ -28,6 +28,13 @@ describe("the application menu", () => {
     ]);
   });
 
+  it("opens the About window from Help", () => {
+    const shown = vi.fn();
+    const about = (menuTemplate({ openAsk: () => {}, openWork: () => {}, showAbout: shown }, KEYMAP.actions, "linux", true).find((item) => item.label === "Help")?.submenu as Electron.MenuItemConstructorOptions[]).find((item) => item.label === "About");
+    (about?.click as () => void)();
+    expect(shown).toHaveBeenCalledOnce();
+  });
+
   it("lists Help's entries", () => {
     expect(labels("Help")).toEqual(["Documentation", "Keyboard Shortcuts", "What's New", "Troubleshooting", "About"]);
   });

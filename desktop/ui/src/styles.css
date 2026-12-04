@@ -363,6 +363,9 @@ html[data-host="electron"] .bar button, html[data-host="electron"] .bar input, h
 .diffstat .plus { color: var(--add-text); }
 .diffstat .minus { color: var(--del-text); }
 .status-failed > summary, .exit, .turn-error { color: var(--danger); }
+.turn-error { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; }
+.turn-error svg { flex: none; margin-top: 3px; }
+.row-error { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); flex: none; }
 .exit { flex: none; font-size: 12px; }
 .status-declined summary { text-decoration: line-through; }
 .item.note, .turn-note { color: var(--faint); font-size: 12px; }
@@ -680,10 +683,11 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .settings-page h3:first-child { margin-top: 0; margin-bottom: 16px; font-size: 20px; font-weight: 600; }
 .shortcut-search { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
 .shortcut-search input[type="search"] { flex: 1; }
-.shortcut-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.shortcut-table td { padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.shortcut-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.shortcut-table td { padding: 2px 6px; min-height: 24px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .shortcut-table tr.planned td:first-child { color: var(--muted); }
-.shortcut-group th { text-align: left; padding: 12px 6px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.shortcut-group th { text-align: left; padding: 14px 6px 4px; font-size: 14px; font-weight: 700; color: var(--text); }
+.shortcut-note { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 .planned-note { color: var(--faint); font-size: 12px; }
 .shortcut-actions { text-align: right; white-space: nowrap; }
 button.recording { border-color: var(--accent); background: var(--accent-soft); font-size: 12px; }
@@ -1105,7 +1109,15 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.4; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
 .hunk-editor .buttons { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 /* Projects (projects.ts, ProjectDialog.tsx): the dialog's folders and files, and the project a new thread starts in. */
-.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); }
+.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); border-radius: 20px; padding: 20px 24px 24px; }
+/* Codex's trust dialog, drawn by us (F151-F156): a centred title, the close box at the corner, two full-width pill buttons, the primary neutral not teal. */
+.project-dialog-head { position: relative; justify-content: center; }
+.project-dialog-head h2 { text-align: center; font-weight: 700; }
+.project-dialog-head .icon { position: absolute; right: 0; top: 0; }
+.project-buttons { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.project-buttons button { width: 100%; height: 36px; border-radius: 9999px; }
+.project-buttons button.primary { background: var(--text); border-color: var(--text); color: var(--canvas); }
+.project-buttons button.primary:disabled { opacity: 0.35; }
 .project-dialog h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .project-folders, .project-files { list-style: none; margin: 0 0 8px; padding: 0; }
 .project-folders li, .project-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
@@ -1453,9 +1465,10 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .mode-button:hover { background: var(--hover); }
 .tip-button { position: relative; color: var(--muted); }
 .tip-button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
-.tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: none; white-space: nowrap; padding: 4px 8px; border-radius: 6px; background: var(--text); color: var(--bg); font-size: 12px; pointer-events: none; }
-.tip kbd { margin-left: 8px; opacity: 0.75; font: inherit; }
-.tip-button:hover .tip, .tip-button:focus-visible .tip { display: block; }
+.tip { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: none; align-items: center; gap: 8px; white-space: nowrap; height: 30px; box-sizing: border-box; padding: 0 12px; border-radius: 20px; background: #2d2d2d; color: #f2f2f2; font-size: 12px; font-weight: 500; pointer-events: none; }
+.tip kbd { margin: 0; padding: 1px 6px; border: none; border-radius: 6px; background: rgba(255, 255, 255, 0.16); color: inherit; font: inherit; font-size: 11px; }
+.tip-left .tip { right: auto; left: 0; }
+.tip-button:hover .tip, .tip-button:focus-visible .tip { display: inline-flex; }
 .section-head { display: flex; align-items: center; }
 .section-head .section-label { flex: 1; }
 .section-head .icon { margin-right: 4px; color: var(--muted); }
@@ -1468,8 +1481,9 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .palette-field input { flex: 1; border: none; background: none; outline: none; font-size: 15px; color: var(--text); }
 .palette-list { max-height: 50vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; }
 .palette-group { margin: 10px 10px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
-.palette-option { display: flex; align-items: center; gap: 8px; border: none; background: none; text-align: left; padding: 7px 10px; border-radius: var(--radius-sm); }
-.palette-option:hover { background: var(--hover); }
+.palette-option { display: flex; align-items: center; gap: 8px; min-height: 31px; box-sizing: border-box; border: none; background: none; text-align: left; padding: 4px 10px; border-radius: 12px; }
+.palette-option:hover, .palette-option.active { background: var(--hover); }
+.palette-option kbd { margin: 0; padding: 1px 6px; border: none; border-bottom-width: 1px; border-radius: 6px; background: var(--hover); }
 .palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-option kbd { color: var(--faint); font: inherit; font-size: 12px; }
 .sidebar-foot { position: relative; display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 6px 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }

@@ -17,6 +17,8 @@ export interface ShellActions {
   quickQuestion?(): void;
   /** The menu's page commands (File, View, Help) in the window in front (DESKTOP §16 B20). */
   command?(command: MenuCommand, from: BrowserWindow | null): void;
+  /** Help › About: the small About window. */
+  showAbout?(): void;
   /** Help › Show logs: the folder the app's and its agent's logs are in. */
   showLogs?(): void;
 }
@@ -111,7 +113,7 @@ export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KE
         page("Keyboard Shortcuts", "shortcuts"),
         link("What's New", WHATS_NEW_URL),
         { label: "Troubleshooting", submenu: actions.showLogs ? [{ label: "Show Logs", click: () => actions.showLogs?.() }] : [link("Troubleshooting guide", `${DOCS_URL}`)] },
-        { label: "About", click: () => app.showAboutPanel() },
+        { label: "About", click: () => (actions.showAbout ? actions.showAbout() : app.showAboutPanel()) },
       ],
     },
   ];

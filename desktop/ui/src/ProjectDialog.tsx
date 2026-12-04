@@ -62,7 +62,7 @@ export function ProjectDialog(props: {
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog project-dialog" role="dialog" aria-label={project ? "Edit project" : "New project"} onClick={(event) => event.stopPropagation()}>
-        <header><h2>{project ? "Edit project" : "New project"}</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
+        <header className="project-dialog-head"><h2>{project ? "Edit project" : "New project"}</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <label className="field">
           <span>Name</span>
           <input value={name} autoFocus onChange={(event) => setName(event.target.value)} aria-label="Project name" />
@@ -113,7 +113,7 @@ export function ProjectDialog(props: {
             <button onClick={() => void bridge.knowledge.add(project.id).then(setFiles).catch(notice)}>Add files…</button>
           </>
         )}
-        <div className="buttons">
+        <div className="buttons project-buttons">
           <button className="primary" disabled={saving} onClick={() => void save()}>{project ? "Save" : "Create project"}</button>
           <button onClick={props.onClose}>Cancel</button>
         </div>

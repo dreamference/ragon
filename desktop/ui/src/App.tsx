@@ -44,6 +44,7 @@ import type { Project } from "./protocol/v2/Project";
 import {
   contextUse, initialState, isWorking, permissionChoices, projects, reduce, SERVER_EXITED, subagents, workingCount,
   type PendingRequest, type ThreadView, type TurnView,
+  latestTurnError,
 } from "./store";
 import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
 import { CommandMenu } from "./CommandMenu";
@@ -121,6 +122,7 @@ import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
+import { paletteOrder } from "./searchpalette";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { canAdmin, mockPrimary, webSession, type Session } from "./admin/transport";
@@ -3063,6 +3065,7 @@ export function App() {
           {found && summaryShown(thread) ? <span className="snippet thread-summary">{summaryShown(thread)}</span> : null}
         </button>
         {waiting.has(thread.id) ? <span className="attention" aria-label="waiting for you" title="An approval or a question is waiting">!</span> : null}
+        {latestTurnError(state.threads[thread.id]) && !waiting.has(thread.id) ? <span className="row-error" role="img" aria-label="the last turn failed" title={latestTurnError(state.threads[thread.id]) ?? undefined} /> : null}
         {unread.has(thread.id) && !waiting.has(thread.id) ? <span className="unread-dot" aria-label="unread" /> : null}
         {subagents(state, thread.id).filter((agent) => isWorking(state, agent.id)).slice(0, 3).map((agent) => <AgentMark key={agent.id} id={agent.id} label={`Subagent ${agent.agentNickname || agent.name || ""} working`.replace("  ", " ")} />)}
         {state.threads[thread.id]?.activeTurnId ? <span className="running" aria-label="running" /> : null}
@@ -3341,9 +3344,9 @@ export function App() {
       <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
           <button className="icon menu-toggle" aria-label="Chats" onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
-          {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
-          <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
-          <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
+          {settingsOpen ? null : <button className="icon sidebar-toggle tip-button tip-left" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /><span role="tooltip" className="tip">Toggle sidebar<kbd>{shortcutLabel("toggleSidebar")}</kbd></span></button>}
+          <button className="icon nav-button tip-button tip-left" aria-label="Back" disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /><span role="tooltip" className="tip">Back<kbd>{shortcutLabel("back")}</kbd></span></button>
+          <button className="icon nav-button tip-button tip-left" aria-label="Forward" disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /><span role="tooltip" className="tip">Forward<kbd>{shortcutLabel("forward")}</kbd></span></button>
           <span className="title">{title}</span>
           {selected && view === "work" ? <span className="cwd">{selected.thread.cwd}</span> : null}
           <span className="spacer" />
@@ -3785,11 +3788,20 @@ export function App() {
       ) : null}
       {searchOpen ? (
         <SearchPalette
-          chats={sidebarThreads().map((chat, index) => ({ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined }))}
+          chats={(() => {
+            const every = Object.values(state.threads).map((entry) => entry.thread).filter((thread) => !thread.ephemeral && !thread.parentThreadId);
+            const mine = sidebarThreads();
+            const order = paletteOrder(mine.map((chat) => chat.id), every.map((thread) => ({ id: thread.id, ask: isAskThread(thread, askRoot), updatedAt: thread.updatedAt })), view === "ask");
+            return order.flatMap((id, index) => {
+              const chat = state.threads[id]?.thread;
+              return chat ? [{ id: chat.id, title: isAskThread(chat, askRoot) ? askTitle(chat) : workLabel(chat), key: index < 9 && index < mine.length ? shortcutLabel(`goToChat${index + 1}`) : null, summary: summaryShown(chat) || undefined }] : [];
+            });
+          })()}
+          settingsKey={shortcutLabel("settings")}
           actions={[
-            { id: "newChat", label: "New chat", icon: "squarePen", run: goHome },
-            ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, run: () => void openFolderDialog() }] : []),
-            { id: "activity", label: "Activity", icon: "activity", run: () => openSpace("activity") },
+            { id: "newChat", label: "New chat", icon: "squarePen", key: shortcutLabel("newChat"), run: goHome },
+            ...(HOST === "electron" || HOST === "web" ? [{ id: "openFolder", label: "Open folder", icon: "folder" as const, key: shortcutLabel("openFolder"), run: () => void openFolderDialog() }] : []),
+            { id: "activity", label: "Activity", icon: "activity", key: shortcutLabel("activityView"), run: () => openSpace("activity") },
           ]}
           onOpenChat={(threadId) => {
             const thread = state.threads[threadId]?.thread;
@@ -3993,7 +4005,7 @@ function Turn(props: { turn: TurnView; last: boolean; onRevert: () => void; onEd
       })}
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
       {turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
-      {turn.error ? <div className="turn-error">{turn.error.message}</div> : null}
+      {turn.error ? <div className="turn-error" role="alert"><Icon name="circleAlert" size={14} /><span>{turn.error.message}</span></div> : null}
       {turn.status === "interrupted" ? <div className="turn-note">Stopped.</div> : null}
       {turn.diff ? (
         <details className="turn-diff">

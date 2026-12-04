@@ -539,3 +539,9 @@ export function isWorking(state: WorkState, threadId: string): boolean {
 export function workingCount(state: WorkState): number {
   return Object.keys(state.threads).filter((id) => isWorking(state, id)).length;
 }
+
+/** The message of the error that ended the thread's latest turn, or null (APP_UI_MATCH F130: the chat's row carries a red marker). */
+export function latestTurnError(view: Pick<ThreadView, "turns"> | undefined): string | null {
+  const last = view?.turns[view.turns.length - 1];
+  return last && last.status !== "inProgress" && last.error ? last.error.message : null;
+}
