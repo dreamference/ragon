@@ -432,6 +432,58 @@ describe("a sign-out in another window (one child per window, §3.1)", () => {
     await window.gate.authChanged();
     expect(window.requests).toEqual([LOGOUT]);
   });
+
+  it("a panel that reads its state before the watch does still gets its child logged out, once", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const window = editorWindow(() => status);
+    await window.gate.handle({ type: "account/state" });
+    status = SIGNED_OUT;
+    expect(await window.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: false });
+    expect(window.requests).toEqual([LOGOUT]);
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+  });
+
+  it("a panel opening signed out does not log its child out", async () => {
+    const window = editorWindow(() => SIGNED_OUT);
+    expect(await window.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: false });
+    expect(window.requests).toEqual([]);
+  });
+
+  it("keeps watching after a part of the host threw", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const requests: Call[] = [];
+    let ragonThrows = true;
+    const account = new AccountGate({
+      server: {
+        async request(method, params) {
+          requests.push({ method, params });
+          return { id: 1, result: {} };
+        },
+      },
+      ragon: () => {
+        if (ragonThrows) throw new Error("the window is closing");
+        return "/opt/ragon/bin/ragon";
+      },
+      locale: () => "en",
+      env: { PATH: "/usr/bin" },
+      run: async () => JSON.stringify(status),
+      refresh: () => {
+        throw new Error("the panel is gone");
+      },
+    });
+    await expect(account.authChanged()).resolves.toBeUndefined();
+    ragonThrows = false;
+    await account.handle({ type: "account/state" });
+    status = SIGNED_OUT;
+    await expect(account.authChanged()).resolves.toBeUndefined();
+    expect(requests).toEqual([LOGOUT]);
+    status = SIGNED_IN_ADA;
+    await account.authChanged();
+    status = SIGNED_OUT;
+    await account.authChanged();
+    expect(requests).toEqual([LOGOUT, LOGOUT]);
+  });
 });
 
 describe("watching auth.json", () => {
