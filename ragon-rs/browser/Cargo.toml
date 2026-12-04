@@ -1,0 +1,15 @@
+# `ragon browser serve`: the browser-use MCP server (specs/DREAMFERENCE_RAGON_BROWSER_USE.md).
+# A crate of its own, as ragon-apps is, so its tests run without the Codex workspace.
+[package]
+name = "ragon-browser"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_browser"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { workspace = true }

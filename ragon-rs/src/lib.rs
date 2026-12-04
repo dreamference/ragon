@@ -149,7 +149,7 @@ const COMMANDS_WITHOUT_MODEL: &[&str] = &[
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
-    "app", "night", "airgapped", "node", "apps", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
+    "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "monitor", "delegate",
     "uninstall", "doctor", "login", "logout", "sessions", "pair", "server",
 ];
@@ -461,6 +461,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "apps"
     {
         std::process::exit(apps::run_cli(&user_args[index + 1..]));
+    }
+    // `browser serve` is the browser-use MCP server (ragon-browser; spec
+    // DREAMFERENCE_RAGON_BROWSER_USE.md §4.1). Codex starts it itself.
+    if let Some(index) = subcommand
+        && user_args[index] == "browser"
+    {
+        let rest = &user_args[index + 1..];
+        std::process::exit(ragon_browser::mcp::run_cli(rest));
     }
     // `ledger` is the hook Codex runs after a compaction (ledger.rs); it reads a file and answers.
     if let Some(index) = subcommand
