@@ -83,7 +83,8 @@
 # script needs no root, and checks for no system updates.
 #
 # The first step is the fit check. The installer reads the release's signed SHA256SUMS and checks
-# the fit.sh it names before running it. --role node stops on client-only or an unusable check
+# the fit.sh it names before running it. A checkout bundle's installer pins its own fit.sh.
+# --role node stops on client-only or an unusable check
 # before host preparation or payload downloads. A disk shortfall stops a node's model download
 # (--no-model only warns).
 #
@@ -96,6 +97,8 @@ set -euo pipefail
 # The release keys, the lines of ragon-rs/release-signing.pub (a test keeps them equal).
 RELEASE_KEYS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII9boVZe01adX9jSk8Hh/GAJURmqzCznictI3meZX0/i ragon-release-2026-11'
 SIGNED_SINCE="0.9.0"
+# FleetBundle fills this only in the installer it builds and copies over SSH.
+CHECKOUT_FIT_SHA256=""
 
 PUBLIC_REPO="dreamference/ragon"
 REPO="${RAGON_RELEASE_REPO:-$PUBLIC_REPO}"
@@ -457,6 +460,7 @@ manifest_digest() {
 }
 
 RELEASE_SIGNED=0
+CHECKOUT_BUNDLE=0
 SIGNATURE_NOTE=""
 if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
     command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen (OpenSSH 8.1 or newer) is needed to \
@@ -485,6 +489,7 @@ elif [ -n "$FROM" ] && [ "${TAG#this-}" != "$TAG" ]; then
     # `ragon-admin node provision` bundles the build this node runs (VERSION `this-<digest>`): no
     # release job made it, so there is no release signature to check, only its checksums. A
     # bundle of a release (VERSION `vX.Y.Z`) carries that release's signature and is checked above.
+    CHECKOUT_BUNDLE=1
     SIGNATURE_NOTE="⚠️  Bundle $TAG is a build copied from another node, not a release; it is checked against its checksums only."
 elif [ -z "$VERSION" ] && [ -z "$FROM" ]; then
     # Asked for the latest release, an install takes whatever is marked latest: the tag of an
@@ -499,15 +504,21 @@ else
     SIGNATURE_NOTE="⚠️  Release $TAG predates signed releases ($SIGNED_SINCE); it is checked against its checksums only."
 fi
 
-# Only a verified manifest can authorize execution, including when --from provides the files.
+# A signed release manifest or the copied checkout installer can authorize its companion.
 FIT_DIGEST=""
-if [ "$RELEASE_SIGNED" = 1 ]; then FIT_DIGEST="$(manifest_digest fit.sh)"; fi
+FIT_CHECKSUM_SOURCE="SHA256SUMS"
+if [ "$RELEASE_SIGNED" = 1 ]; then
+    FIT_DIGEST="$(manifest_digest fit.sh)"
+elif [ "$CHECKOUT_BUNDLE" = 1 ]; then
+    FIT_DIGEST="$CHECKOUT_FIT_SHA256"
+    FIT_CHECKSUM_SOURCE="the checkout installer"
+fi
 if [ -z "$FIT_DIGEST" ]; then
     fit_unavailable "release $TAG has no signed fit.sh"
 elif ! fetch fit.sh; then
     fit_unavailable "could not get fit.sh"
 elif [ "$(sha256 "$WORK/fit.sh")" != "$FIT_DIGEST" ]; then
-    fit_unavailable "fit.sh does not match its checksum in SHA256SUMS"
+    fit_unavailable "fit.sh does not match its checksum in $FIT_CHECKSUM_SOURCE"
 elif ! fit_check "$WORK/fit.sh"; then
     fit_unavailable "the check gave no usable answer"
 fi
