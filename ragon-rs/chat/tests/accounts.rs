@@ -50,6 +50,14 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                     link.requests.lock().unwrap().push(format!("web {path}"));
                     let answer = if path.starts_with("/api/night/reports") {
                         if path.ends_with("after=") { json!({ "reports": [], "latest": "r0.md" }) } else if path.ends_with("after=r1.md") { json!({ "reports": [], "latest": "r1.md" }) } else { json!({ "reports": [{ "name": "r1.md", "text": "all done" }], "latest": "r1.md" }) }
+                    } else if path.starts_with("/api/automations/reports") {
+                        if path.ends_with("after=0") {
+                            json!({ "reports": [], "latest": 100 })
+                        } else if path.ends_with("after=100") {
+                            json!({ "reports": [{ "run_id": "run-1", "stamp_ms": 200, "text": "**Daily** (app)\nDone\nragon://automations/run-1" }], "latest": 200 })
+                        } else {
+                            json!({ "reports": [], "latest": 200 })
+                        }
                     } else {
                         json!({})
                     };
@@ -165,14 +173,18 @@ async fn the_owners_link_pushes_only_to_chats_bound_to_the_home_account() {
         rig.inbound.send(text("matrix:!c:x", "hello")).unwrap();
         pause(600).await;
         let mut got = Vec::new();
+        let mut auto_got = Vec::new();
         for out in all(&mut rig.matrix) {
-            if let Outbound::Message { chat, markdown } = out
-                && markdown.contains("Night Shift's report")
-            {
-                got.push(chat);
+            if let Outbound::Message { chat, markdown } = out {
+                if markdown.contains("Night Shift's report") {
+                    got.push(chat);
+                } else if markdown.contains("ragon://automations/run-1") {
+                    auto_got.push(chat);
+                }
             }
         }
         assert_eq!(got, expected, "{tag}");
+        assert_eq!(auto_got, expected, "automation reports {tag}");
         assert!(rig.link("key-ada").is_some() && rig.link("key-bob").is_some(), "each bound chat has its own link");
     }
 }

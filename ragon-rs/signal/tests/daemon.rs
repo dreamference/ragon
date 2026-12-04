@@ -151,6 +151,68 @@ async fn fake_ragon_web_keeping(
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return;
                 }
+                if peek[..read].starts_with(b"GET /api/automations")
+                    || peek[..read].starts_with(b"PATCH /api/automations/")
+                    || peek[..read].starts_with(b"POST /api/automations/")
+                {
+                    use tokio::io::AsyncWriteExt;
+                    let mut stream = stream;
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await.unwrap_or(0);
+                        request.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&request).into_owned();
+                        let Some(end) = text.find("\r\n\r\n") else {
+                            if n == 0 { break } else { continue }
+                        };
+                        let length = text
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_string))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if n == 0 || request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let first = text.lines().next().unwrap_or_default();
+                    let req_body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
+                    let _ = seen.send(json!({ "http": first, "body": req_body }));
+                    let (status, body) = if first.starts_with("GET /api/automations/reports") {
+                        (200, json!({ "reports": [], "latest": 0 }))
+                    } else if first.starts_with("GET /api/automations ") {
+                        (
+                            200,
+                            json!({
+                                "automations": [{
+                                    "id": "daily",
+                                    "valid": true,
+                                    "foreign": false,
+                                    "owner": "test-node",
+                                    "file": {
+                                        "name": "Daily check",
+                                        "status": "ACTIVE",
+                                        "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                                        "cwds": ["/w/app"],
+                                        "prompt": "Check."
+                                    },
+                                    "sidecar": { "notify": "findings" }
+                                }]
+                            }),
+                        )
+                    } else if first.starts_with("PATCH /api/automations/daily ") {
+                        (200, json!({ "automation": { "id": "daily" } }))
+                    } else if first.starts_with("POST /api/automations/daily/run ") {
+                        (202, json!({ "accepted": true, "run_id": "run-42" }))
+                    } else {
+                        (404, json!({ "error": "not found" }))
+                    };
+                    let body = body.to_string();
+                    let reply = format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    return;
+                }
                 if peek[..read].starts_with(b"GET /api/airgapped") {
                     use tokio::io::AsyncWriteExt;
                     let mut stream = stream;
@@ -740,5 +802,66 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
     }
     assert_eq!(ragon_signal::state::load_binding(&state), Some(binding));
     assert_eq!(std::fs::read_to_string(state.join("signal-cli/keys")).unwrap(), "kept");
+    daemon.abort();
+}
+
+#[tokio::test]
+async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-auto-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(state.join("signal-cli")).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    let base = now_ms();
+    let messages: Vec<Value> = ["/auto list", "/auto show daily", "/auto pause daily", "/auto resume daily", "/auto run daily"]
+        .iter()
+        .enumerate()
+        .map(|(i, m)| json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"owner","sourceDevice":1,"timestamp": base + i as u64,"dataMessage":{"message": m}}}}))
+        .collect();
+    Config {
+        mode: Mode::Dedicated,
+        account: "+15550000".to_string(),
+        own_uuid: Some("bridge".to_string()),
+        owner: Some(Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+        binding: None,
+        port,
+        node: "test-node".to_string(),
+        signal_cli: fake_signal_cli(&dir.0, &log, &messages),
+        signal_cli_env: vec![],
+        signal_cli_version: "0.14.9".to_string(),
+        vision: false,
+        instance: None,
+        user: None,
+        delivery: Delivery::Messages,
+    }
+    .save(&state)
+    .unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test\n").unwrap();
+    let daemon = {
+        let state = state.clone();
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("Started daily (run-42).") {
+            assert!(text.contains("Automations:") && text.contains("Daily check"), "{text}");
+            assert!(text.contains("Paused daily.") && text.contains("Resumed daily."), "{text}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "daemon did not answer all /auto commands:\n{text}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut http_seen = Vec::new();
+    while let Ok(item) = seen.try_recv() {
+        if let Some(line) = item.get("http").and_then(Value::as_str) {
+            http_seen.push((line.to_string(), item.get("body").and_then(Value::as_str).unwrap_or_default().to_string()));
+        }
+    }
+    assert!(http_seen.iter().any(|(h, b)| h.starts_with("PATCH /api/automations/daily ") && b.contains("\"PAUSED\"")), "{http_seen:?}");
+    assert!(http_seen.iter().any(|(h, b)| h.starts_with("PATCH /api/automations/daily ") && b.contains("\"ACTIVE\"")), "{http_seen:?}");
+    assert!(http_seen.iter().any(|(h, _)| h.starts_with("POST /api/automations/daily/run ")), "{http_seen:?}");
     daemon.abort();
 }
