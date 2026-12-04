@@ -1581,9 +1581,10 @@ class GmailSearchService:
                 self.send_header(
                     "X-Ragon-File-Name", urllib.parse.quote(str(answer.get("name", "")), safe="")
                 )
-                self.send_header(
-                    "X-Ragon-File-Type", str(answer.get("type", "")).replace("\n", " ")
-                )
+                file_type = str(answer.get("type", "")).replace("\r", "").replace("\n", "")
+                if not (file_type and file_type.isascii() and file_type.isprintable()):
+                    file_type = "application/octet-stream"
+                self.send_header("X-Ragon-File-Type", file_type)
                 self.end_headers()
                 self.wfile.write(data)
 
