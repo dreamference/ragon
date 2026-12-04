@@ -25,6 +25,7 @@ type RepoContext = {
   repoCheckouts: Map<string, boolean>;
   repoThreads: Map<string, string>;
   bridge: boolean;
+  automationsOn?: boolean;
   repoFullAccess?: Set<string>;
   workspace?: Partial<WorkspaceSandbox>;
 };
@@ -42,6 +43,7 @@ function stubs(airgappedOn: () => boolean = () => false, repo: RepoContext = { r
     isBridge: () => repo.bridge,
     workFolder: (cwd) => cwd.startsWith("WORK/"),
     workspaceSandbox: () => ({ networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false, ...repo.workspace }),
+    automationsEnabled: () => repo.automationsOn !== false,
   };
 }
 
@@ -100,7 +102,7 @@ describe("the window routing cases", () => {
 describe("ragon web's conformance cases from any window", () => {
   it("hold for a second window and a pop-out as for the first, ids tagged", () => {
     const vectors = JSON.parse(fs.readFileSync(path.join(WEB, "vectors", "outgoing.json"), "utf8")) as {
-      cases: { name: string; message: unknown; accept: boolean; out?: Record<string, unknown>; pending?: string[]; pendingAfter?: string[]; airgapped?: "off" | "on"; repoCheckouts?: Record<string, boolean>; repoThreads?: Record<string, string>; repoFullAccess?: string[]; bridge?: boolean; workspaceSandbox?: Partial<WorkspaceSandbox> }[];
+      cases: { name: string; message: unknown; accept: boolean; out?: Record<string, unknown>; pending?: string[]; pendingAfter?: string[]; airgapped?: "off" | "on"; automations?: "on" | "off"; repoCheckouts?: Record<string, boolean>; repoThreads?: Record<string, string>; repoFullAccess?: string[]; bridge?: boolean; workspaceSandbox?: Partial<WorkspaceSandbox> }[];
     };
     for (const kind of ["full", "popout"] as const) {
       const hub = new WindowHub();
@@ -114,6 +116,7 @@ describe("ragon web's conformance cases from any window", () => {
         repo.repoCheckouts = new Map(Object.entries(testCase.repoCheckouts ?? {}));
         repo.repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
         repo.bridge = Boolean(testCase.bridge);
+        repo.automationsOn = (testCase.automations ?? "on") === "on";
         repo.repoFullAccess = new Set(testCase.repoFullAccess ?? []);
         repo.workspace = testCase.workspaceSandbox;
         const pending = new Set(testCase.pending ?? []);

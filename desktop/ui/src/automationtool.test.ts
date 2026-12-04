@@ -1,0 +1,165 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { AutomationCreateCard } from "./AutomationCreateCard";
+import {
+  AUTOMATION_NAMESPACE,
+  AUTOMATION_TOOL,
+  formatViewResponse,
+  isAutomationThreadSource,
+  isAutomationTool,
+  mutationRequest,
+  parseAutomationCall,
+  resolvedAutomationPermissions,
+  toolReply,
+} from "./automationtool";
+
+describe("automation_update tool client logic", () => {
+  it("matches codex_app.automation_update and builds DynamicToolCallResponse", () => {
+    expect(isAutomationTool(AUTOMATION_NAMESPACE, AUTOMATION_TOOL)).toBe(true);
+    expect(isAutomationTool(null, AUTOMATION_TOOL)).toBe(true);
+    expect(isAutomationTool("other", AUTOMATION_TOOL)).toBe(false);
+    expect(isAutomationTool(AUTOMATION_NAMESPACE, "other")).toBe(false);
+    expect(toolReply(true, "ok")).toEqual({
+      success: true,
+      contentItems: [{ type: "inputText", text: "ok" }],
+    });
+  });
+
+  it("parses create keeping PAUSED, custom model, worktree mode and unknown keys (#36256, #24007, row 28)", () => {
+    const res = parseAutomationCall(
+      {
+        mode: "create",
+        name: "Nightly Flake Check",
+        prompt: "Inspect flaky tests.",
+        status: "PAUSED",
+        rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        model: "custom/local-qwen",
+        reasoningEffort: "high",
+        executionEnvironment: "worktree",
+        future_key: "preserved",
+      },
+      "th-1",
+      "/work/repo",
+      null,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok || res.op.mode !== "create") throw new Error("expected create");
+    expect(res.op.body.status).toBe("PAUSED");
+    expect(res.op.body.model).toBe("custom/local-qwen");
+    expect(res.op.body.cwds).toEqual(["/work/repo"]);
+    expect(res.op.body.extra).toEqual({ execution_environment: "worktree", future_key: "preserved" });
+    expect(res.op.body.sidecar).toEqual({ run_in: "worktree" });
+    expect(mutationRequest(res.op)).toEqual({ method: "POST", path: "/api/automations", body: res.op.body });
+  });
+
+  it("never drops omitted keys on update (#23798, #24007, #36256)", () => {
+    const res = parseAutomationCall(
+      {
+        mode: "update",
+        id: "morning-lint",
+        prompt: "Check clippy warnings.",
+      },
+      "th-1",
+      "/work/repo",
+      null,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok || res.op.mode !== "update") throw new Error("expected update");
+    expect(res.op.body).toEqual({ prompt: "Check clippy warnings." });
+    expect(res.op.body).not.toHaveProperty("model");
+    expect(res.op.body).not.toHaveProperty("status");
+    expect(mutationRequest(res.op)).toEqual({
+      method: "PATCH",
+      path: "/api/automations/morning-lint",
+      body: { prompt: "Check clippy warnings." },
+    });
+  });
+
+  it("refuses 3-letter weekday BYDAY=MON (#36225), permission keys (§5), and cross-automation updates (§5)", () => {
+    const badDay = parseAutomationCall(
+      { mode: "create", name: "Bad", prompt: "Run", rrule: "RRULE:FREQ=WEEKLY;BYDAY=MON" },
+      null,
+      null,
+    );
+    expect(badDay.ok).toBe(false);
+    if (!badDay.ok) {
+      expect(badDay.error).toContain("BYDAY=MON");
+      expect(badDay.error).toContain("MO,TU,WE,TH,FR,SA,SU");
+    }
+
+    const perm = parseAutomationCall({ mode: "update", id: "a1", sandbox: "danger-full-access" }, null, null);
+    expect(perm.ok).toBe(false);
+    if (!perm.ok) expect(perm.error).toContain("cannot change sandbox or approval permissions");
+
+    expect(isAutomationThreadSource("automation")).toBe(true);
+    expect(isAutomationThreadSource({ feature: "automation" })).toBe(true);
+    expect(isAutomationThreadSource("cli")).toBe(false);
+
+    expect(
+      parseAutomationCall({ mode: "create", name: "New", prompt: "x", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }, null, null, "own-id").ok,
+    ).toBe(false);
+    expect(parseAutomationCall({ mode: "update", id: "other-id", prompt: "x" }, null, null, "own-id").ok).toBe(false);
+    expect(parseAutomationCall({ mode: "delete", id: "own-id" }, null, null, "own-id").ok).toBe(false);
+    expect(parseAutomationCall({ mode: "update", id: "own-id", prompt: "x" }, null, null, "own-id").ok).toBe(true);
+  });
+
+  it("formats view responses and resolves unattended permissions with upstream advice (§5)", () => {
+    const viewAll = formatViewResponse({ machine: "n1", automations: [{ id: "a1", name: "A1" }] }, null);
+    expect(viewAll.ok && viewAll.text).toContain('"a1"');
+    const viewOne = formatViewResponse({ machine: "n1", automations: [{ id: "a1", name: "A1" }] }, "a1");
+    expect(viewOne.ok && viewOne.text).toContain('"A1"');
+    const missing = formatViewResponse({ machine: "n1", automations: [] }, "a1");
+    expect(missing.ok).toBe(false);
+
+    const safe = resolvedAutomationPermissions({ sandbox_mode: "workspace-write", approval_policy: "on-request" }, null, false);
+    expect(safe).toMatchObject({ sandbox: "workspace-write", approval: "never", elevatedRisk: false, skippedAirgapped: false });
+    expect(safe.advice).toContain("workspace-write");
+
+    const elevated = resolvedAutomationPermissions(
+      { sandbox_mode: "danger-full-access", approval_policy: "on-request" },
+      { allowedApprovalPolicies: ["on-request"] },
+      true,
+    );
+    expect(elevated).toMatchObject({
+      sandbox: "danger-full-access",
+      approval: "on-request",
+      elevatedRisk: true,
+      skippedAirgapped: true,
+    });
+    expect(elevated.advice).toContain("Elevated risk");
+  });
+
+  it("renders the create confirmation card with name, schedule, prompt and resolved permissions (§5)", () => {
+    const html = renderToStaticMarkup(
+      createElement(AutomationCreateCard, {
+        params: {
+          threadId: "th-1",
+          arguments: {
+            mode: "create",
+            name: "Morning Lint",
+            prompt: "Run cargo clippy and report findings.",
+            rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+            executionEnvironment: "worktree",
+          },
+        },
+        defaultCwd: "/work/repo",
+        airgappedOn: false,
+        userConfig: { sandbox_mode: "danger-full-access", approval_policy: "on-request" },
+        requirements: null,
+        onAnswer: () => {},
+      }),
+    );
+    expect(html).toContain("Create scheduled automation?");
+    expect(html).toContain("Morning Lint");
+    expect(html).toContain("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+    expect(html).toContain("Run cargo clippy and report findings.");
+    expect(html).toContain("/work/repo");
+    expect(html).toContain("danger-full-access");
+    expect(html).toContain("Elevated risk");
+    expect(html).toContain("workspace-write");
+    expect(html).toContain("Create automation");
+    expect(html).toContain("Decline");
+  });
+});

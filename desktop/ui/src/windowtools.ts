@@ -7,6 +7,7 @@
 
 export const TERMINAL_TOOL = "ragon_terminal_output";
 export const CONSOLE_TOOL = "ragon_preview_console";
+export const AUTOMATION_TOOL = "automation_update";
 
 /** Lines of each tab by default and at most, and the characters of a whole answer at most. */
 export const DEFAULT_LINES = 120;
@@ -16,6 +17,11 @@ export const MAX_ANSWER = 48 * 1024;
 /** The tools a new thread gets: the console only where there is a preview tab (the desktop app). */
 export function windowToolNames(desktop: boolean): string[] {
   return desktop ? [TERMINAL_TOOL, CONSOLE_TOOL] : [TERMINAL_TOOL];
+}
+
+/** Dynamic tools offered to a thread: window read tools (when enabled) plus `automation_update` (outside IDE). */
+export function threadWindowTools(desktop: boolean, readsWindow: boolean, includeAutomation = true): string[] {
+  return [...(readsWindow ? windowToolNames(desktop) : []), ...(includeAutomation ? [AUTOMATION_TOOL] : [])];
 }
 
 const MASK = "[masked]";

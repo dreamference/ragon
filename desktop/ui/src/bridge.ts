@@ -658,6 +658,20 @@ export const docs = {
   remove: (name: string) => docsCall<unknown>({ type: "docs/remove", name }, "POST", "/api/docs/remove", { name }),
   reindex: (name: string) => docsCall<unknown>({ type: "docs/reindex", name }, "POST", "/api/docs/reindex", { name }),
 };
+
+async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  if (host() === "electron") return send<T>({ type: "automations/request", method, path, body });
+  if (host() === "ide") throw new Error("Scheduled automations are not managed in the editor.");
+  const response = await fetch(path, { method, credentials: "same-origin", headers: body !== undefined ? { "Content-Type": "application/json" } : undefined, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const answer = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(answer.error || `ragon web refused (${response.status})`);
+  return answer;
+}
+
+/** Scheduled automations (`automation_update`, specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §5). */
+export const automations = {
+  request: <T = unknown>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => automationsCall<T>(method, path, body),
+};
 /** Settings › Pets: a picture for the pet; null when the dialog was cancelled. */
 export const chooseImage = () => send<string | null>({ type: "dialog/open-image" });
 

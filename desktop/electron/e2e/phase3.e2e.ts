@@ -865,9 +865,9 @@ test("decision 5: a new thread may read its terminal tab and the preview's conso
     await workIn(page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Start the dev server.");
     await page.keyboard.press("Enter");
-    // The policy wrote the two tools' own definitions; the page only named them.
+    // The policy wrote the tools' own definitions; the page only named them.
     await expect.poll(() => (received(home).find((m) => m.method === "thread/start" && Array.isArray(m.params?.dynamicTools))?.params?.dynamicTools as { name: string }[] | undefined)?.map((tool) => tool.name))
-      .toEqual(["ragon_terminal_output", "ragon_preview_console"]);
+      .toEqual(["ragon_terminal_output", "ragon_preview_console", "codex_app"]);
     expect(received(home).find((m) => m.method === "thread/start" && m.params?.dynamicTools)?.params).not.toHaveProperty("windowTools");
     await page.locator(".item.agent").last().waitFor();
     await page.keyboard.press("ControlOrMeta+`");
