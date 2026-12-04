@@ -3,8 +3,12 @@
 //! at 256 MiB. When the file passes the cap the oldest raw samples go first, then the oldest minute
 //! rollups. Time is always a parameter (Unix seconds), so the tests need no clock.
 
-use crate::Item;
-use rusqlite::{Connection, params};
+use crate::{
+    Item,
+    fleet_alerts::{Alerts, EN_TABLE, Event, Kind, Notice},
+};
+use rusqlite::{Connection, OpenFlags, params};
+use serde::Serialize;
 use std::io;
 use std::path::Path;
 
@@ -16,6 +20,32 @@ pub const MINUTE_KEEP_SECS: i64 = 14 * 86400;
 pub const HOUR_KEEP_SECS: i64 = 400 * 86400;
 /// The database is held under this size (§5.2, acceptance 14).
 pub const CAP_BYTES: i64 = 256 * 1024 * 1024;
+
+const OUTBOX_KEEP_SECS: i64 = 400 * 86400;
+const OUTBOX_BATCH_SIZE: i64 = 100;
+
+/// One recipient's message and its durable delivery id.
+#[derive(Serialize)]
+pub struct StoredNotice {
+    pub id: i64,
+    pub ts: i64,
+    pub recipient: String,
+    pub text: String,
+    pub severity: &'static str,
+    pub node: String,
+    pub link: &'static str,
+    pub ring: bool,
+    /// Typed message lines for rendering in the recipient's language.
+    pub events: Vec<Event>,
+}
+
+#[derive(Default, Serialize)]
+pub struct NoticeBatch {
+    pub notices: Vec<StoredNotice>,
+    /// The newest persisted id, for readers starting at the tail.
+    /// Readers catching up advance by the last id they processed.
+    pub latest: Option<i64>,
+}
 
 pub struct Store {
     conn: Connection,
@@ -52,7 +82,11 @@ impl Store {
                  n INTEGER NOT NULL, worst TEXT NOT NULL, rank INTEGER NOT NULL,
                  PRIMARY KEY(item, ts)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS fleet_alert_state(id INTEGER PRIMARY KEY CHECK(id = 1),
-                 snapshot TEXT NOT NULL);",
+                 snapshot TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS notice_outbox(
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
+                 recipient TEXT NOT NULL, events TEXT NOT NULL,
+                 UNIQUE(ts, recipient, events));",
         )
         .map_err(err)?;
         conn.execute_batch(crate::metrics::SCHEMA).map_err(err)?;
@@ -86,16 +120,118 @@ impl Store {
     }
 
     /// Checkpoint the episodes and their delivery state together.
-    pub fn save_fleet_alerts(&self, alerts: &crate::fleet_alerts::Alerts) -> io::Result<()> {
+    pub fn save_fleet_alerts(&self, alerts: &Alerts) -> io::Result<()> {
+        Self::write_fleet_snapshot(&self.conn, alerts)
+    }
+
+    /// Checkpoint an alert tick and enqueue the messages it produced in one transaction.
+    /// Repeating the same tick's commit preserves the messages' original ids.
+    pub fn save_fleet_alerts_with_notices(
+        &mut self,
+        alerts: &Alerts,
+        ts: i64,
+        notices: &[Notice<'_>],
+    ) -> io::Result<()> {
+        let tx = self.conn.transaction().map_err(err)?;
+        Self::write_fleet_snapshot(&tx, alerts)?;
+        {
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO notice_outbox(ts, recipient, events) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(ts, recipient, events) DO NOTHING",
+                )
+                .map_err(err)?;
+            for notice in notices {
+                if notice.events.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "notice has no message lines",
+                    ));
+                }
+                let events = serde_json::to_string(&notice.events).map_err(io::Error::other)?;
+                insert
+                    .execute(params![ts, notice.recipient, events])
+                    .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
+    fn write_fleet_snapshot(conn: &Connection, alerts: &Alerts) -> io::Result<()> {
         let snapshot = serde_json::to_string(&alerts.state).map_err(io::Error::other)?;
-        self.conn
-            .execute(
-                "INSERT INTO fleet_alert_state(id, snapshot) VALUES (1, ?1)
+        conn.execute(
+            "INSERT INTO fleet_alert_state(id, snapshot) VALUES (1, ?1)
              ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot",
-                [snapshot],
+            [snapshot],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    /// Read one batch in delivery order from the existing database, without migrating it.
+    pub fn read_notices(path: &Path, after: i64) -> io::Result<NoticeBatch> {
+        if !path.try_exists()? {
+            return Ok(NoticeBatch::default());
+        }
+        let mut conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        let tx = conn.transaction().map_err(err)?;
+        let has_outbox: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'notice_outbox')",
+                [],
+                |row| row.get(0),
             )
             .map_err(err)?;
-        Ok(())
+        if !has_outbox {
+            return Ok(NoticeBatch::default());
+        }
+        let latest = tx
+            .query_row("SELECT MAX(id) FROM notice_outbox", [], |row| row.get(0))
+            .map_err(err)?;
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, ts, recipient, events FROM notice_outbox
+                 WHERE id > ?1 ORDER BY id LIMIT ?2",
+            )
+            .map_err(err)?;
+        let mut rows = stmt.query(params![after, OUTBOX_BATCH_SIZE]).map_err(err)?;
+        let table = serde_json::from_str(EN_TABLE).map_err(io::Error::other)?;
+        let mut notices = Vec::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let recipient: String = row.get(2).map_err(err)?;
+            let payload: String = row.get(3).map_err(err)?;
+            let events: Vec<Event> = serde_json::from_str(&payload).map_err(io::Error::other)?;
+            let notice = Notice {
+                recipient: &recipient,
+                events,
+            };
+            let first = notice.events.first().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "notice has no message lines")
+            })?;
+            let text = notice.render(&table).join("\n");
+            let severity = if notice
+                .events
+                .iter()
+                .any(|event| event.kind == Kind::Red || event.ring)
+            {
+                "critical"
+            } else {
+                "notice"
+            };
+            notices.push(StoredNotice {
+                id: row.get(0).map_err(err)?,
+                ts: row.get(1).map_err(err)?,
+                text,
+                severity,
+                node: first.node.clone(),
+                link: "/status",
+                ring: first.ring,
+                events: notice.events,
+                recipient,
+            });
+        }
+        Ok(NoticeBatch { notices, latest })
     }
 
     /// The connection, for the metrics history (`crate::metrics`), which shares the file.
@@ -192,6 +328,7 @@ impl Store {
         cut("samples", RAW_KEEP_SECS, &self.conn).map_err(err)?;
         cut("rollup_1m", MINUTE_KEEP_SECS, &self.conn).map_err(err)?;
         cut("rollup_1h", HOUR_KEEP_SECS, &self.conn).map_err(err)?;
+        cut("notice_outbox", OUTBOX_KEEP_SECS, &self.conn).map_err(err)?;
         crate::metrics::prune(&self.conn, now)?;
         // Over the cap: the oldest raw samples first, then the oldest minute rollups, a tenth of
         // the rows at a time.
@@ -299,6 +436,159 @@ impl Store {
 mod tests {
     use super::*;
     use crate::{State, Weight};
+
+    use crate::fleet_alerts::{Class, Clock, Config, GROUP_SECS, Obs, Recipient, Timing};
+
+    struct TestClock(u64);
+
+    impl Clock for TestClock {
+        fn now(&self) -> u64 {
+            self.0
+        }
+
+        fn utc_offset_secs(&self) -> i64 {
+            0
+        }
+    }
+
+    fn red_backup() -> Obs {
+        Obs {
+            node: "node-b".into(),
+            component: "backup".into(),
+            red: true,
+            class: Class::Critical,
+            urgent: false,
+            parent: None,
+            reason: "backup overdue".into(),
+        }
+    }
+
+    const ADMIN: Recipient<'static> = Recipient {
+        id: "operator",
+        timing: Timing::AtOnce,
+    };
+
+    #[test]
+    fn notice_ids_stay_stable_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let cfg = Config {
+            enabled: true,
+            ..Config::default()
+        };
+        let red = [red_backup()];
+        let admins = [ADMIN];
+        let noon = 12 * 3600;
+        let first_page = TestClock(noon + GROUP_SECS);
+        let mut store = Store::open(&db).unwrap();
+        let mut alerts = store.load_fleet_alerts(cfg.clone()).unwrap();
+        assert!(alerts.tick(&TestClock(noon), &red, &admins).is_empty());
+        let notices = alerts.tick(&first_page, &[], &admins);
+        assert_eq!(notices.len(), 1);
+        store
+            .save_fleet_alerts_with_notices(&alerts, first_page.0 as i64, &notices)
+            .unwrap();
+        let before = Store::read_notices(&db, 0).unwrap();
+        assert_eq!(before.notices.len(), 1);
+        let page_id = before.notices[0].id;
+        assert_eq!(before.latest, Some(page_id));
+        assert_eq!(before.notices[0].events[0].kind, Kind::Red);
+        assert_eq!(before.notices[0].recipient, "operator");
+        assert_eq!(before.notices[0].node, "node-b");
+        assert_eq!(before.notices[0].severity, "critical");
+        assert_eq!(before.notices[0].link, "/status");
+        assert!(before.notices[0].text.contains("backup"));
+        drop(store);
+
+        let mut store = Store::open(&db).unwrap();
+        let mut alerts = store.load_fleet_alerts(cfg).unwrap();
+        assert!(alerts.tick(&first_page, &red, &admins).is_empty());
+        // Retrying the committed write after reopening also keeps a single copy.
+        store
+            .save_fleet_alerts_with_notices(&alerts, first_page.0 as i64, &notices)
+            .unwrap();
+        let reopened = Store::read_notices(&db, 0).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        assert!(
+            Store::read_notices(&db, page_id)
+                .unwrap()
+                .notices
+                .is_empty()
+        );
+
+        let morning = TestClock(86_400 + 8 * 3600);
+        let digest = alerts.tick(&morning, &red, &admins);
+        assert_eq!(digest.len(), 1);
+        store
+            .save_fleet_alerts_with_notices(&alerts, morning.0 as i64, &digest)
+            .unwrap();
+        drop(store);
+
+        let after = Store::read_notices(&db, page_id).unwrap();
+        assert_eq!(after.notices.len(), 1);
+        let digest = &after.notices[0];
+        assert_eq!(digest.events[0].kind, Kind::MorningFirst);
+        assert_eq!(digest.events[0].day, 2);
+        assert!(digest.id > page_id);
+        assert_eq!(after.latest, Some(digest.id));
+        assert_eq!(Store::read_notices(&db, 0).unwrap().notices[0].id, page_id);
+    }
+
+    #[test]
+    fn failed_enqueue_rolls_back_both_the_outbox_and_checkpoint() {
+        let mut store = Store::in_memory().unwrap();
+        let mut alerts = Alerts::new(Config {
+            enabled: true,
+            ..Config::default()
+        });
+        let admins = [ADMIN];
+        let noon = 12 * 3600;
+        assert!(
+            alerts
+                .tick(&TestClock(noon), &[red_backup()], &admins)
+                .is_empty()
+        );
+        let tick = TestClock(noon + GROUP_SECS);
+        let mut notices = alerts.tick(&tick, &[], &admins);
+        assert_eq!(notices.len(), 1);
+        notices.push(Notice {
+            recipient: "second",
+            events: Vec::new(),
+        });
+
+        assert!(
+            store
+                .save_fleet_alerts_with_notices(&alerts, tick.0 as i64, &notices)
+                .is_err()
+        );
+        assert_eq!(store.count("notice_outbox"), 0);
+        assert_eq!(store.count("fleet_alert_state"), 0);
+    }
+
+    #[test]
+    fn notice_poll_leaves_missing_and_older_stores_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let empty = Store::read_notices(&db, 0).unwrap();
+        assert!(empty.notices.is_empty());
+        assert_eq!(empty.latest, None);
+        assert!(!db.exists());
+
+        let old_store = Connection::open(&db).unwrap();
+        old_store
+            .execute_batch(
+                "CREATE TABLE fleet_alert_state(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL);",
+            )
+            .unwrap();
+        assert!(Store::read_notices(&db, 0).unwrap().notices.is_empty());
+        let schema_count: i64 = old_store
+            .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(schema_count, 1);
+    }
 
     fn item(name: &str, state: State) -> Item {
         Item::new(name, state, Weight::Item, "d")

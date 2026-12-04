@@ -9,6 +9,7 @@ const USAGE: &str =
        ragon-node-monitor history [--db FILE] [--hours N]
        ragon-node-monitor history [--window 30m|6h|2d] [--item NAME] [--db FILE]
        ragon-node-monitor metrics [--days N] [--db FILE]
+       ragon-node-monitor notices [--after ID] [--db FILE]
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
 fn main() {
@@ -24,6 +25,7 @@ fn run(args: Vec<String>) -> i32 {
         }
         Some("history") => return history(args),
         Some("metrics") => return metrics_history(args),
+        Some("notices") => return notices(args),
         _ => return usage(),
     }
     let mut config = Config::default();
@@ -127,6 +129,40 @@ fn metrics_history(args: Vec<String>) -> i32 {
         }
         Err(e) => {
             eprintln!("cannot read metrics: {e}");
+            1
+        }
+    }
+}
+
+/// `notices`: read the local outbox after an exclusive delivery cursor.
+fn notices(args: Vec<String>) -> i32 {
+    let mut db = None;
+    let mut after = 0;
+    let mut rest = args.into_iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match (arg.as_str(), rest.next()) {
+            ("--db", Some(file)) => db = Some(PathBuf::from(file)),
+            ("--after", Some(value)) if value.is_empty() => after = 0,
+            ("--after", Some(value)) => match value.parse::<i64>() {
+                Ok(id) if id >= 0 => after = id,
+                _ => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    let Some(db) = db.or_else(default_db) else {
+        eprintln!("no --db and no home directory");
+        return 2;
+    };
+    match Store::read_notices(&db, after)
+        .and_then(|batch| serde_json::to_string(&batch).map_err(std::io::Error::other))
+    {
+        Ok(doc) => {
+            println!("{doc}");
+            0
+        }
+        Err(e) => {
+            eprintln!("cannot read notices: {e}");
             1
         }
     }
