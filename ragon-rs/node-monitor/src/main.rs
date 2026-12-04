@@ -114,7 +114,7 @@ fn metrics_history(args: Vec<String>) -> i32 {
         }
     }
     let empty = serde_json::json!({
-        "keep_days": metrics::KEEP_SECS / 86400, "series": [], "energy_per_day": [],
+        "keep_days": metrics::KEEP_SECS / 86400, "series": [], "energy_per_day": [], "current": null,
     });
     let Some(db) = db.or_else(default_db).filter(|p| p.exists()) else {
         println!("{empty}");

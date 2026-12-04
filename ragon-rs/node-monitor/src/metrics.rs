@@ -315,9 +315,12 @@ pub fn document(conn: &Connection, now: i64, days: i64) -> io::Result<Value> {
     let points = series(conn, from, now + 1, (days * 86400 / 120).max(INTERVAL_SECS))?;
     // The last reading holds until now, never into the future.
     let energy = energy_per_day(conn, from, now)?;
+    let current = samples(conn, now - HOLD_MAX_SECS, now + 1)?.pop();
+
     Ok(json!({
         "keep_days": KEEP_SECS / 86400,
         "series": points.iter().map(Sample::to_json).collect::<Vec<_>>(),
+        "current": current.as_ref().map(Sample::to_json),
         "energy_per_day": energy.iter().map(DayEnergy::to_json).collect::<Vec<_>>(),
     }))
 }
@@ -509,6 +512,10 @@ mod tests {
         assert_eq!(doc["keep_days"], 30);
         assert_eq!(doc["series"].as_array().unwrap().len(), 1);
         assert_eq!(doc["energy_per_day"][0]["covered_secs"], 120);
+        assert_eq!(doc["current"]["ts"], now - 60);
+        assert_eq!(doc["current"]["watts"], 300.0);
+        assert_eq!(doc["current"]["temp_c"], 70.0);
+        assert!(document(s.conn(), now + HOLD_MAX_SECS, 30).unwrap()["current"].is_null());
     }
 
     #[test]
