@@ -152,7 +152,8 @@ pub struct Recipient<'a> {
     pub timing: Timing,
 }
 
-/// One message for one recipient. The first event supplies the preview and ring flag.
+/// One message for one recipient. Use `render` for the preview and body.
+/// The first event supplies the ring flag for the whole message.
 #[derive(Debug)]
 pub struct Notice<'a> {
     pub recipient: &'a str,
@@ -178,12 +179,41 @@ struct Delivery {
     /// First notices that named the episode in its own right.
     paged: BTreeSet<Key>,
     last_morning_day: Option<i64>,
-    /// First eligible time of each page waiting for its grouping window or a rate slot.
+    /// Pending windows retain their original start even if their first item is removed.
+    #[serde(default)]
+    groups: Vec<PendingGroup>,
+    // Checkpoints written before pages and recoveries shared a queue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<(u64, Key)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     recoveries: Vec<Event>,
     component_sends: Vec<(i64, Key)>,
     /// Physical messages, so a group consumes one slot regardless of its size.
     message_sends: Vec<(i64, ())>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PendingGroup {
+    start: u64,
+    pages: BTreeSet<Key>,
+    recoveries: Vec<Recovery>,
+}
+
+impl PendingGroup {
+    fn deadline(&self) -> u64 {
+        self.start.saturating_add(GROUP_SECS)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pages.is_empty() && self.recoveries.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Recovery {
+    key: Key,
+    event: Event,
+    urgent: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -295,7 +325,8 @@ impl Alerts {
     /// Apply confirmed states and return one message per recipient and group.
     ///
     /// Call again with no observations at the grouping deadline to release a pending group
-    /// between probe rounds. The daily morning message has its own schedule.
+    /// between probe rounds. An empty tick does not complete the first observation round.
+    /// The morning message becomes due at the daily hour and shares the hourly rate limits.
     pub fn tick<'a>(
         &mut self,
         clock: &dyn Clock,
@@ -309,12 +340,19 @@ impl Alerts {
         let today = local_day(clock, now);
         let minute = minute_at(clock, now);
         let quiet = episode_in_quiet_hours(&self.cfg, minute);
-        let carried: BTreeSet<Key> = if std::mem::take(&mut self.restarted) {
+        let awaiting_first_round = self.restarted && obs.is_empty();
+        let carried: BTreeSet<Key> = if self.restarted {
             self.state.episodes.keys().cloned().collect()
         } else {
             BTreeSet::new()
         };
 
+        if !awaiting_first_round {
+            self.restarted = false;
+        }
+        for delivery in self.state.deliveries.values_mut() {
+            delivery.migrate_pending(now);
+        }
         self.apply_observations(now, obs);
         let episodes = &self.state.episodes;
         let parents = covering_parents(episodes);
@@ -339,6 +377,8 @@ impl Alerts {
                 .deliveries
                 .entry(recipient.id.into())
                 .or_default();
+            expire_sends(&mut delivery.component_sends, now as i64);
+            expire_sends(&mut delivery.message_sends, now as i64);
             let last = delivery.last_morning_day.get_or_insert_with(|| {
                 if minute >= self.cfg.daily_min {
                     today
@@ -347,18 +387,29 @@ impl Alerts {
                 }
             });
             let morning_due = *last < today;
-            if morning_due && minute >= self.cfg.daily_min && !quiet && carried.is_empty() {
-                *last = today;
-                notices.push(Notice {
-                    recipient: recipient.id,
-                    events: morning(episodes, &eligible, &parents, delivery, clock, now, today),
-                });
+            let morning_ready = morning_due && minute >= self.cfg.daily_min && !quiet;
+            let mut blocked_pages = &carried;
+            if morning_ready && !awaiting_first_round && carried.is_empty() {
+                if delivery.message_sends.len() < MAX_MESSAGES_PER_HOUR
+                    && eligible.iter().all(|key| delivery.can_send(key))
+                {
+                    notices.push(Notice {
+                        recipient: recipient.id,
+                        events: morning(episodes, &eligible, &parents, delivery, clock, now, today),
+                    });
+                    delivery.last_morning_day = Some(today);
+                    delivery.record_send(now, eligible.iter().cloned());
+                } else {
+                    // Let the digest claim the next slot for its components. Sending one
+                    // separately while the digest waits would start another hourly cooldown.
+                    blocked_pages = &eligible;
+                }
             }
 
             let near_morning = self.cfg.daily_min.abs_diff(self.cfg.quiet_end_min) <= 60;
             let due: BTreeSet<Key> = eligible
-                .into_iter()
-                .filter(|key| {
+                .iter()
+                .filter(|&key| {
                     let ep = &episodes[key];
                     let eligible_minute = minute_at(clock, ep.red_since.saturating_add(red_age));
                     let held_for_morning = near_morning
@@ -370,6 +421,7 @@ impl Alerts {
                         && !parents.contains_key(key)
                         && (ep.urgent || (!quiet && !held_for_morning))
                 })
+                .cloned()
                 .collect();
 
             delivery.send(
@@ -378,7 +430,8 @@ impl Alerts {
                 &due,
                 episodes,
                 &parents,
-                &carried,
+                blocked_pages,
+                awaiting_first_round,
                 &mut notices,
             );
         }
@@ -389,6 +442,11 @@ impl Alerts {
         for o in obs {
             let key = (o.node.clone(), o.component.clone());
             if o.red {
+                for delivery in self.state.deliveries.values_mut() {
+                    for group in &mut delivery.groups {
+                        group.recoveries.retain(|recovery| recovery.key != key);
+                    }
+                }
                 let ep = self.state.episodes.entry(key).or_insert_with(|| Episode {
                     red_since: now,
                     class: o.class,
@@ -406,7 +464,9 @@ impl Alerts {
             } else if let Some(ep) = self.state.episodes.remove(&key) {
                 for delivery in self.state.deliveries.values_mut() {
                     delivery.paged.remove(&key);
-                    delivery.pending.retain(|(_, pending)| pending != &key);
+                    for group in &mut delivery.groups {
+                        group.pages.remove(&key);
+                    }
                     if delivery.reported.remove(&key) && !Self::silenced(&ep, now) {
                         let secs = now.saturating_sub(ep.red_since);
                         let mut e = Event::new(
@@ -417,7 +477,11 @@ impl Alerts {
                         );
                         e.red_secs = secs;
                         e.ring = false;
-                        delivery.recoveries.push(e);
+                        delivery.group_at(now).recoveries.push(Recovery {
+                            key: key.clone(),
+                            event: e,
+                            urgent: ep.urgent,
+                        });
                     }
                 }
             }
@@ -470,6 +534,36 @@ fn covering_parents(episodes: &BTreeMap<Key, Episode>) -> BTreeMap<Key, Key> {
 }
 
 impl Delivery {
+    fn group_at(&mut self, now: u64) -> &mut PendingGroup {
+        if self
+            .groups
+            .last()
+            .is_none_or(|group| now > group.deadline())
+        {
+            self.groups.push(PendingGroup {
+                start: now,
+                pages: BTreeSet::new(),
+                recoveries: Vec::new(),
+            });
+        }
+        self.groups.last_mut().expect("group for this timestamp")
+    }
+
+    fn migrate_pending(&mut self, now: u64) {
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.sort_unstable();
+        for (at, key) in pending {
+            self.group_at(at).pages.insert(key);
+        }
+        for event in std::mem::take(&mut self.recoveries) {
+            self.group_at(now).recoveries.push(Recovery {
+                key: (event.node.clone(), event.component.clone()),
+                event,
+                urgent: false,
+            });
+        }
+    }
+
     fn send<'a>(
         &mut self,
         recipient: &'a str,
@@ -477,61 +571,43 @@ impl Delivery {
         due: &BTreeSet<Key>,
         episodes: &BTreeMap<Key, Episode>,
         parents: &BTreeMap<Key, Key>,
-        carried: &BTreeSet<Key>,
+        blocked_pages: &BTreeSet<Key>,
+        awaiting_first_round: bool,
         notices: &mut Vec<Notice<'a>>,
     ) {
         let now = clock.now();
-        expire_sends(&mut self.component_sends, now as i64);
-        expire_sends(&mut self.message_sends, now as i64);
-        self.pending.retain(|(_, key)| due.contains(key));
-        let queued: BTreeSet<Key> = self.pending.iter().map(|(_, key)| key.clone()).collect();
-        self.pending
-            .extend(due.difference(&queued).cloned().map(|key| (now, key)));
-        self.pending.sort_unstable();
-
-        for e in std::mem::take(&mut self.recoveries) {
-            let key = (e.node.clone(), e.component.clone());
-            if carried.contains(&key) || !self.can_send(&key) {
-                self.recoveries.push(e);
-            } else {
-                self.component_sends.push((now as i64, key));
-                self.message_sends.push((now as i64, ()));
-                notices.push(Notice {
-                    recipient,
-                    events: vec![e],
-                });
-            }
+        let mut queued = BTreeSet::new();
+        for group in &mut self.groups {
+            group.pages.retain(|key| due.contains(key));
+            queued.extend(group.pages.iter().cloned());
+            // Also reconcile checkpoints written with the old recovery queue.
+            group
+                .recoveries
+                .retain(|recovery| !episodes.contains_key(&recovery.key));
+        }
+        for key in due.difference(&queued) {
+            self.group_at(now).pages.insert(key.clone());
         }
 
-        // A window starts at the first page that became due. Membership is fixed by due
-        // time even when the next tick (or a rate slot) arrives later than its deadline.
-        let mut waiting = Vec::new();
-        let pending = std::mem::take(&mut self.pending);
-        let mut remaining = pending.as_slice();
-        while let Some((first, _)) = remaining.first() {
-            let close = first.saturating_add(GROUP_SECS);
-            if now < close || self.message_sends.len() >= MAX_MESSAGES_PER_HOUR {
-                waiting.extend_from_slice(remaining);
-                break;
-            }
-            let end = remaining.partition_point(|(at, _)| *at <= close);
-            let mut keys = Vec::new();
-            for (at, key) in &remaining[..end] {
-                if !carried.contains(key) && self.can_send(key) {
-                    keys.push(key);
-                } else {
-                    waiting.push((*at, key.clone()));
-                }
-            }
-            remaining = &remaining[end..];
-            if keys.is_empty() {
+        // A later tick or rate slot can delay a group without changing its membership.
+        for mut group in std::mem::take(&mut self.groups) {
+            if now < group.deadline() {
+                self.groups.push(group);
                 continue;
             }
 
-            keys.sort_by_key(|key| severity(key, &episodes[*key]));
+            let mut keys = Vec::new();
+            group.pages.retain(|key| {
+                if blocked_pages.contains(key) || !self.can_send(key) {
+                    return true;
+                }
+                keys.push(key.clone());
+                false
+            });
+            keys.sort_by(|a, b| severity(a, &episodes[a]).cmp(&severity(b, &episodes[b])));
             let today = local_day(clock, now);
-            let mut events = Vec::with_capacity(keys.len());
-            for key in keys {
+            let mut events = Vec::new();
+            for key in &keys {
                 let ep = &episodes[key];
                 let mut e = Event::new(
                     Kind::Red,
@@ -545,13 +621,41 @@ impl Delivery {
                 events.push(e);
                 self.reported.insert(key.clone());
                 self.paged.insert(key.clone());
-                self.component_sends.push((now as i64, key.clone()));
             }
-            events[0].ring = events.iter().any(|e| e.ring);
-            self.message_sends.push((now as i64, ()));
-            notices.push(Notice { recipient, events });
+
+            let mut recoveries: Vec<_> = group
+                .recoveries
+                .extract_if(.., |recovery| {
+                    !awaiting_first_round && self.can_send(&recovery.key)
+                })
+                .collect();
+            recoveries.sort_by(|a, b| {
+                (!a.urgent, std::cmp::Reverse(a.event.red_secs), &a.key).cmp(&(
+                    !b.urgent,
+                    std::cmp::Reverse(b.event.red_secs),
+                    &b.key,
+                ))
+            });
+            for recovery in recoveries {
+                keys.push(recovery.key);
+                events.push(recovery.event);
+            }
+
+            if !events.is_empty() {
+                events[0].ring = events.iter().any(|e| e.ring);
+                self.record_send(now, keys);
+                notices.push(Notice { recipient, events });
+            }
+            if !group.is_empty() {
+                self.groups.push(group);
+            }
         }
-        self.pending = waiting;
+    }
+
+    fn record_send(&mut self, now: u64, keys: impl IntoIterator<Item = Key>) {
+        self.message_sends.push((now as i64, ()));
+        self.component_sends
+            .extend(keys.into_iter().map(|key| (now as i64, key)));
     }
 
     fn can_send(&self, key: &Key) -> bool {
@@ -636,6 +740,64 @@ fn fill(tpl: &str, e: &Event) -> String {
         .replace("{reason}", &e.reason)
 }
 
+impl Notice<'_> {
+    /// Render the lock-screen preview and the following lines of this message.
+    pub fn render(&self, table: &serde_json::Value) -> Vec<String> {
+        if self.events.len() <= 1 || self.events[0].kind == Kind::MorningFirst {
+            return self
+                .events
+                .iter()
+                .flat_map(|event| render(event, table))
+                .collect();
+        }
+
+        let reds: Vec<_> = self
+            .events
+            .iter()
+            .filter(|event| event.kind == Kind::Red)
+            .collect();
+        let mut lines = Vec::new();
+        if reds.len() > 1 {
+            let nodes: BTreeSet<_> = reds.iter().map(|event| &event.node).collect();
+            let template = if nodes.len() == 1 {
+                "fleet.red.group.one"
+            } else {
+                "fleet.red.group"
+            };
+            let mut preview = reds[0].clone();
+            preview.more = reds.len() as u32;
+            lines.push(
+                table_line(template, &preview, table).replace("{nodes}", &nodes.len().to_string()),
+            );
+        }
+        for event in &self.events {
+            if event.kind == Kind::Red {
+                let mut line = table_line("fleet.red", event, table);
+                if event.children > 0 {
+                    let mut children = event.clone();
+                    children.more = event.children;
+                    line.push(' ');
+                    line.push_str(&table_line("fleet.morning_first.more", &children, table));
+                }
+                lines.push(line);
+            } else {
+                lines.extend(render(event, table));
+            }
+        }
+        lines
+    }
+}
+
+fn table_line(key: &str, event: &Event, table: &serde_json::Value) -> String {
+    fill(
+        table
+            .get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or(key),
+        event,
+    )
+}
+
 /// The one renderer: an event to its lines (the first line is the only one a lock screen shows),
 /// by the keys of `table` (a JSON object, `EN_TABLE` for English). A missing key renders as the
 /// key itself, so a gap shows in the message and in the key-coverage test.
@@ -643,7 +805,7 @@ pub fn render(e: &Event, table: &serde_json::Value) -> Vec<String> {
     let get = |k: &str| -> String {
         table.get(k).and_then(|v| v.as_str()).unwrap_or(k).to_string()
     };
-    let line = |k: &str| fill(&get(k), e);
+    let line = |k: &str| table_line(k, e, table);
     match e.kind {
         Kind::Red => {
             let mut lines = vec![line("fleet.red")];
@@ -861,8 +1023,8 @@ mod tests {
         tick(&mut a, &c, &[red("n", "disk /", Class::Critical, false)]);
         at(&c, 0, 23, 40);
         let v = tick(&mut a, &c, &[red("n", "disk /", Class::Critical, true), green("n", "backup")]);
-        assert_eq!(kinds(&v), [Kind::Green, Kind::Red]);
-        assert!(!v[0].ring && v[1].component == "disk /");
+        assert_eq!(kinds(&v), [Kind::Red, Kind::Green]);
+        assert!(v[0].ring && !v[1].ring && v[0].component == "disk /");
     }
 
     #[test]
@@ -937,9 +1099,8 @@ mod tests {
     #[test]
     fn restart_preserves_age_and_skips_first_round_for_carried_reds() {
         let c = Fake(Cell::new(12 * H));
-        let folder = std::env::temp_dir().join(format!("fleet-restart-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("monitor.sqlite");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("monitor.sqlite");
         let store = crate::store::Store::open(&path).unwrap();
         let r = [red("n", "backup", Class::Critical, false)];
         let mut a = store.load_fleet_alerts(alerts().cfg).unwrap();
@@ -963,7 +1124,6 @@ mod tests {
         assert!(resumed.tick(&c, &r, &[ADMIN]).is_empty());
         assert!(resumed.tick(&c, &r, &[ADMIN]).is_empty());
         drop(store);
-        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -989,7 +1149,9 @@ mod tests {
         assert_eq!(v[0].events.len(), 2);
 
         at(&c, 0, 15, 0);
-        let v = a.tick(&c, &[green("n", "certificate")], &admins);
+        assert!(a.tick(&c, &[green("n", "certificate")], &admins).is_empty());
+        c.0.set(c.now() + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].recipient, "operator");
         assert_eq!(kinds(&v[0].events), [Kind::Green]);
@@ -1042,12 +1204,21 @@ mod tests {
         assert_eq!(v[0].events[0].children, 1);
         assert_eq!(v[0].events[1].component, "docker");
         assert_eq!(v[0].events[1].children, 2);
+        let table = serde_json::from_str(EN_TABLE).unwrap();
+        assert_eq!(
+            v[0].render(&table),
+            [
+                "2 red on 2 nodes",
+                "c: red, reach +1 more",
+                "a: red, docker +2 more"
+            ]
+        );
 
         at(&c, 0, 14, 0);
         let v = tick(&mut a, &c, &[green("a", "docker")]);
-        assert_eq!(kinds(&v), [Kind::Green, Kind::Red]);
-        assert_eq!(v[1].component, "model");
-        assert_eq!(v[1].children, 1);
+        assert_eq!(kinds(&v), [Kind::Red, Kind::Green]);
+        assert_eq!(v[0].component, "model");
+        assert_eq!(v[0].children, 1);
     }
 
     #[test]
@@ -1066,9 +1237,18 @@ mod tests {
             let v = a.tick(&c, &[], &[ADMIN]);
             assert_eq!(v.len(), 1);
             assert_eq!(v[0].events.len(), if n == 0 { 2 } else { 1 });
+            if n == 0 {
+                let table = serde_json::from_str(EN_TABLE).unwrap();
+                assert_eq!(
+                    v[0].render(&table),
+                    ["2 red on n", "n: red, item-0", "n: red, extra"]
+                );
+            }
         }
         let storm = [
             red("n", "item-6", Class::Critical, true),
+            green("n", "item-0"),
+            green("n", "extra"),
             green("n", "item-1"),
         ];
         c.0.set(12 * H + 6 * 60);
@@ -1080,16 +1260,213 @@ mod tests {
         store.save_fleet_alerts(&a).unwrap();
         let mut a = store.load_fleet_alerts(a.cfg).unwrap();
         assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        assert!(a.tick(&c, &storm, &[ADMIN]).is_empty());
         c.0.set(13 * H + GROUP_SECS);
         let v = a.tick(&c, &[], &[ADMIN]);
         assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red, Kind::Green, Kind::Green]);
         assert_eq!(v[0].events[0].component, "item-6");
+        assert_eq!(v[0].events[1].component, "item-0");
+        assert_eq!(v[0].events[2].component, "extra");
+        let table = serde_json::from_str(EN_TABLE).unwrap();
+        assert_eq!(
+            v[0].render(&table),
+            [
+                "n: red, item-6",
+                "n: green again, item-0 (red 1 day)",
+                "n: green again, extra (red 1 day)",
+            ],
+        );
 
         c.0.set(13 * H + 60 + GROUP_SECS);
         let v = a.tick(&c, &[], &[ADMIN]);
         assert_eq!(v.len(), 1);
         assert_eq!(kinds(&v[0].events), [Kind::Green]);
         assert_eq!(v[0].events[0].component, "item-1");
+    }
+
+    #[test]
+    fn morning_waits_for_a_message_slot_and_accounts_for_first_reds() {
+        let c = Fake(Cell::new(0));
+        let mut a = alerts();
+        let held = red("n", "held", Class::Critical, false);
+        at(&c, 0, 6, 50);
+        assert!(a.tick(&c, &[held], &[ADMIN]).is_empty());
+        at(&c, 0, 7, 50);
+        let first = c.now();
+        for n in 0..6 {
+            c.0.set(first + n * 60);
+            assert_eq!(
+                kinds(&tick(
+                    &mut a,
+                    &c,
+                    &[red("n", &format!("item-{n}"), Class::Critical, true)]
+                )),
+                [Kind::Red]
+            );
+        }
+
+        at(&c, 0, 8, 0);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+
+        // The global rate has room as early as 08:50:30, but printing every red
+        // in the digest would still repeat a component until the last cooldown ends.
+        c.0.set(first + 5 * 60 + GROUP_SECS + H - 1);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        c.0.set(c.now() + 1);
+        let morning = c.now();
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].events[0].kind, Kind::MorningFirst);
+        assert_eq!(
+            v[0].events
+                .iter()
+                .find(|e| e.component == "held")
+                .unwrap()
+                .kind,
+            Kind::Red
+        );
+
+        c.0.set(morning + 1);
+        assert!(a.tick(&c, &[green("n", "held")], &[ADMIN]).is_empty());
+        c.0.set(morning + H - 1);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        c.0.set(morning + H);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Green]);
+    }
+
+    #[test]
+    fn morning_consumes_one_physical_message_slot() {
+        let c = Fake(Cell::new(0));
+        let mut a = alerts();
+        at(&c, 0, 7, 59);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        at(&c, 0, 8, 0);
+        assert_eq!(
+            kinds(&a.tick(&c, &[], &[ADMIN])[0].events),
+            [Kind::MorningFirst]
+        );
+        for n in 1..=6 {
+            at(&c, 0, 8, n);
+            let v = tick(
+                &mut a,
+                &c,
+                &[red("n", &format!("item-{n}"), Class::Critical, true)],
+            );
+            assert_eq!(v.len(), usize::from(n < 6));
+        }
+        at(&c, 0, 9, 0);
+        assert_eq!(kinds(&a.tick(&c, &[], &[ADMIN])[0].events), [Kind::Red]);
+    }
+
+    #[test]
+    fn reopening_discards_a_queued_recovery_before_and_after_restart() {
+        for restart in [false, true] {
+            let start = 12 * H;
+            let c = Fake(Cell::new(start));
+            let mut a = alerts();
+            let r = red("n", "backup", Class::Critical, true);
+            assert_eq!(
+                kinds(&tick(&mut a, &c, std::slice::from_ref(&r))),
+                [Kind::Red]
+            );
+            for n in 1..6 {
+                c.0.set(start + n * 60);
+                let obs = red("n", &format!("item-{n}"), Class::Critical, true);
+                assert_eq!(kinds(&tick(&mut a, &c, &[obs])), [Kind::Red]);
+            }
+            c.0.set(start + H + GROUP_SECS - 31);
+            assert!(a.tick(&c, &[green("n", "backup")], &[ADMIN]).is_empty());
+
+            let store = crate::store::Store::in_memory().unwrap();
+            if restart {
+                store.save_fleet_alerts(&a).unwrap();
+                a = store.load_fleet_alerts(a.cfg).unwrap();
+            }
+            c.0.set(start + H + GROUP_SECS - 1);
+            // The recovery is due, but all slots are still occupied.
+            assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+            c.0.set(c.now() + 1);
+            if restart {
+                // Capacity has returned. Wait for the first probe before releasing greens.
+                assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+            }
+            assert!(a.tick(&c, std::slice::from_ref(&r), &[ADMIN]).is_empty());
+            if restart {
+                // Persist the cancellation along with the newly opened red.
+                store.save_fleet_alerts(&a).unwrap();
+                a = store.load_fleet_alerts(a.cfg).unwrap();
+            }
+            c.0.set(c.now() + GROUP_SECS);
+            if restart {
+                assert!(a.tick(&c, &[r], &[ADMIN]).is_empty());
+            }
+            let v = a.tick(&c, &[], &[ADMIN]);
+            assert_eq!(v.len(), 1);
+            assert_eq!(kinds(&v[0].events), [Kind::Red]);
+            assert_eq!(v[0].events[0].component, "backup");
+        }
+    }
+
+    #[test]
+    fn group_keeps_its_deadline_after_the_first_page_recovers() {
+        let start = 12 * H;
+        let c = Fake(Cell::new(start));
+        let mut a = alerts();
+        assert!(
+            a.tick(&c, &[red("n", "a", Class::Critical, true)], &[ADMIN])
+                .is_empty()
+        );
+        c.0.set(start + 25);
+        assert!(
+            a.tick(&c, &[red("n", "b", Class::Critical, true)], &[ADMIN])
+                .is_empty()
+        );
+        c.0.set(start + 29);
+        assert!(a.tick(&c, &[green("n", "a")], &[ADMIN]).is_empty());
+        let store = crate::store::Store::in_memory().unwrap();
+        store.save_fleet_alerts(&a).unwrap();
+        let mut a = store.load_fleet_alerts(a.cfg).unwrap();
+        assert!(a.tick(&c, &[green("n", "a")], &[ADMIN]).is_empty());
+
+        // The next probe is late. It must release b without putting c in b's old window.
+        c.0.set(start + 40);
+        let v = a.tick(&c, &[red("n", "c", Class::Critical, true)], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].events.len(), 1);
+        assert_eq!(v[0].events[0].component, "b");
+        c.0.set(start + 70);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].events[0].component, "c");
+    }
+
+    #[test]
+    fn legacy_checkpoint_keeps_pending_pages_and_drops_stale_greens() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let r = red("n", "backup", Class::Critical, true);
+        let key = (r.node.clone(), r.component.clone());
+        assert!(a.tick(&c, std::slice::from_ref(&r), &[ADMIN]).is_empty());
+        let delivery = a.state.deliveries.get_mut(ADMIN.id).unwrap();
+        delivery.groups.clear();
+        delivery.pending.push((c.now(), key.clone()));
+        delivery
+            .recoveries
+            .push(Event::new(Kind::Green, &key, 1, ""));
+
+        let store = crate::store::Store::in_memory().unwrap();
+        store.save_fleet_alerts(&a).unwrap();
+        let mut a = store.load_fleet_alerts(a.cfg).unwrap();
+        c.0.set(c.now() + GROUP_SECS);
+        assert!(a.tick(&c, &[r], &[ADMIN]).is_empty());
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        c.0.set(c.now() + H);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
     }
 
     #[test]
@@ -1105,6 +1482,7 @@ mod tests {
         store.save_fleet_alerts(&a).unwrap();
         let mut a = store.load_fleet_alerts(a.cfg).unwrap();
         c.0.set(c.now() + GROUP_SECS);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
         assert!(a.tick(&c, &[old_red], &[ADMIN]).is_empty());
         c.0.set(c.now() + 1);
         let v = a.tick(&c, &[], &[ADMIN]);
