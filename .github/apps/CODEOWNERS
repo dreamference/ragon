@@ -16,6 +16,7 @@
 # Docs & Specs
 /docs/                                          @dreamference/docs
 /docs/get-started/system-requirements.md        @dreamference/docs
+/docs/get-started/will-it-run.md                @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/dev/amd-linux-node.md                      @dreamference/docs
 /docs/javascripts/copy-markdown.js              @dreamference/docs
