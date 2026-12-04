@@ -2,14 +2,14 @@
 //! anything not in a table fails like a missing thing on a real machine.
 
 use crate::Item;
-use crate::backup::{Source, probe_source};
+use crate::backup::{Source, probe_group};
 use crate::child_probe::ProbeChild;
-use crate::host::{BackupEntries, CmdOutput, FsStat, Host, HttpResponse, PathStat};
+use crate::host::{BackupEntries, BackupTree, CmdOutput, FsStat, Host, HttpResponse, PathStat};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct FakeHost {
@@ -34,7 +34,9 @@ pub struct FakeHost {
     pub stats: HashMap<String, PathStat>,
     pub stat_errors: HashMap<String, io::ErrorKind>,
     pub backup_starts: RefCell<Vec<Vec<String>>>,
-    pub hung_backup: Option<String>,
+    pub hung_backups: Vec<String>,
+    pub backup_delay: HashMap<String, Duration>,
+    pub backup_stats: RefCell<Vec<String>>,
     pub reap_backup: Rc<Cell<bool>>,
     pub backup_kills: Rc<Cell<usize>>,
     pub now: u64,
@@ -46,13 +48,18 @@ pub struct FakeHost {
 
 struct FakeBackupChild {
     result: Option<Vec<Item>>,
+    ready_at: Instant,
     reap: Rc<Cell<bool>>,
     kills: Rc<Cell<usize>>,
 }
 
 impl ProbeChild for FakeBackupChild {
     fn try_result(&mut self) -> io::Result<Option<Vec<Item>>> {
-        Ok(self.result.take())
+        if Instant::now() >= self.ready_at {
+            Ok(self.result.take())
+        } else {
+            Ok(None)
+        }
     }
 
     fn kill(&mut self) {
@@ -132,20 +139,20 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
-    fn start_backup_probe(&self, sources: &[Source]) -> io::Result<Box<dyn ProbeChild>> {
+    fn start_backup_probe(
+        &self,
+        mount: &str,
+        sources: &[Source],
+    ) -> io::Result<Box<dyn ProbeChild>> {
         self.backup_starts
             .borrow_mut()
             .push(sources.iter().map(|source| source.path.clone()).collect());
         let hung = sources
             .iter()
-            .any(|source| self.hung_backup.as_ref() == Some(&source.path));
+            .any(|source| self.hung_backups.contains(&source.path));
         Ok(Box::new(FakeBackupChild {
-            result: (!hung).then(|| {
-                sources
-                    .iter()
-                    .map(|source| probe_source(self, source))
-                    .collect()
-            }),
+            result: (!hung).then(|| probe_group(self, mount, sources)),
+            ready_at: Instant::now() + self.backup_delay.get(mount).copied().unwrap_or_default(),
             reap: self.reap_backup.clone(),
             kills: self.backup_kills.clone(),
         }))
@@ -205,20 +212,17 @@ impl Host for FakeHost {
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
-    fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
-        let names = self.dirs.get(path).ok_or(io::ErrorKind::NotFound)?;
-        Ok(Box::new(names.iter().cloned().map(Ok)))
-    }
-    fn stat_path(&self, path: &str) -> io::Result<Option<PathStat>> {
-        if let Some(kind) = self.stat_errors.get(path) {
-            return Err((*kind).into());
+    fn open_backup_tree(&self, _mount: &str, path: &str) -> io::Result<Box<dyn BackupTree + '_>> {
+        let tree = FakeBackupTree {
+            host: self,
+            dest: path.trim_end_matches('/').into(),
+        };
+        match tree.stat(".")? {
+            Some(stat) if stat.is_dir => Ok(Box::new(tree)),
+            _ => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
         }
-        self.stats
-            .get(path)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
+
     fn now_unix(&self) -> u64 {
         self.now
     }
@@ -232,5 +236,49 @@ impl Host for FakeHost {
             Some(false) => Err(io::ErrorKind::PermissionDenied.into()),
             None => Err(io::ErrorKind::NotFound.into()),
         }
+    }
+}
+
+struct FakeBackupTree<'a> {
+    host: &'a FakeHost,
+    dest: String,
+}
+
+impl FakeBackupTree<'_> {
+    fn path(&self, relative: &str) -> String {
+        if relative == "." {
+            self.dest.clone()
+        } else {
+            format!("{}/{relative}", self.dest)
+        }
+    }
+}
+
+impl BackupTree for FakeBackupTree<'_> {
+    fn stat(&self, path: &str) -> io::Result<Option<PathStat>> {
+        let path = self.path(path);
+        self.host.backup_stats.borrow_mut().push(path.clone());
+        if let Some(kind) = self.host.stat_errors.get(&path) {
+            return Err((*kind).into());
+        }
+        self.host
+            .stats
+            .get(&path)
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    fn entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
+        let names = self
+            .host
+            .dirs
+            .get(&self.path(path))
+            .ok_or(io::ErrorKind::NotFound)?;
+        Ok(Box::new(names.iter().cloned().map(Ok)))
+    }
+
+    fn available(&self) -> io::Result<u64> {
+        self.host.statvfs(&self.dest).map(|fs| fs.avail)
     }
 }
