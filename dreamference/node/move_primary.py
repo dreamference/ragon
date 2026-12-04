@@ -41,7 +41,7 @@ import sqlite3
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, ClassVar, Final
+from typing import IO, Any, ClassVar, Final
 
 from dreamference.admin.fleet_busy_error import FleetBusyError
 from dreamference.admin.fleet_transport import FleetTransport
@@ -106,6 +106,11 @@ MAX_ACCOUNTS_BYTES: Final[int] = 64 * 1024 * 1024
 # The largest request or envelope a node step may come in: the accounts database in base64 plus
 # one MiB for the rest. Every other admin request keeps the hop's and the runner's 1 MiB cap.
 MAX_STEP_BYTES: Final[int] = MAX_ACCOUNTS_BYTES * 4 // 3 + 1024 * 1024
+# The usual cap of an admin request or envelope; only a node step's may pass it.
+SMALL_REQUEST_BYTES: Final[int] = 1024 * 1024
+# The JSON objects, arrays and members (counted as `{`, `[`, `,`, `:`) a request past 1 MiB may
+# hold: a node step has a few dozen; base64 and a token contain none of these characters.
+STEP_STRUCTURE_MAX: Final[int] = 512
 FILES: Final[tuple[str, ...]] = (
     "advertise",
     "primaryKey",
@@ -210,6 +215,37 @@ class MovePrimary:
         if step not in NOT_HERE:
             raise ValueError(step)
         cls.WIRED[step] = handler
+
+    @staticmethod
+    def read_request(source: IO[str], limit: int) -> tuple[str | None, int]:
+        """Reads at most `limit` + 1 bytes of one request: its text (None when not UTF-8), its size.
+
+        A text stream is read through its byte buffer when it has one, so the cap counts bytes,
+        never characters (one character can take four).
+        """
+        buffer = getattr(source, "buffer", None)
+        data = (buffer if buffer is not None else source).read(limit + 1)
+        if isinstance(data, str):
+            return data, len(data.encode("utf-8", "surrogatepass"))
+        try:
+            return data.decode("utf-8"), len(data)
+        except UnicodeDecodeError:
+            return None, len(data)
+
+    @staticmethod
+    def large_request_ok(text: str, size: int) -> bool:
+        """Whether a request past 1 MiB may be parsed: it shows a node step's shape unparsed.
+
+        Both the member's hop and its runner (`admin-exec`) ask this before `json.loads`: the
+        request fits MAX_STEP_BYTES, is ASCII (base64 and a token are) and holds at most
+        STEP_STRUCTURE_MAX objects, arrays and members (many small containers cost a parser about
+        25 times their text; a node step is a handful of fields and one long base64 string).
+        """
+        return (
+            size <= MAX_STEP_BYTES
+            and text.isascii()
+            and sum(text.count(mark) for mark in "{[,:") <= STEP_STRUCTURE_MAX
+        )
 
     # ----- the primary's side [key]
 

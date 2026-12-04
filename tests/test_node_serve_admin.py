@@ -281,3 +281,82 @@ def test_a_long_token_is_refused_before_it_is_decoded(member, monkeypatch):
     )
     assert Hop.hop_answer(raw, "", "")["refused"] == "bad_signature"
     assert member == []
+
+
+def test_a_header_that_is_no_object_is_a_bad_signature(member):
+    envelope = _envelope("move-primary.check", {})
+    _head, body, signature = envelope["token"].split(".")
+    for header in (b"[]", b"7", b'"RS256"'):
+        envelope["token"] = f"{_b64(header)}.{body}.{signature}"
+        assert _answer(envelope)["refused"] == "bad_signature"
+    assert member == []
+
+
+def test_the_envelope_cap_counts_bytes_not_characters(member, monkeypatch, capsys):
+    monkeypatch.setattr("dreamference.node.move_primary.MAX_STEP_BYTES", 2 * 1024 * 1024)
+    # 600,000 characters of four bytes each: under the cap in characters, past it in bytes.
+    raw = json.dumps(
+        _envelope("move-primary.check", {"x": "\U0001f600" * 600_000}), ensure_ascii=False
+    )
+    data = io.BytesIO(raw.encode("utf-8"))
+    stream = io.TextIOWrapper(data, encoding="utf-8")
+    assert Hop.serve("admin-action", [], stream) == 0
+    assert data.tell() == 2 * 1024 * 1024 + 1
+    assert json.loads(capsys.readouterr().out)["refused"] == "bad_envelope"
+    assert member == []
+
+
+def test_a_non_ascii_envelope_past_one_mib_is_refused_unparsed(member, monkeypatch):
+    def never(*_args, **_kwargs):
+        raise AssertionError("parsed")
+
+    raw = json.dumps(_envelope("move-primary.check", {"x": "é" * 600_000}), ensure_ascii=False)
+    assert len(raw) < 1024 * 1024 < len(raw.encode("utf-8"))
+    monkeypatch.setattr("dreamference.node.node_admin_hop.json.loads", never)
+    assert Hop.hop_parse(raw, "") is None
+    assert member == []
+
+
+def test_an_envelope_that_is_not_utf8_is_refused(member, capsys):
+    stream = io.TextIOWrapper(io.BytesIO(b'{"token": "\xff\xfe"}'), encoding="utf-8")
+    assert Hop.serve("admin-action", [], stream) == 0
+    assert json.loads(capsys.readouterr().out)["refused"] == "bad_envelope"
+
+
+@pytest.mark.parametrize("verb", ["status", "log", "cancel"])
+def test_every_job_verb_refuses_an_envelope_past_one_mib_unread(member, capsys, verb):
+    from dreamference.node.node_admin_hop import ENVELOPE_MAX_BYTES
+
+    job = "0123456789abcdef"
+    big = {"job": job, "x": "A" * (2 * ENVELOPE_MAX_BYTES)}
+    stream = io.StringIO(json.dumps(_envelope("status", big, act=f"admin-job.{verb}")))
+    assert Hop.serve("admin-job", [verb, job], stream) == 0
+    assert stream.tell() == ENVELOPE_MAX_BYTES + 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert member == []
+
+
+@pytest.mark.parametrize("verb", ["status", "log", "cancel"])
+def test_a_job_token_naming_a_node_step_only_reads_the_job(member, monkeypatch, verb):
+    from dreamference.admin.jobs import AdminJobs
+
+    job = "0123456789abcdef"
+    read = []
+    monkeypatch.setattr(
+        AdminJobs, "status", classmethod(lambda cls, i: read.append(i) or {"id": i})
+    )
+    monkeypatch.setattr(
+        AdminJobs, "read_log", classmethod(lambda cls, i, o: read.append(i) or ("", 0))
+    )
+    monkeypatch.setattr(
+        AdminJobs, "cancel", classmethod(lambda cls, i, admin: read.append(i) or {"id": i})
+    )
+    stepped = []
+    monkeypatch.setattr(
+        "dreamference.node.move_primary.MovePrimary.node_step",
+        classmethod(lambda cls, *a: stepped.append(a)),
+    )
+    envelope = _envelope("move-primary.forget", {"job": job}, act=f"admin-job.{verb}")
+    answer = _answer(envelope, verb=verb, job=job)
+    assert answer["ok"] is True
+    assert read == [job] and member == [] and stepped == []
