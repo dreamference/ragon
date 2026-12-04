@@ -71,6 +71,8 @@ pub struct State {
     presence: HashMap<String, (String, u64)>,
     /// The last admin activity of each user, in seconds.
     active: HashMap<String, u64>,
+    /// The nodes a job of the whole group holds, by job id, let go together when it ends.
+    groups: HashMap<String, Vec<String>>,
 }
 
 impl State {
@@ -151,9 +153,22 @@ impl State {
         Ok(())
     }
 
-    /// Lets go every lock a job holds: one node's, or every node's for a job of the whole group.
-    pub fn release_job(&mut self, job: &str) {
-        self.locks.retain(|_, held| held.job.as_deref() != Some(job));
+    /// Records the job that now holds the lock of every node in `nodes` (one node, or the group).
+    pub fn bind_group(&mut self, nodes: &[String], job: &str) {
+        for node in nodes {
+            self.bind_job(node, job);
+        }
+        if nodes.len() > 1 {
+            self.groups.insert(job.to_string(), nodes.to_vec());
+        }
+    }
+
+    /// A job ended on `node`: its lock there is let go, and every other lock it took with it.
+    pub fn release_job(&mut self, node: &str, job: &str) {
+        self.release(node, Some(job));
+        for other in self.groups.remove(job).unwrap_or_default() {
+            self.release(&other, Some(job));
+        }
     }
 
     /// Lets a node's change lock go: when `job` is given only if that job holds it.
@@ -219,14 +234,24 @@ mod tests {
         let mut state = State::default();
         state.take_all(&ids(&["n1", "n2", "n3"]), holder("ana", "node.primary")).unwrap();
         state.take_all(&ids(&["n4"]), holder("bo", "chat.stop")).unwrap();
-        for node in ["n1", "n2", "n3"] {
-            state.bind_job(node, "aaaaaaaaaaaaaaaa");
-        }
-        state.bind_job("n4", "bbbbbbbbbbbbbbbb");
-        state.release_job("aaaaaaaaaaaaaaaa");
+        state.bind_group(&ids(&["n1", "n2", "n3"]), "aaaaaaaaaaaaaaaa");
+        state.bind_group(&ids(&["n4"]), "bbbbbbbbbbbbbbbb");
+        state.release_job("n1", "aaaaaaaaaaaaaaaa");
         for node in ["n1", "n2", "n3"] {
             assert_eq!(state.holder(node), None);
         }
         assert_eq!(state.holder("n4").unwrap().job.as_deref(), Some("bbbbbbbbbbbbbbbb"), "another job keeps its lock");
+    }
+
+    #[test]
+    fn a_job_of_one_node_lets_only_that_node_go() {
+        let mut state = State::default();
+        for node in ["n1", "n2"] {
+            state.take_all(&ids(&[node]), holder("bo", "chat.start")).unwrap();
+            state.bind_group(&ids(&[node]), "aaaaaaaaaaaaaaaa");
+        }
+        state.release_job("n1", "aaaaaaaaaaaaaaaa");
+        assert_eq!(state.holder("n1"), None);
+        assert_eq!(state.holder("n2").unwrap().action, "chat.start");
     }
 }
