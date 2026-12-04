@@ -382,7 +382,7 @@ const AUTO_LOADED: &[&str] = &[
     "setup.cfg", "pyproject.toml", "pytest.ini", "tox.ini", "noxfile.py", "build.rs", "cargo.toml",
     "build.gradle", "pom.xml", "dockerfile", "docker-compose.yml", "compose.yaml", "gemfile",
     "go.mod", "tsconfig.json", ".npmrc", ".envrc", ".gitattributes", ".gitmodules", "config.toml",
-    "ragon-code.toml", "dreamference.toml", "settings.json",
+    "ragon-code.toml", "dreamference.toml", "settings.json", "gems.rb", "rakefile.rb",
 ];
 
 /// File extensions that source, script and configuration loaders recognize.
@@ -436,6 +436,7 @@ pub fn safe_name(name: &str, fallback: &str, project_docs: &[String]) -> String 
     let lower = limited.to_lowercase();
     let prefix = if AUTO_LOADED.contains(&lower.as_str())
         || lower.starts_with("agents.")
+        || lower.starts_with("claude.")
         || project_docs.contains(&lower)
         || lower.ends_with(".pth")
     {
@@ -785,6 +786,13 @@ mod tests {
         let long = format!("{}.pdf", "\u{6f22}".repeat(120));
         let got = safe_name(&long, "x", &[]);
         assert!(got.len() <= MAX_NAME_BYTES && got.ends_with(".pdf"), "{}", got.len());
+    }
+
+    #[test]
+    fn compat_project_docs_and_ruby_build_files_are_neutralized() {
+        for name in ["CLAUDE.local.md", "claude.custom.md", "gems.rb", "rakefile.rb", "Rakefile.rb"] {
+            assert_eq!(safe_name(name, "x", &[]), format!("saved-{name}"));
+        }
     }
 
     #[test]
