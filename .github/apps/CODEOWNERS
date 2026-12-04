@@ -166,6 +166,13 @@
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
+/desktop/ui/src/admin/pages/labs/LabsPage.tsx     @dreamference/desktop
+/desktop/ui/src/admin/pages/labs/labs.test.ts     @dreamference/desktop
+/desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
+/dreamference/config/labs_registry.py             @dreamference/agent
+/dreamference/config/labs_switch.py               @dreamference/agent
+/desktop/electron/src/admin-connection.ts         @dreamference/desktop
+
 # Desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/admin/production.ts               @dreamference/desktop
