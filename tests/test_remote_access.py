@@ -42,7 +42,7 @@ from dreamference.remote import (
     RemoteTunnel,
     remote_settings,
 )
-from dreamference.remote.remote_settings import CLIENT_ARCHIVES
+from dreamference.remote.remote_settings import CLIENT_ARCHIVES, NODE_PEER_PREFIXES
 
 NODE_ID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
 BOX = "relay.example.org"
@@ -983,6 +983,52 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     )
 
 
+@pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
+def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix):
+    import socket
+    import ssl
+
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.model_gate import GATE_DIR
+    from dreamference.vllm_server.model_gate_tls import (
+        CA_CERT,
+        LOOPBACK_ADDRESSES,
+        STAGED_DIR,
+        ModelGateTls,
+    )
+    from tests.test_model_gate_tls import run_gate, stop_gate
+
+    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
+    NodeIdentity.path().write_text(NODE_ID)
+    name = _label(prefix).rstrip(".")
+    folder = ModelGateTls.ensure()
+    root = (folder / CA_CERT).read_text()
+    assert ModelGateTls.stage(folder, GATE_DIR)
+    gate = run_gate(GATE_DIR, GATE_DIR / STAGED_DIR)
+    trust = ssl.create_default_context(cadata=root)
+
+    def served(host):
+        with (
+            socket.create_connection((LOOPBACK_ADDRESSES[0], gate["port"]), timeout=5) as conn,
+            trust.wrap_socket(conn, server_hostname=host) as tls,
+        ):
+            return tls.getpeercert()
+
+    try:
+        original = served("localhost")
+        if prefix != NODE_PEER_PREFIXES[0]:
+            RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
+        assert RemoteAccess.setup(BOX, yes=True) == 0
+        renewed = served(name)
+        assert renewed["serialNumber"] != original["serialNumber"]
+        assert ("DNS", name) in renewed["subjectAltName"]
+        other = _label(next(p for p in NODE_PEER_PREFIXES if p != prefix)).rstrip(".")
+        assert ("DNS", other) not in renewed["subjectAltName"]
+        assert (folder / CA_CERT).read_text() == root
+    finally:
+        stop_gate(gate)
+
+
 def test_setup_fails_loudly_when_management_renamed_the_node(seams, monkeypatch, capsys):
     monkeypatch.setattr(
         RemoteAccess,
@@ -992,6 +1038,8 @@ def test_setup_fails_loudly_when_management_renamed_the_node(seams, monkeypatch,
     assert RemoteAccess.setup(BOX, yes=True) == 1
     assert "not ragon-" in capsys.readouterr().out
     assert not RemoteSettings.read().get("node_peer"), "a rerun checks again"
+    assert "-1." not in RemoteSettings.read()["overlay_name"]
+    assert RemoteSettings.held_overlay_name(NODE_ID, RemoteSettings.read()) is None
     assert ("advertise", RemoteSettings.overlay_name(NODE_ID)) not in seams
 
 
