@@ -40,13 +40,14 @@ function Set-TestManifest([switch]$WithoutFit) {
 }
 
 function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
-                            [switch]$Uninstall, [switch]$FromFile, [switch]$Unelevated) {
+                            [switch]$Uninstall, [switch]$FromFile, [switch]$Unelevated,
+                            [switch]$NoModel, [string]$Role = "node") {
     $Calls.Clear()
     $Failure = ""
     $Messages = & {
         try {
             if ($FromFile) { & $Entry -Role node -NoSshd -Uninstall:$Uninstall }
-            else { & ([scriptblock]::Create($Installer)) -Role node -NoSshd }
+            else { & ([scriptblock]::Create($Installer)) -Role $Role -NoSshd -NoModel:$NoModel }
         } catch { $Failure = $_.Exception.Message }
         $Failure
     } 6>&1
@@ -133,7 +134,14 @@ try {
     $env:RAGON_FIT_FIXTURES = Join-Path $Temp "short-disk"
     Copy-Item -LiteralPath (Join-Path $Fixtures "amd395-64") -Destination $env:RAGON_FIT_FIXTURES -Recurse
     Set-Content -LiteralPath (Join-Path $env:RAGON_FIT_FIXTURES "disk.json") -Value '{"FreeBytes": 1073741824}'
-    $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host"))
+    $Messages = Invoke-TestInstall "free more disk space before installing a Ragon node" $Check
+    Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
+    Assert-Equal ($Messages[-1] -like "*-NoModel*Nothing was installed.*") $true
+
+    $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host")) -NoModel
+    Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
+
+    $Messages = Invoke-TestInstall "carries no ragon for" $Check -Role client
     Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
     Add-Content -LiteralPath $Companion -Value 'throw "unexpected companion execution"'
