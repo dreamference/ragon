@@ -35,8 +35,20 @@ from dreamference.accounts.accounts_store import (
     AccountsStore,
 )
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.totp import NOT_ENROLLED, WRONG, Totp
+from dreamference.accounts.totp import TEXT as SECOND_STEP_TEXT
 
 GRANT_PASSWORD: Final[str] = "password"
+# The second step's routes (`/ragon/v1/users/me/second-step...`) and how a refused code is answered.
+SECOND_STEP_STATUS: Final[str] = "status"
+SECOND_STEP_REMOVE: Final[str] = "remove"
+SECOND_STEP_CONFIRM: Final[str] = "confirm"
+SECOND_STEP_CHANGES: Final[tuple[str, ...]] = ("enrol", SECOND_STEP_REMOVE)
+SECOND_STEP_REFUSALS: Final[dict[str, tuple[int, str, str]]] = {
+    LOCKED: (429, "second_step_locked", "accounts.secondStep.locked"),
+    NOT_ENROLLED: (404, "second_step_not_enrolled", "accounts.secondStep.notEnrolled"),
+    WRONG: (403, "invalid_code", "accounts.secondStep.wrong"),
+}
 GRANT_REFRESH: Final[str] = "refresh_token"
 JSON_TYPE: Final[str] = "application/json"
 RESERVED_CLIENT: Final[str] = "ragon-web"
@@ -138,6 +150,7 @@ class AccountsOauth:
         )
         self.bindings = AccountsBindings(store)
         self.step_up = AccountsStepUp(store, log=self.log)
+        self.totp = Totp(store, log=self.log)
         self.usage = AccountsUsage(store)
         # The fixed routes: path -> (the methods allowed, the answer).
         self.routes: dict[str, tuple[tuple[str, ...], Route]] = {
@@ -733,6 +746,19 @@ class AccountsOauth:
             },
             ME_PATH + "/password": {POST: lambda: self.change_password(user, headers, body)},
             ME_PATH + "/step-up": {POST: lambda: self.step_up_check(user, sid, headers, body)},
+            ME_PATH + "/second-step": {
+                GET: lambda: self.second_step(user, sid, "status", headers, body),
+                DELETE: lambda: self.second_step(user, sid, "remove", headers, body),
+            },
+            ME_PATH + "/second-step/enrol": {
+                POST: lambda: self.second_step(user, sid, "enrol", headers, body)
+            },
+            ME_PATH + "/second-step/confirm": {
+                POST: lambda: self.second_step(user, sid, "confirm", headers, body)
+            },
+            ME_PATH + "/second-step/check": {
+                POST: lambda: self.second_step(user, sid, "check", headers, body)
+            },
             ME_PATH + "/sessions": {
                 GET: lambda: (200, {}, {"sessions": self.session_list(user, sid)}),
                 DELETE: lambda: self.end_all_sessions(user),
@@ -800,6 +826,7 @@ class AccountsOauth:
             "primary_name": primary,
             "must_change": user["must_change"],
             "has_password": self.step_up.has_password(user["username"]),
+            "second_step": self.totp.enrolled(user["user_id"]),
             # Only for an API key: its name, so `ragon web` knows a bridge's binding key (§14.1).
             **({"key_name": user["key_name"]} if user.get("key_name") else {}),
         }
@@ -835,6 +862,65 @@ class AccountsOauth:
         if result == NO_PASSWORD:
             return self.api_error(403, "no_password", STEP_UP_TEXT["accounts.stepUp.noPassword"])
         return self.api_error(403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"])
+
+    def second_step(
+        self, user: dict[str, Any], sid: int | None, name: str, headers: dict[str, str], body: bytes
+    ) -> Answer:
+        """`/ragon/v1/users/me/second-step[/enrol|/confirm|/check]`: the authenticator app (RQ-36.1).
+
+        For an admin signed in with a password only (never an API key). Adding and removing ask
+        for the password again, so a session left open cannot swap the app; `ragon web` refuses
+        both over the overlay. The secret and the recovery codes are shown once and never logged.
+        """
+        if sid is None or user["role"] != ROLE_ADMIN:
+            return self.api_error(
+                403, "second_step_refused", SECOND_STEP_TEXT["accounts.secondStep.adminsOnly"]
+            )
+        if name == SECOND_STEP_STATUS:
+            uid = user["user_id"]
+            status = {
+                "authenticator": self.totp.enrolled(uid),
+                "recoveryLeft": self.totp.recovery_left(uid),
+            }
+            return 200, {}, status
+        if name in SECOND_STEP_CHANGES:
+            return self.second_step_change(user, sid, name, headers, body)
+        return self.second_step_code(user, name, headers, body)
+
+    def second_step_change(
+        self, user: dict[str, Any], sid: int, name: str, headers: dict[str, str], body: bytes
+    ) -> Answer:
+        """Adds (`enrol`) or removes (`remove`) the authenticator app, after the password."""
+        refused = self.step_up_check(user, sid, headers, body)
+        if refused[0] != HTTPStatus.OK:
+            return refused
+        uid, username = user["user_id"], user["username"]
+        if name == SECOND_STEP_REMOVE:
+            return 200, {}, {"removed": self.totp.remove(uid, username)}
+        started = self.totp.begin(uid, username)
+        if started is None:
+            return self.api_error(
+                409, "second_step_enrolled", SECOND_STEP_TEXT["accounts.secondStep.enrolled"]
+            )
+        return 200, {"Cache-Control": "no-store"}, started
+
+    def second_step_code(
+        self, user: dict[str, Any], name: str, headers: dict[str, str], body: bytes
+    ) -> Answer:
+        """Confirms a new app with its first code (`confirm`) or checks a code (`check`)."""
+        code = (self.parse_body(headers, body) or {}).get("code")
+        if not isinstance(code, str) or not code.strip():
+            return self.api_error(400, "invalid_request", "code is required.")
+        uid, username = user["user_id"], user["username"]
+        if name == SECOND_STEP_CONFIRM:
+            result, codes = self.totp.confirm(uid, username, code)
+        else:
+            result, codes = self.totp.check(uid, username, code), []
+        if result == OK:
+            extra = {"recoveryCodes": codes} if codes else {}
+            return 200, {"Cache-Control": "no-store"}, {"ok": True, **extra}
+        status, error, key = SECOND_STEP_REFUSALS.get(result, SECOND_STEP_REFUSALS[WRONG])
+        return self.api_error(status, error, SECOND_STEP_TEXT[key])
 
     def change_password(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`{current, new}`; either may be empty; clears the must-change flag."""
