@@ -10347,6 +10347,19 @@ name = "ragon-node-locator"
 version = "0.1.0"
 
 [[package]]
+name = "ragon-node-monitor"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ragon-monitor",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.11+spec-1.1.0",
+]
+
+[[package]]
 name = "ragon-safegit"
 version = "0.1.0"
 
@@ -10428,6 +10441,7 @@ dependencies = [
  "libc",
  "ragon-airgapped",
  "ragon-log",
+ "ragon-node-monitor",
  "ragon-safegit",
  "qrcodegen",
  "rand 0.9.3",
