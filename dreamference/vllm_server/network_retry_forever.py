@@ -50,7 +50,7 @@ done
 """
 SERVICE_TEXT: Final[str] = (
     "[Unit]\nDescription=Reconnect Wi-Fi that NetworkManager gave up on\n[Service]\n"
-    + UnitLogDirectives.block("admin", system=True)
+    + UnitLogDirectives.block("installer", system=True)
     + f"Type=oneshot\nExecStart={SCRIPT_PATH}\n"
 )
 TIMER_TEXT: Final[str] = (
