@@ -161,6 +161,17 @@
                 "            # Ragon: hold only a message's closing events, for one event of lookahead.\n            payload = orjson.loads(event.split(\"data: \", 1)[1])\n            event_type = payload[\"type\"]\n            item_type = payload.get(\"item\", {}).get(\"type\")\n            if event_type in (\n                \"response.output_text.done\",\n                \"response.content_part.done\",\n            ) or (event_type == \"response.output_item.done\" and item_type == \"message\"):\n                pending.append(payload)\n                continue\n            if pending:\n                tool_follows = event_type == \"response.output_item.added\" and item_type in (\n                    \"function_call\",\n                    \"custom_tool_call\",\n                )\n                phase = \"commentary\" if tool_follows else \"final_answer\"\n                for buffered in pending:\n                    if buffered.get(\"item\", {}).get(\"type\") == \"message\":\n                        buffered[\"item\"][\"phase\"] = phase\n                    yield f\"event: {buffered['type']}\\ndata: {orjson.dumps(buffered).decode()}\\n\\n\"\n                pending.clear()\n            yield event\n        for buffered in pending:\n            if buffered.get(\"item\", {}).get(\"type\") == \"message\":\n                buffered[\"item\"][\"phase\"] = \"final_answer\"\n            yield f\"event: {buffered['type']}\\ndata: {orjson.dumps(buffered).decode()}\\n\\n\"\n"
               ]
             ]
+          },
+          {
+            "image": "lmsysorg/sglang@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469",
+            "path": "/sgl-workspace/sglang/python/sglang/srt/entrypoints/openai/serving_responses.py",
+            "sha256": "ed490a69c960cafa7fc97129e585d176993fb63dbda66468ac9b86770813a00d",
+            "substitutions": [
+              [
+                "                        tool_call_constraint=(\n                            processed_messages.tool_call_constraint\n                            if processed_messages\n                            else None\n                        ),\n                    )\n                    if processed_messages is not None:\n",
+                "                        tool_call_constraint=(\n                            processed_messages.tool_call_constraint\n                            if processed_messages\n                            else None\n                        ),\n                    )\n                    if (\n                        request.max_output_tokens is None\n                        and processed_messages\n                        and processed_messages.image_data\n                    ):\n                        sampling_params[\"max_new_tokens\"] = None\n                    if processed_messages is not None:\n"
+              ]
+            ]
           }
         ],
         "speculative_config": {
