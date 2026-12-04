@@ -1188,7 +1188,7 @@
       },
       "second-step.confirm": {
         "inputs": {
-          "code": "text"
+          "code": "secret"
         },
         "risk": "change",
         "long": false,

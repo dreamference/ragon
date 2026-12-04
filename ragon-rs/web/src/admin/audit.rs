@@ -163,6 +163,18 @@ impl Event<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::Policy;
+
+    #[test]
+    fn second_step_confirmation_code_is_redacted() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let inputs = json!({"code": "123456"});
+
+        assert_eq!(
+            redact(catalogue, "second-step.confirm", &inputs),
+            json!({"code": SECRET})
+        );
+    }
 
     #[test]
     fn the_stamp_is_utc() {
