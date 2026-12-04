@@ -101,7 +101,7 @@ impl StepUp for Tokens {
 struct KeySet(Vec<(&'static str, &'static str)>);
 
 impl Keys for KeySet {
-    fn allows(&self, key_name: &str, _user_id: &str, action: &str) -> bool {
+    fn allows(&self, key_name: &str, _user_id: &str, _key_hash: &str, action: &str) -> bool {
         self.0.iter().any(|(key, allowed)| *key == key_name && *allowed == action)
     }
 }
