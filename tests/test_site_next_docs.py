@@ -106,7 +106,7 @@ def test_platform_tiles_are_the_getting_started_platforms(tmp_path: Path) -> Non
     labels = [strings[key] for key in strings if key.startswith("platforms.tile_")]
     assert labels == [
         "NVIDIA DGX Spark node",
-        "Linux laptop client",
+        "Linux node on AMD Ryzen AI Max",
         "Mac client",
         "Windows 11 client (preview)",
     ]
