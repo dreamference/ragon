@@ -1,0 +1,418 @@
+//! The missed-run and admission cases of specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §6.2, with a fake
+//! clock and a fake machine, against `ragon-automations@1` (the stand-in, or the real crate under
+//! `AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real`).
+
+use std::collections::BTreeMap;
+
+use ragon_automations::{
+    AutomationCreate, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, RunRecord, RunState, Sidecar,
+};
+use ragon_automations_sched::engine::{Control, Machine, Scheduler, Settings};
+use tempfile::TempDir;
+
+/// 2026-12-01T00:00:00Z.
+const T0: i64 = 1_796_083_200_000;
+const MIN: i64 = 60_000;
+const HOUR: i64 = 60 * MIN;
+const HOURLY: &str = "RRULE:FREQ=HOURLY;INTERVAL=1";
+
+struct Fake {
+    running: usize,
+    benchmark: Option<String>,
+    model_up: bool,
+    project_missing: bool,
+    started: Vec<String>,
+    alive: bool,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false }
+    }
+}
+
+impl Machine for Fake {
+    fn running(&self, night: bool) -> usize {
+        if night { 0 } else { self.running }
+    }
+    fn automation_running(&self, _id: &str) -> bool {
+        self.running > 0
+    }
+    fn benchmark(&self) -> Option<String> {
+        self.benchmark.clone()
+    }
+    fn model_up(&self) -> bool {
+        self.model_up
+    }
+    fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+        self.project_missing.then(|| "project not found: /x".to_string())
+    }
+    fn run_alive(&self, _record: &RunRecord) -> bool {
+        self.alive
+    }
+    fn start(&mut self, _file: &AutomationFile, _sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        self.started.push(record.run_id.clone());
+        self.running += 1;
+        Ok(())
+    }
+}
+
+struct Rig {
+    _dir: TempDir,
+    store: AutomationStore,
+    scheduler: Scheduler,
+    control: Control,
+    machine: Fake,
+}
+
+fn create(store: &AutomationStore, id: &str, kind: AutomationKind, rrule: &str, created_ms: i64, sidecar: Option<Sidecar>) {
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some(id.to_string()),
+            kind,
+            name: id.to_string(),
+            prompt: "Check the build.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: rrule.to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: (kind == AutomationKind::Heartbeat).then(|| "thread-1".to_string()),
+            destination: (kind == AutomationKind::Heartbeat).then(|| "thread".to_string()),
+            extra: BTreeMap::new(),
+        },
+        created_ms,
+    )
+    .unwrap();
+    store.create(&file, sidecar.as_ref()).unwrap();
+}
+
+fn rig_with(kind: AutomationKind, rrule: &str, tz: &str, sidecar: Option<Sidecar>) -> Rig {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    create(&store, "watch", kind, rrule, T0, sidecar);
+    let scheduler = Scheduler::new(store.clone(), Settings::new("box-a", tz));
+    Rig { _dir: dir, store, scheduler, control: Control::default(), machine: Fake::new() }
+}
+
+fn rig(rrule: &str) -> Rig {
+    rig_with(AutomationKind::Cron, rrule, "UTC", None)
+}
+
+impl Rig {
+    fn tick(&mut self, at: i64) -> ragon_automations_sched::TickReport {
+        self.scheduler.tick(&mut self.machine, &self.control, at).unwrap()
+    }
+    fn records(&self) -> Vec<RunRecord> {
+        self.store.list_runs(Some("watch"), None).unwrap()
+    }
+    fn count(&self, state: RunState) -> usize {
+        self.records().iter().filter(|record| record.state == state).count()
+    }
+}
+
+#[test]
+fn off_across_one_due_time_gives_one_catch_up() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.machine.started.is_empty());
+    rig.tick(T0 + 80 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert_eq!(rig.records()[0].scheduled_at_ms, T0 + HOUR);
+}
+
+#[test]
+fn off_across_five_due_times_gives_one_run_and_four_missed() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let report = rig.tick(T0 + 5 * HOUR + 30 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert_eq!(report.missed, 4);
+    assert_eq!(rig.count(RunState::Missed), 4);
+    let ran = rig.records().into_iter().find(|record| record.state == RunState::Starting).unwrap();
+    assert_eq!(ran.scheduled_at_ms, T0 + 5 * HOUR, "the newest time is the one that runs");
+}
+
+#[test]
+fn off_past_catch_up_hours_is_missed_without_a_run() {
+    let mut rig = rig("RRULE:FREQ=DAILY;BYHOUR=3;BYMINUTE=0;BYSECOND=0");
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + 16 * HOUR);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Missed), 1);
+}
+
+#[test]
+fn catch_up_never_is_missed() {
+    let sidecar = Sidecar { catch_up: Some(ragon_automations::CatchUpPolicy::Skip), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + 80 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Missed), 1);
+}
+
+#[test]
+fn a_missed_heartbeat_is_skipped_and_the_next_fires_normally() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, "RRULE:FREQ=MINUTELY;INTERVAL=10", "UTC", None);
+    rig.tick(T0 + MIN);
+    rig.tick(T0 + 3 * HOUR + 5 * MIN);
+    assert!(rig.machine.started.is_empty(), "no catch-up for a heartbeat");
+    assert_eq!(rig.count(RunState::Skipped), 1);
+    rig.tick(T0 + 3 * HOUR + 10 * MIN + 20_000);
+    assert_eq!(rig.machine.started.len(), 1);
+}
+
+#[test]
+fn the_clock_jumping_back_does_not_fire_twice() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 30_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.machine.running = 0;
+    rig.tick(T0 + 30 * MIN);
+    rig.tick(T0 + HOUR + 20_000);
+    rig.tick(T0 + 2 * HOUR - MIN);
+    assert_eq!(rig.machine.started.len(), 1, "{:?}", rig.records());
+    rig.tick(T0 + 2 * HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 2);
+}
+
+#[test]
+fn a_restart_does_not_fire_a_time_already_in_the_history_again() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    // The persisted last tick is old (a crash before it was written): the time is still in the history.
+    let mut state = rig.store.load_scheduler_state().unwrap();
+    state.last_tick_ms = Some(T0 + 10 * MIN);
+    rig.store.save_scheduler_state(&state).unwrap();
+    let mut again = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    machine.alive = true;
+    again.tick(&mut machine, &rig.control, T0 + HOUR + 30_000).unwrap();
+    assert!(machine.started.is_empty());
+}
+
+#[test]
+fn the_dst_fall_back_hour_does_not_duplicate() {
+    // 2026-11-01: 01:00-02:00 in New York happens twice (05:00Z and 06:00Z).
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "America/New_York", None);
+    let start = 1_793_505_600_000_i64; // 2026-11-01T04:00:00Z
+    let _ = start;
+    // Recreate the automation on that day so its anchor sits before the fall-back.
+    rig.store.remove_to_trash("watch", T0).unwrap();
+    create(&rig.store, "watch", AutomationKind::Cron, HOURLY, start - 2 * HOUR, None);
+    let mut now = start;
+    rig.tick(now);
+    while now < start + 4 * HOUR {
+        now += 10 * MIN;
+        rig.machine.running = 0;
+        rig.tick(now);
+    }
+    let times: Vec<i64> = rig.records().iter().map(|record| record.scheduled_at_ms).collect();
+    let mut unique = times.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(times.len(), unique.len(), "no scheduled time twice: {times:?}");
+    assert!(times.len() >= 3, "{times:?}");
+}
+
+#[test]
+fn the_job_cap_full_for_ten_minutes_waits_then_runs() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    let due = T0 + HOUR;
+    for step in 0..=2 {
+        rig.tick(due + step * 5 * MIN);
+    }
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Skipped), 0);
+    rig.machine.running = 0;
+    rig.tick(due + 11 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+}
+
+#[test]
+fn the_job_cap_full_for_forty_minutes_is_skipped_node_busy() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.running = 1;
+    let due = T0 + HOUR;
+    for step in 0..=8 {
+        rig.tick(due + step * 5 * MIN);
+    }
+    let skipped: Vec<_> = rig.records().into_iter().filter(|record| record.state == RunState::Skipped).collect();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].skip_reason.as_deref(), Some("node busy"));
+    assert!(rig.machine.started.is_empty());
+}
+
+#[test]
+fn the_queue_is_first_in_first_out() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    create(&store, "first", AutomationKind::Cron, HOURLY, T0, None);
+    create(&store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    let mut scheduler = Scheduler::new(store.clone(), Settings::new("box-a", "UTC"));
+    let (control, mut machine) = (Control::default(), Fake::new());
+    scheduler.tick(&mut machine, &control, T0 + 10 * MIN).unwrap();
+    machine.running = 1;
+    scheduler.tick(&mut machine, &control, T0 + HOUR).unwrap();
+    machine.running = 0;
+    let report = scheduler.tick(&mut machine, &control, T0 + HOUR + MIN).unwrap();
+    assert_eq!(report.started.len(), 1, "one slot, one run");
+    let started = store.find_run(&report.started[0]).unwrap();
+    assert_eq!(started.automation_id, "first");
+}
+
+#[test]
+fn a_benchmark_skips_then_the_run_is_caught_up_after_it() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.tick(T0 + HOUR + 10_000);
+    rig.tick(T0 + HOUR + 20 * MIN);
+    assert!(rig.machine.started.is_empty());
+    let skipped = rig.records();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].skip_reason.as_deref(), Some("benchmark running"));
+    rig.machine.benchmark = None;
+    rig.tick(T0 + HOUR + 30 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.machine.running = 0;
+    rig.tick(T0 + HOUR + 40 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "caught up once");
+}
+
+#[test]
+fn a_model_down_for_ten_minutes_is_retried_and_runs() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.model_up = false;
+    let due = T0 + HOUR;
+    rig.tick(due + 10_000);
+    rig.tick(due + 5 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Skipped), 0);
+    rig.machine.model_up = true;
+    rig.tick(due + 10 * MIN + 30_000);
+    assert_eq!(rig.machine.started.len(), 1);
+}
+
+#[test]
+fn a_model_down_for_forty_minutes_is_skipped() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.model_up = false;
+    let due = T0 + HOUR;
+    for step in 0..=8 {
+        rig.tick(due + 10_000 + step * 5 * MIN);
+    }
+    let skipped: Vec<_> = rig.records().into_iter().filter(|record| record.state == RunState::Skipped).collect();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].skip_reason.as_deref(), Some("model down"));
+}
+
+#[test]
+fn only_the_owning_machine_fires() {
+    let sidecar = Sidecar { node: Some("box-b".to_string()), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(rig.machine.started.is_empty(), "box-a treats the automation as foreign");
+    // Another machine has its own scheduler.json.
+    rig.store.save_scheduler_state(&ragon_automations::SchedulerState::default()).unwrap();
+    let mut owner = Scheduler::new(rig.store.clone(), Settings::new("box-b", "UTC"));
+    let mut machine = Fake::new();
+    owner.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+    owner.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+    assert_eq!(machine.started.len(), 1);
+}
+
+#[test]
+fn a_restart_in_the_middle_of_a_run_marks_it_failed_and_does_not_rerun_it() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    // The process dies with the run in flight; a new scheduler starts.
+    let mut restarted = Scheduler::new(rig.store.clone(), Settings::new("box-a", "UTC"));
+    let mut machine = Fake::new();
+    let report = restarted.tick(&mut machine, &rig.control, T0 + HOUR + 30_000).unwrap();
+    assert_eq!(report.interrupted, 1);
+    assert!(machine.started.is_empty());
+    let record = &rig.records()[0];
+    assert_eq!(record.state, RunState::Failed);
+    assert_eq!(record.error.as_deref(), Some("interrupted"));
+}
+
+#[test]
+fn three_skips_in_a_row_raise_one_inbox_item() {
+    let mut rig = rig(HOURLY);
+    rig.machine.project_missing = true;
+    rig.tick(T0 + 10 * MIN);
+    for hour in 1..=4 {
+        rig.tick(T0 + hour * HOUR + 10_000);
+    }
+    let skipped: Vec<_> = rig.records().into_iter().filter(|record| record.state == RunState::Skipped).collect();
+    assert_eq!(skipped.len(), 4);
+    assert!(skipped.iter().all(|record| record.skip_reason.as_deref() == Some("project not found: /x")));
+    let inbox: Vec<_> = skipped.iter().filter(|record| !record.archived).collect();
+    assert_eq!(inbox.len(), 1, "one item, on the third");
+    assert_eq!(inbox[0].scheduled_at_ms, T0 + 3 * HOUR);
+}
+
+#[test]
+fn a_paused_automation_is_not_scheduled_and_resuming_does_not_catch_up() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let pause = AutomationPatch { status: Some(AutomationStatus::Paused), ..AutomationPatch::default() };
+    rig.store.update("watch", &pause, None, T0 + 20 * MIN).unwrap();
+    rig.tick(T0 + 30 * MIN);
+    rig.tick(T0 + 5 * HOUR);
+    assert!(rig.machine.started.is_empty());
+    let resume = AutomationPatch { status: Some(AutomationStatus::Active), ..AutomationPatch::default() };
+    rig.store.update("watch", &resume, None, T0 + 5 * HOUR + 10_000).unwrap();
+    rig.tick(T0 + 5 * HOUR + 20_000);
+    assert!(rig.machine.started.is_empty() && rig.records().is_empty());
+}
+
+#[test]
+fn a_heartbeat_is_skipped_while_its_last_run_is_still_going() {
+    let mut rig = rig_with(AutomationKind::Heartbeat, "RRULE:FREQ=MINUTELY;INTERVAL=10", "UTC", None);
+    rig.tick(T0 + MIN);
+    rig.tick(T0 + 10 * MIN + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    rig.tick(T0 + 20 * MIN + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert_eq!(rig.count(RunState::Skipped), 1);
+}
+
+#[test]
+fn a_night_round_does_not_block_an_automation() {
+    // The round is a different slot: `running(night = false)` stays 0 beside it.
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+}
+
+#[test]
+fn run_now_goes_through_admission() {
+    let mut rig = rig(HOURLY);
+    rig.control.request_run("watch", "run-manual-1");
+    rig.tick(T0 + 10 * MIN);
+    assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+}
+
+#[test]
+fn the_state_file_records_the_tick_and_the_next_due_time() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    let state = rig.store.load_scheduler_state().unwrap();
+    assert_eq!(state.last_tick_ms, Some(T0 + 10 * MIN));
+    assert_eq!(state.next_due_ms.get("watch").copied().flatten(), Some(T0 + HOUR));
+}

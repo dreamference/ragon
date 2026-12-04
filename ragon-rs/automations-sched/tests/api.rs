@@ -1,0 +1,188 @@
+//! The `/api/automations` handlers against the store (§4.1).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use ragon_automations::{AutomationStore, RunRecord};
+use ragon_automations_sched::engine::Control;
+use ragon_automations_sched::{Api, ApiResponse};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const NOW: i64 = 1_796_083_200_000;
+
+struct Rig {
+    _dir: TempDir,
+    store: AutomationStore,
+    api: Api,
+    control: Arc<Control>,
+    woken: Arc<AtomicUsize>,
+    airgapped: Arc<AtomicBool>,
+}
+
+fn rig() -> Rig {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let woken = Arc::new(AtomicUsize::new(0));
+    let airgapped = Arc::new(AtomicBool::new(false));
+    let (w, a) = (woken.clone(), airgapped.clone());
+    let api = Api::new(store.clone(), "box-a", control.clone(), Arc::new(move || {
+        w.fetch_add(1, Ordering::SeqCst);
+    }), Arc::new(move || a.load(Ordering::SeqCst)));
+    Rig { _dir: dir, store, api, control, woken, airgapped }
+}
+
+fn call(rig: &Rig, method: &str, path: &str, query: &[(&str, &str)], body: Value) -> ApiResponse {
+    let query: HashMap<String, String> = query.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
+    let bytes = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
+    rig.api.handle(method, path, &query, &bytes, NOW).expect("an automations route")
+}
+
+fn standalone(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "cron", "name": id, "prompt": "Check.", "status": "ACTIVE",
+        "rrule": "RRULE:FREQ=HOURLY;INTERVAL=1", "cwds": [], "model": null,
+        "reasoning_effort": null, "target_thread_id": null, "destination": null
+    })
+}
+
+#[test]
+fn other_paths_are_not_ours() {
+    let rig = rig();
+    assert!(rig.api.handle("GET", "/api/night/status", &HashMap::new(), b"", NOW).is_none());
+    assert!(rig.api.handle("GET", "/api/automationsx", &HashMap::new(), b"", NOW).is_none());
+}
+
+#[test]
+fn create_list_patch_delete_round_trip() {
+    let rig = rig();
+    let created = call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));
+    assert_eq!(created.status, 201, "{:?}", created.body);
+    assert_eq!(created.body["automation"]["sidecar"]["node"], "box-a", "owned by the machine it was created on");
+    assert_eq!(rig.woken.load(Ordering::SeqCst), 1);
+
+    let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    assert_eq!(listed.status, 200);
+    assert_eq!(listed.body["automations"].as_array().unwrap().len(), 1);
+    assert_eq!(listed.body["automations"][0]["foreign"], false);
+
+    let patched = call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"name": "Renamed", "status": "PAUSED", "sidecar": {"notify": "always"}}));
+    assert_eq!(patched.status, 200, "{:?}", patched.body);
+    assert_eq!(patched.body["automation"]["file"]["name"], "Renamed");
+    assert_eq!(patched.body["automation"]["file"]["status"], "PAUSED");
+    assert_eq!(patched.body["automation"]["sidecar"]["notify"], "always");
+    assert_eq!(patched.body["automation"]["sidecar"]["node"], "box-a", "a patch of one key keeps the rest");
+
+    let deleted = call(&rig, "DELETE", "/api/automations/daily-check", &[], Value::Null);
+    assert_eq!(deleted.status, 200);
+    assert_eq!(call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"name": "x"})).status, 404);
+    assert!(rig.store.list().unwrap().is_empty());
+}
+
+#[test]
+fn bad_input_is_400() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], json!({"nonsense": true})).status, 400);
+    let mut bad = standalone("x");
+    bad["rrule"] = json!("not a rule");
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], bad).status, 400);
+    let mut long = standalone("y");
+    long["prompt"] = json!("a".repeat(32_001));
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], long).status, 400);
+    let mut many = standalone("z");
+    many["cwds"] = json!((0..11).map(|n| format!("/p{n}")).collect::<Vec<_>>());
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], many).status, 400);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("runs")).status, 400);
+}
+
+#[test]
+fn the_active_limit_is_enforced_per_kind() {
+    let rig = rig();
+    for n in 0..50 {
+        assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone(&format!("a{n}"))).status, 201);
+    }
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("one-too-many")).status, 409);
+    let mut paused = standalone("paused-ok");
+    paused["status"] = json!("PAUSED");
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], paused).status, 201);
+    assert_eq!(call(&rig, "PATCH", "/api/automations/paused-ok", &[], json!({"status": "ACTIVE"})).status, 409);
+}
+
+#[test]
+fn a_foreign_automation_is_shown_and_not_edited() {
+    let rig = rig();
+    let mut body = standalone("theirs");
+    body["sidecar"] = json!({"node": "box-b"});
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], body).status, 201);
+    let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    assert_eq!(listed.body["automations"][0]["foreign"], true);
+    assert_eq!(listed.body["automations"][0]["owner"], "box-b");
+    for (method, path) in [("PATCH", "/api/automations/theirs"), ("DELETE", "/api/automations/theirs"), ("POST", "/api/automations/theirs/run")] {
+        let refused = call(&rig, method, path, &[], json!({"name": "x"}));
+        assert_eq!(refused.status, 409, "{method} {path}");
+        assert_eq!(refused.body["error"], "owned by box-b");
+    }
+}
+
+#[test]
+fn run_now_queues_a_manual_run_and_wakes_the_loop() {
+    let rig = rig();
+    call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));
+    let accepted = call(&rig, "POST", "/api/automations/daily-check/run", &[], Value::Null);
+    assert_eq!(accepted.status, 202);
+    assert!(accepted.body["run_id"].as_str().unwrap().starts_with("run-"));
+    assert_eq!(rig.woken.load(Ordering::SeqCst), 2);
+    assert_eq!(call(&rig, "POST", "/api/automations/nope/run", &[], Value::Null).status, 404);
+    drop(rig.control);
+}
+
+fn finished(run: &str, automation: &str, at: i64, findings: bool) -> RunRecord {
+    let mut record = RunRecord::starting(run, automation, at, at, Some("box-a".to_string()));
+    record.state = ragon_automations::RunState::Done;
+    record.ended_at_ms = Some(at + 1000);
+    record.findings = findings;
+    record.final_message = Some("found something".to_string());
+    record
+}
+
+#[test]
+fn runs_actions_and_reports() {
+    let rig = rig();
+    call(&rig, "POST", "/api/automations", &[], standalone("daily-check"));
+    rig.store.save_run(&finished("run-1", "daily-check", NOW, true)).unwrap();
+    rig.store.save_run(&finished("run-2", "daily-check", NOW + 10_000, false)).unwrap();
+
+    let runs = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(runs.body["runs"].as_array().unwrap().len(), 2);
+    let after = call(&rig, "GET", "/api/automations/runs", &[("after", &(NOW + 5_000).to_string())], Value::Null);
+    assert_eq!(after.body["runs"].as_array().unwrap().len(), 1);
+
+    let read = call(&rig, "POST", "/api/automations/runs/run-1/read", &[], Value::Null);
+    assert_eq!(read.body["run"]["read"], true);
+    let unread = call(&rig, "POST", "/api/automations/runs/run-1/read", &[], json!({"value": false}));
+    assert_eq!(unread.body["run"]["read"], false);
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/pin", &[], Value::Null).body["run"]["pinned"], true);
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/archive", &[], Value::Null).body["run"]["archived"], true);
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-9/read", &[], Value::Null).status, 404);
+    assert_eq!(call(&rig, "POST", "/api/automations/runs/run-1/apply", &[], Value::Null).status, 501);
+
+    // Default notify = findings: only run-1.
+    let reports = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    let names: Vec<&str> = reports.body["reports"].as_array().unwrap().iter().map(|item| item["run_id"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["run-1"]);
+    let latest = reports.body["latest"].as_i64().unwrap();
+    assert!(call(&rig, "GET", "/api/automations/reports", &[("after", &latest.to_string())], Value::Null).body["reports"].as_array().unwrap().is_empty());
+
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "always"}}));
+    assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().len(), 2);
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "never"}}));
+    assert!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"].as_array().unwrap().is_empty());
+
+    call(&rig, "PATCH", "/api/automations/daily-check", &[], json!({"sidecar": {"notify": "always"}}));
+    rig.airgapped.store(true, Ordering::SeqCst);
+    let silent = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert!(silent.body["reports"].as_array().unwrap().is_empty(), "no notifications at /airgapped on");
+    assert_eq!(silent.body["airgapped"], true);
+}

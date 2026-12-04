@@ -1,0 +1,379 @@
+//! The `/api/automations/*` handlers (§4.1), independent of the web framework: `ragon web` calls
+//! [`Api::handle`] from one axum route and the tests call it directly. Authentication is the
+//! caller's (the same device credentials as `/api/night/*`).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ragon_automations::{
+    AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, LoadedAutomation, MAX_PROJECTS_PER_AUTOMATION,
+    MAX_STANDALONE_PROMPT_CHARS, NotifyPolicy, RunRecord, RunState, Sidecar, make_run_id, validate_heartbeat_prompt,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::engine::Control;
+
+/// Active standalone automations per machine (§4.9, `[automations] max_active`).
+pub const MAX_ACTIVE_STANDALONE: usize = 50;
+/// Active heartbeats per machine (§4.9).
+pub const MAX_ACTIVE_HEARTBEATS: usize = 20;
+const ROUTE: &str = "/api/automations";
+
+/// A status and a JSON body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
+fn reply(status: u16, body: Value) -> ApiResponse {
+    ApiResponse { status, body }
+}
+
+fn error(status: u16, message: impl Into<String>) -> ApiResponse {
+    reply(status, json!({ "error": message.into() }))
+}
+
+fn from_store(err: &AutomationError) -> ApiResponse {
+    let status = match err {
+        AutomationError::NotFound(_) => 404,
+        AutomationError::InvalidId(_) | AutomationError::TomlParse(_) | AutomationError::Json(_) | AutomationError::Validation(_) | AutomationError::InvalidRrule(_) => 400,
+        AutomationError::Io(_) => 500,
+    };
+    error(status, err.to_string())
+}
+
+#[derive(Deserialize)]
+struct CreateBody {
+    #[serde(flatten)]
+    create: AutomationCreate,
+    sidecar: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct PatchBody {
+    #[serde(flatten)]
+    patch: AutomationPatch,
+    sidecar: Option<Value>,
+}
+
+/// Overlays the keys of `edit` on `current`: only the keys sent change.
+fn merged_sidecar(current: &Sidecar, edit: &Value) -> Result<Sidecar, ApiResponse> {
+    let mut value = serde_json::to_value(current).map_err(|err| error(500, err.to_string()))?;
+    let (Some(target), Some(edit)) = (value.as_object_mut(), edit.as_object()) else { return Err(error(400, "sidecar must be an object")) };
+    for (key, item) in edit {
+        target.insert(key.clone(), item.clone());
+    }
+    serde_json::from_value(value).map_err(|err| error(400, format!("sidecar: {err}")))
+}
+
+pub struct Api {
+    store: AutomationStore,
+    machine: String,
+    control: Arc<Control>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Api {
+    /// `wake` wakes the scheduler's loop after an edit or a run now; `airgapped` says whether
+    /// `/airgapped` is `on` (no notifications then, §4.10).
+    pub fn new(
+        store: AutomationStore,
+        machine: impl Into<String>,
+        control: Arc<Control>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        Self { store, machine: machine.into(), control, wake, airgapped }
+    }
+
+    /// Answers one request, or `None` when `path` is not under `/api/automations`.
+    pub fn handle(&self, method: &str, path: &str, query: &HashMap<String, String>, body: &[u8], now_ms: i64) -> Option<ApiResponse> {
+        let rest = path.strip_prefix(ROUTE)?;
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        let segments: Vec<&str> = rest.split('/').filter(|segment| !segment.is_empty()).collect();
+        Some(match (method, segments.as_slice()) {
+            ("GET", []) => self.list(),
+            ("POST", []) => self.create(body, now_ms),
+            ("GET", ["runs"]) => self.runs(query),
+            ("GET", ["reports"]) => self.reports(query),
+            ("POST", ["runs", run, action]) => self.run_action(run, action, body),
+            ("PATCH", [id]) => self.patch(id, body, now_ms),
+            ("DELETE", [id]) => self.delete(id, now_ms),
+            ("POST", [id, "run"]) => self.run_now(id, now_ms),
+            _ => error(404, "no such automations route"),
+        })
+    }
+
+    fn view(&self, automation: &LoadedAutomation, next_due: &HashMap<String, Option<i64>>) -> Value {
+        let owner = automation.sidecar.node.clone().unwrap_or_else(|| self.machine.clone());
+        json!({
+            "id": automation.id,
+            "file": automation.file.as_ref().and_then(|file| serde_json::to_value(file).ok()),
+            "sidecar": automation.sidecar,
+            "owner": owner,
+            "foreign": owner != self.machine,
+            "valid": automation.is_valid(),
+            "validation_error": automation.validation_error,
+            "next_due_ms": next_due.get(&automation.id).copied().flatten(),
+        })
+    }
+
+    fn next_due(&self) -> HashMap<String, Option<i64>> {
+        self.store.load_scheduler_state().map(|state| state.next_due_ms.into_iter().collect()).unwrap_or_default()
+    }
+
+    fn owned_elsewhere(&self, automation: &LoadedAutomation) -> Option<ApiResponse> {
+        let owner = automation.sidecar.node.as_deref().filter(|node| *node != self.machine)?;
+        Some(error(409, format!("owned by {owner}")))
+    }
+
+    fn list(&self) -> ApiResponse {
+        match self.store.list() {
+            Ok(all) => {
+                let next_due = self.next_due();
+                reply(200, json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() }))
+            }
+            Err(err) => from_store(&err),
+        }
+    }
+
+    /// 409 when making this automation active would pass §4.9's limit for its kind.
+    fn active_limit(&self, kind: AutomationKind, except: Option<&str>) -> Option<ApiResponse> {
+        let all = self.store.list().ok()?;
+        let active = all
+            .iter()
+            .filter(|automation| Some(automation.id.as_str()) != except && automation.sidecar.node.as_deref().is_none_or(|node| node == self.machine))
+            .filter(|automation| automation.is_active() && automation.file.as_ref().is_some_and(|file| file.kind == kind))
+            .count();
+        let limit = if kind == AutomationKind::Heartbeat { MAX_ACTIVE_HEARTBEATS } else { MAX_ACTIVE_STANDALONE };
+        (active >= limit).then(|| error(409, format!("{limit} active {} automations on this machine is the limit", kind.as_str())))
+    }
+
+    fn check_sizes(kind: AutomationKind, prompt: &str, cwds: &[String]) -> Option<ApiResponse> {
+        if kind == AutomationKind::Cron && prompt.chars().count() > MAX_STANDALONE_PROMPT_CHARS {
+            return Some(error(400, format!("the prompt is longer than {MAX_STANDALONE_PROMPT_CHARS} characters")));
+        }
+        (cwds.len() > MAX_PROJECTS_PER_AUTOMATION).then(|| error(400, format!("at most {MAX_PROJECTS_PER_AUTOMATION} projects per automation")))
+    }
+
+    fn create(&self, body: &[u8], now_ms: i64) -> ApiResponse {
+        let parsed: CreateBody = match serde_json::from_slice(body) {
+            Ok(parsed) => parsed,
+            Err(err) => return error(400, format!("send an automation as JSON: {err}")),
+        };
+        let CreateBody { create, sidecar } = parsed;
+        if matches!(create.id.as_deref(), Some("runs" | "reports")) {
+            return error(400, "that id is a route name");
+        }
+        if let Some(refused) = Self::check_sizes(create.kind, &create.prompt, &create.cwds) {
+            return refused;
+        }
+        let file = match AutomationFile::new(create, now_ms) {
+            Ok(file) => file,
+            Err(err) => return from_store(&err),
+        };
+        if matches!(file.id.as_str(), "runs" | "reports") {
+            return error(400, "that id is a route name");
+        }
+        if file.kind == AutomationKind::Heartbeat
+            && let Err(err) = validate_heartbeat_prompt(&file.id, &file.prompt)
+        {
+            return from_store(&err);
+        }
+        let mut sidecar = match sidecar {
+            Some(value) => match merged_sidecar(&Sidecar::default(), &value) {
+                Ok(sidecar) => sidecar,
+                Err(refused) => return refused,
+            },
+            None => Sidecar::default(),
+        };
+        sidecar.node.get_or_insert_with(|| self.machine.clone());
+        if let Err(err) = sidecar.validate() {
+            return from_store(&err);
+        }
+        if file.status == AutomationStatus::Active
+            && let Some(refused) = self.active_limit(file.kind, None)
+        {
+            return refused;
+        }
+        match self.store.create(&file, Some(&sidecar)) {
+            Ok(created) => {
+                (self.wake)();
+                reply(201, json!({ "automation": self.view(&created, &self.next_due()) }))
+            }
+            Err(err) => from_store(&err),
+        }
+    }
+
+    fn patch(&self, id: &str, body: &[u8], now_ms: i64) -> ApiResponse {
+        let current = match self.store.load(id) {
+            Ok(current) => current,
+            Err(err) => return from_store(&err),
+        };
+        if let Some(refused) = self.owned_elsewhere(&current) {
+            return refused;
+        }
+        let parsed: PatchBody = match serde_json::from_slice(body) {
+            Ok(parsed) => parsed,
+            Err(err) => return error(400, format!("send a patch as JSON: {err}")),
+        };
+        let PatchBody { patch, sidecar } = parsed;
+        let Some(file) = current.file.as_ref() else { return error(409, "the automation file is invalid; fix the file first") };
+        let kind = patch.kind.unwrap_or(file.kind);
+        let prompt = patch.prompt.as_deref().unwrap_or(&file.prompt);
+        if let Some(refused) = Self::check_sizes(kind, prompt, patch.cwds.as_deref().unwrap_or(&file.cwds)) {
+            return refused;
+        }
+        if kind == AutomationKind::Heartbeat
+            && (patch.prompt.is_some() || patch.kind.is_some())
+            && let Err(err) = validate_heartbeat_prompt(id, prompt)
+        {
+            return from_store(&err);
+        }
+        let merged = match sidecar {
+            Some(value) => match merged_sidecar(&current.sidecar, &value) {
+                Ok(merged) => Some(merged),
+                Err(refused) => return refused,
+            },
+            None => None,
+        };
+        let activating = patch.status == Some(AutomationStatus::Active) && file.status != AutomationStatus::Active;
+        if (activating || (kind != file.kind && file.status == AutomationStatus::Active))
+            && let Some(refused) = self.active_limit(kind, Some(id))
+        {
+            return refused;
+        }
+        match self.store.update(id, &patch, merged.as_ref(), now_ms) {
+            Ok(updated) => {
+                (self.wake)();
+                reply(200, json!({ "automation": self.view(&updated, &self.next_due()) }))
+            }
+            Err(err) => from_store(&err),
+        }
+    }
+
+    fn delete(&self, id: &str, now_ms: i64) -> ApiResponse {
+        let current = match self.store.load(id) {
+            Ok(current) => current,
+            Err(err) => return from_store(&err),
+        };
+        if let Some(refused) = self.owned_elsewhere(&current) {
+            return refused;
+        }
+        match self.store.remove_to_trash(id, now_ms) {
+            Ok(_) => {
+                (self.wake)();
+                reply(200, json!({ "deleted": id }))
+            }
+            Err(err) => from_store(&err),
+        }
+    }
+
+    fn run_now(&self, id: &str, now_ms: i64) -> ApiResponse {
+        let current = match self.store.load(id) {
+            Ok(current) => current,
+            Err(err) => return from_store(&err),
+        };
+        if let Some(refused) = self.owned_elsewhere(&current) {
+            return refused;
+        }
+        if !current.is_valid() {
+            return error(409, "the automation file is invalid; fix the file first");
+        }
+        let run_id = make_run_id(now_ms);
+        self.control.request_run(id, &run_id);
+        (self.wake)();
+        reply(202, json!({ "accepted": true, "run_id": run_id }))
+    }
+
+    fn stamp(record: &RunRecord) -> i64 {
+        record.ended_at_ms.or(record.started_at_ms).unwrap_or(record.scheduled_at_ms)
+    }
+
+    fn runs(&self, query: &HashMap<String, String>) -> ApiResponse {
+        let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
+        match self.store.list_runs(None, after) {
+            Ok(mut runs) => {
+                if query.get("archived").is_some_and(|value| value == "false") {
+                    runs.retain(|record| !record.archived);
+                }
+                let latest = runs.iter().map(Self::stamp).max().or(after);
+                reply(200, json!({ "runs": runs, "latest": latest }))
+            }
+            Err(err) => from_store(&err),
+        }
+    }
+
+    fn run_action(&self, run_id: &str, action: &str, body: &[u8]) -> ApiResponse {
+        if matches!(action, "apply" | "discard") {
+            return error(501, format!("{action} comes with the Scheduled view (phase 4)"));
+        }
+        if !matches!(action, "read" | "archive" | "pin") {
+            return error(404, "no such run action");
+        }
+        let value = serde_json::from_slice::<Value>(body).ok().and_then(|parsed| parsed.get("value").and_then(Value::as_bool)).unwrap_or(true);
+        let mut record = match self.store.find_run(run_id) {
+            Ok(record) => record,
+            Err(err) => return from_store(&err),
+        };
+        match action {
+            "read" => record.read = value,
+            "archive" => record.archived = value,
+            _ => record.pinned = value,
+        }
+        match self.store.save_run(&record) {
+            Ok(()) => reply(200, json!({ "run": record })),
+            Err(err) => from_store(&err),
+        }
+    }
+
+    /// Runs worth a push to the bridges after `?after=<ms>` (§4.7): findings, or all, or none, as
+    /// each automation's `notify` says, and the inbox item of three skips. None at `/airgapped on`.
+    fn reports(&self, query: &HashMap<String, String>) -> ApiResponse {
+        let after = query.get("after").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+        if (self.airgapped)() {
+            return reply(200, json!({ "reports": [], "latest": after, "airgapped": true }));
+        }
+        let (runs, automations) = match (self.store.list_runs(None, Some(after)), self.store.list()) {
+            (Ok(runs), Ok(automations)) => (runs, automations),
+            (Err(err), _) | (_, Err(err)) => return from_store(&err),
+        };
+        let mut latest = after;
+        let mut reports = Vec::new();
+        for record in runs {
+            let finished = matches!(record.state, RunState::Done | RunState::Failed | RunState::TimedOut | RunState::NeedsApproval | RunState::Skipped);
+            if !finished {
+                continue;
+            }
+            let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
+            let wanted = match automation.sidecar.effective_notify() {
+                NotifyPolicy::Never => false,
+                NotifyPolicy::Always => record.state != RunState::Skipped || !record.archived,
+                NotifyPolicy::Findings => {
+                    let inbox_skip = record.state == RunState::Skipped && !record.archived;
+                    record.findings || inbox_skip || record.state == RunState::NeedsApproval
+                }
+            };
+            latest = latest.max(Self::stamp(&record));
+            if wanted {
+                reports.push(json!({
+                    "run_id": record.run_id,
+                    "automation_id": record.automation_id,
+                    "name": automation.file.as_ref().map(|file| file.name.clone()),
+                    "state": record.state,
+                    "findings": record.findings,
+                    "final_message": record.final_message,
+                    "error": record.error,
+                    "skip_reason": record.skip_reason,
+                    "ended_at_ms": record.ended_at_ms,
+                }));
+            }
+        }
+        reply(200, json!({ "reports": reports, "latest": latest }))
+    }
+}
