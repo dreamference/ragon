@@ -10,6 +10,7 @@ import contextlib
 import functools
 import os
 import pathlib
+import shlex
 import sys
 import time
 from typing import TYPE_CHECKING, Any, Final
@@ -4553,42 +4554,47 @@ class DreamferenceCLIController:
             print(BINARIES_MISSING_LINE, file=sys.stderr)
 
     @classmethod
-    def _exit_if_secondary_matrix_start(
-        cls, raw_argv: list[str], args: argparse.Namespace | None
-    ) -> None:
-        """Refuses `ragon-admin matrix start` on a secondary before sandbox checks."""
-        if args is None:
-            match raw_argv:
-                case ["matrix", "start", *_]:
-                    from dreamference.chat.matrix_homeserver import MatrixHomeserver
-
-                    if MatrixHomeserver.refuse_cli_if_secondary(raw_argv):
-                        sys.exit(2)
-        elif (
-            getattr(args, "command", None) == _ARG_MATRIX
-            and getattr(args, "matrix_command", None) == _ARG_START
-        ):
+    def _exit_if_secondary_matrix_start(cls, raw_argv: list[str], args: argparse.Namespace) -> None:
+        """Refuses a parsed Matrix start before logging or sandbox checks."""
+        if args.command == _ARG_MATRIX and getattr(args, "matrix_command", None) == _ARG_START:
             from dreamference.chat.matrix_homeserver import MatrixHomeserver
 
-            if MatrixHomeserver._refuse_if_secondary(getattr(args, "network", None)):
+            typed = (
+                shlex.join(["ragon-admin", *raw_argv])
+                if raw_argv[:2] == [_ARG_MATRIX, _ARG_START]
+                else None
+            )
+            if MatrixHomeserver._refuse_if_secondary(
+                getattr(args, "network", None), typed_command=typed
+            ):
                 sys.exit(2)
 
     @classmethod
-    def run_cli(cls, argv: list[str] | None = None, args: argparse.Namespace | None = None) -> None:
+    def run_cli(
+        cls,
+        argv: list[str] | None = None,
+        args: argparse.Namespace | None = None,
+        *,
+        log_startup: bool = False,
+    ) -> None:
         """Main execution entrypoint for CLI command parsing and subcommand dispatching.
 
         Args:
             argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
             args: A Namespace already built (the admin runner's); nothing is parsed then.
+            log_startup: Set up admin logging after the early Matrix refusal check.
         """
         parser = cls.build_parser()
         raw_argv = list(sys.argv[1:] if argv is None else argv)
-        cls._exit_if_secondary_matrix_start(raw_argv, args)
         if _ARG_BENCHMARK_SERVER in raw_argv:
             print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
             sys.exit(2)
+        parsed_on_entry = args is None
         if args is None:
             args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
+        if log_startup:
+            setup_logging("admin")
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
@@ -5413,15 +5419,14 @@ def main(argv: list[str] | None = None) -> None:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    match raw_argv:
-        case ["matrix", "start", *_]:
-            from dreamference.chat.matrix_homeserver import MatrixHomeserver
-
-            if MatrixHomeserver.refuse_cli_if_secondary(raw_argv):
-                sys.exit(2)
-    setup_logging("admin")
+    matrix_start = raw_argv[:2] == [_ARG_MATRIX, _ARG_START]
+    if not matrix_start:
+        setup_logging("admin")
     try:
-        DreamferenceCLIController.run_cli(argv)
+        if matrix_start:
+            DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
+        else:
+            DreamferenceCLIController.run_cli(argv)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)
