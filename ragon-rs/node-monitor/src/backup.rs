@@ -10,16 +10,17 @@
 //! tells that row which sources need it.
 
 use crate::fleet_config::FleetConfig;
-use crate::host::Host;
+use crate::host::{Host, PathStat};
 use crate::{Item, State, Weight};
 use serde_json::json;
+use std::io::{self, ErrorKind};
 
 const HOUR: u64 = 3600;
 /// The forge backs up nightly (`ragon-forge-backup.timer`).
 const FORGE_EVERY_SECS: u64 = 24 * HOUR;
-/// Entries summed inside one snapshot folder: a bound on the work. The newest entry itself is
-/// chosen from every name, so a long listing cannot hide it.
+/// Bounds on snapshot sizing. The newest timestamp is still chosen from every eligible name.
 const MAX_ENTRIES: usize = 5000;
+const MAX_DEPTH: usize = 32;
 
 /// Where one backup lives and how often it should be new.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,38 +30,87 @@ pub struct Source {
     pub path: String,
     /// Whether the destination should be a mount point.
     pub mount: bool,
-    pub every_secs: u64,
+    /// None for mirror receipts, which have no per-node delivery schedule.
+    pub every_secs: Option<u64>,
 }
 
-/// The forge's backup folders, when this node has them: the node's own nightly set in `dumps`
-/// (`ForgeBackup.local_dir`) and, if any peer sent one, `backups` (`ForgeBackup.received_dir`).
-pub fn forge_sources(host: &dyn Host) -> Vec<Source> {
-    let Some(home) = host.home() else {
-        return Vec::new();
-    };
-    let base = format!("{home}/.local/share/dreamference/forge");
-    let mut out = Vec::new();
-    for (folder, only_if_filled) in [("dumps", false), ("backups", true)] {
-        let path = format!("{base}/{folder}");
-        if host.stat_path(&path).is_err() {
-            continue;
+fn forge_enabled(host: &dyn Host, config_dir: &str) -> io::Result<bool> {
+    if let Some(enabled) = host.env("DREAMFERENCE_FORGE") {
+        let enabled = enabled.trim().to_ascii_lowercase();
+        if !enabled.is_empty() {
+            return Ok(!matches!(enabled.as_str(), "0" | "false" | "no" | "off"));
         }
-        if only_if_filled && host.list_dir(&path).map(|n| n.is_empty()).unwrap_or(true) {
-            continue;
-        }
-        out.push(Source {
-            origin: "forge",
-            path,
-            mount: false,
-            every_secs: FORGE_EVERY_SECS,
-        });
     }
-    out
+
+    let text = match host.read_file(&format!("{config_dir}/config.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let mut in_forge = false;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_forge = line.split_whitespace().collect::<String>() == "[forge]";
+        } else if in_forge
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "enabled"
+        {
+            return Ok(!value.trim().eq_ignore_ascii_case("false"));
+        }
+    }
+    Ok(true)
 }
 
-/// Every source of `node`: the forge's, the ones Admin mode reports, then the additions file's.
-pub fn sources(host: &dyn Host, node: &str, admin: &[Source], config: &FleetConfig) -> Vec<Source> {
-    let mut out: Vec<Source> = forge_sources(host);
+/// The record owns the nightly dump. A mirror only stores copies when selected by the record.
+/// Read the configuration here and leave all destination I/O to the probe.
+fn forge_source(host: &dyn Host) -> io::Result<Option<Source>> {
+    let Some(home) = host.home() else {
+        return Ok(None);
+    };
+    let config_dir = format!("{home}/.config/dreamference");
+    if !forge_enabled(host, &config_dir)? {
+        return Ok(None);
+    }
+    let state = match host.read_file(&format!("{config_dir}/forge/state.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let state = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&state)?;
+    let (folder, every_secs) = match state.get("role") {
+        None => return Ok(None),
+        Some(role) if role == "record" => ("dumps", Some(FORGE_EVERY_SECS)),
+        Some(role) if role == "mirror" => ("backups", None),
+        Some(_) => return Err(io::Error::new(ErrorKind::InvalidData, "invalid forge role")),
+    };
+    Ok(Some(Source {
+        origin: "forge",
+        path: format!("{home}/.local/share/dreamference/forge/{folder}"),
+        mount: false,
+        every_secs,
+    }))
+}
+
+/// Every source of this node, with any error discovering its forge source.
+pub fn sources(
+    host: &dyn Host,
+    node: &str,
+    admin: &[Source],
+    config: &FleetConfig,
+) -> (Vec<Source>, Option<Item>) {
+    let (mut out, discovery_error) = match forge_source(host) {
+        Ok(source) => (source.into_iter().collect::<Vec<_>>(), None),
+        Err(e) => (
+            Vec::new(),
+            Some(Item::new(
+                "backup:forge",
+                State::Unknown,
+                Weight::Item,
+                format!("forge backup configuration unreadable: {}", e.kind()),
+            )),
+        ),
+    };
     out.extend(admin.iter().cloned());
     out.extend(
         config
@@ -71,10 +121,10 @@ pub fn sources(host: &dyn Host, node: &str, admin: &[Source], config: &FleetConf
                 origin: "file",
                 path: b.path.clone(),
                 mount: b.mount,
-                every_secs: b.every_secs,
+                every_secs: Some(b.every_secs),
             }),
     );
-    out
+    (out, discovery_error)
 }
 
 /// One mount-table line: where it is mounted and what kind of file system it is.
@@ -120,7 +170,7 @@ fn unescape(s: &str) -> String {
 pub fn is_network_fs(fstype: &str) -> bool {
     matches!(
         fstype,
-        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "ceph" | "glusterfs" | "9p"
+        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "ceph" | "glusterfs" | "9p" | "autofs"
     ) || fstype.starts_with("fuse.sshfs")
         || fstype.starts_with("fuse.rclone")
 }
@@ -134,7 +184,7 @@ pub fn mount_of<'a>(table: &'a [MountEntry], path: &str) -> Option<&'a MountEntr
             let p = m.point.trim_end_matches('/');
             p.is_empty() || path == p || path.starts_with(&format!("{p}/"))
         })
-        .max_by_key(|m| m.point.len())
+        .max_by_key(|m| (m.point.len(), is_network_fs(&m.fstype)))
 }
 
 /// Whether a source is read over the network (decided from the mount table, never by touching it).
@@ -172,53 +222,113 @@ pub fn allowed_age(every_secs: u64) -> u64 {
     every_secs + every_secs / 10 + 2 * HOUR
 }
 
-/// What the newest entry of a destination says.
-struct Newest {
-    mtime: u64,
-    size: u64,
-}
-
-/// The newest entry's time and size. A snapshot folder counts its files one level down.
-fn newest(host: &dyn Host, dir: &str, names: &[String]) -> Option<Newest> {
-    let mut best: Option<(String, crate::host::PathStat)> = None;
-    for name in names {
-        let path = format!("{}/{name}", dir.trim_end_matches('/'));
-        let Ok(st) = host.stat_path(&path) else {
-            continue;
-        };
-        if best.as_ref().is_none_or(|(_, b)| st.mtime > b.mtime) {
-            best = Some((path, st));
-        }
+/// Size of the regular files in a snapshot. Running out of budget or losing access leaves the
+/// size unknown, since reporting a partial sum could make the capacity check pass falsely.
+fn snapshot_size(
+    host: &dyn Host,
+    path: &str,
+    depth: usize,
+    remaining: &mut usize,
+) -> io::Result<u64> {
+    if depth == 0 {
+        return Err(io::Error::other(
+            "snapshot exceeds the directory depth limit",
+        ));
     }
-    let (path, st) = best?;
-    let size = if st.is_dir {
-        host.list_dir(&path)
-            .map(|inner| {
-                inner
-                    .iter()
-                    .take(MAX_ENTRIES)
-                    .filter_map(|n| host.stat_path(&format!("{path}/{n}")).ok())
-                    .map(|s| s.size)
-                    .sum()
-            })
-            .unwrap_or(0)
-    } else {
-        st.size
-    };
-    Some(Newest {
-        mtime: st.mtime,
-        size,
+    let names = host.list_backup_dir(path, *remaining)?;
+    *remaining -= names.len();
+    names.iter().try_fold(0_u64, |total, name| {
+        let child = format!("{path}/{name}");
+        let bytes = match host.stat_path(&child)? {
+            Some(st) if st.is_dir => snapshot_size(host, &child, depth - 1, remaining)?,
+            Some(st) => st.size,
+            None => 0,
+        };
+        total
+            .checked_add(bytes)
+            .ok_or_else(|| io::Error::other("snapshot size overflow"))
     })
 }
 
-/// Probes one source: the six checks in order, stopping at the first red.
+#[derive(Default)]
+struct Newest {
+    mtime: u64,
+    candidates: Vec<(String, PathStat)>,
+}
+
+impl Newest {
+    /// When timestamps match, use the larger backup.
+    fn size(self, host: &dyn Host) -> io::Result<u64> {
+        let mut remaining = MAX_ENTRIES;
+        self.candidates
+            .into_iter()
+            .try_fold(0, |largest, (path, st)| {
+                let bytes = if st.is_dir {
+                    snapshot_size(host, &path, MAX_DEPTH, &mut remaining)?
+                } else {
+                    st.size
+                };
+                Ok(largest.max(bytes))
+            })
+    }
+}
+
+/// Find the newest timestamp before inspecting the contents of any snapshot.
+fn newest(host: &dyn Host, dir: &str, names: &[String]) -> io::Result<Newest> {
+    let has_visible = names.iter().any(|name| !name.starts_with('.'));
+    let mut newest = Newest::default();
+    for name in names
+        .iter()
+        .filter(|name| !has_visible || !name.starts_with('.'))
+    {
+        let path = format!("{}/{name}", dir.trim_end_matches('/'));
+        let Some(st) = host.stat_path(&path)? else {
+            continue;
+        };
+        if st.mtime > newest.mtime {
+            newest.candidates.clear();
+            newest.mtime = st.mtime;
+        }
+        if st.mtime == newest.mtime {
+            newest.candidates.push((path, st));
+        }
+    }
+    Ok(newest)
+}
+
+fn no_receipts(source: &Source) -> Item {
+    Item::new(
+        &item_name(source),
+        State::Off,
+        Weight::Item,
+        "this mirror has no published backup copies",
+    )
+}
+
+/// Probes one source: the six checks in order, stopping at the first red. A bare automount is
+/// checked before stat so the probe can report it without triggering the mount.
 pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
     let dest = &source.path;
+    let mount = source.mount.then(|| {
+        let table = parse_mountinfo(&host.read_file("/proc/self/mountinfo")?);
+        let want = dest.trim_end_matches('/');
+        let mounted = table
+            .iter()
+            .any(|m| m.point.trim_end_matches('/') == want && m.fstype != "autofs");
+        let autofs = mount_of(&table, dest).is_some_and(|m| m.fstype == "autofs");
+        Ok::<_, io::Error>((mounted, autofs))
+    });
+    if matches!(&mount, Some(Ok((false, true)))) {
+        return red(source, format!("{dest} is not mounted"));
+    }
     // 1. The destination exists.
     match host.stat_path(dest) {
-        Ok(st) if st.is_dir => {}
+        Ok(Some(st)) if st.is_dir => {}
         Ok(_) => return red(source, format!("{dest} is not a folder")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if source.every_secs.is_none() {
+                return no_receipts(source);
+            }
             return red(source, format!("destination {dest} is missing"));
         }
         Err(e) => {
@@ -228,47 +338,66 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
             );
         }
     }
-    // 2. A mount point is one. This comes before reading anything: an unmounted mount point is an
-    // empty folder on the root disk.
-    if source.mount {
-        let table = match host.read_file("/proc/self/mountinfo") {
-            Ok(t) => parse_mountinfo(&t),
-            Err(_) => {
-                return Item::new(
-                    &item_name(source),
-                    State::Unknown,
-                    Weight::Item,
-                    "the mount table cannot be read",
-                );
-            }
-        };
-        let want = dest.trim_end_matches('/');
-        if !table.iter().any(|m| m.point.trim_end_matches('/') == want) {
-            return red(source, format!("{dest} is not mounted"));
+    // 2. A mount point is one. Check before reading any directory contents.
+    match mount {
+        Some(Ok((false, _))) => return red(source, format!("{dest} is not mounted")),
+        Some(Err(_)) => {
+            return Item::new(
+                &item_name(source),
+                State::Unknown,
+                Weight::Item,
+                "the mount table cannot be read",
+            );
         }
+        _ => {}
     }
-    // 3. Readable and not empty.
-    let names = match host.list_dir(dest) {
+    // 3. Readable and not empty. A receive in progress is never a published copy.
+    let mut names = match host.list_backup_dir(dest, usize::MAX) {
         Ok(n) => n,
         Err(e) => return red(source, format!("{dest} unreadable: {}", e.kind())),
     };
+    names.retain(|name| source.origin != "forge" || !name.starts_with(".receiving-"));
     if names.is_empty() {
+        if source.every_secs.is_none() {
+            return no_receipts(source);
+        }
         return red(source, format!("{dest} is empty"));
     }
-    // 4. The newest entry is young enough.
-    let Some(newest) = newest(host, dest, &names) else {
-        return red(source, format!("{dest} has no entry that can be read"));
+    // 4. The newest entry is young enough, for sources with a delivery schedule.
+    let newest = match newest(host, dest, &names) {
+        Ok(found) => found,
+        Err(e) => {
+            return red(
+                source,
+                format!("{dest} has an unreadable entry: {}", e.kind()),
+            );
+        }
     };
+    if newest.candidates.is_empty() {
+        return red(source, format!("{dest} has no regular files or snapshots"));
+    }
     let age = host.now_unix().saturating_sub(newest.mtime);
-    let limit = allowed_age(source.every_secs);
-    if age > limit {
+    if let Some(limit) = source.every_secs.map(allowed_age)
+        && age > limit
+    {
         return red(
             source,
             format!("newest backup is {} old, over {}", human(age), human(limit)),
         );
     }
     // 5. Larger than zero.
-    if newest.size == 0 {
+    let size = match newest.size(host) {
+        Ok(size) => size,
+        Err(e) => {
+            return Item::new(
+                &item_name(source),
+                State::Unknown,
+                Weight::Item,
+                format!("newest backup size cannot be determined: {e}"),
+            );
+        }
+    };
+    if size == 0 {
         return red(source, "newest backup is empty (0 bytes)");
     }
     // 6. Room for two more.
@@ -276,10 +405,10 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
         "origin": source.origin,
         "path": dest,
         "age_secs": age,
-        "newest_bytes": newest.size,
+        "newest_bytes": size,
     });
     match host.statvfs(dest) {
-        Ok(fs) if fs.avail < newest.size.saturating_mul(2) => {
+        Ok(fs) if size > fs.avail / 2 => {
             return Item::new(
                 &item_name(source),
                 State::Degraded,
@@ -313,9 +442,10 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
 
 /// Probes every source of this node.
 pub fn probe(host: &dyn Host, node: &str, admin: &[Source], config: &FleetConfig) -> Vec<Item> {
-    sources(host, node, admin, config)
-        .iter()
-        .map(|s| probe_source(host, s))
+    let (sources, discovery_error) = sources(host, node, admin, config);
+    discovery_error
+        .into_iter()
+        .chain(sources.iter().map(|s| probe_source(host, s)))
         .collect()
 }
 
@@ -333,7 +463,7 @@ mod tests {
             origin: "file",
             path: "/mnt/bk".into(),
             mount,
-            every_secs: every,
+            every_secs: Some(every),
         }
     }
     fn mounted() -> String {
@@ -382,6 +512,25 @@ mod tests {
         let mut h = tree(GIB, 60);
         h.files.clear();
         assert_eq!(probe_source(&h, &src(false, 86400)).state, State::Ok);
+    }
+
+    #[test]
+    fn an_autofs_stub_is_isolated_and_requires_a_real_mount() {
+        let source = src(true, 86400);
+        let stub = "41 36 0:52 / /mnt/bk rw - autofs systemd-1 rw\n";
+        // No destination metadata is available: the probe can reject the stub without it.
+        let h = FakeHost::default().file("/proc/self/mountinfo", stub);
+        assert!(network_mount(&h, &source));
+        assert!(probe_source(&h, &source).detail.contains("not mounted"));
+
+        for table in [
+            format!("{stub}{}", mounted()),
+            format!("{}{stub}", mounted()),
+        ] {
+            let h = tree(GIB, 60).file("/proc/self/mountinfo", &table);
+            assert!(network_mount(&h, &source));
+            assert_eq!(probe_source(&h, &source).state, State::Ok);
+        }
     }
 
     #[test]
@@ -487,40 +636,162 @@ mod tests {
         assert_eq!(probe_source(&h, &src(false, 3600)).state, State::Unknown);
     }
 
-    #[test]
-    fn the_forge_sources_follow_the_real_forge_backup_layout() {
-        // ForgeBackup.local_dir is forge/dumps, received_dir is forge/backups.
-        let base = "/h/.local/share/dreamference/forge";
-        let mut h = FakeHost::default()
-            .stat(&format!("{base}/dumps"), true, 0, NOW)
-            .dir(&format!("{base}/dumps"), &["a.tar.gz"]);
-        h.home = Some("/h".into());
-        let got = forge_sources(&h);
-        assert_eq!(got.len(), 1);
-        assert!(got[0].path.ends_with("/forge/dumps"));
-        // An empty received folder adds nothing; a filled one adds a source.
-        h = h
-            .stat(&format!("{base}/backups"), true, 0, NOW)
-            .dir(&format!("{base}/backups"), &[]);
-        assert_eq!(forge_sources(&h).len(), 1);
-        h = h.dir(&format!("{base}/backups"), &["peer"]);
-        assert_eq!(forge_sources(&h).len(), 2);
+    const FORGE_STATE: &str = "/h/.config/dreamference/forge/state.json";
+    const FORGE_CONFIG: &str = "/h/.config/dreamference/config.toml";
+    const DUMPS: &str = "/h/.local/share/dreamference/forge/dumps";
+    const RECEIPTS: &str = "/h/.local/share/dreamference/forge/backups";
+
+    fn forge(role: &str) -> FakeHost {
+        FakeHost {
+            home: Some("/h".into()),
+            now: NOW,
+            ..FakeHost::default()
+        }
+        .file(FORGE_STATE, &json!({"role": role}).to_string())
+    }
+
+    fn forge_items(host: &FakeHost) -> Vec<Item> {
+        probe(host, "n1", &[], &FleetConfig::default())
     }
 
     #[test]
-    fn a_snapshot_folder_counts_its_files() {
-        let mut h = FakeHost::default()
-            .stat("/mnt/bk", true, 0, NOW)
+    fn record_reports_missing_and_unreadable_dumps() {
+        let mut h = forge("record");
+        let items = forge_items(&h);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].state, State::Down);
+        assert!(items[0].detail.contains("missing"));
+
+        h.stat_errors
+            .insert(DUMPS.into(), ErrorKind::PermissionDenied);
+        let items = forge_items(&h);
+        assert_eq!(items[0].state, State::Down);
+        assert!(items[0].detail.contains("unreadable"));
+
+        h.stat_errors.clear();
+        let h = h.stat(DUMPS, true, 0, NOW);
+        let items = forge_items(&h);
+        assert_eq!(items[0].state, State::Down);
+        assert!(items[0].detail.contains("unreadable"));
+    }
+
+    #[test]
+    fn forge_role_changes_drop_retired_destinations_and_disabled_forge_is_ignored() {
+        let old = NOW - 10 * FORGE_EVERY_SECS;
+        let h = forge("mirror")
+            .stat(DUMPS, true, 0, NOW)
+            .dir(DUMPS, &["retired.tar"])
+            .stat(&format!("{DUMPS}/retired.tar"), false, GIB, old)
+            .stat(RECEIPTS, true, 0, NOW)
+            .dir(RECEIPTS, &["spillover.tar"])
+            .stat(&format!("{RECEIPTS}/spillover.tar"), false, GIB, old)
+            .volume(RECEIPTS, 9, 1000, 500);
+        let items = forge_items(&h);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, format!("backup:{RECEIPTS}"));
+        assert_eq!(items[0].state, State::Ok, "{}", items[0].detail);
+
+        let promoted = h.file(FORGE_STATE, r#"{"role":"record"}"#);
+        let items = forge_items(&promoted);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, format!("backup:{DUMPS}"));
+        assert_eq!(items[0].state, State::Down);
+        assert!(items[0].detail.contains("old"));
+        assert!(
+            forge_items(&promoted.file(
+                FORGE_CONFIG,
+                "[forge]
+enabled = false
+"
+            ))
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn optional_receipts_distinguish_absence_and_staging_from_access_errors() {
+        let mut h = forge("mirror");
+        assert_eq!(forge_items(&h)[0].state, State::Off);
+        h.stat_errors
+            .insert(RECEIPTS.into(), ErrorKind::PermissionDenied);
+        let items = forge_items(&h);
+        assert_eq!(items[0].state, State::Down);
+        assert!(items[0].detail.contains("unreadable"));
+
+        h.stat_errors.clear();
+        let h = h.stat(RECEIPTS, true, 0, NOW);
+        let items = forge_items(&h);
+        assert_eq!(items[0].state, State::Down);
+        assert!(items[0].detail.contains("unreadable"));
+        let h = h.dir(RECEIPTS, &[".receiving-incomplete"]);
+        assert_eq!(forge_items(&h)[0].state, State::Off);
+    }
+
+    #[test]
+    fn unreadable_forge_state_does_not_hide_other_backup_sources() {
+        let h = forge("record").file(FORGE_STATE, "{");
+        let items = probe(&h, "n1", &[src(false, 86400)], &FleetConfig::default());
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].state, State::Unknown);
+        assert_eq!(items[1].state, State::Down);
+    }
+
+    #[test]
+    fn a_snapshot_counts_nested_files_for_the_capacity_check() {
+        let h = tree(GIB, 60)
             .dir("/mnt/bk", &["snap1"])
             .stat("/mnt/bk/snap1", true, 4096, NOW - 60)
-            .dir("/mnt/bk/snap1", &["data"])
-            .stat("/mnt/bk/snap1/data", false, GIB, NOW - 60)
-            .volume("/mnt/bk", 9, 1000, 500);
-        h.now = NOW;
+            .dir("/mnt/bk/snap1", &["bundles"])
+            .stat("/mnt/bk/snap1/bundles", true, 4096, NOW - 60)
+            .dir("/mnt/bk/snap1/bundles", &["repo.bundle"])
+            .stat("/mnt/bk/snap1/bundles/repo.bundle", false, 300 * GIB, NOW);
+        let item = probe_source(&h, &src(false, 86400));
+        assert_eq!(item.state, State::Degraded);
+        assert_eq!(item.values["newest_bytes"], 300 * GIB);
+    }
+
+    #[test]
+    fn unreadable_or_oversized_snapshot_walk_has_unknown_capacity() {
+        let mut h =
+            tree(GIB, 60)
+                .dir("/mnt/bk", &["snap1"])
+                .stat("/mnt/bk/snap1", true, 4096, NOW - 60);
+        let source = src(false, 86400);
+        assert_eq!(probe_source(&h, &source).state, State::Unknown);
+        h.dirs
+            .insert("/mnt/bk/snap1".into(), vec!["data".into(); MAX_ENTRIES + 1]);
+        let item = probe_source(&h, &source);
+        assert_eq!(item.state, State::Unknown);
+        assert!(item.detail.contains("entry limit"));
+    }
+
+    #[test]
+    fn a_newer_hidden_entry_and_same_second_marker_do_not_hide_a_backup() {
+        let h = tree(GIB, 60)
+            .dir("/mnt/bk", &[".receiving-new", "n.done", "n.tar"])
+            .stat("/mnt/bk/.receiving-new", true, 4096, NOW)
+            .stat("/mnt/bk/n.done", false, 0, NOW - 60);
+        let item = probe_source(&h, &src(false, 86400));
+        assert_eq!(item.state, State::Ok, "{}", item.detail);
+        assert_eq!(item.values["newest_bytes"], GIB);
+    }
+
+    #[test]
+    fn a_hidden_backup_is_eligible_when_it_is_the_only_entry() {
+        let h = tree(GIB, 60)
+            .dir("/mnt/bk", &[".backup"])
+            .stat("/mnt/bk/.backup", false, GIB, NOW);
         assert_eq!(probe_source(&h, &src(false, 86400)).state, State::Ok);
-        // A snapshot folder with nothing inside is zero bytes.
-        h.dirs.insert("/mnt/bk/snap1".into(), vec![]);
-        assert_eq!(probe_source(&h, &src(false, 86400)).state, State::Down);
+    }
+
+    #[test]
+    fn an_unreadable_entry_prevents_a_healthy_verdict() {
+        let mut h = tree(GIB, 60).dir("/mnt/bk", &["n.tar", "unreadable.tar"]);
+        h.stat_errors
+            .insert("/mnt/bk/unreadable.tar".into(), ErrorKind::PermissionDenied);
+        let item = probe_source(&h, &src(false, 86400));
+        assert_eq!(item.state, State::Down);
+        assert!(item.detail.contains("unreadable entry"));
     }
 
     #[test]
@@ -556,9 +827,7 @@ mod tests {
 
     #[test]
     fn sources_are_the_forge_folder_admin_folders_and_this_nodes_file_entries() {
-        let mut h =
-            FakeHost::default().stat("/h/.local/share/dreamference/forge/dumps", true, 0, NOW);
-        h.home = Some("/h".into());
+        let mut h = forge("record");
         let cfg = FleetConfig {
             backups: vec![
                 Backup {
@@ -580,9 +849,10 @@ mod tests {
             origin: "admin",
             path: "/srv/b".into(),
             mount: false,
-            every_secs: 604800,
+            every_secs: Some(604800),
         }];
-        let got = sources(&h, "n1", &admin, &cfg);
+        let (got, error) = sources(&h, "n1", &admin, &cfg);
+        assert!(error.is_none());
         let paths: Vec<&str> = got.iter().map(|s| s.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -592,10 +862,9 @@ mod tests {
                 "/mnt/mine"
             ]
         );
-        assert!(got[2].mount && got[2].every_secs == 3600);
-        // No forge folder: no forge source.
-        h.stats.clear();
-        assert_eq!(sources(&h, "n1", &[], &FleetConfig::default()).len(), 0);
+        assert!(got[2].mount && got[2].every_secs == Some(3600));
+        h.files.remove(FORGE_STATE);
+        assert!(sources(&h, "n1", &[], &FleetConfig::default()).0.is_empty());
     }
 
     #[test]
@@ -609,14 +878,23 @@ mod tests {
             origin: "file",
             path: path.clone(),
             mount: false,
-            every_secs: 3600,
+            every_secs: Some(3600),
         };
         let host = RealHost { root: "/".into() };
         assert!(probe_source(&host, &source).detail.contains("empty"));
         std::fs::write(base.join("b.tar"), b"x").unwrap();
         assert_eq!(probe_source(&host, &source).state, State::Ok);
-        std::fs::write(base.join("b.tar"), b"").unwrap();
-        assert_eq!(probe_source(&host, &source).state, State::Down);
+        std::fs::remove_file(base.join("b.tar")).unwrap();
+        let bundles = base.join("forge-20261204/bundles");
+        std::fs::create_dir_all(&bundles).unwrap();
+        assert!(probe_source(&host, &source).detail.contains("0 bytes"));
+        // Even a symlink to a valid, nonempty file is never counted.
+        std::os::unix::fs::symlink("/proc/self/exe", bundles.join("linked.bundle")).unwrap();
+        assert!(probe_source(&host, &source).detail.contains("0 bytes"));
+        std::fs::write(bundles.join("repo.bundle"), b"bundle").unwrap();
+        let item = probe_source(&host, &source);
+        assert_eq!(item.state, State::Ok);
+        assert_eq!(item.values["newest_bytes"], 6);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

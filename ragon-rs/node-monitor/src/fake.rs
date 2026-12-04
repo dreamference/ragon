@@ -27,6 +27,7 @@ pub struct FakeHost {
     pub heads: HashMap<String, (Vec<u8>, u64)>,
     pub dirs: HashMap<String, Vec<String>>,
     pub stats: HashMap<String, PathStat>,
+    pub stat_errors: HashMap<String, io::ErrorKind>,
     pub now: u64,
     /// `Some(true)` arms, `Some(false)` is refused, `None` has no PSI.
     pub psi_trigger: Option<bool>,
@@ -156,10 +157,14 @@ impl Host for FakeHost {
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
-    fn stat_path(&self, path: &str) -> io::Result<PathStat> {
+    fn stat_path(&self, path: &str) -> io::Result<Option<PathStat>> {
+        if let Some(kind) = self.stat_errors.get(path) {
+            return Err((*kind).into());
+        }
         self.stats
             .get(path)
             .cloned()
+            .map(Some)
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
     fn now_unix(&self) -> u64 {

@@ -56,14 +56,25 @@ pub trait Host {
     }
     fn statvfs(&self, path: &str) -> io::Result<FsStat>;
     fn home(&self) -> Option<String>;
-    /// Size, kind and modification time of a path.
-    fn stat_path(&self, _path: &str) -> io::Result<PathStat> {
+    fn env(&self, _name: &str) -> Option<String> {
+        None
+    }
+    /// Metadata for a regular file or directory. Symlinks and special files return None.
+    fn stat_path(&self, _path: &str) -> io::Result<Option<PathStat>> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// The first `n` bytes of a file and the file's size.
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)>;
     /// The names (not paths) in a directory, sorted.
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>>;
+    /// Backup enumeration must report incomplete reads and may cap the snapshot walk.
+    fn list_backup_dir(&self, path: &str, limit: usize) -> io::Result<Vec<String>> {
+        let names = self.list_dir(path)?;
+        if names.len() > limit {
+            return Err(io::Error::other("snapshot exceeds the entry limit"));
+        }
+        Ok(names)
+    }
     /// Seconds since the Unix epoch.
     fn now_unix(&self) -> u64;
     /// Whether a kernel PSI trigger can be armed on /proc/pressure/memory (§3.5).
@@ -197,17 +208,24 @@ impl Host for RealHost {
         std::env::var("HOME").ok()
     }
 
-    fn stat_path(&self, path: &str) -> io::Result<PathStat> {
-        let meta = std::fs::metadata(path)?;
+    fn env(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn stat_path(&self, path: &str) -> io::Result<Option<PathStat>> {
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_file() && !meta.is_dir() {
+            return Ok(None);
+        }
         let mtime = meta
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        Ok(PathStat {
+        Ok(Some(PathStat {
             is_dir: meta.is_dir(),
             size: meta.len(),
             mtime,
-        })
+        }))
     }
 
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)> {
@@ -223,6 +241,23 @@ impl Host for RealHost {
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
             .collect();
         names.sort();
+        Ok(names)
+    }
+
+    fn list_backup_dir(&self, path: &str, limit: usize) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            if names.len() == limit {
+                return Err(io::Error::other("snapshot exceeds the entry limit"));
+            }
+            let name = entry?.file_name().into_string().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "directory entry name is not UTF-8",
+                )
+            })?;
+            names.push(name);
+        }
         Ok(names)
     }
 
