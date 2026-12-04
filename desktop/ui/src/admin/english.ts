@@ -29,4 +29,14 @@ export const en = {
   inviteLink: "Invite link", sampleInvite: "sample-invite-value", stepNeeded: "This action needs your password again.",
   jobLog: "Stopping the sample server.", channel: "Chat", sampleChannel: "sample-chat",
   uploadLimit: (bytes: number) => `Choose a file of at most ${bytes} bytes.`,
+  tagSet: "Add tag", tagRemove: "Remove tag", fleetRun: "Run on fleet",
+  cleanStorage: "Clean storage", backupNow: "Back up now", updateRun: "Update node",
+  tag: "Tag", targetNode: "Node", cleanKind: "Clean-up kind", fleetAction: "Fleet action",
+  tagSetEffect: (tag: string, target: string) => `Add tag ${tag} to ${target}.`,
+  tagRemoveEffect: (tag: string, target: string) => `Remove tag ${tag} from ${target}.`,
+  fleetRunEffect: (action: string, scope: string) =>
+    `Run ${action} across ${scope} as one job with one line per node.`,
+  cleanEffect: (kind: string, node: string) => `Clean ${kind} on ${node}. User data is untouched.`,
+  backupEffect: (node: string) => `Start an encrypted backup on ${node}.`,
+  updateEffect: (node: string) => `Update Ragon on ${node}.`,
 };
