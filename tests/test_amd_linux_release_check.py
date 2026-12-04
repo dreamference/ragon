@@ -22,9 +22,11 @@ FAKE_SSH = '#!/bin/bash\nshift\nexec bash -c "$1"\n'
 # docker pull ok; docker info ok; docker run ... ctest -> a summary; docker run ... ragon-run -> ids.
 FAKE_DOCKER = """#!/bin/bash
 case "$1" in
-  pull) echo "$2"; exit 0 ;;
+  pull) echo "$2"; exit "${FAKE_PULL_RC:-0}" ;;
+  image) test "$2" = inspect && exit "${FAKE_INSPECT_RC:-0}"; exit 3 ;;
   info) exit 0 ;;
   run)
+    printf '%s\\n' "$@" > "$FAKE_IDS.args"
     case "$*" in
       *" ctest "*) echo "100% tests passed, 0 tests failed out of 23"; exit "${FAKE_CTEST_RC:-0}" ;;
       *ragon-run*) echo "drafter head: sparse" >&2; cat "$FAKE_IDS"; exit "${FAKE_SMOKE_RC:-0}" ;;
@@ -91,8 +93,18 @@ def test_passes_and_prints_one_line(box):
     lines = out.stdout.strip().splitlines()
     assert len(lines) == 1
     assert lines[0].startswith("AMD_LINUX_RELEASE_CHECK PASS ")
-    assert "ctest=ok(passed 100% / 23)" in lines[0] or "ctest=ok(" in lines[0]
+    assert "ctest=ok(passed 23/23)" in lines[0]
     assert "smoke=ok(64 ids)" in lines[0] and "quick=ok(" in lines[0]
+
+
+def test_host_device_gid_is_passed_once_to_docker(box):
+    env, ids, tmp = box
+    (tmp / "fs/dev/dri/renderD128").touch()
+    assert _run(env, tmp).returncode == 0
+    args = Path(f"{ids}.args").read_text().splitlines()
+    assert [args[i + 1] for i, arg in enumerate(args) if arg == "--group-add"] == [
+        str(ids.stat().st_gid)
+    ]
 
 
 def test_wrong_id_fails_non_zero(box):
@@ -152,15 +164,18 @@ def test_held_gpu_lock_fails_without_running(box):
     assert out.returncode != 0 and "the GPU lock is held" in out.stdout
 
 
-def test_placeholder_digest_in_the_registry_is_refused(box):
+def test_placeholder_digest_is_refused(box):
     env, _, tmp = box
-    out = subprocess.run(
-        ["bash", str(SCRIPT), "--host", "box", "--workdir", str(tmp)],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert out.returncode != 0
-    assert "placeholder digest" in out.stdout or "no ragon-serve-hip image pinned" in out.stdout
+    out = _run(env, tmp, "--image", "image@sha256:" + "0" * 64)
+    assert out.returncode != 0 and "placeholder digest" in out.stdout
+
+
+def test_local_image_requires_no_pull_and_must_exist(box):
+    env, ids, tmp = box
+    env["FAKE_PULL_RC"] = "1"
+    out = _run(env, tmp, "--no-pull")
+    assert out.returncode == 0 and "pull=local" in out.stdout
+    assert "--pull=never" in Path(f"{ids}.args").read_text().splitlines()
+    env["FAKE_INSPECT_RC"] = "1"
+    out = _run(env, tmp, "--no-pull")
+    assert out.returncode != 0 and "pull=FAIL ctest=skip smoke=skip" in out.stdout

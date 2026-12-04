@@ -10,7 +10,8 @@
 #   2. pulls the pinned ragon-serve-hip image (the QWEN38_RAGON_HIP_IMAGE digest in the registry),
 #   3. runs the engine's ctest inside it, with the AMD device set,
 #   4. runs the 64-token BF16 smoke (p32k prompt, --max-context 66560, --sessions 1, sparse head,
-#      --spec, --ids-out) and compares its ids with scripts/amd_linux_release_check.ids,
+#      --spec, --ids-out) and compares its ids with scripts/amd_linux_release_check.ids
+#      (the common first 64 IDs of the 0.9.10 Windows HIP and GB10 BF16 reference runs),
 #   5. runs the quick node checks that need no model: /dev/kfd, the video and render groups, the
 #      gfx1151 KFD node, the GPU memory the installer's session fit reads, Docker.
 # The output is `AMD_LINUX_RELEASE_CHECK PASS|FAIL ...` and the exit status is 0 only on PASS.
@@ -20,10 +21,11 @@
 #   --workdir DIR      on the box: DIR/models/{qwen3.8-27b-nvfp4,dflash2-scalesearch-2026-11-01,
 #                      qwen3.8-27b-sparse-head} and DIR/data/p32k.jsonl
 #   --image REF        image to check (default: the registry's pinned ragon-serve-hip digest)
+#   --no-pull          require the image to be present in Docker on the remote host
 #   --test-dir PATH    ctest directory inside the image (default /opt/ragon/build)
 #   --ctest-exclude R  ctest -E regex, named in the output line (for a known, decided failure)
 #   --bare DIR         before the image exists: use the engine build in DIR on the box instead of
-#                      the image (ctest --test-dir DIR, DIR/ragon-run), with --rocm DIR/lib on
+#                      the image (ctest --no-tests=error --test-dir DIR, DIR/ragon-run), with --rocm DIR/lib on
 #                      LD_LIBRARY_PATH. The output line says bare=1.
 #   --rocm DIR         ROCm runtime lib directory for --bare
 #   --gpu-lock FILE    on the box (default $HOME/.ling-gpu.lock)
@@ -38,6 +40,7 @@ here="$(cd "$(dirname "${self:-.}")" && pwd)"
 repo="$(dirname "$here")"
 
 mode=local
+local_only=()
 lock_wait="${AMD_LINUX_LOCK_WAIT:-60}"
 host="" workdir="" image="" testdir=/opt/ragon/build exclude="" bare="" rocm="" lock='$HOME/.ling-gpu.lock'
 expect="$here/amd_linux_release_check.ids"
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
     --remote) mode=remote ;;
     --host) host="$2"; shift ;;
     --workdir) workdir="$2"; shift ;;
+    --no-pull) local_only=(--no-pull) ;;
     --image) image="$2"; shift ;;
     --test-dir) testdir="$2"; shift ;;
     --ctest-exclude) exclude="$2"; shift ;;
@@ -82,7 +86,7 @@ if [ "$mode" = local ]; then
   ids="$(tr -d '\r\n ' < "$expect")"
   ssh_cmd="${AMD_LINUX_SSH:-ssh}"
   q() { printf '%q ' "$@"; }
-  args="$(q --remote --workdir "$workdir" --image "$image" --test-dir "$testdir" --ctest-exclude "$exclude" \
+  args="$(q --remote "${local_only[@]}" --workdir "$workdir" --image "$image" --test-dir "$testdir" --ctest-exclude "$exclude" \
     --bare "$bare" --rocm "$rocm" --gpu-lock "$lock" --lock-wait "$lock_wait" --expect-ids "$ids")"
   # The script itself is the remote program: no file is copied to the box.
   $ssh_cmd "$host" "bash -s -- $args" < "$self"
@@ -99,8 +103,19 @@ if ! flock -w "$lock_wait" 9; then
   echo "AMD_LINUX_RELEASE_CHECK FAIL the GPU lock is held (a lane or a night has the box)"; exit 1
 fi
 
-amd_args=(--device /dev/kfd --device /dev/dri --group-add video --group-add render
-  --security-opt seccomp=unconfined --ipc=host)
+fs="${AMD_LINUX_FS:-}"
+amd_args=(--device /dev/kfd --device /dev/dri)
+if gid=$(stat -Lc %g -- "$fs/dev/kfd" 2>/dev/null); then
+  groups=("$gid")
+  for node in "$fs"/dev/dri/renderD*; do
+    gid=$(stat -Lc %g -- "$node" 2>/dev/null) || continue
+    [[ " ${groups[*]} " == *" $gid "* ]] || groups+=("$gid")
+  done
+else
+  groups=(video render)
+fi
+for gid in "${groups[@]}"; do amd_args+=(--group-add "$gid"); done
+amd_args+=(--security-opt seccomp=unconfined --ipc=host --ulimit memlock=-1)
 engine_env=(-e RAGON_NOLOG=1 -e RAGON_PROBE_SKIP=1)
 # Inside the image the two directories are mounted at /models and /data; bare, they are read in place.
 if [ -z "$bare" ]; then mp=/models dp=/data; else mp="$workdir/models" dp="$workdir/data"; fi
@@ -111,20 +126,23 @@ smoke_args=(--model "$mp/qwen3.8-27b-nvfp4" --max-context 66560 --sessions 1
 log="$(mktemp -d)"
 trap 'rm -rf "$log"' EXIT
 
-if [ -z "$bare" ]; then
-  if docker pull -q "$image" > "$log/pull" 2>&1; then res_pull=ok; else res_pull=FAIL; fails+=(pull); fi
-else
+if [ -n "$bare" ]; then
   res_pull=bare
+elif [ "${#local_only[@]}" -gt 0 ]; then
+  amd_args+=(--pull=never)
+  if docker image inspect --format '{{.Id}}' "$image" > "$log/pull" 2>&1; then res_pull=local; else res_pull=FAIL; fails+=(pull); fi
+else
+  if docker pull -q "$image" > "$log/pull" 2>&1; then res_pull=ok; else res_pull=FAIL; fails+=(pull); fi
 fi
 
 if [ "$res_pull" != FAIL ]; then
   ctest_x=()
   [ -n "$exclude" ] && ctest_x=(-E "$exclude")
   if [ -z "$bare" ]; then
-    docker run --rm "${amd_args[@]}" "$image" ctest --test-dir "$testdir" --output-on-failure "${ctest_x[@]}" \
+    docker run --rm "${amd_args[@]}" "$image" ctest --no-tests=error --test-dir "$testdir" --output-on-failure "${ctest_x[@]}" \
       > "$log/ctest" 2>&1
   else
-    LD_LIBRARY_PATH="$rocm" ctest --test-dir "$bare" --output-on-failure "${ctest_x[@]}" > "$log/ctest" 2>&1
+    LD_LIBRARY_PATH="$rocm" ctest --no-tests=error --test-dir "$bare" --output-on-failure "${ctest_x[@]}" > "$log/ctest" 2>&1
   fi
   ctest_rc=$?
   sumline="$(grep -E 'tests passed' "$log/ctest" | tail -1 | sed -E 's/.*, ([0-9]+) tests failed out of ([0-9]+).*/\1 \2/' | awk 'NF==2{print "passed " ($2-$1) "/" $2}')"
@@ -154,7 +172,6 @@ fi
 
 # Quick node checks: no model, no container.
 quick_bad=()
-fs="${AMD_LINUX_FS:-}"
 groups_now="${AMD_LINUX_GROUPS:-$(id -nG)}"
 [ -e "$fs/dev/kfd" ] || quick_bad+=(kfd)
 [ -e "$fs/dev/dri" ] || quick_bad+=(dri)
@@ -172,7 +189,7 @@ else res_quick="FAIL(${quick_bad[*]})"; fails+=(quick); fi
 verdict=PASS; [ ${#fails[@]} -gt 0 ] && verdict=FAIL
 echo "AMD_LINUX_RELEASE_CHECK $verdict pull=$res_pull ctest=$res_ctest smoke=$res_smoke quick=$res_quick image=${image:-none} bare=$([ -n "$bare" ] && echo 1 || echo 0) kernel=$(uname -r)"
 if [ "$verdict" = FAIL ]; then
-  for f in ctest smoke; do [ -s "$log/$f" ] && tail -n 5 "$log/$f" >&2; done
+  for f in pull ctest smoke; do [ -s "$log/$f" ] && tail -n 5 "$log/$f" >&2; done
   [ -s "$log/smoke.err" ] && tail -n 3 "$log/smoke.err" >&2
   exit 1
 fi
