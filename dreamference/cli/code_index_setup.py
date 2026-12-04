@@ -22,6 +22,7 @@ Nothing is downloaded at index or query time: this is the only step that uses th
 import hashlib
 import io
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -36,6 +37,8 @@ from dreamference.runner.codex_branded_builder import INSTALL_DIR
 # The pinned tools and the npm lockfile: package data, shipped in the wheel (setup.py).
 PINS_DIR: Final[str] = str(Path(__file__).resolve().parent / "code_index_pins")
 PINS_FILE: Final[str] = str(Path(PINS_DIR) / "code-index.sha256")
+PINS_X86_64_FILE: Final[str] = str(Path(PINS_DIR) / "code-index-x86_64.sha256")
+X86_64_MACHINES: Final[tuple[str, ...]] = ("x86_64", "amd64")
 INDEXERS_SOURCE_DIR: Final[str] = PINS_DIR
 INDEXERS_DIR: Final[str] = str(Path(INSTALL_DIR) / "indexers")
 DOWNLOAD_TIMEOUT_S: Final[int] = 300
@@ -80,14 +83,19 @@ class CodeIndexSetup:
     """Installs the pinned tools of the code index. A pure classmethod namespace."""
 
     @classmethod
-    def pins(cls) -> list[PinnedTool]:
-        """Reads the pinned tools.
+    def pins(cls, machine: str | None = None) -> list[PinnedTool]:
+        """Reads the pinned tools for `machine` (this host's architecture by default).
+
+        Args:
+            machine: Architecture name (`aarch64`, `x86_64`); `platform.machine()` when omitted.
 
         Returns:
-            List[PinnedTool]: One entry per non-comment line of `code-index.sha256`.
+            List[PinnedTool]: One entry per non-comment line of the architecture's pins file.
         """
+        arch = (machine or platform.machine()).lower()
+        pins_path = PINS_X86_64_FILE if arch in X86_64_MACHINES else PINS_FILE
         pins = []
-        with Path(PINS_FILE).open() as handle:
+        with Path(pins_path).open() as handle:
             for line in handle:
                 line = line.strip()
                 if line and not line.startswith("#"):

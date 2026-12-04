@@ -1,0 +1,12 @@
+# The pinned tools of the code index on x86_64 Linux (specs/DREAMFERENCE_RAGON_CODE_INDEX.md §3, §5),
+# each checked against this SHA-256 before it is installed. ragon-code's schema fingerprints belong
+# to exactly these versions: bump a line and the fingerprint together, never one alone.
+# <sha256>  <tool>  <version>  <url>  <member of the archive to install>
+032b33c1833919a2d1de67ff6367fa6ea46aee8689c86ef223c88fae3b6e4536  codebase-memory-mcp  0.11.0  https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.11.0/codebase-memory-mcp-linux-amd64.tar.gz  codebase-memory-mcp
+eeb28ebbff443c01609fb1691809958f3f0c7a8651af689a5bc8560061cd8ab0  scip  0.10.0  https://github.com/scip-code/scip/releases/download/v0.10.0/scip-linux-amd64.tar.gz  scip
+# The indexers that need a toolchain of their own: installed only when `ragon-admin code setup`
+# finds and records that toolchain (Go; a JDK 17 or newer; a .NET SDK 8 or newer). A member of `-`
+# is the downloaded file itself; scip-dotnet is a NuGet package whose tools/ folder is installed.
+5bfe39016ca04f5b3b1cce41d1b63ea120a7d7e93b55407bfb17a6b02d18135a  scip-go  0.2.7  https://github.com/sourcegraph/scip-go/releases/download/v0.2.7/scip-go-linux-amd64.tar.gz  scip-go
+a694cae143c32c5b6226362fb4bd268a8d13d3cd9b482819b3b0029a9a97b8fe  scip-java  0.13.1  https://github.com/sourcegraph/scip-java/releases/download/v0.13.1/scip-java-v0.13.1  -
+e2d183fe39b9a56cb8bb2ed2d8b96828fb5434c6db084002bf8a5c6009391b52  scip-dotnet  0.2.14  https://api.nuget.org/v3-flatcontainer/scip-dotnet/0.2.14/scip-dotnet.0.2.14.nupkg  tools/

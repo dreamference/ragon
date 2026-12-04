@@ -32,15 +32,23 @@ def _archive(member: str, content: bytes) -> bytes:
 
 
 def test_the_pins_name_every_tool_with_a_sha256():
-    pins = {tool.name: tool for tool in CodeIndexSetup.pins()}
-    assert set(pins) == {"codebase-memory-mcp", "scip", "scip-go", "scip-java", "scip-dotnet"}
-    for tool in pins.values():
-        assert len(tool.sha256) == 64
-        assert tool.url.startswith(("https://github.com/", "https://api.nuget.org/")), tool.url
-    # linux-arm64 builds, the platform Ragon targets; scip-clang has none and is not pinned.
-    assert "arm64" in pins["scip-go"].url and "scip-clang" not in pins
-    # The scip CLI's pin is the one the spec records (§3).
-    assert pins["scip"].sha256 == "6ab677dc2c4bf2955975d0530766152e45daaa988f9404068d8adecacd0bb24c"
+    expected = {"codebase-memory-mcp", "scip", "scip-go", "scip-java", "scip-dotnet"}
+    arm = {tool.name: tool for tool in CodeIndexSetup.pins("aarch64")}
+    x64 = {tool.name: tool for tool in CodeIndexSetup.pins("x86_64")}
+    assert set(arm) == expected and set(x64) == expected
+    assert len(CodeIndexSetup.pins()) == len(expected)
+    for pins in (arm, x64):
+        for tool in pins.values():
+            assert len(tool.sha256) == 64
+            assert tool.url.startswith(("https://github.com/", "https://api.nuget.org/")), tool.url
+    # linux-arm64 and linux-amd64 builds; scip-clang has no arm64 build and is not pinned.
+    assert "arm64" in arm["scip-go"].url and "scip-clang" not in arm
+    assert "amd64" in x64["scip-go"].url and "amd64" in x64["codebase-memory-mcp"].url
+    assert "amd64" in x64["scip"].url
+    assert x64["scip-java"] == arm["scip-java"] and x64["scip-dotnet"] == arm["scip-dotnet"]
+    # The scip CLI's arm64 pin is the one the spec records (§3).
+    assert arm["scip"].sha256 == "6ab677dc2c4bf2955975d0530766152e45daaa988f9404068d8adecacd0bb24c"
+    assert x64["scip"].sha256 == "eeb28ebbff443c01609fb1691809958f3f0c7a8651af689a5bc8560061cd8ab0"
 
 
 def test_a_tool_installs_only_from_its_pinned_archive(tmp_path, monkeypatch):
@@ -194,7 +202,7 @@ def test_the_npm_lockfile_pins_both_npm_indexers_by_integrity():
 
 
 CHECKOUT = Path(__file__).resolve().parent.parent
-PIN_FILES = ("code-index.sha256", "package.json", "package-lock.json")
+PIN_FILES = ("code-index.sha256", "code-index-x86_64.sha256", "package.json", "package-lock.json")
 
 
 def test_the_pins_are_package_data_not_checkout_files():
