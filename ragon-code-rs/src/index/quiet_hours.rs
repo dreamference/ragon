@@ -42,13 +42,20 @@ fn contains(document: &str, minute: u64) -> Result<bool, ()> {
 
 /// Reads the user-level settings for the host starting the index.
 pub fn refusal(home: &Path) -> Option<&'static str> {
+    refusal_with_clock(home, SystemTime::now)
+}
+
+pub(crate) fn refusal_with_clock(
+    home: &Path,
+    now: impl FnOnce() -> SystemTime,
+) -> Option<&'static str> {
     let path = home.join(".config/dreamference/config.toml");
     let document = match std::fs::read_to_string(path) {
         Ok(document) => document,
         Err(error) if error.kind() == ErrorKind::NotFound => return None,
         Err(_) => return Some(UNREADABLE),
     };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+    let Ok(now) = now().duration_since(UNIX_EPOCH) else {
         return Some(UNREADABLE);
     };
     match contains(&document, now.as_secs() / 60 % 1440) {
