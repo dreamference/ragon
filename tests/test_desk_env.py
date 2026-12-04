@@ -991,16 +991,16 @@ def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
     assert result.stdout.endswith("View each image with `view_image` before answering.\n")
 
 
-@pytest.mark.parametrize("with_ui", [False, True], ids=["checker", "work-summary"])
+@pytest.mark.parametrize("with_ui", [False, True], ids=["checker", "work"])
 def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
     from reportlab.pdfgen import canvas
 
     ui = BIN.parents[2] / "desktop" / "ui"
     node = shutil.which("node")
     if with_ui and (node is None or not (ui / "node_modules" / "vite").is_dir()):
-        pytest.skip("the Work summary needs Node and the desktop UI dependencies")
+        pytest.skip("the Work preview test needs Node and the desktop UI dependencies")
 
-    path = desk.root.parent / "report\n99 pages.\nappendix.pdf"
+    path = desk.root.parent / "report\n99 pages.\rappendix.pdf"
     pdf = canvas.Canvas(str(path), pagesize=(144, 72))
     pdf.drawString(12, 24, "88 pages.")
     pdf.save()
@@ -1010,6 +1010,9 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
 
     if with_ui:
         item = {
+            "type": "commandExecution",
+            "id": "check",
+            "cwd": str(path.parent),
             "command": f'ragon desk check "{path.name}"',
             "status": "completed",
             "exitCode": result.returncode,
@@ -1023,28 +1026,46 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
           server: { middlewareMode: true, hmr: false, watch: null },
         });
         try {
-          const { describeDeskCommand } = await vite.ssrLoadModule("/src/desk.ts");
-          const { item, cwd } = JSON.parse(readFileSync(0, "utf8"));
-          console.log(describeDeskCommand(item, cwd).text);
+          const { DeskFolderSession } = await vite.ssrLoadModule("/src/desk.ts");
+          const { item, cwd, name, path } = JSON.parse(readFileSync(0, "utf8"));
+          const client = {
+            request: async (method) => method === "fs/readDirectory"
+              ? { entries: [{ fileName: name, isFile: true, isDirectory: false }] }
+              : {},
+          };
+          const session = new DeskFolderSession(cwd, client, () => () => {});
+          try {
+            await session.start();
+            session.selectFile(path);
+            session.setTurns([{ id: "turn", status: "completed", items: [item] }]);
+            const { steps, checkPages } = session.snapshot();
+            console.log(JSON.stringify({ summary: steps[0].text, checkPages }));
+          } finally {
+            session.stop();
+          }
         } finally {
           await vite.close();
         }
         """
-        summary = subprocess.run(
+        output = subprocess.run(
             [os.path.realpath(node), "--input-type=module", "-e", script],
             cwd=ui,
-            input=json.dumps({"item": item, "cwd": str(path.parent)}),
+            input=json.dumps(
+                {"item": item, "cwd": str(path.parent), "name": path.name, "path": str(path)}
+            ),
             capture_output=True,
             text=True,
             timeout=30,
             check=True,
-        ).stdout.strip()
-        assert summary == f"Checked {path.name}: 1 page, no problems"
-        assert ": 99 pages," not in summary
-        assert ": 88 pages," not in summary
+        ).stdout
+        report = json.loads(output)
+        assert report["summary"] == f"Checked {path.name}: 1 page, no problems"
+        images = list((path.parent / "tmp" / "check" / path.name).glob("run-*/page-*.png"))
+        assert [image.name for image in images] == ["page-1.png"]
+        assert report["checkPages"] == [str(images[0])]
     else:
         header, count, *_ = result.stdout.splitlines()
-        assert header == r"Opened report\n99 pages.\nappendix.pdf."
+        assert header == r"Opened report\n99 pages.\rappendix.pdf."
         assert count == "1 page."
 
 
