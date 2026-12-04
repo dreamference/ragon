@@ -1,6 +1,7 @@
 {
   "fc.heading": "Apakah bisa berjalan di mesin saya?",
   "fc.lead": "Satu baris per keluarga chip dan ukuran memori berdasarkan pengukuran rilis, ditambah perintah pemeriksa baca-saja. Halaman ini tidak membaca apa pun di peramban Anda dan tidak mengirim apa pun.",
+  "fc.cmd.availability": "Perintah ini berfungsi setelah rilis terbaru yang dipublikasikan menyediakan unduhan fit.sh dan fit.ps1.",
   "fc.cmd.unix_label": "macOS dan Linux",
   "fc.cmd.windows_label": "Windows lewat PowerShell",
   "fc.col.machine": "Chip dan memori",

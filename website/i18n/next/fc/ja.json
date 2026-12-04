@@ -1,6 +1,7 @@
 {
   "fc.heading": "自分のマシンで動きますか？",
   "fc.lead": "リリースの実測に基づくチップ世代・メモリ容量ごとの一覧と、読み取り専用の確認コマンドです。このページはブラウザーから何も読み取らず、何も送信しません。",
+  "fc.cmd.availability": "これらのコマンドは、公開済みの最新リリースで fit.sh と fit.ps1 の両方をダウンロードできるようになると使えます。",
   "fc.cmd.unix_label": "macOS と Linux",
   "fc.cmd.windows_label": "Windows（PowerShell 経由）",
   "fc.col.machine": "チップとメモリ",

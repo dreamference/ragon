@@ -1,6 +1,7 @@
 {
   "fc.heading": "Máy của tôi có chạy được không?",
   "fc.lead": "Mỗi dòng chip và mức bộ nhớ có một hàng từ số đo phát hành, kèm lệnh kiểm tra chỉ đọc. Trang này không đọc gì từ trình duyệt và không gửi đi bất cứ thứ gì.",
+  "fc.cmd.availability": "Các lệnh này sẽ chạy được khi bản phát hành mới nhất đã công bố có cả fit.sh và fit.ps1 để tải xuống.",
   "fc.cmd.unix_label": "macOS và Linux",
   "fc.cmd.windows_label": "Windows qua PowerShell",
   "fc.col.machine": "Chip và bộ nhớ",

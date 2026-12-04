@@ -1,6 +1,7 @@
 {
   "fc.heading": "我的机器能运行吗？",
   "fc.lead": "按芯片系列与内存容量列出发布实测数据，并提供只读检查命令。本页面不会从浏览器读取任何信息，也不会发送任何数据。",
+  "fc.cmd.availability": "最新发布的版本提供 fit.sh 和 fit.ps1 两个下载文件后，即可使用这些命令。",
   "fc.cmd.unix_label": "macOS 和 Linux",
   "fc.cmd.windows_label": "Windows（通过 PowerShell）",
   "fc.col.machine": "芯片与内存",

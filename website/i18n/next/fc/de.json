@@ -1,6 +1,7 @@
 {
   "fc.heading": "Läuft es auf meinem Rechner?",
   "fc.lead": "Eine Zeile pro Chipfamilie und Speichergröße aus den Release-Messungen sowie ein schreibgeschützter Prüfbefehl. Diese Seite liest nichts aus Ihrem Browser und sendet nichts.",
+  "fc.cmd.availability": "Diese Befehle funktionieren, sobald die neueste veröffentlichte Version fit.sh und fit.ps1 zum Download anbietet.",
   "fc.cmd.unix_label": "macOS und Linux",
   "fc.cmd.windows_label": "Windows über PowerShell",
   "fc.col.machine": "Chip und Speicher",

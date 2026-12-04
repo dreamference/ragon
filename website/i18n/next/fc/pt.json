@@ -1,6 +1,7 @@
 {
   "fc.heading": "Vai rodar na minha máquina?",
   "fc.lead": "Uma linha por família de chips e tamanho de memória a partir das medições da versão, mais um comando de verificação somente leitura. Esta página não lê nada do navegador nem envia nada.",
+  "fc.cmd.availability": "Estes comandos funcionarão quando a versão publicada mais recente disponibilizar fit.sh e fit.ps1 para download.",
   "fc.cmd.unix_label": "macOS e Linux",
   "fc.cmd.windows_label": "Windows pelo PowerShell",
   "fc.col.machine": "Chip e memória",

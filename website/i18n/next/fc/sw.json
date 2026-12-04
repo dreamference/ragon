@@ -1,6 +1,7 @@
 {
   "fc.heading": "Je, itaendesha kwenye mashine yangu?",
   "fc.lead": "Safu moja kwa kila familia ya chipu na ukubwa wa kumbukumbu kutoka vipimo vya toleo, pamoja na amri ya ukaguzi wa kusoma pekee. Ukurasa huu hausomi chochote kwenye kivinjari chako wala hautumi chochote.",
+  "fc.cmd.availability": "Amri hizi zitafanya kazi toleo jipya zaidi lililochapishwa litakapojumuisha faili za fit.sh na fit.ps1 za kupakua.",
   "fc.cmd.unix_label": "macOS na Linux",
   "fc.cmd.windows_label": "Windows kupitia PowerShell",
   "fc.col.machine": "Chipu na kumbukumbu",

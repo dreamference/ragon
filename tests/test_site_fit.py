@@ -147,9 +147,12 @@ def _assert_row_rendered(
         assert strings[row["compare"]["key"]] in tr_text, f"{code}: missing compare text"
 
 
-def test_fit_builder_and_section(tmp_path: Path) -> None:
-    """Spec §6.5 & §9: every row of the table and both commands render in all 20 languages."""
+def test_fit_builder_and_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Render the table, commands and availability notice with a pre-asset release."""
     module = _load_builder_module()
+    release = tmp_path / "release.txt"
+    release.write_text("v0.9.9.2\n", encoding="utf-8")
+    monkeypatch.setattr(module, "RELEASE_FILE", release)
     builder = module.WebsiteBuilder
     languages = builder.languages()
     assert len(languages) == 20
@@ -158,17 +161,29 @@ def test_fit_builder_and_section(tmp_path: Path) -> None:
     rows = table["rows"]
     assert rows
 
-    builder.build_next(tmp_path)
-    for lang in languages:
-        code = lang["code"]
+    builder.build_front(tmp_path)
+    english = builder.next_strings("en")
+    assert english["fc.cmd.availability"] == (
+        "These commands work once the latest published release includes both fit.sh and fit.ps1 "
+        "as downloads."
+    )
+
+    routes = [(Path(lang["code"]) / "index.html", lang["code"]) for lang in languages]
+    routes.append((Path("index.html"), "en"))
+    for route, code in routes:
         strings = builder.next_strings(code)
-        page_html = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
+        page_html = (tmp_path / route).read_text(encoding="utf-8")
+        assert page_html.count('id="fit"') == 1, route
         section = _fit_section(page_html)
+        assert section == _fit_section((WEBSITE / route).read_text(encoding="utf-8"))
         unescaped_section = html.unescape(section)
 
         assert strings["fc.heading"] in unescaped_section
-        assert FIT_CMD_UNIX in unescaped_section
-        assert FIT_CMD_WINDOWS in unescaped_section
+        notice = strings["fc.cmd.availability"]
+        assert "fit.sh" in notice and "fit.ps1" in notice, code
+        notice_position = unescaped_section.index(notice)
+        assert notice_position < unescaped_section.index(FIT_CMD_UNIX)
+        assert notice_position < unescaped_section.index(FIT_CMD_WINDOWS)
 
         tr_list = _tbody_rows(section)
         assert len(tr_list) == len(rows), f"{code}: expected {len(rows)} rows, got {len(tr_list)}"

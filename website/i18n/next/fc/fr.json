@@ -1,6 +1,7 @@
 {
   "fc.heading": "Fonctionnera-t-il sur ma machine ?",
   "fc.lead": "Une ligne par famille de puces et taille de mémoire selon les mesures de la version, ainsi qu'une commande de vérification en lecture seule. Cette page ne lit rien dans votre navigateur et n'envoie rien.",
+  "fc.cmd.availability": "Ces commandes fonctionneront dès que la dernière version publiée proposera fit.sh et fit.ps1 en téléchargement.",
   "fc.cmd.unix_label": "macOS et Linux",
   "fc.cmd.windows_label": "Windows avec PowerShell",
   "fc.col.machine": "Puce et mémoire",

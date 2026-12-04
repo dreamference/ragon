@@ -1,6 +1,7 @@
 {
   "fc.heading": "Makinemde çalışır mı?",
   "fc.lead": "Sürüm ölçümlerinden her yonga ailesi ve bellek boyutu için bir satır, ayrıca salt okunur kontrol komutu. Bu sayfa tarayıcınızdan hiçbir şey okumaz ve hiçbir şey göndermez.",
+  "fc.cmd.availability": "Bu komutlar, yayımlanan en son sürüm fit.sh ve fit.ps1 dosyalarını indirmeye sunduğunda çalışır.",
   "fc.cmd.unix_label": "macOS ve Linux",
   "fc.cmd.windows_label": "PowerShell ile Windows",
   "fc.col.machine": "Yonga ve bellek",

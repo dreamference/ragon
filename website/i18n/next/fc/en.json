@@ -1,6 +1,7 @@
 {
   "fc.heading": "Will it run on my machine?",
   "fc.lead": "One row per chip family and memory size from the release measurements, plus a read-only check command. This page reads nothing from your browser and sends nothing.",
+  "fc.cmd.availability": "These commands work once the latest published release includes both fit.sh and fit.ps1 as downloads.",
   "fc.cmd.unix_label": "macOS and Linux",
   "fc.cmd.windows_label": "Windows via PowerShell",
   "fc.col.machine": "Chip and memory",

@@ -1,6 +1,7 @@
 {
   "fc.heading": "E go fit run for my machine?",
   "fc.lead": "One row for each chip family and memory size from di release numbers dem, plus read-only command to check am. Dis page no dey read anything from your browser and e no dey send anything.",
+  "fc.cmd.availability": "Dis commands go work when di latest release wey dem don publish get fit.sh and fit.ps1 for download.",
   "fc.cmd.unix_label": "macOS wit Linux",
   "fc.cmd.windows_label": "Windows wit PowerShell",
   "fc.col.machine": "Chip wit memory",

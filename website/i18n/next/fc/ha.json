@@ -1,6 +1,7 @@
 {
   "fc.heading": "Zai yi aiki a kan kwamfutata?",
   "fc.lead": "Jeri ɗaya ga kowane dangin guntu da girman ƙwaƙwalwa daga gwaje-gwajen fitarwa, tare da umarnin dubawa na karatu kawai. Wannan shafi ba ya karanta komai daga burauzarka kuma ba ya aika komai.",
+  "fc.cmd.availability": "Waɗannan umarnin za su yi aiki idan sabuwar sigar da aka wallafa ya ƙunshi fayilolin fit.sh da fit.ps1 don saukewa.",
   "fc.cmd.unix_label": "macOS da Linux",
   "fc.cmd.windows_label": "Windows ta PowerShell",
   "fc.col.machine": "Guntu da ƙwaƙwalwa",

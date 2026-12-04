@@ -1,6 +1,7 @@
 {
   "fc.heading": "هل سيعمل على جهازي؟",
   "fc.lead": "صف واحد لكل عائلة شرائح وسعة ذاكرة من قياسات الإصدار، مع أمر فحص للقراءة فقط. لا تقرأ هذه الصفحة شيئاً من متصفحك ولا ترسل شيئاً.",
+  "fc.cmd.availability": "تعمل هذه الأوامر عندما يتضمن أحدث إصدار منشور ملفَي التنزيل fit.sh و fit.ps1.",
   "fc.cmd.unix_label": "macOS و Linux",
   "fc.cmd.windows_label": "Windows عبر PowerShell",
   "fc.col.machine": "الشريحة والذاكرة",
