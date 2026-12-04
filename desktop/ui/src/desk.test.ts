@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -17,7 +17,7 @@ const completed = {
   id: "turn", status: "completed", items: [], itemsView: "full", error: null,
   startedAt: null, completedAt: null, durationMs: null,
 };
-const command = (id: string, text: string, output: string | null = null): ThreadItem => ({
+const command = (id: string, text: string, output: string | null = null): Extract<ThreadItem, { type: "commandExecution" }> => ({
   type: "commandExecution", id, command: text, cwd: root, source: "agent",
   status: "completed", commandActions: [], exitCode: 0, aggregatedOutput: output,
   pluginId: null, scriptPath: null, processId: null, durationMs: null,
@@ -86,7 +86,7 @@ describe("the plain Work view", () => {
       });
       server.notify("item/completed", {
         threadId: "task", turnId: "turn",
-        item: command("check", "ragon desk check report.docx", "4 pages\ntmp/check/report.docx/page-1.png\n/outside/tmp/check/report.docx/ignore.png"),
+        item: command("check", "ragon desk check report.docx", "Opened report.docx.\n4 pages.\n\ntmp/check/report.docx/page-1.png\n/outside/tmp/check/report.docx/ignore.png"),
       });
       entries = [...entries, file("report.docx")];
 
@@ -121,6 +121,22 @@ describe("the plain Work view", () => {
       stop();
       session.stop();
     }
+  });
+
+  it("uses the measured PDF page count when the filename contains a different count", () => {
+    const checked = command("check", 'ragon desk check "12 pages.pdf"', "Opened 12 pages.pdf.\n1 page.\n");
+    expect(describeDeskCommand(checked, root).text).toBe("Checked 12 pages.pdf: 1 page, no problems");
+  });
+
+  it("leaves out the page count when only the text excerpt contains one", () => {
+    const checked = command("check", "ragon desk check report.docx", [
+      "Looked at as text only: LibreOffice is not installed",
+      "Page count and empty pages are unavailable without a rendered document.",
+      "",
+      "Text excerpt",
+      "12 pages.",
+    ].join("\n"));
+    expect(describeDeskCommand(checked, root).text).toBe("Checked report.docx: no problems");
   });
 
   it("keeps the preview on the latest output, including an opaque script or an unopened subfolder", async () => {

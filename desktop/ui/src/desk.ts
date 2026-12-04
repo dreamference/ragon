@@ -456,8 +456,17 @@ export function describeDeskCommand(
   if (checked) {
     const name = baseName(checked);
     if (running) return { text: `Checking ${name}…`, status };
-    const countMatch = /(\d+)\s+(pages?|slides?|sheets?)\b/i.exec(item.aggregatedOutput ?? "");
-    const count = countMatch ? `${countMatch[1]} ${countMatch[2].toLowerCase()}` : null;
+    // The checker prints facts after its opening line and before findings or a blank line.
+    const [, ...reportLines] = (item.aggregatedOutput ?? "").split(/\r?\n/);
+    let count: string | null = null;
+    for (const line of reportLines) {
+      if (!line || line.startsWith("- ")) break;
+      const match = /^(\d+ (?:pages?|slides?|sheets?))\.$/.exec(line);
+      if (match) {
+        count = match[1];
+        break;
+      }
+    }
     if (!failed) return { text: count ? `Checked ${name}: ${count}, no problems` : `Checked ${name}: no problems`, status: "completed" };
     if (item.exitCode === 2) return { text: `Checked ${name}: could not open`, status: "failed" };
     return { text: count ? `Checked ${name}: ${count}, problems found` : `Checked ${name}: problems found`, status: "failed" };
