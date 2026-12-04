@@ -39,6 +39,8 @@ pub struct PathStat {
     pub mtime: u64,
 }
 
+pub type BackupEntries<'a> = Box<dyn Iterator<Item = io::Result<String>> + 'a>;
+
 pub trait Host {
     fn read_file(&self, path: &str) -> io::Result<String>;
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput>;
@@ -67,14 +69,8 @@ pub trait Host {
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)>;
     /// The names (not paths) in a directory, sorted.
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>>;
-    /// Backup enumeration must report incomplete reads and may cap the snapshot walk.
-    fn list_backup_dir(&self, path: &str, limit: usize) -> io::Result<Vec<String>> {
-        let names = self.list_dir(path)?;
-        if names.len() > limit {
-            return Err(io::Error::other("snapshot exceeds the entry limit"));
-        }
-        Ok(names)
-    }
+    /// Stream unsorted backup names, reporting errors that make the listing incomplete.
+    fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>>;
     /// Seconds since the Unix epoch.
     fn now_unix(&self) -> u64;
     /// Whether a kernel PSI trigger can be armed on /proc/pressure/memory (§3.5).
@@ -244,21 +240,16 @@ impl Host for RealHost {
         Ok(names)
     }
 
-    fn list_backup_dir(&self, path: &str, limit: usize) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(path)? {
-            if names.len() == limit {
-                return Err(io::Error::other("snapshot exceeds the entry limit"));
-            }
-            let name = entry?.file_name().into_string().map_err(|_| {
+    fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
+        let entries = std::fs::read_dir(path)?.map(|entry| {
+            entry?.file_name().into_string().map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     "directory entry name is not UTF-8",
                 )
-            })?;
-            names.push(name);
-        }
-        Ok(names)
+            })
+        });
+        Ok(Box::new(entries))
     }
 
     fn now_unix(&self) -> u64 {

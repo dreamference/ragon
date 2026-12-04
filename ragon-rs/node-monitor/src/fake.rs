@@ -1,7 +1,7 @@
 //! A scripted `Host` for the tests: files, commands, HTTP answers and filesystems are tables, and
 //! anything not in a table fails like a missing thing on a real machine.
 
-use crate::host::{CmdOutput, FsStat, Host, HttpResponse, PathStat};
+use crate::host::{BackupEntries, CmdOutput, FsStat, Host, HttpResponse, PathStat};
 use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
@@ -156,6 +156,10 @@ impl Host for FakeHost {
             .get(path)
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+    fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
+        let names = self.dirs.get(path).ok_or(io::ErrorKind::NotFound)?;
+        Ok(Box::new(names.iter().cloned().map(Ok)))
     }
     fn stat_path(&self, path: &str) -> io::Result<Option<PathStat>> {
         if let Some(kind) = self.stat_errors.get(path) {

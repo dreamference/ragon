@@ -10,7 +10,7 @@
 //! tells that row which sources need it.
 
 use crate::fleet_config::FleetConfig;
-use crate::host::{Host, PathStat};
+use crate::host::{BackupEntries, Host};
 use crate::{Item, State, Weight};
 use serde_json::json;
 use std::io::{self, ErrorKind};
@@ -18,7 +18,7 @@ use std::io::{self, ErrorKind};
 const HOUR: u64 = 3600;
 /// The forge backs up nightly (`ragon-forge-backup.timer`).
 const FORGE_EVERY_SECS: u64 = 24 * HOUR;
-/// Bounds on snapshot sizing. The newest timestamp is still chosen from every eligible name.
+/// Bounds on snapshot candidates and the nested walk. Freshness still uses every eligible name.
 const MAX_ENTRIES: usize = 5000;
 const MAX_DEPTH: usize = 32;
 
@@ -47,15 +47,28 @@ fn forge_enabled(host: &dyn Host, config_dir: &str) -> io::Result<bool> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(e),
     };
+    if let Ok(config) = text.parse::<toml::Table>() {
+        return Ok(config
+            .get("forge")
+            .and_then(toml::Value::as_table)
+            .and_then(|forge| forge.get("enabled"))
+            .and_then(toml::Value::as_bool)
+            != Some(false));
+    }
+
+    // Like the forge, honor the switch its writer emits even if the rest of the TOML is broken.
     let mut in_forge = false;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.starts_with('[') {
             in_forge = line.split_whitespace().collect::<String>() == "[forge]";
         } else if in_forge
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "enabled"
+            && line
+                .split('=')
+                .next()
+                .is_some_and(|key| key.trim() == "enabled")
         {
+            let value = line.split_once('=').map_or(line, |(_, value)| value);
             return Ok(!value.trim().eq_ignore_ascii_case("false"));
         }
     }
@@ -235,9 +248,14 @@ fn snapshot_size(
             "snapshot exceeds the directory depth limit",
         ));
     }
-    let names = host.list_backup_dir(path, *remaining)?;
-    *remaining -= names.len();
-    names.iter().try_fold(0_u64, |total, name| {
+    let names = host
+        .backup_entries(path)?
+        .take(*remaining + 1)
+        .collect::<io::Result<Vec<_>>>()?;
+    *remaining = remaining
+        .checked_sub(names.len())
+        .ok_or_else(|| io::Error::other("snapshot exceeds the entry limit"))?;
+    names.into_iter().try_fold(0_u64, |total, name| {
         let child = format!("{path}/{name}");
         let bytes = match host.stat_path(&child)? {
             Some(st) if st.is_dir => snapshot_size(host, &child, depth - 1, remaining)?,
@@ -253,47 +271,65 @@ fn snapshot_size(
 #[derive(Default)]
 struct Newest {
     mtime: u64,
-    candidates: Vec<(String, PathStat)>,
+    largest_file: u64,
+    snapshots: Vec<String>,
+    too_many_snapshots: bool,
 }
 
 impl Newest {
     /// When timestamps match, use the larger backup.
-    fn size(self, host: &dyn Host) -> io::Result<u64> {
+    fn size(self, host: &dyn Host, dir: &str) -> io::Result<u64> {
+        if self.too_many_snapshots {
+            return Err(io::Error::other("newest snapshots exceed the entry limit"));
+        }
         let mut remaining = MAX_ENTRIES;
-        self.candidates
+        self.snapshots
             .into_iter()
-            .try_fold(0, |largest, (path, st)| {
-                let bytes = if st.is_dir {
-                    snapshot_size(host, &path, MAX_DEPTH, &mut remaining)?
-                } else {
-                    st.size
-                };
+            .try_fold(self.largest_file, |largest, name| {
+                let bytes =
+                    snapshot_size(host, &format!("{dir}/{name}"), MAX_DEPTH, &mut remaining)?;
                 Ok(largest.max(bytes))
             })
     }
 }
 
 /// Find the newest timestamp before inspecting the contents of any snapshot.
-fn newest(host: &dyn Host, dir: &str, names: &[String]) -> io::Result<Newest> {
-    let has_visible = names.iter().any(|name| !name.starts_with('.'));
-    let mut newest = Newest::default();
-    for name in names
-        .iter()
-        .filter(|name| !has_visible || !name.starts_with('.'))
-    {
-        let path = format!("{}/{name}", dir.trim_end_matches('/'));
-        let Some(st) = host.stat_path(&path)? else {
+fn newest(
+    host: &dyn Host,
+    source: &Source,
+    names: BackupEntries<'_>,
+) -> io::Result<(bool, Option<Newest>)> {
+    let dir = source.path.trim_end_matches('/');
+    let mut has_entries = false;
+    let mut newest: Option<Newest> = None;
+    for name in names {
+        let name = name?;
+        if source.origin == "forge" && name.starts_with(".receiving-") {
+            continue;
+        }
+        has_entries = true;
+        let Some(st) = host.stat_path(&format!("{dir}/{name}"))? else {
             continue;
         };
-        if st.mtime > newest.mtime {
-            newest.candidates.clear();
-            newest.mtime = st.mtime;
+        let latest = newest.get_or_insert_with(Newest::default);
+        if st.mtime < latest.mtime {
+            continue;
         }
-        if st.mtime == newest.mtime {
-            newest.candidates.push((path, st));
+        if st.mtime > latest.mtime {
+            latest.mtime = st.mtime;
+            latest.largest_file = 0;
+            latest.snapshots.clear();
+            latest.too_many_snapshots = false;
+        }
+        if !st.is_dir {
+            latest.largest_file = latest.largest_file.max(st.size);
+        } else if latest.snapshots.len() < MAX_ENTRIES {
+            latest.snapshots.push(name);
+        } else {
+            latest.too_many_snapshots = true;
         }
     }
-    Ok(newest)
+    Ok((has_entries, newest))
 }
 
 fn no_receipts(source: &Source) -> Item {
@@ -352,19 +388,11 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
         _ => {}
     }
     // 3. Readable and not empty. A receive in progress is never a published copy.
-    let mut names = match host.list_backup_dir(dest, usize::MAX) {
-        Ok(n) => n,
+    let names = match host.backup_entries(dest) {
+        Ok(names) => names,
         Err(e) => return red(source, format!("{dest} unreadable: {}", e.kind())),
     };
-    names.retain(|name| source.origin != "forge" || !name.starts_with(".receiving-"));
-    if names.is_empty() {
-        if source.every_secs.is_none() {
-            return no_receipts(source);
-        }
-        return red(source, format!("{dest} is empty"));
-    }
-    // 4. The newest entry is young enough, for sources with a delivery schedule.
-    let newest = match newest(host, dest, &names) {
+    let (has_entries, newest) = match newest(host, source, names) {
         Ok(found) => found,
         Err(e) => {
             return red(
@@ -373,9 +401,16 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
             );
         }
     };
-    if newest.candidates.is_empty() {
-        return red(source, format!("{dest} has no regular files or snapshots"));
+    if !has_entries {
+        if source.every_secs.is_none() {
+            return no_receipts(source);
+        }
+        return red(source, format!("{dest} is empty"));
     }
+    let Some(newest) = newest else {
+        return red(source, format!("{dest} has no regular files or snapshots"));
+    };
+    // 4. The newest entry is young enough, for sources with a delivery schedule.
     let age = host.now_unix().saturating_sub(newest.mtime);
     if let Some(limit) = source.every_secs.map(allowed_age)
         && age > limit
@@ -386,7 +421,7 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
         );
     }
     // 5. Larger than zero.
-    let size = match newest.size(host) {
+    let size = match newest.size(host, dest.trim_end_matches('/')) {
         Ok(size) => size,
         Err(e) => {
             return Item::new(
@@ -630,6 +665,46 @@ mod tests {
     }
 
     #[test]
+    fn large_file_tie_uses_the_largest_file() {
+        let mut h = tree(2 * GIB, 60);
+        let mut names = Vec::new();
+        for index in 0..(2 * MAX_ENTRIES) {
+            let name = format!("tied-{index}.tar");
+            h = h.stat(&format!("/mnt/bk/{name}"), false, GIB, NOW - 60);
+            names.push(name);
+        }
+        names.push("n.tar".into());
+        h.dirs.insert("/mnt/bk".into(), names);
+        let item = probe_source(&h, &src(false, 86400));
+        assert_eq!(item.state, State::Ok, "{}", item.detail);
+        assert_eq!(item.values["newest_bytes"], 2 * GIB);
+    }
+
+    #[test]
+    fn an_oversized_snapshot_tie_only_limits_the_newest_timestamp() {
+        let mut h = tree(GIB, 60);
+        let mut names = Vec::new();
+        for index in 0..=MAX_ENTRIES {
+            let name = format!("snapshot-{index}");
+            h = h.stat(&format!("/mnt/bk/{name}"), true, 0, NOW - 120);
+            names.push(name);
+        }
+        let source = src(false, 86400);
+        h.dirs.insert("/mnt/bk".into(), names);
+        let item = probe_source(&h, &source);
+        assert_eq!(item.state, State::Unknown);
+        assert!(
+            item.detail
+                .contains("newest snapshots exceed the entry limit")
+        );
+
+        h.dirs.get_mut("/mnt/bk").unwrap().push("n.tar".into());
+        let item = probe_source(&h, &source);
+        assert_eq!(item.state, State::Ok, "{}", item.detail);
+        assert_eq!(item.values["newest_bytes"], GIB);
+    }
+
+    #[test]
     fn an_unreadable_free_space_is_unknown_not_ok() {
         let mut h = tree(GIB, 60);
         h.fs.clear();
@@ -709,6 +784,28 @@ enabled = false
     }
 
     #[test]
+    fn forge_enablement_matches_toml_and_keeps_the_malformed_file_fallback() {
+        for config in [
+            "[forge]\nenabled = false\n",
+            "forge.enabled = false\n",
+            "\"forge\". 'enabled' = false\n",
+            "forge = { enabled = false }\n",
+            "invalid = [\n[forge]\nenabled = FALSE # switched off\n",
+        ] {
+            let h = forge("record").file(FORGE_CONFIG, config);
+            assert!(forge_items(&h).is_empty(), "{config:?}");
+        }
+        for config in [
+            "[forge]\nenabled = \"false\"\n",
+            "[[forge]]\nenabled = false\n",
+            "[forge]\nenabled = true\n",
+        ] {
+            let h = forge("record").file(FORGE_CONFIG, config);
+            assert_eq!(forge_items(&h).len(), 1, "{config:?}");
+        }
+    }
+
+    #[test]
     fn optional_receipts_distinguish_absence_and_staging_from_access_errors() {
         let mut h = forge("mirror");
         assert_eq!(forge_items(&h)[0].state, State::Off);
@@ -766,12 +863,16 @@ enabled = false
     }
 
     #[test]
-    fn a_newer_hidden_entry_and_same_second_marker_do_not_hide_a_backup() {
+    fn forge_receive_staging_does_not_hide_a_published_backup() {
         let h = tree(GIB, 60)
             .dir("/mnt/bk", &[".receiving-new", "n.done", "n.tar"])
             .stat("/mnt/bk/.receiving-new", true, 4096, NOW)
             .stat("/mnt/bk/n.done", false, 0, NOW - 60);
-        let item = probe_source(&h, &src(false, 86400));
+        let source = Source {
+            origin: "forge",
+            ..src(false, 86400)
+        };
+        let item = probe_source(&h, &source);
         assert_eq!(item.state, State::Ok, "{}", item.detail);
         assert_eq!(item.values["newest_bytes"], GIB);
     }
@@ -782,6 +883,22 @@ enabled = false
             .dir("/mnt/bk", &[".backup"])
             .stat("/mnt/bk/.backup", false, GIB, NOW);
         assert_eq!(probe_source(&h, &src(false, 86400)).state, State::Ok);
+    }
+
+    #[test]
+    fn the_newest_dotfile_in_a_parsed_additions_folder_is_used() {
+        let h = tree(GIB, 40 * 86400)
+            .dir("/mnt/bk", &["n.tar", ".fresh.tar"])
+            .stat("/mnt/bk/.fresh.tar", false, 2 * GIB, NOW - 60);
+        let config = crate::fleet_config::parse(
+            "[[backup]]\nnode = \"n1\"\npath = \"/mnt/bk\"\nevery = \"1h\"\n",
+            crate::fleet_config::Context::default(),
+        )
+        .unwrap();
+        let items = probe(&h, "n1", &[], &config);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].state, State::Ok, "{}", items[0].detail);
+        assert_eq!(items[0].values["newest_bytes"], 2 * GIB);
     }
 
     #[test]
