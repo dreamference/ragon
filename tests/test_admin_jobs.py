@@ -17,6 +17,7 @@ from threading import Event
 import pytest
 
 from dreamference.admin import jobs as jobs_module
+from dreamference.admin import runner as runner_module
 from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
 
@@ -709,6 +710,161 @@ def test_runner_captures_job_output_and_scrubs_all_persisted_outputs(manager, ca
     persisted = out + err + text + json.dumps(stored)
     assert SECRET not in persisted
     assert all(line not in persisted for line in secret.splitlines())
+
+
+@pytest.mark.parametrize("writer", ["stdout", "stderr", "fd1", "fd2"])
+@pytest.mark.parametrize(
+    "prefix_len",
+    [jobs_module.UNIT_LINE_MAX_BYTES - 10, 4096 - 10],
+    ids=["line_cap_64k", "pipe_chunk_4k"],
+)
+@pytest.mark.parametrize(
+    "secret",
+    [SECRET, f"{SECRET}\nanother planted line"],
+    ids=["single_line", "multiline"],
+)
+def test_runner_scrubs_secrets_straddling_line_cap_and_read_boundaries(
+    manager, writer, prefix_len, secret
+):
+    record = start(inputs={"model": "m1", "credential": secret}, secret_fields=("credential",))
+    job_id = record["id"]
+
+    def function(inputs, progress, log):
+        payload = "x" * prefix_len + inputs["credential"] + "tail"
+        if writer == "stdout":
+            sys.stdout.write(payload)
+            sys.stdout.flush()
+        elif writer == "stderr":
+            sys.stderr.write(payload)
+            sys.stderr.flush()
+        elif writer == "fd1":
+            os.write(1, payload.encode())
+        else:
+            os.write(2, payload.encode())
+        return {"ok": True}
+
+    assert AdminRunner.run_job(job_id, function) == 0
+    text = (AdminJobs.job_dir(job_id) / "log.txt").read_text(encoding="utf-8")
+    joined = text.replace("\n", "")
+    assert SECRET not in text
+    assert SECRET not in joined
+    assert SECRET[:10] not in joined and SECRET[10:] not in joined
+    assert "another planted line" not in joined
+    assert joined == "x" * prefix_len + "<secret>tail"
+    assert SECRET not in every_text(Path.home())
+
+
+def test_runner_scrubs_utf8_and_overlapping_secrets_across_chunk_splits(manager):
+    utf8_secret = f"{SECRET}-\U0001f511-\u00e9"
+    short_secret = "12ABCD_short_secret"
+    long_secret = "CD_short_secret_EXTENDED"
+    trailing_nl_secret = f"{SECRET}_line\n"
+    record = start(
+        inputs={
+            "model": "m1",
+            "s_utf8": utf8_secret,
+            "s_short": short_secret,
+            "s_long": long_secret,
+            "s_nl": trailing_nl_secret,
+        },
+        secret_fields=("s_utf8", "s_short", "s_long", "s_nl"),
+    )
+    job_id = record["id"]
+    # Position the 4-byte emoji so byte 4096 splits inside its UTF-8 sequence.
+    utf8_prefix_bytes = 4096 - len(f"{SECRET}-".encode()) - 2
+
+    def function(inputs, progress, log):
+        os.write(1, (b"a" * utf8_prefix_bytes) + inputs["s_utf8"].encode() + b" done\n")
+        os.write(1, b"overlap: 12AB" + inputs["s_long"].encode() + b"\n")
+        log(f"hook trailing nl: {inputs['s_nl']}")
+        return {"ok": True}
+
+    assert AdminRunner.run_job(job_id, function) == 0
+    text, _ = AdminJobs.read_log(job_id)
+    joined = text.replace("\n", "")
+    for leaked in (utf8_secret, SECRET, short_secret, long_secret, trailing_nl_secret.strip()):
+        assert leaked not in text and leaked not in joined
+    assert "<secret> done" in text
+    assert "overlap: 12AB<secret>" in text
+    assert "hook trailing nl: <secret>" in text
+
+    crlf_secret = f"{SECRET}\r\ncrlf planted line"
+    second = start(inputs={"model": "m1", "credential": crlf_secret}, secret_fields=("credential",))
+
+    def exit_with_secret(inputs, progress, log):
+        os.write(1, f"lf variant: {SECRET}\ncrlf planted line\n".encode())
+        raise SystemExit(f"aborted {inputs['credential']}")
+
+    assert AdminRunner.run_job(second["id"], exit_with_secret) == 1
+    second_stored = AdminJobs.read(second["id"])
+    second_log, _ = AdminJobs.read_log(second["id"])
+    assert second_stored["state"] == "failed"
+    assert second_stored["result"] == {"ok": False, "error": "aborted <secret>"}
+    assert "lf variant: <secret>" in second_log
+    assert SECRET not in every_text(Path.home())
+    assert "crlf planted line" not in every_text(Path.home())
+
+
+def test_multiline_secret_job_streams_live_output_in_order_without_tempfiles(manager, monkeypatch):
+    monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 2048)
+    monkeypatch.setattr(
+        runner_module.tempfile,
+        "TemporaryFile",
+        lambda *args, **kwargs: pytest.fail("run_job must stream without TemporaryFile"),
+    )
+    secret = f"{SECRET}\nanother planted line"
+    record = start(inputs={"model": "m1", "credential": secret}, secret_fields=("credential",))
+    job_id = record["id"]
+    first_live_logged = Event()
+    scrubbed_live_logged = Event()
+    first_half_drained = Event()
+    append_log = AdminJobs._append_log
+    advance_scrubbed = AdminJobs._advance_scrubbed
+    first_half = f"live stderr: {SECRET}\n"
+
+    def observe_append(target_id, lines, hidden=None):
+        append_log(target_id, lines, hidden)
+        if "live stdout before return" in lines:
+            first_live_logged.set()
+        if "live stderr: <secret>" in lines:
+            scrubbed_live_logged.set()
+
+    def observe_advance(cls, scrubbed, raw, hidden, compiled, *, flush_all=False):
+        result = advance_scrubbed(scrubbed, raw, hidden, compiled, flush_all=flush_all)
+        if result[1].endswith(f"{SECRET}\n"):
+            first_half_drained.set()
+        return result
+
+    monkeypatch.setattr(AdminJobs, "_append_log", staticmethod(observe_append))
+    monkeypatch.setattr(AdminJobs, "_advance_scrubbed", classmethod(observe_advance))
+
+    def function(inputs, progress, log):
+        for index in range(120):
+            print(f"verbose preamble {index:03d}")
+        print("live stdout before return", flush=True)
+        assert first_live_logged.wait(timeout=5)
+        os.write(2, first_half.encode())
+        assert first_half_drained.wait(timeout=5)
+        mid_log, _ = AdminJobs.read_log(job_id)
+        assert "live stdout before return" in mid_log
+        assert SECRET not in mid_log
+        os.write(2, b"another planted line\n")
+        assert scrubbed_live_logged.wait(timeout=5)
+        live_log, _ = AdminJobs.read_log(job_id)
+        assert "live stderr: <secret>" in live_log
+        assert len(live_log.encode()) <= 2048
+        assert SECRET not in live_log and "another planted line" not in live_log
+        assert SECRET not in every_text(Path.home())
+        log("hook after live output")
+        return {"ok": True}
+
+    assert AdminRunner.run_job(job_id, function) == 0
+    text, _ = AdminJobs.read_log(job_id)
+    assert len(text.encode()) <= 2048
+    assert SECRET not in text and "another planted line" not in text
+    lines = text.splitlines()
+    assert lines.index("live stdout before return") < lines.index("hook after live output")
+    assert "live stderr: <secret>" in lines
 
 
 def test_fields_named_like_a_secret_are_hidden_when_the_caller_leaves_them_out(manager):
