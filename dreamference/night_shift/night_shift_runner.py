@@ -140,7 +140,9 @@ class NightShiftRunner:
             if local_tasks:
                 idle = settings.idle_minutes if idle_minutes is None else idle_minutes
                 cls.ignore_sessions = ignore_sessions
-                reason = cls.admit(vllm_host, ragon_bin, idle, end)
+                reason = cls.admit(vllm_host, ragon_bin, idle, end) or BackgroundQuietHours.refusal(
+                    "night"
+                )
                 if reason:
                     # The tasks on other nodes are still waited for below.
                     notes.append(f"Not run: {reason}. The tasks stay queued for the next night.")
@@ -329,10 +331,6 @@ class NightShiftRunner:
         """
         if not settings.index:
             return
-        quiet = BackgroundQuietHours.refusal("index")
-        if quiet:
-            notes.append(f"Code indexes not refreshed: {quiet}.")
-            return
         binary = cls.index.executable()
         if binary is None:
             return
@@ -344,6 +342,9 @@ class NightShiftRunner:
             if task.get("repo") and task["repo"] not in repos:
                 repos.append(task["repo"])
         for repo in repos:
+            if quiet := BackgroundQuietHours.refusal("index"):
+                notes.append(f"Code indexes not refreshed: {quiet}.")
+                return
             # Never more than half of what is left of the window: the tasks are what it is for.
             budget = min(settings.index_timeout_s, (end.timestamp() - time.time()) / 2)
             if budget < MIN_INDEX_BUDGET_S:
@@ -441,6 +442,10 @@ class NightShiftRunner:
             ]
             if queue and free:
                 lane, reason = cls._pick_lane(free, ragon_bin, active, settings)
+                if lane is not None and (quiet := BackgroundQuietHours.refusal("night")):
+                    notes.append(f"Not run: {quiet}. Queued tasks stay for the next night.")
+                    queue.clear()
+                    continue
                 if lane is not None:
                     task = queue.pop(0)
                     deadline = min(end_ts, time.time() + settings.task_timeout_s)
