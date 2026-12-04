@@ -39,15 +39,6 @@ DEFAULT_MODEL_ALIAS: Final[str] = "qwen3.8-27b-nvfp4-dflash2"
 # start` launches both.
 DEFAULT_DIFFUSION_MODEL_ALIAS: Final[str] = "tiny-a2d-coder-0.5b-diffusion"
 
-# Whether Ragon uses a diffusion model at all. Off: the only one that fits beside
-# the main model (Tiny-A2D 0.5B) was measured unusable in every role tried (FAST_TOOLS §1,
-# COMPACTION §9.3), so it cost memory and a download for nothing. Off means it is never started
-# or downloaded, a leftover container is removed, and nothing names it to the user: no
-# `diffusion-model` command, no `server start` flags, no endpoint row, no entry in `model list`.
-# The code stays, for a capable diffusion model later (FAST_TOOLS §3); setting this to True
-# restores all of it.
-DIFFUSION_ENABLED: Final[bool] = False
-
 # The production recipe: the SGLang launch of qwen3.8-27b-nvfp4-dflash2. A module constant so an
 # entry measured against it (the all-NVFP4 checkpoint, specs/DREAMFERENCE_MODELS.md §2.2)
 # can take it whole and change only the checkpoint, which is what makes that A/B fair.
@@ -1285,15 +1276,16 @@ class ModelMatrixRegistry:
 
     @classmethod
     def diffusion_enabled(cls) -> bool:
-        """Reports whether Ragon serves, downloads and shows diffusion models at all.
-
-        Read through this method rather than the constant, at call time, so every caller sees
-        the same switch and a test can turn it on in one place.
+        """Reports whether this node has opted in to diffusion serving, downloads and listing.
 
         Returns:
-            bool: The value of DIFFUSION_ENABLED.
+            bool: Whether the user config enables the experimental diffusion sidecar.
         """
-        return DIFFUSION_ENABLED
+        # The config package also uses the model registry for its default model.
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+        from dreamference.config.labs_registry import DIFFUSION_SIDECAR, LabsRegistry
+
+        return LabsRegistry.enabled(DIFFUSION_SIDECAR, ConfigPathResolver.user_path())
 
     @classmethod
     def is_offered(cls, model_key: str) -> bool:
