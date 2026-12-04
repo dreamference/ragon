@@ -1021,10 +1021,21 @@ def test_capping_preserves_a_concurrent_unit_output_append(manager, monkeypatch)
 def test_unit_stdout_and_stderr_are_captured_scrubbed_and_capped(manager, monkeypatch):
     monkeypatch.setattr(jobs_module, "LOG_CAP_BYTES", 2048)
     record = start(inputs={"model": "m1", "token": SECRET}, secret_fields=("token",))
+    burst_logged = Event()
+    append_log = AdminJobs._append_log
+
+    def observe_append(job_id, lines, hidden=None):
+        append_log(job_id, lines, hidden)
+        if "stdout chunk 249" in lines:
+            burst_logged.set()
+
+    monkeypatch.setattr(AdminJobs, "_append_log", staticmethod(observe_append))
 
     def function(inputs, progress, log):
         for n in range(250):
             print(f"stdout chunk {n}")
+        # A late drain of the burst could push the stderr markers out of the capped log.
+        assert burst_logged.wait(timeout=5), "stdout burst was never logged"
         sys.stdout.write("split ")
         print(f"stderr chunk with {inputs['token']}", file=sys.stderr)
         sys.stdout.write("stdout line\n")
