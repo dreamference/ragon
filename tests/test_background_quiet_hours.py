@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, time, timedelta, timezone
 from pathlib import Path
+from subprocess import TimeoutExpired
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +19,10 @@ from dreamference.night_shift import (
 )
 from dreamference.night_shift.background_quiet_hours import KINDS
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.swe_bench import SweBenchRunner
+from dreamference.swe_bench import SweBenchRunner, swe_bench_settings
+from dreamference.swe_bench.swe_bench_command import SweBenchCommand
+from dreamference.swe_bench.swe_bench_evaluator import SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
 
 
 def _config(tmp_path: Path, span: str | None) -> Path:
@@ -121,6 +125,26 @@ def test_all_real_start_paths_refuse_before_work(tmp_path, node_config, clock, c
     smoke.assert_not_called()
 
 
+def test_benchmark_smoke_rechecks_admission_before_grading(node_config, clock, capsys):
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    clock.return_value = _at(21, 59)
+
+    def installed_version():
+        clock.return_value = _at(22)
+        return swe_bench_settings.HARNESS_VERSION
+
+    with (
+        patch.object(SweBenchHarness, "rows", return_value=[{}]),
+        patch.object(SweBenchHarness, "installed_version", side_effect=installed_version),
+        patch.object(SweBenchEvaluator, "validate") as grade,
+        patch.object(SweBenchRunner, "run") as run,
+    ):
+        assert SweBenchCommand.smoke() == 1
+    grade.assert_not_called()
+    run.assert_not_called()
+    assert "background quiet hours" in capsys.readouterr().out
+
+
 def test_index_refresh_is_skipped_inside_the_hours(node_config, clock, tmp_path):
     node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
     notes: list[str] = []
@@ -210,3 +234,31 @@ def test_energy_runner_reads_and_changes_only_the_selected_node(node_config, mon
     assert answer["ok"] and "To undo, set 22:00-06:00 UTC" in answer["summary"]
     assert BackgroundQuietHours.read() is None
     assert "[night]" in node_config.read_text() and "other = true" in node_config.read_text()
+
+
+@pytest.mark.parametrize("monitor_binary", [None, "/mock/monitor"])
+def test_quiet_hours_load_and_clear_with_telemetry_unavailable(
+    node_config, monkeypatch, monitor_binary
+):
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    monkeypatch.setattr(NodeIdentity, "read", lambda: "node-1")
+    show = {"action": "energy.show", "inputs": {"node": "node-1", "period": "24h"}}
+    clear = {
+        "action": "quiet-hours.set",
+        "inputs": {"node": "node-1", "from": "00:00", "to": "00:00"},
+    }
+    with (
+        patch.object(MonitorCommand, "executable", return_value=monitor_binary),
+        patch(
+            "dreamference.admin.runner.subprocess.run", side_effect=TimeoutExpired("metrics", 10)
+        ),
+    ):
+        answer = AdminRunner.run(show, airgapped=False)
+        assert answer["ok"]
+        assert answer["fields"] == {
+            "quiet_hours": {"from": "22:00", "to": "06:00"},
+            "telemetry_unavailable": True,
+        }
+        answer = AdminRunner.run(clear, airgapped=False)
+        assert answer["ok"] and "To undo, set 22:00-06:00 UTC" in answer["summary"]
+        assert AdminRunner.run(show, airgapped=False)["fields"]["quiet_hours"] is None
