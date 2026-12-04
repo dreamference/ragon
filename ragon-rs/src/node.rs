@@ -178,6 +178,7 @@ pub struct Inputs {
     /// Whether NetBird's client says it is connected to its management. Asked only when the
     /// remembered node has its own overlay name, like `overlay`; it says why the overlay was silent.
     pub netbird_connected: bool,
+    pub network_error: Option<String>,
 }
 
 /// Where the tiers ended.
@@ -223,7 +224,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
     if inputs.is_node {
         return Resolution::Host(crate::DEFAULT_VLLM_HOST.to_string());
     }
-    if let Some(remembered) = inputs.remembered.as_ref().filter(|node| inputs.overlay && node.overlay_name_is_its_own()) {
+    if let Some(remembered) = inputs.remembered.as_ref().filter(|node| inputs.overlay && inputs.network_error.is_none() && node.overlay_name_is_its_own()) {
         return Resolution::Overlay { node: remembered.via_overlay() };
     }
     if let Some(remembered) = &inputs.remembered {
@@ -266,7 +267,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
                     "Node {} is known by its overlay name only ({}) and the overlay did not answer: {}",
                     label(remembered),
                     remembered.remote,
-                    overlay_silence(inputs.netbird_connected)
+                    inputs.network_error.as_deref().unwrap_or_else(|| overlay_silence(inputs.netbird_connected))
                 ));
             }
             let enrolled = if remembered.overlay_name_is_its_own() {
@@ -274,7 +275,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
                     "\nThis machine is enrolled for remote access to {} ({}), but the overlay did not answer: {}",
                     label(remembered),
                     remembered.remote,
-                    overlay_silence(inputs.netbird_connected)
+                    inputs.network_error.as_deref().unwrap_or_else(|| overlay_silence(inputs.netbird_connected))
                 )
             } else {
                 String::new()
@@ -510,9 +511,11 @@ pub fn inputs() -> Inputs {
     // NetBird is asked first so that, with the overlay down, the name is never sent to the
     // system's DNS servers.
     let enrolled = configured.is_none() && !is_node && remembered.as_ref().is_some_and(Node::overlay_name_is_its_own);
-    let netbird_connected = enrolled && locator::overlay_up();
+    let status = enrolled.then(locator::netbird_status).flatten();
+    let network_error = status.as_deref().and_then(|status| check_network(remembered.as_ref(), status).err());
+    let netbird_connected = network_error.is_none() && status.as_deref().is_some_and(locator::management_connected);
     let overlay = netbird_connected && remembered.as_ref().is_some_and(|node| resolves(&node.remote));
-    Inputs { configured, pinned: std::env::var(PIN_ENV).ok(), is_node, remembered, overlay, netbird_connected }
+    Inputs { configured, pinned: std::env::var(PIN_ENV).ok(), is_node, remembered, overlay, netbird_connected, network_error }
 }
 
 /// Whether `name` resolves; asked only while NetBird's client is connected.
@@ -627,6 +630,11 @@ pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&
     let Some(home) = home else {
         bail!("{}", overlay_refusal(node, &crate::auth::OverlayProof::NoPin));
     };
+    let saved = locator::remembered_at(&home.join(locator::NODE_FILE));
+    let identity = saved.as_ref().filter(|held| held.node == node.node && !held.remote_management.is_empty()).unwrap_or(node);
+    if !identity.remote_management.is_empty() {
+        check_network(Some(identity), &locator::netbird_status().unwrap_or_default()).map_err(anyhow::Error::msg)?;
+    }
     match crate::auth::prove_overlay(resolver, &node.remote, node.model_port, home, &node.node).await {
         Ok(proven) => {
             crate::proxy::bind_overlay(Some(proven.binding));
@@ -805,7 +813,12 @@ fn remember_node(node: &Node) {
     let now = chrono::Local::now();
     let mut node = node.clone();
     node.last_seen = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-    if let Some(existing) = locator::remembered_at(&path) {
+    if let Some(mut existing) = locator::remembered_at(&path) {
+        // A LAN advert can omit the management host learned at enrolment. The writer
+        // preserves it under the lock, so this alone does not require a rewrite.
+        if existing.node == node.node && node.remote_management.is_empty() {
+            existing.remote_management.clear();
+        }
         let same_day = existing.last_seen.get(..10) == node.last_seen.get(..10);
         if same_day && (Node { last_seen: String::new(), ..existing }) == (Node { last_seen: String::new(), ..node.clone() }) {
             return;
@@ -816,15 +829,27 @@ fn remember_node(node: &Node) {
     }
 }
 
-/// Remembers a node after `ragon node remote join`, with its overlay name.
+/// Remembers an enrolled node in the active client home.
 pub fn remember_enrolled(node: &Node) -> Result<(), String> {
     let path = locator::node_file().ok_or("could not resolve CODEX_HOME")?;
     write_node_file(&path, node).map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
-fn write_node_file(path: &Path, node: &Node) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+/// Serializes a join-file repair with another process remembering a LAN node.
+pub(crate) fn node_file_lock(home: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(home)?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(home.join(".node.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn write_node_file(path: &Path, node: &Node) -> std::io::Result<()> {
+    let _lock = node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    let mut node = node.clone();
+    if node.remote_management.is_empty() && !node.node.is_empty() {
+        if let Some(old) = locator::remembered_at(path).filter(|old| old.node == node.node) {
+            node.remote_management = old.remote_management;
+        }
     }
     let staging = path.with_file_name(format!(".{}.{}.tmp", locator::NODE_FILE, std::process::id()));
     std::fs::write(&staging, node.render())?;
@@ -985,12 +1010,37 @@ pub async fn run_cli(args: &[String]) -> i32 {
     }
 }
 
+/// The management URL belongs to the top-level management object NetBird reports.
+fn check_network(node: Option<&Node>, status: &str) -> Result<(), String> {
+    let Some(node) = node.filter(|node| !node.remote_management.is_empty()) else { return Ok(()) };
+    let parsed = serde_json::from_str::<serde_json::Value>(status).unwrap_or_default();
+    let management = &parsed["management"];
+    if management["connected"].as_bool() != Some(true) {
+        return Err(overlay_silence(false).into());
+    }
+    let host = management["url"].as_str().and_then(crate::remote_join::management_host)
+        .ok_or("NetBird did not report its management host.")?;
+    if !host.eq_ignore_ascii_case(&node.remote_management) {
+        return Err(format!("NetBird is connected to {host}, not to your node's network ({}).", node.remote_management));
+    }
+    Ok(())
+}
+
+fn peers_on_network(remembered: Option<&Node>, status: &str) -> Result<Vec<Node>, String> {
+    check_network(remembered, status)?;
+    Ok(locator::node_peers(status))
+}
+
 /// The node peers NetBird's client lists while it is connected to its management; empty when
 /// NetBird is absent, down or slow (bounded, [`locator::netbird_status`]). Nothing is resolved.
 fn listed_peers() -> Vec<Node> {
+    let remembered = locator::remembered();
     locator::netbird_status()
         .filter(|status| locator::management_connected(status))
-        .map(|status| locator::node_peers(&status))
+        .and_then(|status| match peers_on_network(remembered.as_ref(), &status) {
+            Ok(peers) => Some(peers),
+            Err(message) => { eprintln!("{message}"); None }
+        })
         .unwrap_or_default()
 }
 
@@ -1135,7 +1185,9 @@ async fn use_overlay(path: &Path, name: &str, yes: bool) -> i32 {
         return 1;
     }
     let remembered = locator::remembered_at(path);
-    let mut node = match adoption(&wanted, &locator::node_peers(&status), remembered.as_ref()) {
+    let candidate = peers_on_network(remembered.as_ref(), &status)
+        .and_then(|peers| adoption(&wanted, &peers, remembered.as_ref()));
+    let mut node = match candidate {
         Ok(node) => node,
         Err(message) => {
             eprintln!("{message}");
@@ -1449,6 +1501,7 @@ pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(
         search_port: port_record("search"),
         version: record("version").unwrap_or_default().to_string(),
         last_seen: String::new(),
+        remote_management: String::new(),
         remote: record("remote").unwrap_or_default().to_ascii_lowercase(),
     };
     // An overlay name that is not the node's own (`ragon-<its id>.`) is not kept.
@@ -1616,6 +1669,7 @@ mod tests {
                 search_port: Some(8888),
                 version: "0.9.0".to_string(),
                 last_seen: String::new(),
+                remote_management: String::new(),
                 remote: String::new(),
             },
             proto: 1,
@@ -2209,8 +2263,10 @@ mod tests {
         assert!(write_node_file(&path, &node).is_ok());
         assert_eq!(locator::remembered_at(&path), Some(node));
         // No staging file is left beside it.
-        let left: Vec<String> = std::fs::read_dir(dir.join("home")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(left, vec![locator::NODE_FILE.to_string()]);
+        let mut left: Vec<_> = std::fs::read_dir(dir.join("home")).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [".node.lock", locator::NODE_FILE]);
         assert_eq!(forget(&path), vec!["Forgotten. The next start looks for a node on the network again.".to_string()]);
         assert_eq!(forget(&path), vec!["No node was remembered.".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2251,6 +2307,37 @@ mod tests {
 
     fn enrolled() -> Node {
         Node { remote: "ragon-11111111-aaaa.netbird.selfhosted".to_string(), ..spark1().node }
+    }
+
+    #[test]
+    fn another_management_network_is_refused_before_using_peers() {
+        let mut node = enrolled();
+        node.remote_management = "home.example".into();
+        let status = |host: &str| serde_json::json!({"management": {"connected": true, "url": host}}).to_string();
+        assert!(check_network(Some(&node), &status("https://HOME.example:443")).is_ok());
+        let message = check_network(Some(&node), &status("https://other.example")).unwrap_err();
+        assert!(message.contains("other.example") && message.contains("home.example"));
+        assert!(peers_on_network(Some(&node), &status("https://other.example")).is_err());
+        assert!(check_network(Some(&node), &status("")).is_err());
+        assert!(check_network(Some(&node), "{}").is_err());
+        assert!(check_network(Some(&enrolled()), "{}").is_ok());
+    }
+
+    #[test]
+    fn another_network_skips_the_overlay_and_lan_refresh_keeps_the_management_name() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(locator::NODE_FILE);
+        let mut node = enrolled().via_overlay();
+        node.remote_management = "home.example".into();
+        let inputs = Inputs { remembered: Some(node.clone()), overlay: true, network_error: Some("different network".into()), ..Inputs::default() };
+        assert!(matches!(resolve(&inputs, &Fixed::new(vec![])), Resolution::Refused(line) if line.contains("different network")));
+        write_node_file(&path, &node).unwrap();
+        node.remote_management.clear();
+        write_node_file(&path, &node).unwrap();
+        assert_eq!(locator::remembered_at(&path).unwrap().remote_management, "home.example");
+        node.node = "another".into();
+        write_node_file(&path, &node).unwrap();
+        assert!(locator::remembered_at(&path).unwrap().remote_management.is_empty());
     }
 
     #[test]

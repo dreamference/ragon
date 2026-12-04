@@ -114,6 +114,7 @@ fn node(rng: &mut Rng) -> Option<Node> {
         search_port: (rng.below(2) == 0).then(|| port(rng)),
         version: text(rng),
         last_seen: text(rng),
+        remote_management: text(rng),
         remote,
     })
 }

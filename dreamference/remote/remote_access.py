@@ -52,6 +52,7 @@ from dreamference.remote.remote_settings import (
     RemoteSettings,
 )
 from dreamference.remote.remote_tunnel import RemoteTunnel
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 STORE_KEY_BYTES = 32
 RENEW_DAYS = 30
@@ -1152,6 +1153,10 @@ class RemoteAccess:
             Optional[Dict[str, Any]]: The bundle, or None.
         """
         options = options or BundleOptions()
+        tls = ModelGateTls.directory()
+        # Older nodes may not have issued one or both certificates yet.
+        gate_ca = tls / CA_CERT
+        web_ca = tls / "web-ca.pem"
         extra = {} if options.minutes is None else {"minutes": options.minutes}
         key = RemoteControlPlane.setup_key(
             record["dns_name"], token, f"client {client}", ephemeral=options.ephemeral, **extra
@@ -1160,6 +1165,8 @@ class RemoteAccess:
             return None
         return {
             "version": 1,
+            "gate_ca": gate_ca.read_text() if gate_ca.is_file() else "",
+            "web_ca": web_ca.read_text() if web_ca.is_file() else "",
             "node": node_id,
             "name": socket.gethostname(),
             "ca": RemoteCertificateAuthority.ca_certificate().read_text()
