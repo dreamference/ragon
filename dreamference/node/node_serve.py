@@ -141,6 +141,13 @@ class NodeServe:
 
         fcntl.flock(handle, fcntl.LOCK_EX)
 
+    @staticmethod
+    def admin_jobs_supported(platform: str | None = None) -> bool:
+        """Whether the member can run Admin jobs in Linux user units."""
+        from dreamference.admin.runner import LINUX, AdminRunner
+
+        return (platform or AdminRunner.platform_name()) == LINUX
+
     @classmethod
     def admin_platform_answer(
         cls, action: str, job: bool = False, platform: str | None = None
@@ -155,11 +162,11 @@ class NodeServe:
         Returns:
             dict | None: The runner's greyed answer (`ok` false, `greyed`, `reason`), never a missing action.
         """
-        from dreamference.admin.runner import LINUX, PLATFORM_NAMES, AdminRunner
+        from dreamference.admin.runner import PLATFORM_NAMES, AdminRunner
 
         platform = platform or AdminRunner.platform_name()
         grey = AdminRunner.platform_answer(action, platform)
-        if grey is None and job and platform != LINUX:
+        if grey is None and job and not cls.admin_jobs_supported(platform):
             reason = (
                 f"This node runs {PLATFORM_NAMES.get(platform, platform)}; "
                 "long actions run as jobs, which need Linux for now."

@@ -329,6 +329,9 @@ class NodeAdminHop:
         with AdminJobs.change_lock() as held:
             if not held:
                 return cls.hop_refused("busy_now")
+            # Without local job units the file lock alone covers the full changing action.
+            if not NodeServe.admin_jobs_supported():
+                return carry(envelope)
             try:
                 holder = AdminJobs.change_holder(
                     lambda record: cls.hop_changing(record.get("action"), record.get("inputs"))

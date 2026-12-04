@@ -493,6 +493,60 @@ def test_windows_and_mac_members_take_the_hop_and_grey_what_they_cannot_do(
     assert AdminRunner.platform_answer("model.download", platform) is None
 
 
+def test_windows_changes_serialize_without_a_posix_job_store(member, monkeypatch):
+    import os
+
+    from dreamference.admin.jobs import AdminJobs
+
+    if sys.platform != "win32":
+        monkeypatch.setitem(
+            sys.modules,
+            "msvcrt",
+            types.SimpleNamespace(LK_LOCK=1, locking=lambda fileno, mode, size: None),
+        )
+    monkeypatch.setattr(sys, "platform", "win32")
+    for flag in ("O_DIRECTORY", "O_NOFOLLOW"):
+        monkeypatch.delattr(os, flag, raising=False)
+
+    listdir = os.listdir
+    open_file = os.open
+
+    def windows_listdir(path):
+        if isinstance(path, int):
+            raise TypeError("listdir needs a path")
+        return listdir(path)
+
+    def windows_open(path, flags, mode=0o777):
+        return open_file(path, flags, mode)
+
+    monkeypatch.setattr(os, "listdir", windows_listdir)
+    monkeypatch.setattr(os, "open", windows_open)
+    nonces = _Nonces()
+    with AdminJobs.change_lock() as held:
+        assert held
+        assert _answer(_envelope("chat.start", key=OTHER_KEY))["refused"] == "bad_signature"
+        assert _answer(nonces("chat.start"))["refused"] == "busy_now"
+        assert _answer(nonces("server.start"), verb="start")["refused"] == "busy_now"
+        assert _answer(nonces("status"))["ok"]
+    assert member == ["status"]
+
+    start = nonces("server.start")
+    grey = _answer(start, verb="start")
+    assert grey["greyed"] and grey["reason"] == grey["summary"] and not grey["ok"]
+    assert _answer(start, verb="start")["refused"] == "used"
+
+    run = Hop.hop_run
+
+    def run_while_locked(envelope):
+        with AdminJobs.change_lock() as held:
+            assert not held
+        return run(envelope)
+
+    monkeypatch.setattr(Hop, "hop_run", staticmethod(run_while_locked))
+    assert _answer(nonces("chat.start"))["ok"]
+    assert member == ["status", "chat.start"]
+
+
 def test_windows_nonce_lock_failure_replies_and_never_runs_the_action(monkeypatch, capsys, member):
     def busy(fileno, mode, size):
         raise OSError("the file is locked")
