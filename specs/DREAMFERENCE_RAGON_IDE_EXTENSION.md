@@ -129,9 +129,9 @@ node
 
 Tried in order; the first that answers wins. The panel shows which one it used.
 
-1. **The setting `ragon.executable`**, when set. *Interface copied* from the upstream `chatgpt.cliExecutable`, but here it is a normal setting.
+1. **The setting `ragon.executable`**, when set. *Interface copied* from the upstream `chatgpt.cliExecutable`, but here it is a normal setting, declared with `"scope": "machine"` so a cloned workspace's `.vscode/settings.json` cannot name a program that runs on open. A set setting that names no file ends the search: the panel says so and no later step is tried, so a wrong explicit choice is never silently replaced by another binary.
 2. **`ragon` on `PATH`** of the extension host. In a remote window that is the remote machine's `PATH`.
-3. **The install locations** the installer uses: `~/.local/bin/ragon`; on macOS also the app bundle's `Contents/Resources/ragon`; on Windows `%LOCALAPPDATA%\Programs\Ragon\ragon.exe`. *The Windows path is unverified* against the Windows installer: row I2 checks it.
+3. **The install locations** the installer uses: `~/.local/bin/ragon`; on macOS also the app bundle's `Contents/Resources/ragon`; on Windows `%LOCALAPPDATA%\Programs\Ragon\bin\ragon.exe`, or `ragon.exe` under `RAGON_INSTALL_DIR` when that variable is set. *Verified* against `install.ps1` (row I2).
 4. **Nothing found:** the panel shows "Ragon is not installed on this machine", the install command, and a link to the release page. The link opens in the user's browser and is the only link the panel offers.
 
 **A local child already reaches the node.** On a paired client, `ragon` finds its node through the usual tiers, ending in mDNS (AGENTS.md "Nodes"), and talks to the node's gate for the model. The user's files stay on the machine where the editor has them.
