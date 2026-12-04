@@ -2,6 +2,7 @@ import type { AccountState } from "../account";
 import { en, type Area } from "./english";
 import { helpEn } from "./help/helpText";
 import { mockAudit, type AuditQuery } from "./pages/audit/auditSource";
+import { mockLabs, type LabsSource } from "./pages/labs/labsSource";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
@@ -57,7 +58,7 @@ export interface AdminTransport {
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
   cancel(id: string): void;
-  /** Read-only catalogue calls (class 1, no step-up): `audit.search` and `audit.export` answer with audit lines. */
+  /** Reads the selected node's structured catalogue fields. */
   read(node: string, action: string, args: Record<string, string>): Promise<unknown>;
 }
 
@@ -123,6 +124,7 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
     }
     return [node.id, { quietHours: span ? { ...span } : null, telemetryUnavailable: initial?.telemetryUnavailable === true }];
   }));
+  const labs = new Map<string, LabsSource>(nodes.map(node => [node.id, mockLabs()]));
   return {
     nodes, primary: nodes[0].id, preview: true,
     catalogue: node => node === nodes[0].id ? actions :
@@ -136,6 +138,13 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
       return token;
     },
     async run(request, token) {
+      // The Labs page's own change (class change, no step-up); it has no generic form.
+      if (request.action === "labs.set") {
+        const source = labs.get(request.node);
+        const { switch: name, on } = request.inputs;
+        if (!source || typeof name !== "string" || typeof on !== "boolean") throw new Error(en.failed);
+        return { summary: await source.set(name, on) };
+      }
       const action = this.catalogue(request.node).find(entry => entry.id === request.action);
       if (!nodes.some(node => node.id === request.node) || !action) throw new Error(en.failed);
       // The primary's resolved risk, never the page's: danger always, risky over the overlay.
@@ -197,7 +206,9 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
     },
     jobs: node => jobs.filter(job => job.node === node),
     async read(node, action, args) {
-      if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
+      const nodeLabs = labs.get(node);
+      if (!nodeLabs) throw new Error(en.failed);
+      if (action === "labs.list") return { switches: await nodeLabs.list() };
       const source = mockAudit();
       if (action === "audit.export") return source.exportLines(args.from ?? "", args.to ?? "");
       return source.search({ result: "any", ...args, from: args.from ?? "", to: args.to ?? "" } as AuditQuery);

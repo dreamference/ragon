@@ -1,10 +1,12 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { EnergyPage } from "./pages/energy/EnergyPage";
+import { LabsPage } from "./pages/labs/LabsPage";
+import { transportLabs } from "./pages/labs/labsSource";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -31,12 +33,14 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
+  const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   return <><h1>{en.page(areas[area], node.name)}</h1>
     {area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
+    : area === "labs" ? <LabsPage key={node.id} source={labs} />
     : actions.length ? actions.map(action =>
       <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;
