@@ -17,7 +17,7 @@
 use crate::{App, SERVICE_ADDR, http};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The protocol version answered when the client names none.
@@ -46,6 +46,10 @@ pub trait Backend {
     /// The thread's working folder, where the save verbs write.
     fn folder(&self) -> Option<PathBuf> {
         None
+    }
+    /// Additional project instruction filenames from the user's Codex config, in lowercase.
+    fn project_doc_names(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -77,6 +81,10 @@ impl Backend for Live {
     /// Codex starts the server in the session's folder; the variable overrides it.
     fn folder(&self) -> Option<PathBuf> {
         std::env::var_os(FOLDER_ENV).map(PathBuf::from).or_else(|| std::env::current_dir().ok())
+    }
+
+    fn project_doc_names(&self) -> Vec<String> {
+        ragon_airgapped::codex_home().map_or_else(Vec::new, |home| project_doc_names(&home))
     }
 
     #[cfg(unix)]
@@ -377,13 +385,37 @@ const AUTO_LOADED: &[&str] = &[
     "ragon-code.toml", "dreamference.toml", "settings.json",
 ];
 
+/// File extensions that source, script and configuration loaders recognize.
+const AUTO_LOADED_EXTENSIONS: &[&str] = &[
+    "py", "pyc", "pyw", "pth", "pyd", "so", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx",
+    "node", "sh", "bash", "zsh", "ps1", "bat", "cmd", "toml", "json", "yaml", "yml", "ini", "cfg",
+];
+const SAVED_SUFFIX: &str = ".saved";
+
+fn project_doc_names(codex_home: &Path) -> Vec<String> {
+    let Some(config) = std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+    else {
+        return Vec::new();
+    };
+    config
+        .get("project_doc_fallback_filenames")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .map(str::to_lowercase)
+        .collect()
+}
+
 /// The longest file name kept, in bytes (file systems allow 255).
 const MAX_NAME_BYTES: usize = 200;
 
 /// One path component: no directories, no control or reserved characters, no leading or trailing
 /// dots, at most [`MAX_NAME_BYTES`] bytes, no Windows device name, and never a name that an agent or
-/// a toolchain loads automatically (those get a `saved-` prefix).
-pub fn safe_name(name: &str, fallback: &str) -> String {
+/// a toolchain loads automatically. Project document names must be lowercase.
+pub fn safe_name(name: &str, fallback: &str, project_docs: &[String]) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base
         .chars()
@@ -402,10 +434,28 @@ pub fn safe_name(name: &str, fallback: &str) -> String {
         limited = format!("_{limited}");
     }
     let lower = limited.to_lowercase();
-    if AUTO_LOADED.contains(&lower.as_str()) || lower.starts_with("agents.") || lower.ends_with(".pth") {
-        limited = format!("saved-{limited}");
+    let prefix = if AUTO_LOADED.contains(&lower.as_str())
+        || lower.starts_with("agents.")
+        || project_docs.contains(&lower)
+        || lower.ends_with(".pth")
+    {
+        "saved-"
+    } else {
+        ""
+    };
+    let suffix = if lower
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| AUTO_LOADED_EXTENSIONS.contains(&ext))
+    {
+        SAVED_SUFFIX
+    } else {
+        ""
+    };
+    let room = MAX_NAME_BYTES - prefix.len() - suffix.len();
+    if limited.len() > room {
+        limited = shorten(&limited, room);
     }
-    limited
+    format!("{prefix}{limited}{suffix}")
 }
 
 /// Cuts `text` to at most `max` bytes on a character boundary, keeping a short extension.
@@ -426,13 +476,17 @@ fn shorten(text: &str, max: usize) -> String {
 }
 
 /// Creates `name` in `folder`, or `name (1)`, `name (2)`… when it exists: never replaces a file.
-fn write_new(folder: &std::path::Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+fn write_new(folder: &Path, name: &str, bytes: &[u8], project_docs: &[String]) -> Result<PathBuf, String> {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
     };
     for counter in 0..1000 {
         let candidate = if counter == 0 { name.to_string() } else { format!("{stem} ({counter}){ext}") };
+        // A prefix, suffix or collision number can itself produce a configured document name.
+        if project_docs.contains(&candidate.to_lowercase()) {
+            continue;
+        }
         let target = folder.join(&candidate);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
             Ok(mut file) => {
@@ -499,8 +553,9 @@ fn save(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value
     if download.body.len() > cap {
         return text_result(format!("The file is larger than {} MiB.", cap / (1024 * 1024)), true);
     }
-    let file_name = safe_name(&download.name, "download");
-    match write_new(&folder, &file_name, &download.body) {
+    let project_docs = backend.project_doc_names();
+    let file_name = safe_name(&download.name, "download", &project_docs);
+    match write_new(&folder, &file_name, &download.body, &project_docs) {
         Err(error) => text_result(error, true),
         Ok(saved) => {
             let item = json!({
@@ -630,11 +685,19 @@ mod tests {
         asked: RefCell<Vec<String>>,
         file: Option<(String, Vec<u8>)>,
         folder: Option<PathBuf>,
+        codex_home: Option<PathBuf>,
     }
 
     impl Stub {
         fn new(status: u16, body: Value) -> Stub {
-            Stub { answer: Ok((status, body.to_string())), air_gapped: false, asked: RefCell::new(Vec::new()), file: None, folder: None }
+            Stub {
+                answer: Ok((status, body.to_string())),
+                air_gapped: false,
+                asked: RefCell::new(Vec::new()),
+                file: None,
+                folder: None,
+                codex_home: None,
+            }
         }
     }
 
@@ -663,6 +726,9 @@ mod tests {
         }
         fn folder(&self) -> Option<PathBuf> {
             self.folder.clone()
+        }
+        fn project_doc_names(&self) -> Vec<String> {
+            self.codex_home.as_deref().map_or_else(Vec::new, project_doc_names)
         }
     }
 
@@ -703,22 +769,53 @@ mod tests {
         assert_eq!(std::fs::read(folder.join("evil (1).pdf")).expect("new"), b"new");
         assert_eq!(stub.asked.borrow()[0], "/message/x%7C9/attachment/2");
         assert!(!folder.parent().unwrap().join("evil.pdf").exists());
-        assert_eq!(safe_name("..", "download"), "download");
-        assert_eq!(safe_name("a\\b/c:d.txt", "x"), "c_d.txt");
+        assert_eq!(safe_name("..", "download", &[]), "download");
+        assert_eq!(safe_name("a\\b/c:d.txt", "x", &[]), "c_d.txt");
     }
 
     #[test]
     fn names_that_agents_and_toolchains_load_are_renamed() {
-        for name in ["AGENTS.md", "agents.override.md", "Conftest.py", "sitecustomize.py", "Makefile", "package.json", "x.pth"] {
-            let got = safe_name(name, "x");
+        for name in ["AGENTS.md", "CLAUDE.md", "agents.override.md", "Conftest.py", "sitecustomize.py", "Makefile", "package.json", "x.pth"] {
+            let got = safe_name(name, "x", &[]);
             assert!(got.starts_with("saved-"), "{name} -> {got}");
         }
-        assert_eq!(safe_name("report.pdf", "x"), "report.pdf");
-        assert_eq!(safe_name("NUL.txt", "x"), "_NUL.txt");
-        assert_eq!(safe_name("com1", "x"), "_com1");
+        assert_eq!(safe_name("report.pdf", "x", &[]), "report.pdf");
+        assert_eq!(safe_name("NUL.txt", "x", &[]), "_NUL.txt");
+        assert_eq!(safe_name("com1", "x", &[]), "_com1");
         let long = format!("{}.pdf", "\u{6f22}".repeat(120));
-        let got = safe_name(&long, "x");
+        let got = safe_name(&long, "x", &[]);
         assert!(got.len() <= MAX_NAME_BYTES && got.ends_with(".pdf"), "{}", got.len());
+    }
+
+    #[test]
+    fn saved_code_script_and_config_extensions_are_neutralized() {
+        for name in ["json.py", "x_test.py", "vite.config.js", "Tool.PS1", "report.json"] {
+            assert_eq!(safe_name(name, "x", &[]), format!("{name}.saved"));
+        }
+        assert_eq!(safe_name("Conftest.py", "x", &[]), "saved-Conftest.py.saved");
+        let long = format!("{}.py", "漢".repeat(120));
+        let got = safe_name(&long, "x", &[]);
+        assert!(got.len() <= MAX_NAME_BYTES && got.ends_with(".py.saved"));
+    }
+
+    #[test]
+    fn a_save_avoids_configured_project_doc_names_including_generated_names() {
+        let (mut stub, folder) = saver("fallback-doc", "guide.MD", b"untrusted");
+        let config_home = folder.join("codex-home");
+        std::fs::create_dir(&config_home).expect("config home");
+        std::fs::write(
+            config_home.join("config.toml"),
+            r#"project_doc_fallback_filenames = ["GUIDE.md", "saved-GUIDE.md", "saved-GUIDE (1).md"]"#,
+        )
+        .expect("config");
+        stub.codex_home = Some(config_home);
+
+        assert_eq!(safe_name("guide.MD", "x", &stub.project_doc_names()), "saved-guide.MD");
+        let result = call(App::Drive, &stub, "drive_save", &json!({"id": "1"}));
+        assert_eq!(result["isError"], false, "{}", text(&result));
+        let saved = folder.join("saved-guide (2).MD");
+        assert_eq!(std::fs::read(&saved).expect("saved"), b"untrusted");
+        assert_eq!(std::fs::read_dir(&folder).expect("folder").count(), 2);
     }
 
     #[test]
