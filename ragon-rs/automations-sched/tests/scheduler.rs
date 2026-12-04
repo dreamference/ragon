@@ -509,3 +509,16 @@ fn an_invalid_file_is_skipped_with_its_reason() {
     assert!(skipped[0].skip_reason.as_deref().unwrap().starts_with("invalid file:"), "{skipped:?}");
     assert!(rig.machine.started.is_empty());
 }
+
+#[test]
+fn a_second_manual_run_taken_up_while_the_first_waits_is_recorded_skipped() {
+    let mut rig = rig(HOURLY);
+    rig.machine.running = 1;
+    rig.control.request_run("watch", "run-first");
+    rig.tick(T0 + 10 * MIN);
+    assert!(rig.control.request_run("watch", "run-second"), "the first already left the control queue");
+    rig.tick(T0 + 11 * MIN);
+    let second = rig.store.find_run("run-second").unwrap();
+    assert_eq!(second.state, RunState::Skipped);
+    assert_eq!(second.skip_reason.as_deref(), Some("a run of this automation is already queued"));
+}

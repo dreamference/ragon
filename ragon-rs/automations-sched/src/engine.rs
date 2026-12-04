@@ -261,6 +261,10 @@ impl Scheduler {
 
         for manual in control.drain() {
             if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
+                // Accepted by the API under this id while another is queued: the id still gets its record.
+                if let Some(automation) = by_id.get(manual.automation_id.as_str()).copied() {
+                    self.record_skip(automation, now_ms, now_ms, "a run of this automation is already queued", Some(manual.run_id), &mut report)?;
+                }
                 continue;
             }
             self.queue.push(Pending {
