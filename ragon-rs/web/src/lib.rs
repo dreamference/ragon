@@ -22,6 +22,7 @@ pub mod account;
 pub mod ask_files;
 pub mod assets;
 pub mod auth;
+pub mod automation_tool;
 pub mod automations;
 pub mod chat_repos;
 pub mod chat_settings;

@@ -239,7 +239,7 @@ async fn a_token_the_service_does_not_know_is_not_handed_over() {
 #[tokio::test]
 async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_does_not() {
     let (server, _dir) = server_for("binding").await;
-    for path in ["/api/airgapped", "/api/chat/settings", "/api/night/status"] {
+    for path in ["/api/airgapped", "/api/chat/settings", "/api/night/status", "/api/automations", "/api/automations/reports"] {
         let (status, _) = call(&server, req("GET", path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{path} with the binding key");
         for other in ["Bearer at1", "Bearer sk-ragon-own"] {
@@ -247,6 +247,20 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} with {other}");
         }
     }
+    let patch = req("PATCH", "/api/automations/daily-check")
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+        .body(Body::from("{}"))
+        .unwrap();
+    let (status, _) = call(&server, patch).await;
+    assert_ne!(status, StatusCode::UNAUTHORIZED, "bridge key patches an automation after YES");
+    let apply = req("POST", "/api/automations/runs/run-1/apply")
+        .header(header::ORIGIN, "http://127.0.0.1:3100")
+        .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+        .body(Body::from("{}"))
+        .unwrap();
+    let (status, _) = call(&server, apply).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "bridge key never opens run worktree actions");
     // The binding key still opens the voice upload, as the JWT does.
     let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);

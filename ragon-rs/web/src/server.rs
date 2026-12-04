@@ -612,9 +612,30 @@ pub const BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT: &str =
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
-/// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
+/// Signal and chat bridges ask `ragon web` besides their turns (signal/src/agent.rs,
+/// signal/src/serve.rs, chat/src/hub.rs). Run actions (`/api/automations/runs/…`) stay closed.
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/") || path == "/api/automations/reports"
+    matches!(
+        path,
+        "/api/airgapped"
+            | "/api/chat/settings"
+            | "/api/sync/notices"
+            | BRIDGE_CONVERSATION
+            | "/api/automations"
+            | "/api/automations/reports"
+    ) || path.starts_with("/api/night/")
+        || bridge_automation_item_path(path)
+}
+
+fn bridge_automation_item_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
+    let mut parts = rest.split('/');
+    let (Some(id), second, third) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let safe_id = !id.is_empty()
+        && id.len() <= 128
+        && !matches!(id, "runs" | "reports")
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    safe_id && third.is_none() && matches!(second, None | Some("run"))
 }
 
 fn secured(mut response: Response) -> Response {
