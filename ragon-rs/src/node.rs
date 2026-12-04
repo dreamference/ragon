@@ -1431,8 +1431,19 @@ impl Browser for MdnsBrowser {
     }
 }
 
-/// Browses up to `timeout` for a single node's advertised `name` by its `node_id` (`BRIDGES_ON_PRIMARY` §2.2).
-/// Stops as soon as that node resolves and never prints or returns a host name or address.
+/// Extracts and validates the DNS-SD `_ragon-node._tcp` service instance name (`DREAMFERENCE_RAGON_NODE` §5.1)
+/// from `fullname`, rejecting `.local`/FQDN hosts and IP addresses (`BRIDGES_ON_PRIMARY` §2.2).
+pub fn display_name_from_fullname(fullname: &str) -> Option<String> {
+    let raw = fullname
+        .strip_suffix(locator::SERVICE_TYPE)
+        .map(|part| part.trim_end_matches('.'))
+        .unwrap_or(fullname);
+    locator::clean_display_node_name(raw)
+}
+
+/// Browses up to `timeout` (clamped to <=2 s) for a single node's advertised `name` by `node_id`
+/// (`BRIDGES_ON_PRIMARY` §2.2). Stops as soon as that node resolves and never prints or returns a
+/// `.local` host name or IP address.
 pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
     if node_id.trim().is_empty() {
         return None;
@@ -1445,7 +1456,7 @@ pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
             return None;
         }
     };
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + timeout.min(BROWSE_TIMEOUT);
     let mut matched: Option<String> = None;
     loop {
         let now = Instant::now();
@@ -1463,17 +1474,9 @@ pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
                 .txt_properties
                 .iter()
                 .any(|prop| prop.key() == "node" && prop.val_str() == node_id);
-            if id_matches {
-                let name = service
-                    .fullname
-                    .strip_suffix(locator::SERVICE_TYPE)
-                    .map(|raw| raw.trim_end_matches('.'))
-                    .unwrap_or(&service.fullname)
-                    .trim();
-                if !name.is_empty() {
-                    matched = Some(name.to_string());
-                    break;
-                }
+            if id_matches && let Some(name) = display_name_from_fullname(&service.fullname) {
+                matched = Some(name);
+                break;
             }
         }
     }
@@ -2529,5 +2532,21 @@ mod tests {
         let lines = peers_lines(&peers, None);
         assert!(lines.iter().any(|line| line.contains(SQUAT) && line.contains("none can be used")), "{lines:?}");
         assert!(peers_lines(&[], None)[0].contains("no Ragon node peer"));
+    }
+
+    #[test]
+    fn display_name_from_fullname_accepts_advertised_instance_and_rejects_host_or_ip() {
+        assert_eq!(
+            display_name_from_fullname("primary-box._ragon-node._tcp.local.").as_deref(),
+            Some("primary-box")
+        );
+        assert_eq!(
+            display_name_from_fullname("primary-box.local._ragon-node._tcp.local."),
+            None
+        );
+        assert_eq!(
+            display_name_from_fullname("192.0.2.10._ragon-node._tcp.local."),
+            None
+        );
     }
 }
