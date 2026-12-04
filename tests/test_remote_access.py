@@ -60,6 +60,9 @@ def _done(argv, out="", code=0, err=""):
 # -- settings ---------------------------------------------------------------------------------------
 
 
+REAL_NODE_LABEL = RemoteAccess.node_label
+
+
 def test_names_are_derived_from_the_node_id_and_the_box_name_never_an_address():
     assert RemoteSettings.node_peer_name(NODE_ID.upper()) == f"ragon-{NODE_ID}"
     assert RemoteSettings.overlay_name(NODE_ID) == f"ragon-{NODE_ID}.netbird.selfhosted"
@@ -984,7 +987,7 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
 
 
 @pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
-def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix):
+def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monkeypatch):
     import socket
     import ssl
 
@@ -1025,8 +1028,71 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix):
         other = _label(next(p for p in NODE_PEER_PREFIXES if p != prefix)).rstrip(".")
         assert ("DNS", other) not in renewed["subjectAltName"]
         assert (folder / CA_CERT).read_text() == root
+        # A client without SNI still sees the renewed leaf under the same trust root.
+        trust.check_hostname = False
+        assert served(None)["serialNumber"] == renewed["serialNumber"]
+        trust.check_hostname = True
+        for owner, method in (
+            (RemoteBox, "remove"),
+            (RemoteTunnel, "remove"),
+            (RemoteControlPlane, "stop"),
+            (RemoteControlPlane, "remove_proxy"),
+            (RemotePublicCertificate, "remove_timer"),
+            (RemoteNodePeer, "leave"),
+        ):
+            monkeypatch.setattr(owner, method, lambda *args, **kwargs: True)
+        assert RemoteAccess.remove(purge=True, yes=True) == 0
+        assert ("DNS", name) not in served("localhost")["subjectAltName"]
     finally:
         stop_gate(gate)
+
+
+@pytest.mark.parametrize("failure", ["absent", "duplicate", "suffix"])
+def test_failed_management_check_retries_the_enrolled_legacy_peer(monkeypatch, seams, failure):
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
+    NodeIdentity.path().write_text(NODE_ID)
+    name = _label(NODE_PEER_PREFIXES[1]).rstrip(".")
+    RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
+    peer = {"name": name.split(".")[0], "dns_label": name}
+    peers = {
+        "absent": [],
+        "duplicate": [peer, peer],
+        "suffix": [{**peer, "dns_label": name.replace(".", "-1.", 1)}],
+    }[failure]
+    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: peers))
+    # Exercise the production management response parser without its discovery wait.
+    monkeypatch.setattr(
+        RemoteAccess,
+        "node_label",
+        classmethod(lambda cls, d, t, n: REAL_NODE_LABEL(d, t, n, seconds=0)),
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert RemoteSettings.read()["overlay_name"] == name
+    assert (name in ModelGateTls.names()) == (failure != "suffix")
+    peers[:] = [peer]
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert name in ModelGateTls.names()
+    assert not any(entry[0] == "join" for entry in seams)
+
+
+@pytest.mark.parametrize("damage", ["missing-key", "different-root"])
+def test_setup_refuses_to_replace_an_existing_gate_root(seams, damage):
+    from dreamference.vllm_server.model_gate import GATE_DIR
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, CA_KEY, STAGED_DIR, ModelGateTls
+
+    folder = ModelGateTls.ensure()
+    assert ModelGateTls.stage(folder, GATE_DIR)
+    public = GATE_DIR / STAGED_DIR / CA_CERT
+    before = public.read_bytes()
+    if damage == "missing-key":
+        (folder / CA_KEY).unlink()
+    else:
+        (folder / CA_CERT).write_bytes(b"unexpected local CA")
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert public.read_bytes() == before
 
 
 def test_setup_fails_loudly_when_management_renamed_the_node(seams, monkeypatch, capsys):
