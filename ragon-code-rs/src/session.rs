@@ -77,6 +77,7 @@ pub fn run(repo: Repo, settings: Settings, parent: Option<i32>) -> Result<()> {
                 // marker) would stand down at once, and the request it took would be lost. Asked
                 // only here: the check takes the lock for a moment.
                 if may_start(request, last_start, interval, Instant::now())
+                    && index::quiet_hours::refusal(&crate::paths::home()).is_none()
                     && !index::supervisor_busy(&repo)
                 {
                     pending = None;

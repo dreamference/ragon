@@ -78,6 +78,9 @@ fn execute_one(
     // Start only when the model is idle, never alongside a load.
     let waited = Instant::now();
     loop {
+        if let Some(reason) = super::quiet_hours::refusal(&crate::paths::home()) {
+            return Ok(Outcome::Deferred(reason));
+        }
         match probe.state() {
             ModelState::Idle | ModelState::Absent => break,
             ModelState::Loading if waited.elapsed() >= Duration::from_secs(plan.wait_idle_s) => {
@@ -122,6 +125,9 @@ fn execute_one(
     let _ = std::fs::remove_file(&peak_file);
     let log = run.spec.scratch.join("run.log");
     let argv = scope_argv(run, &peak_file);
+    if let Some(reason) = super::quiet_hours::refusal(&crate::paths::home()) {
+        return Ok(Outcome::Deferred(reason));
+    }
     let clock = Instant::now();
     let mut child = host.start_scope(&run.unit, cap, &argv, &log)?;
     admitted.release();

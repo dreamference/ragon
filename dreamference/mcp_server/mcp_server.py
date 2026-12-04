@@ -219,7 +219,10 @@ class MCPServer:
                 self.context_engine.index_workspace()
                 return self.context_engine.search_code(query, top_k=top_k)
 
-            return await asyncio.to_thread(_do_search)
+            try:
+                return await asyncio.to_thread(_do_search)
+            except PermissionError as error:
+                return {"error": str(error)}
 
         return {"error": f"Tool '{tool_name}' not implemented"}
 

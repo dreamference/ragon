@@ -215,6 +215,11 @@ class ContextEngine:
         if not force_reindex and self.load_index():
             return self.get_summary()
 
+        from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
+
+        if reason := BackgroundQuietHours.refusal("index"):
+            raise PermissionError(reason)
+
         self.indexed_files.clear()
         self.symbols.clear()
         self.tf_idf_index.clear()

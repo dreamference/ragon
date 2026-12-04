@@ -77,6 +77,43 @@ fn git_repo(root: &Path) -> Repo {
 }
 
 #[test]
+fn standalone_index_checks_node_config_before_host_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    let minute = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 60
+        % 1440;
+    let clock = |minute| format!("{:02}:{:02}", minute / 60, minute % 60);
+    let from = clock(minute);
+    let to = clock((minute + 3) % 1440);
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[background]\nquiet_hours = '{from}-{to}'"),
+    )
+    .unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(
+        repo.join("dreamference.toml"),
+        "[background]\nquiet_hours = '00:00-00:00'",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_ragon-code"))
+        .current_dir(repo)
+        .env("HOME", dir.path())
+        .arg("index")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("no index start inside background quiet hours"));
+}
+
+#[test]
 fn nothing_inside_the_repository_grants_trust() {
     let env = env();
     let dir = tempfile::tempdir().unwrap();

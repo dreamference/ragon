@@ -9,6 +9,7 @@
 pub mod host;
 pub mod plan;
 pub mod probe;
+pub(crate) mod quiet_hours;
 pub mod sandbox;
 pub mod store;
 pub mod supervisor;
@@ -27,6 +28,9 @@ use host::{Host, SystemdHost};
 
 /// `ragon-code index`: run the plan now when this process can create scopes, else queue it.
 pub fn request_or_run(repo: &Repo, settings: &Settings, exact: bool, wait: bool) -> Result<()> {
+    if let Some(reason) = quiet_hours::refusal(&crate::paths::home()) {
+        anyhow::bail!("{reason}");
+    }
     let host = SystemdHost;
     if !host.can_create_scopes() {
         let request = if exact {
