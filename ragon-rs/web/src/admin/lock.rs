@@ -10,6 +10,13 @@ use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
+/// Whether an action changes every node of the group, so its job holds every node's change lock
+/// until it ends (the lock bridge of row A30-F1): the move of the primary (`node.primary` with
+/// `primaryId`, RQ-45.1), whose job takes no lock of its own on the nodes it changes.
+pub fn group_wide(action: &str, inputs: &Value) -> bool {
+    action == "node.primary" && inputs.get("primaryId").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+}
+
 /// How long a nonce is kept.
 pub const NONCE_KEEP: u64 = 10 * 60;
 /// How long an admin counts as on the page after the last request.
@@ -132,15 +139,21 @@ impl State {
         }
     }
 
-    /// Takes a node's change lock for `holder`, or says who has it.
-    pub fn take(&mut self, node: &str, holder: Holder) -> Result<(), Holder> {
-        match self.locks.get(node) {
-            Some(held) => Err(held.clone()),
-            None => {
-                self.locks.insert(node.to_string(), holder);
-                Ok(())
-            }
+    /// Takes the change lock of every node in `nodes` for one holder, or of none: the first busy
+    /// node and its holder otherwise.
+    pub fn take_all(&mut self, nodes: &[String], holder: Holder) -> Result<(), (String, Holder)> {
+        if let Some((node, held)) = nodes.iter().find_map(|node| self.locks.get(node).map(|held| (node.clone(), held.clone()))) {
+            return Err((node, held));
         }
+        for node in nodes {
+            self.locks.insert(node.clone(), holder.clone());
+        }
+        Ok(())
+    }
+
+    /// Lets go every lock a job holds: one node's, or every node's for a job of the whole group.
+    pub fn release_job(&mut self, job: &str) {
+        self.locks.retain(|_, held| held.job.as_deref() != Some(job));
     }
 
     /// Lets a node's change lock go: when `job` is given only if that job holds it.
@@ -161,5 +174,59 @@ impl State {
     /// Who holds a node's lock.
     pub fn holder(&self, node: &str) -> Option<Holder> {
         self.locks.get(node).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn holder(user: &str, action: &str) -> Holder {
+        Holder { user_id: user.into(), username: user.into(), action: action.into(), since: 1, job: None }
+    }
+
+    fn ids(nodes: &[&str]) -> Vec<String> {
+        nodes.iter().map(|node| node.to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_move_of_the_primary_holds_the_whole_group() {
+        assert!(group_wide("node.primary", &json!({ "primaryId": "n2" })));
+        assert!(!group_wide("node.primary", &json!({ "self": true })));
+        assert!(!group_wide("node.primary", &json!({ "primaryId": "" })));
+        assert!(!group_wide("node.disable", &json!({ "primaryId": "n2" })));
+    }
+
+    #[test]
+    fn a_group_lock_is_taken_whole_or_not_at_all() {
+        let mut state = State::default();
+        assert!(state.take_all(&ids(&["n3"]), holder("bo", "chat.stop")).is_ok());
+        let busy = state.take_all(&ids(&["n1", "n2", "n3"]), holder("ana", "node.primary"));
+        let (node, held) = busy.unwrap_err();
+        assert_eq!((node.as_str(), held.username.as_str(), held.action.as_str()), ("n3", "bo", "chat.stop"));
+        assert_eq!(state.holder("n1"), None, "nothing was taken");
+        assert_eq!(state.holder("n2"), None);
+        state.release("n3", None);
+        assert!(state.take_all(&ids(&["n1", "n2", "n3"]), holder("ana", "node.primary")).is_ok());
+        for node in ["n1", "n2", "n3"] {
+            assert_eq!(state.holder(node).unwrap().action, "node.primary");
+        }
+    }
+
+    #[test]
+    fn the_job_of_a_group_lock_lets_every_node_go_when_it_ends() {
+        let mut state = State::default();
+        state.take_all(&ids(&["n1", "n2", "n3"]), holder("ana", "node.primary")).unwrap();
+        state.take_all(&ids(&["n4"]), holder("bo", "chat.stop")).unwrap();
+        for node in ["n1", "n2", "n3"] {
+            state.bind_job(node, "aaaaaaaaaaaaaaaa");
+        }
+        state.bind_job("n4", "bbbbbbbbbbbbbbbb");
+        state.release_job("aaaaaaaaaaaaaaaa");
+        for node in ["n1", "n2", "n3"] {
+            assert_eq!(state.holder(node), None);
+        }
+        assert_eq!(state.holder("n4").unwrap().job.as_deref(), Some("bbbbbbbbbbbbbbbb"), "another job keeps its lock");
     }
 }
