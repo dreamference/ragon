@@ -270,7 +270,11 @@ fn the_schedule_is_a_daily_limited_task_scheduler_entry() {
     let exe = Path::new(r"C:\Program Files\Ragon\ragon.exe");
     assert_eq!(
         schtasks_create(exe, "01:00").join(" "),
-        r#"/Create /TN Ragon Night Shift /TR "C:\Program Files\Ragon\ragon.exe" night run /SC DAILY /ST 01:00 /RL LIMITED /F"#
+        r#"/Create /TN Ragon Night Shift /TR "C:\Program Files\Ragon\ragon.exe" night run --all /SC DAILY /ST 01:00 /RL LIMITED /F"#
+    );
+    assert!(
+        schtasks_s4u_xml(exe, "01:00", "S-1-5-21-1-2-3-1000")
+            .contains(&format!("<Arguments>{SCHEDULED_ARGS}</Arguments>"))
     );
     assert_eq!(schtasks_delete().join(" "), "/Delete /TN Ragon Night Shift /F");
     assert_eq!(schtasks_create(exe, "01:00")[2], SCHEDULED_TASK);

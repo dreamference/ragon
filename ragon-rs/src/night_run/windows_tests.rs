@@ -34,7 +34,7 @@ fn the_schedule_registers_and_unregisters_with_task_scheduler() {
     std::mem::forget(entry);
     // The quotes `/TR` needs around a path with spaces stay in the stored command.
     assert!(xml.contains(r#"<Command>"C:\Program Files\Ragon\ragon.exe"</Command>"#), "{xml}");
-    assert!(xml.contains("<Arguments>night run</Arguments>"), "{xml}");
+    assert!(xml.contains(&format!("<Arguments>{SCHEDULED_ARGS}</Arguments>")), "{xml}");
     assert!(xml.contains("T01:00:00</StartBoundary>"), "{xml}");
     assert!(xml.contains("<DaysInterval>1</DaysInterval>"), "{xml}");
     // `/RL LIMITED` is the default run level, which the stored XML leaves out.
@@ -52,10 +52,10 @@ fn schedule_task_runs_headless_via_s4u_without_desktop_logon() {
     assert_eq!(code, 0, "schedule_task failed: {lines:?}");
     let xml = schtasks_ok(&["/Query", "/TN", SCHEDULED_TASK, "/XML"].map(String::from));
     assert!(xml.contains("<LogonType>S4U</LogonType>"), "expected S4U logon when elevated: {xml}");
-    assert!(xml.contains("<Arguments>night run --all</Arguments>"), "{xml}");
+    assert!(xml.contains(&format!("<Arguments>{SCHEDULED_ARGS}</Arguments>")), "{xml}");
     // Replace Command with `cmd.exe /c exit 0` under the same S4U principal and run it headless.
     let sid = current_user_sid().expect("current_user_sid");
-    let probe_xml = schtasks_s4u_xml(cmd, "01:00", &sid).replace("night run --all", "/c exit 0");
+    let probe_xml = schtasks_s4u_xml(cmd, "01:00", &sid).replace(SCHEDULED_ARGS, "/c exit 0");
     let path = std::env::temp_dir().join(format!("ragon-night-probe-{}.xml", std::process::id()));
     let mut bytes = vec![0xFFu8, 0xFEu8];
     for unit in probe_xml.encode_utf16() {

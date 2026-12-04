@@ -49,6 +49,8 @@ pub const RUNNABLE_STATUSES: [&str; 2] = ["queued", "interrupted"];
 pub const CANCELLING_STATUSES: [&str; 2] = ["cancel-requested", "cancelled"];
 /// The scheduled task's name in Task Scheduler.
 pub const SCHEDULED_TASK: &str = "Ragon Night Shift";
+/// The scheduled task's `ragon` arguments, shared by the `S4U` XML and `schtasks /TR` fallback.
+pub const SCHEDULED_ARGS: &str = "night run --all";
 /// Where the runner lock lives on Windows, under `%ProgramData%`.
 // TODO(win-node-state-layout): take this from the node state layout once that branch lands; the
 // supervisor keeps its state in `%ProgramData%\Ragon\node`, and this path follows it.
@@ -513,7 +515,7 @@ pub fn run_night(ctx: &Ctx, lock: &Path, end: Option<chrono::DateTime<Local>>) -
 
 // ---- Task Scheduler ----
 
-/// `schtasks` arguments that run `ragon night run` every day at `start`, as the user who
+/// `schtasks` arguments that run `ragon night run --all` every day at `start`, as the user who
 /// registers it, without raised rights. `/F` replaces an entry of the same name.
 pub fn schtasks_create(exe: &Path, start: &str) -> Vec<String> {
     [
@@ -521,7 +523,7 @@ pub fn schtasks_create(exe: &Path, start: &str) -> Vec<String> {
         "/TN",
         SCHEDULED_TASK,
         "/TR",
-        &format!("\"{}\" night run", exe.display()),
+        &format!("\"{}\" {SCHEDULED_ARGS}", exe.display()),
         "/SC",
         "DAILY",
         "/ST",
@@ -546,6 +548,7 @@ pub fn schtasks_s4u_xml(exe: &Path, start: &str, user_id: &str) -> String {
             .replace('\'', "&apos;")
     }
     let command = esc(&exe.display().to_string());
+    let arguments = esc(SCHEDULED_ARGS);
     let user = esc(user_id);
     let boundary = esc(start);
     format!(
@@ -560,7 +563,7 @@ pub fn schtasks_s4u_xml(exe: &Path, start: &str, user_id: &str) -> String {
          <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\
          <ExecutionTimeLimit>PT12H</ExecutionTimeLimit></Settings>\r\n\
          <Actions Context=\"Author\"><Exec><Command>{command}</Command>\
-         <Arguments>night run --all</Arguments></Exec></Actions>\r\n\
+         <Arguments>{arguments}</Arguments></Exec></Actions>\r\n\
          </Task>\r\n"
     )
 }
