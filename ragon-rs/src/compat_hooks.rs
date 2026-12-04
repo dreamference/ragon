@@ -410,13 +410,12 @@ pub fn plan_for(
 
 /// The session's hook settings in the mode: the memory hook, then the settings files' hooks.
 pub fn prepare(
-    args: Vec<std::ffi::OsString>,
     codex_home: &Path,
     cwd: &Path,
     extra_rules: &[(crate::compat_permissions::Kind, String)],
-) -> (Vec<std::ffi::OsString>, Plan) {
+) -> Plan {
     let bare = std::env::var_os(crate::compat_print::BARE_ENV).is_some();
-    let Ok(exe) = std::env::current_exe() else { return (args, Plan::default()) };
+    let Ok(exe) = std::env::current_exe() else { return Plan::default() };
     let root = crate::compat_tui::project_root(cwd);
     let files = if bare {
         Vec::new()
@@ -441,12 +440,71 @@ pub fn prepare(
             context_limit: None,
         });
     }
-    let Some(setting) = setting(&plan) else { return (args, plan) };
-    let mut args = args.into_iter();
-    let mut out: Vec<std::ffi::OsString> = args.next().into_iter().collect();
-    out.extend(["-c".into(), std::ffi::OsString::from(setting)]);
-    out.extend(args);
-    (out, plan)
+    plan
+}
+
+/// Finish the session's hook override after all launcher MCP declarations are in the arguments.
+pub fn with_hooks(args: Vec<std::ffi::OsString>, plan: Plan, codex_home: &Path) -> Vec<std::ffi::OsString> {
+    #[cfg(unix)]
+    let (plan, mut settings) = {
+        let mut plan = plan;
+        let environment = std::env::current_exe().ok().and_then(|exe| {
+            let nonce: [u8; 12] = rand::random();
+            let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+            let channel = codex_home.join("browser/turns").join(nonce);
+            add_browser_hooks(&args, &mut plan, &exe, channel.to_str()?)
+        });
+        (plan, environment.into_iter().collect::<Vec<_>>())
+    };
+    #[cfg(not(unix))]
+    let mut settings = {
+        let _ = codex_home;
+        Vec::new()
+    };
+    settings.extend(setting(&plan));
+    crate::compat_tui::with_settings(args, &settings)
+}
+
+/// Only the launcher browser command gets the socket channel and trusted hook groups.
+#[cfg(unix)]
+fn add_browser_hooks(args: &[std::ffi::OsString], plan: &mut Plan, exe: &Path, channel: &str) -> Option<String> {
+    let argv: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let mut command = None;
+    let mut browser_args = None;
+    let mut enabled = true;
+    for setting in crate::option_values(&argv, &["-c", "--config"]) {
+        let Some((key, raw)) = setting.split_once('=') else { continue };
+        match key.trim() {
+            "mcp_servers.ragon_browser.command" => {
+                command = toml::from_str::<toml::Table>(&format!("value = {raw}"))
+                    .ok().and_then(|table| table.get("value")?.as_str().map(str::to_owned));
+            }
+            "mcp_servers.ragon_browser.args" => {
+                browser_args = toml::from_str::<toml::Table>(&format!("value = {raw}"))
+                    .ok().and_then(|mut table| table.remove("value"));
+            }
+            "mcp_servers.ragon_browser.enabled" => enabled = raw.trim() != "false",
+            _ => {}
+        }
+    }
+    let serves_browser = browser_args.as_ref().and_then(toml::Value::as_array).is_some_and(|args| {
+        args.first().and_then(toml::Value::as_str) == Some("browser")
+            && args.get(1).and_then(toml::Value::as_str) == Some("serve")
+    });
+    if !enabled || command.as_deref() != exe.to_str() || !serves_browser {
+        return None;
+    }
+    let command = format!("{} browser turn-ended {}", shell_word(exe.to_str()?), shell_word(channel));
+    for event in ["Stop", "Interrupt"] {
+        plan.groups.push(Group {
+            event: event.into(),
+            matcher: None,
+            handlers: vec![Handler { command: command.clone(), timeout: 1, status_message: None }],
+            trusted: true,
+            context_limit: None,
+        });
+    }
+    Some(format!("mcp_servers.ragon_browser.env.{}={}", ragon_browser::CHANNEL_ENV, toml_string(channel)))
 }
 
 // -- the shim ---------------------------------------------------------------------------------
@@ -745,6 +803,57 @@ mod tests {
             Some(crate::compaction::hook_hash_for("/opt/ragon compat memory", &crate::compat_memory::MEMORY_HOOK).as_str())
         );
         assert_eq!(setting(&Plan::default()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_hooks_join_the_existing_plan_and_match_codex_trust() {
+        #[derive(serde::Serialize)]
+        struct Identity<'a> {
+            event_name: &'a str,
+            #[serde(flatten)]
+            group: codex_config::MatcherGroup,
+        }
+
+        let exe = Path::new("/opt/Ragon Tools/ragon");
+        let channel = "/opt/Ragon Data/browser/turns/1234567890abcdefabcdef12";
+        let mut plan = Plan::default();
+        let mut args: Vec<std::ffi::OsString> = [
+            "ragon", "-c", r#"mcp_servers.ragon_browser.command="/opt/Ragon Tools/ragon""#,
+            "-c", r#"mcp_servers.ragon_browser.args=["browser", "serve"]"#, "app-server",
+        ].into_iter().map(Into::into).collect();
+        assert_eq!(add_browser_hooks(&args[..1], &mut plan, exe, channel), None);
+        args.extend(["-c", "mcp_servers.ragon_browser.enabled=false"].map(std::ffi::OsString::from));
+        assert_eq!(add_browser_hooks(&args, &mut plan, exe, channel), None);
+        assert!(plan.groups.is_empty());
+        args.truncate(args.len() - 2);
+
+        plan.groups.push(Group {
+            event: "Stop".into(),
+            matcher: None,
+            handlers: vec![Handler { command: "./project-hook".into(), timeout: 30, status_message: None }],
+            trusted: false,
+            context_limit: None,
+        });
+        let environment = add_browser_hooks(&args, &mut plan, exe, channel).unwrap();
+        assert_eq!(environment, r#"mcp_servers.ragon_browser.env.RAGON_BROWSER_TURN_CHANNEL="/opt/Ragon Data/browser/turns/1234567890abcdefabcdef12""#);
+        let parsed: toml::Table = toml::from_str(&setting(&plan).unwrap()).unwrap();
+        let hooks = &parsed["hooks"];
+        assert_eq!(hooks["Stop"][0]["hooks"][0]["command"].as_str(), Some("./project-hook"));
+        let state = hooks["state"].as_table().unwrap();
+        assert_eq!(state.len(), 2);
+
+        for (event, position) in [("Stop", 1), ("Interrupt", 0)] {
+            let group = &hooks[event][position];
+            assert_eq!(group["hooks"][0]["command"].as_str(), Some("'/opt/Ragon Tools/ragon' browser turn-ended '/opt/Ragon Data/browser/turns/1234567890abcdefabcdef12'"));
+            let label = event_label(event);
+            let key = format!("{}:{label}:{position}:0", session_flags_source(false));
+            let identity = toml::Value::try_from(Identity {
+                event_name: &label,
+                group: group.clone().try_into().unwrap(),
+            }).unwrap();
+            assert_eq!(state[&key]["trusted_hash"].as_str(), Some(codex_config::version_for_toml(&identity).as_str()));
+        }
     }
 
     #[test]
