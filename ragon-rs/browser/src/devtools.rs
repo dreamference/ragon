@@ -1,5 +1,6 @@
 //! Chromium DevTools transport over two anonymous pipes. JSON frames end in a NUL byte.
 
+use crate::snapshot::SnapshotQuery;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -95,6 +96,42 @@ impl DevToolsPipe {
             self.failed = true;
         }
         result
+    }
+
+    /// Run a snapshot query on an owned target, forwarding intervening messages in wire order.
+    pub fn snapshot_query(
+        &mut self,
+        session_id: &str,
+        query: SnapshotQuery<'_>,
+        deadline: Instant,
+        mut on_message: impl FnMut(Value),
+    ) -> io::Result<Value> {
+        if session_id.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a snapshot query requires a DevTools target session",
+            ));
+        }
+        let (method, params) = query.command();
+        let id = self.send(method, params, Some(session_id), deadline)?;
+        loop {
+            let mut message = self.receive(deadline)?;
+            if message["id"].as_u64() == Some(id)
+                && message["sessionId"].as_str() == Some(session_id)
+            {
+                if message.get("error").is_some() {
+                    return Err(io::Error::other(format!("{method} failed")));
+                }
+                return message
+                    .as_object_mut()
+                    .and_then(|object| object.remove("result"))
+                    .filter(Value::is_object)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "missing DevTools query result")
+                    });
+            }
+            on_message(message);
+        }
     }
 
     fn check_connection(&self) -> io::Result<()> {
@@ -230,6 +267,7 @@ fn remap(source: RawFd, destination: RawFd) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::{STALE_REF, Snapshots};
 
     fn connection() -> (DevToolsPipe, PipeReader, PipeWriter) {
         let (browser_read, writer) = io::pipe().unwrap();
@@ -251,6 +289,104 @@ mod tests {
 
     fn deadline() -> Instant {
         Instant::now() + Duration::from_secs(2)
+    }
+
+    #[test]
+    fn snapshot_queries_use_the_target_session_and_keep_events() {
+        let (mut client, reader, mut writer) = connection();
+        let peer = std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let document = json!({"frameTree": {"frame": {"id": "frame", "loaderId": "doc"}}});
+            let root = json!({"nodeId": "root", "ignored": false, "childIds": ["button"]});
+            let button = json!({
+                "nodeId": "button", "ignored": false, "backendDOMNodeId": 9,
+                "role": {"value": "button"}, "name": {"value": "Next"},
+            });
+            let steps = [
+                (SnapshotQuery::Document, document.clone()),
+                (
+                    SnapshotQuery::Tree { frame_id: "frame" },
+                    json!({"nodes": [root, button]}),
+                ),
+                (SnapshotQuery::Document, document.clone()),
+                (SnapshotQuery::Document, document.clone()),
+                (
+                    SnapshotQuery::Node { backend_node_id: 9 },
+                    json!({"nodes": [button]}),
+                ),
+                (SnapshotQuery::Document, document.clone()),
+                (SnapshotQuery::Document, document.clone()),
+                (
+                    SnapshotQuery::Tree { frame_id: "frame" },
+                    json!({"nodes": [root, button]}),
+                ),
+                (SnapshotQuery::Document, document),
+            ];
+            for (index, (query, result)) in steps.into_iter().enumerate() {
+                let mut frame = Vec::new();
+                reader.read_until(0, &mut frame).unwrap();
+                assert_eq!(frame.pop(), Some(0));
+                let id = index + 1;
+                let message: Value = serde_json::from_slice(&frame).unwrap();
+                let (method, params) = query.command();
+                assert_eq!(
+                    message,
+                    json!({"id": id, "sessionId": "tab", "method": method, "params": params})
+                );
+                if index == 1 {
+                    write!(
+                        writer,
+                        "{}\0",
+                        json!({
+                            "method": "Page.frameNavigated", "sessionId": "other-tab",
+                        })
+                    )
+                    .unwrap();
+                    write!(
+                        writer,
+                        "{}\0",
+                        json!({
+                            "id": id, "sessionId": "other-tab", "result": {"nodes": []},
+                        })
+                    )
+                    .unwrap();
+                }
+                write!(
+                    writer,
+                    "{}\0",
+                    json!({"id": id, "sessionId": "tab", "result": result})
+                )
+                .unwrap();
+            }
+        });
+        let mut snapshots = Snapshots::default();
+        let mut messages = Vec::new();
+        let mut request = |session: &str, query: SnapshotQuery<'_>| {
+            client.snapshot_query(session, query, deadline(), |message| messages.push(message))
+        };
+        let snap = snapshots.capture("tab", None, &mut request).unwrap();
+        assert_eq!(snap.text, "button \"Next\" [ref=e1]\n");
+        assert_eq!(
+            snapshots
+                .resolve_click("tab", "e1", "Next", &mut request)
+                .unwrap(),
+            9
+        );
+        assert_eq!(
+            snapshots.capture("tab", None, &mut request).unwrap().text,
+            "button \"Next\" [ref=e2]\n"
+        );
+        assert_eq!(
+            snapshots
+                .resolve("tab", "e1", |_, _| unreachable!())
+                .unwrap_err()
+                .to_string(),
+            STALE_REF
+        );
+        peer.join().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["method"], "Page.frameNavigated");
+        assert_eq!(messages[1]["result"]["nodes"], json!([]));
     }
 
     #[test]

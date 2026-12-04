@@ -6,4 +6,5 @@ pub mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod devtools;
 pub mod mcp;
+pub mod snapshot;
 pub mod tools;
