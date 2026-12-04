@@ -228,6 +228,7 @@
 /tests/test_amd_linux_node_gate.py              @dreamference/nodes @dreamference/quality
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
+/tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security

@@ -36,8 +36,8 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
-    "(info, status, start, stop, set-model <key>, model-receive <key>, adapter-receive, "
-    "unpair, wipe <token>, jobs, night tasks and the forge's)."
+    "(info, status, monitor-status, start, stop, set-model <key>, model-receive <key>, "
+    "adapter-receive, unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
@@ -54,6 +54,8 @@ ADMIN_COMMANDS: Final[dict] = {
     "start": ["server", "start"],
 }
 INFO_OPERATION: Final[str] = "info"
+MONITOR_STATUS_OPERATION: Final[str] = "monitor-status"
+MONITOR_STATUS_MAX_ARGUMENTS: Final[int] = 1
 SET_MODEL_OPERATION: Final[str] = "set-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
@@ -343,13 +345,15 @@ class NodeServe:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):
             return cls.job_operation(operation, arguments)
-        if operation.startswith(("night-", "forge-", "power-", "admin-")):
+        if operation.startswith(("night-", "forge-", "power-", "admin-")) or (
+            operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
+        ):
             return cls.subsystem_operation(operation, arguments)
         return None
 
     @classmethod
     def subsystem_operation(cls, operation: str, arguments: list[str]) -> int:
-        """Hand a Night Shift (`night-*`) or forge (`forge-*`) operation to its subsystem.
+        """Hand a Night Shift (`night-*`), forge (`forge-*`) or monitor operation to its subsystem.
 
         Args:
             operation: The operation's name.
@@ -358,6 +362,10 @@ class NodeServe:
         Returns:
             int: The subsystem's exit code.
         """
+        if operation == MONITOR_STATUS_OPERATION:
+            from dreamference.node.node_monitor_status import NodeMonitorStatus
+
+            return NodeMonitorStatus.serve(arguments)
         if operation in ("admin-action", "admin-job"):
             from dreamference.node.node_admin_hop import NodeAdminHop
 
