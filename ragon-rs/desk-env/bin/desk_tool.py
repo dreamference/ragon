@@ -48,6 +48,10 @@ OFFICE_PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 </item>
 </oor:items>
 """
+CALC_RECALC = """<item oor:path="/org.openoffice.Office.Calc/Formula/Load">
+<prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop>
+</item>
+"""
 
 
 def execute(command: list[str], env: dict[str, str] | None = None) -> int:
@@ -212,7 +216,7 @@ def _local_office_args(args: list[str]) -> list[str]:
     return result
 
 
-def convert(name: str, args: list[str]) -> int:
+def convert(name: str, args: list[str], *, recalculate: bool = False) -> int:
     """Serialize and bound native conversions and library fallbacks alike."""
     if name == "soffice":
         native = office_command()
@@ -231,7 +235,12 @@ def convert(name: str, args: list[str]) -> int:
                 profile = Path(directory) / "profile"
                 user = profile / "user"
                 user.mkdir(parents=True)
-                (user / "registrymodifications.xcu").write_text(OFFICE_PROFILE, encoding="utf-8")
+                profile_xml = (
+                    OFFICE_PROFILE.replace("</oor:items>", CALC_RECALC + "</oor:items>")
+                    if recalculate
+                    else OFFICE_PROFILE
+                )
+                (user / "registrymodifications.xcu").write_text(profile_xml, encoding="utf-8")
                 office_args = _local_office_args(args)
                 command = [
                     str(native),
@@ -287,22 +296,36 @@ def launch_node(name: str, args: list[str]) -> int:
     return execute([str(NODE), *args], {**os.environ, "NODE_PATH": str(modules)})
 
 
+def _apply_limit(cap: int) -> None:
+    if cap and WINDOWS:
+        from desk_windows import enter_job
+
+        enter_job(cap)
+    elif cap:
+        apply_address_limit(cap)
+
+
 def main(name: str, args: list[str]) -> int:
     """Dispatch a known alias or the private bounded worker."""
-    if name in {"_exec", "_pdf"}:
-        cap = int(args[0])
-        if cap:
-            if WINDOWS:
-                from desk_windows import enter_job
-
-                enter_job(cap)
-            else:
-                apply_address_limit(cap)
+    if name in {"_exec", "_pdf", "_inspect", "_preview"}:
+        _apply_limit(int(args[0]))
         if name == "_pdf":
             from desk_pdf import run
 
             return run(args[1], args[2:])
+        if name in {"_inspect", "_preview"}:
+            from desk_check_formats import worker
+
+            return worker(name, args[1:])
         return execute(args[1:])
+    if name == "check":
+        from desk_check import check
+
+        return check(
+            args, root=ROOT, worker_command=_worker, docs_command=native_command("ragon-docs")
+        )
+    if name == "_check_office":
+        return convert("soffice", args[1:], recalculate=args[0] == "xlsx")
     if name in {"python", "python3"}:
         return launch_python(args)
     if name in {"pip", "uv", "npm"}:
