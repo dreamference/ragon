@@ -140,6 +140,8 @@ pub struct Primary {
     pub gate: String,
     /// What `/ragon/v1/info` said, when the gate has one.
     pub info: Option<Info>,
+    /// The node id tied to this client's pin, or this machine's id for loopback.
+    pub(super) verified_node_id: Option<String>,
     home: PathBuf,
     client: reqwest::Client,
     ca_pem: Option<Vec<u8>>,
@@ -159,6 +161,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let base = || reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
     let mut info = None;
     let mut ca_pem: Option<Vec<u8>> = None;
+    let mut verified_node_id = None;
     let bound = crate::proxy::overlay_binding().filter(|bound| bound.covers(&gate));
     if crate::proxy::is_overlay_host(&gate) && bound.is_none() {
         // No first-use pin is ever taken over the overlay (REMOTE_ACCESS §16.4.2): nothing is asked.
@@ -166,22 +169,22 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     }
     if let Some(bound) = &bound {
         ca_pem = Some(bound.ca_pem.clone());
+        if super::wants_pin(&gate) {
+            verified_node_id = Some(bound.node_id.clone());
+        }
     } else if super::wants_pin(&gate) {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                let path = match pin::check_or_pin(codex_home, &found.node_id, &pem)? {
+                match pin::check_or_pin(codex_home, &found.node_id, &pem)? {
                     pin::Outcome::Changed => bail!(
                         "The certificate of {} has changed. If the node was set up again, run ragon login --reset-pin.",
                         found.node_name
                     ),
-                    pin::Outcome::Pinned(path) => {
-                        super::hint_trust_ca(&found, &path);
-                        path
-                    }
-                    pin::Outcome::Known(path) => path,
-                };
-                ca_pem = std::fs::read(path).ok();
+                    pin::Outcome::Pinned(path) => super::hint_trust_ca(&found, &path),
+                    pin::Outcome::Known(_) => {}
+                }
+                ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
         }
@@ -192,13 +195,22 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     } else if let Some(pem) = &ca_pem
         && let Ok(cert) = reqwest::Certificate::from_pem(pem)
     {
-        builder = builder.add_root_certificate(cert);
+        builder = builder.tls_built_in_root_certs(false).add_root_certificate(cert);
+        verified_node_id = info.as_ref().map(|found| found.node_id.clone());
+    }
+    if verified_node_id.is_none()
+        && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    {
+        verified_node_id = ragon_node_locator::node_id_file()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
     }
     let client = builder.build().context("could not build the HTTP client")?;
     if info.is_none() {
         info = get_text(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info);
     }
-    Ok(Primary { gate, info, home: codex_home.to_path_buf(), client, ca_pem })
+    Ok(Primary { gate, info, verified_node_id, home: codex_home.to_path_buf(), client, ca_pem })
 }
 
 /// `ragon login status --json`: one JSON line the desktop app's account window is drawn from

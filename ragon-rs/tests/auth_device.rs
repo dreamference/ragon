@@ -138,6 +138,7 @@ async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
 
     let ok = signin_rpc::sign_in(&home, false, " ann ", " pw ").await.unwrap();
     assert_eq!((ok.username.as_str(), ok.role.as_str(), ok.must_change_password), (" ann ", "admin", false));
+    assert_eq!(ok.issuer, gate);
     assert!(seen.lock().unwrap().iter().any(|line| line.contains(r#""username":" ann ""#) && line.contains(r#""password":" pw ""#)));
     let state = switcher::read_state(&home).unwrap();
     assert_eq!(state.entries["p1"]["tokens"]["access_token"], "at");

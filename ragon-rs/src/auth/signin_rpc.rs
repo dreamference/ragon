@@ -32,6 +32,10 @@ pub struct SignedIn {
     pub role: String,
     /// Always false here: a grant refuses while the must-change flag is set (§5.4).
     pub must_change_password: bool,
+    /// The gate this app-server used for the sign-in.
+    pub issuer: String,
+    /// The gate's verified node id, when this connection could establish it.
+    pub node_id: Option<String>,
 }
 
 /// The issuer this process talks to: the variable the launcher sets for Codex, else `RAGON_ISSUER`.
@@ -63,7 +67,7 @@ pub async fn sign_in(codex_home: &Path, create: bool, username: &str, password: 
         Ok(Err(text)) => Err(refusal(WRONG_CREDENTIALS, text)),
         Ok(Ok(())) => {
             let (username, role) = primary.identity().unwrap_or_else(|| (username.to_string(), "user".to_string()));
-            Ok(SignedIn { username, role, must_change_password: false })
+            Ok(SignedIn { username, role, must_change_password: false, issuer: primary.gate, node_id: primary.verified_node_id })
         }
     }
 }
