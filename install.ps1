@@ -26,6 +26,10 @@ It downloads the same assets, by the same names and with the same checks, as `ra
 app included: the script records the app it installed (desktop-app, beside the bin folder), and
 `ragon update` updates an app it finds recorded, under the same checks.
 
+Before preparing an install, the script checks the release manifest's signature and runs the fit
+check it lists. A node install stops if that check fails or classifies the machine as client only.
+An uninstall does not need the fit check or a release download.
+
 PREVIEW. Windows builds are not signed yet. Smart App Control, which is on in new Windows 11
 installs, blocks unsigned programs outright: it must be off to run Ragon (Windows Security,
 App & browser control, Smart App Control settings).
@@ -686,18 +690,10 @@ switch ($Machine) {
     default { Fail "unsupported processor: $Machine" }
 }
 $Target = "$Arch-pc-windows-msvc"
-$Build = [Environment]::OSVersion.Version.Build
-if ($Build -lt 22000) {
-    Fail "Ragon needs Windows 11 (build 22000 or later); this is build $Build."
-}
-
 # -- the fit check, the first step ---------------------------------------------------------------
 #
-# scripts/fit/fit.ps1 (specs/DREAMFERENCE_FIT_CARD.md section 6.4) is the one copy of the rule; this
-# script runs it with -Json and never carries thresholds of its own. It is found beside this script
-# (a download folder) or, when this script was piped into iex, downloaded from the release and
-# checked against the signed SHA256SUMS once the release is known. A machine the check cannot read
-# is never refused.
+# The release's fit.ps1 is the one copy of the fit rules. Only a signed manifest can authorize
+# running the companion, whether this installer was downloaded or piped into PowerShell.
 
 function Invoke-FitCheck([string]$Path) {
     # Own process: the check ends with exit codes and reads the machine; its answer is JSON.
@@ -705,8 +701,10 @@ function Invoke-FitCheck([string]$Path) {
     if (-not (Test-Path -LiteralPath $Shell)) { $Shell = "powershell" }
     try {
         $Text = (& $Shell -NoProfile -ExecutionPolicy Bypass -File $Path -Json 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0) { return $null }
         $Fit = $Text | ConvertFrom-Json
-        if ($Fit.tier -in @("full", "entry", "client")) { return $Fit }
+        if ($Fit -is [PSCustomObject] -and $Fit.schema -eq 1 -and $Fit.facts -and $Fit.reason_key -and
+            $Fit.disk_short_gb -match '^\d+$' -and $Fit.tier -in @("full", "entry", "client")) { return $Fit }
     } catch { }
     return $null
 }
@@ -718,15 +716,19 @@ function Get-FitTierWord([string]$Tier) {
 # The first step line: "fit: full node (Chip, 128 GB)".
 function Get-FitLine($Fit) {
     $Memory = if ($null -ne $Fit.facts.memory_gb) { ", $($Fit.facts.memory_gb) GB" } else { "" }
-    return "fit: $(Get-FitTierWord $Fit.tier) ($($Fit.facts.chip)$Memory)"
+    $Chip = if ($Fit.facts.chip) { $Fit.facts.chip } else { "unidentified processor" }
+    return "fit: $(Get-FitTierWord $Fit.tier) ($Chip$Memory)"
 }
 
-# Why this role is refused on this machine, or "" when it is not (a client is never refused).
-function Get-FitRefusal($Fit, [string]$WantedRole) {
-    if ($WantedRole -eq "node" -and $Fit.tier -eq "client") {
-        return "this machine cannot be a Ragon node: it is client only (Ragon's model does not fit here with room to work). Nothing was downloaded or installed. Install the client here (-Role client) and use a node on your network."
+# The reason_key is part of the fit check's JSON interface.
+function Get-FitReason($Fit) {
+    switch ($Fit.reason_key) {
+        "fc.reason.client_memory" { return "$($Fit.facts.memory_gb) GB is too little memory to hold the model with room to work." }
+        "fc.reason.client_memory_unknown" { return "The memory of this machine could not be read." }
+        "fc.reason.client_chip_generation" { return "Ragon has not yet been checked on this chip generation." }
+        "fc.reason.client_chip" { return "Ragon's model server does not run on this chip yet." }
+        default { return "The fit check classified this machine as client only." }
     }
-    return ""
 }
 
 # The disk warning, or "" when the disk is enough.
@@ -736,124 +738,25 @@ function Get-FitDiskWarning($Fit) {
     return ""
 }
 
-$FitDone = $false
 function Show-Fit($Fit) {
-    $script:FitDone = $true
     Say "  $(Get-FitLine $Fit)"
-    $Refusal = Get-FitRefusal $Fit $Role
-    if ($Refusal) { Fail $Refusal }
+    if ($Role -eq "node" -and $Fit.tier -eq "client") {
+        Fail "this machine cannot be a Ragon node: $(Get-FitReason $Fit) Nothing was installed. Install the client here (-Role client) and use a node on your network."
+    }
     $Warning = Get-FitDiskWarning $Fit
     if ($Warning) { Say "  WARNING: $Warning" }
 }
 
-$FitLocal = if ($PSScriptRoot) { Join-Path $PSScriptRoot "fit.ps1" } else { "" }
-if ($FitLocal -and (Test-Path -LiteralPath $FitLocal)) {
-    $FitAnswer = Invoke-FitCheck $FitLocal
-    if ($FitAnswer) { Show-Fit $FitAnswer } else { Say "  fit: not checked (the check gave no answer)" }
-} else {
-    $FitLocal = ""
+function Show-FitUnavailable([string]$Reason, [bool]$RequiredFit) {
+    Say "  fit: not checked ($Reason)"
+    if ($Role -eq "node" -and $RequiredFit) {
+        Fail "cannot install a Ragon node without a usable fit check ($Reason). Nothing was installed."
+    }
 }
 
-# -- the node role: where it goes, who does it, and uninstall ---------------------------------
-
-$NodeEngineZip = ""
-if ($Role -eq "node") {
-    $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
-        $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
-        $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
-    $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
-    $NodeTools = @{
-        Ragon = (Join-Path $NodePaths.Bin "ragon.exe")
-        Sc = (Join-Path $env:SystemRoot "System32\sc.exe")
-        Icacls = (Join-Path $env:SystemRoot "System32\icacls.exe")
-        Sshd = $(if (Test-Path (Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe")) { Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe" }
-                 else { (Get-Command sshd.exe -ErrorAction SilentlyContinue).Source })
-    }
-    $NodeHooks = @{
-        Acl = { param($Path) Get-NodeAclShape $Path }
-        Busy = { Get-NodeBusyProcesses }
-        UserExists = { param($Name) [bool](Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) }
-        # A local account for the node's jobs: not an administrator, a long random password. The
-        # first pairing (`ragon node add` on the primary) logs in with it once and authorises the
-        # primary's key, which is then forced to serve-job; it is shown once at the end of the
-        # install, never written to a file or the log.
-        NewUser = {
-            param($Name)
-            $Bytes = New-Object byte[] 18
-            (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($Bytes)
-            $script:NodeJobPassword = "aA1-" + ([Convert]::ToBase64String($Bytes) -replace '\+', '-' -replace '/', '_')
-            $Secret = ConvertTo-SecureString $script:NodeJobPassword -AsPlainText -Force
-            New-LocalUser -Name $Name -Password $Secret -PasswordNeverExpires -UserMayNotChangePassword `
-                -AccountNeverExpires -Description "Ragon node jobs" | Out-Null
-        }
-        RemoveUser = { param($Name) Remove-LocalUser -Name $Name -ErrorAction SilentlyContinue }
-        # The machine PATH, so the job account (which has no profile of its own) finds `ragon`.
-        AddPath = {
-            param($Dir)
-            Edit-NodeMachinePath $Dir $true
-        }
-        RemovePath = {
-            param($Dir)
-            Edit-NodeMachinePath $Dir $false
-        }
-        # sshd reads its configuration at start. Restarting it from an ssh session ends that session,
-        # so over ssh the script says so instead.
-        OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
-        RestartSshd = {
-            if ($env:SSH_CONNECTION) { Say "  sshd: restart it (Restart-Service sshd) from a console for the new block to apply; this session is an ssh login." }
-            elseif (Get-Service sshd -ErrorAction SilentlyContinue) { Restart-Service sshd }
-        }
-    }
-    $Elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $Elevated) { Fail "the node role needs an elevated PowerShell (Run as administrator); over SSH there is no UAC, so start the shell elevated. Nothing was changed." }
-    if ($Uninstall) {
-        $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
-        Say "Removed the node: $($Gone -join ', ')."
-        if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
-        return
-    }
-    $Problems = Test-NodeHost $Build $Arch $Elevated
-    if ($Problems.Count -gt 0) { Fail ("not a node host: " + ($Problems -join " ") + " Nothing was changed.") }
-    # Before anything is downloaded or the client is touched.
-    # The installing administrator, and the node's own accounts when they exist (a kept state folder
-    # holds the job queue and the node id they wrote).
-    $NodeTrustedAlso = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) +
-        @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
-    $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
-    if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
-} elseif ($Uninstall -or $RemoveData) {
+if ($Role -ne "node" -and ($Uninstall -or $RemoveData)) {
     Fail "-Uninstall and -RemoveData belong to -Role node."
 }
-
-# -- which release ---------------------------------------------------------------------------
-
-$Headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "ragon-install" }
-$Token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { "" }
-if ($Token) { $Headers["Authorization"] = "Bearer $Token" }
-
-$ReleaseUrl = if ($Version) { "$Api/repos/$Repo/releases/tags/v$($Version.TrimStart('v'))" } else { "$Api/repos/$Repo/releases/latest" }
-try {
-    $Release = Invoke-RestMethod -Uri $ReleaseUrl -Headers $Headers -UseBasicParsing
-} catch {
-    $Status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
-    if (($Status -eq 403 -or $Status -eq 429) -and "$($_.ErrorDetails.Message) $($_.Exception.Message)" -match "rate limit") {
-        Fail "GitHub's API rate limit is used up for this network ($ReleaseUrl). Wait a while, or set GH_TOKEN to any GitHub token and run this again."
-    }
-    Fail "could not read $ReleaseUrl ($($_.Exception.Message)). Drafts and pre-releases are not offered; a private fork needs GH_TOKEN."
-}
-$Tag = $Release.tag_name
-$Assets = @{}
-foreach ($Asset in $Release.assets) { $Assets[$Asset.name] = $Asset.url }
-
-$Required = @("ragon", "codex-code-mode-host")
-$Optional = @("ragon-search", "ragon-fetch", "ragon-code", "codex-windows-sandbox-setup", "codex-command-runner")
-$SumsName = "ragon-$Target.sha256sums"
-foreach ($Name in $Required) {
-    if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
-}
-if (-not $Assets.ContainsKey($SumsName)) { Fail "release $Tag has no $SumsName." }
-
-Say "Installing Ragon $Tag for $Target (preview)"
 
 # -- the signature ---------------------------------------------------------------------------
 
@@ -918,14 +821,13 @@ function Read-Sums([string]$Path) {
 # -- download and check everything before installing anything ---------------------------------
 
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("ragon-install-" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $Work | Out-Null
 $DownloadHeaders = @{ "Accept" = "application/octet-stream"; "User-Agent" = "ragon-install" }
 
 # The token goes only to the API root, never to a download URL the release names: a release that was
 # tampered with, or an old repository name taken over, would otherwise collect it (as in install.sh).
-function Get-Asset([string]$Name) {
+function Get-Asset([string]$Name, [switch]$Quiet) {
     $Path = Join-Path $Work $Name
-    Say "  downloading $Name"
+    if (-not $Quiet) { Say "  downloading $Name" }
     $Sent = $DownloadHeaders.Clone()
     if ($Token -and $Assets[$Name].StartsWith("$Api/", [StringComparison]::Ordinal)) {
         $Sent["Authorization"] = "Bearer $Token"
@@ -944,73 +846,185 @@ function Expand-Gzip([string]$From, [string]$To) {
 }
 
 try {
-    $SumsFile = Get-Asset $SumsName
-    # SHA256SUMS lists every asset of the release, this PC's checksum file and the desktop app's
-    # installer among them, and its signature is what ties everything checked below to the release
-    # job (specs/DREAMFERENCE_RELEASE_SIGNING.md).
-    $Signed = $null
-    if ($Assets.ContainsKey("SHA256SUMS.sig")) {
-        $Keygen = Find-SshKeygen
-        if (-not $Keygen) {
-            Fail "ssh-keygen.exe, which checks the release's signature, was not found. Add Windows's OpenSSH Client (Settings > System > Optional features) and run this again; nothing was installed."
-        }
-        if (-not $Assets.ContainsKey("SHA256SUMS")) { Fail "release $Tag has SHA256SUMS.sig but no SHA256SUMS; nothing was installed." }
-        $Signature = Get-Asset "SHA256SUMS.sig"
-        $SignedSums = Get-Asset "SHA256SUMS"
-        $Signers = Join-Path $Work "allowed_signers"
-        $Lines = Get-Signers $ReleaseKeys
-        # A key rotation: the release names the new key, signed by a key trusted here under a
-        # namespace of its own (specs/DREAMFERENCE_RELEASE_SIGNING.md section 5).
-        if ($Assets.ContainsKey("release-key-transition.pub")) {
-            if (-not $Assets.ContainsKey("release-key-transition.pub.sig")) {
-                Fail "release $Tag names a new release key but carries no endorsement of it; nothing was installed."
+    if (-not $Uninstall) {
+        # -- which release ---------------------------------------------------------------------------
+
+        $Headers = @{ "Accept" = "application/vnd.github+json"; "User-Agent" = "ragon-install" }
+        $Token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { "" }
+        if ($Token) { $Headers["Authorization"] = "Bearer $Token" }
+
+        $ReleaseUrl = if ($Version) { "$Api/repos/$Repo/releases/tags/v$($Version.TrimStart('v'))" } else { "$Api/repos/$Repo/releases/latest" }
+        try {
+            $Release = Invoke-RestMethod -Uri $ReleaseUrl -Headers $Headers -UseBasicParsing
+        } catch {
+            $Status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if (($Status -eq 403 -or $Status -eq 429) -and "$($_.ErrorDetails.Message) $($_.Exception.Message)" -match "rate limit") {
+                Fail "GitHub's API rate limit is used up for this network ($ReleaseUrl). Wait a while, or set GH_TOKEN to any GitHub token and run this again."
             }
-            $NewKey = Get-Asset "release-key-transition.pub"
-            $NewKeySig = Get-Asset "release-key-transition.pub.sig"
+            Fail "could not read $ReleaseUrl ($($_.Exception.Message)). Drafts and pre-releases are not offered; a private fork needs GH_TOKEN."
+        }
+        $Tag = $Release.tag_name
+        $Assets = @{}
+        foreach ($Asset in $Release.assets) { $Assets[$Asset.name] = $Asset.url }
+
+        New-Item -ItemType Directory -Path $Work | Out-Null
+
+        # SHA256SUMS lists every asset of the release, this PC's checksum file and the desktop app's
+        # installer among them, and its signature is what ties everything checked below to the release
+        # job (specs/DREAMFERENCE_RELEASE_SIGNING.md).
+        $Signed = $null
+        if ($Assets.ContainsKey("SHA256SUMS.sig")) {
+            $Keygen = Find-SshKeygen
+            if (-not $Keygen) {
+                Fail "ssh-keygen.exe, which checks the release's signature, was not found. Add Windows's OpenSSH Client (Settings > System > Optional features) and run this again; nothing was installed."
+            }
+            if (-not $Assets.ContainsKey("SHA256SUMS")) { Fail "release $Tag has SHA256SUMS.sig but no SHA256SUMS; nothing was installed." }
+            $Signature = Get-Asset "SHA256SUMS.sig" -Quiet
+            $SignedSums = Get-Asset "SHA256SUMS" -Quiet
+            $Signers = Join-Path $Work "allowed_signers"
+            $Lines = Get-Signers $ReleaseKeys
+            # A key rotation: the release names the new key, signed by a key trusted here under a
+            # namespace of its own (specs/DREAMFERENCE_RELEASE_SIGNING.md section 5).
+            if ($Assets.ContainsKey("release-key-transition.pub")) {
+                if (-not $Assets.ContainsKey("release-key-transition.pub.sig")) {
+                    Fail "release $Tag names a new release key but carries no endorsement of it; nothing was installed."
+                }
+                $NewKey = Get-Asset "release-key-transition.pub" -Quiet
+                $NewKeySig = Get-Asset "release-key-transition.pub.sig" -Quiet
+                [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
+                if (-not (Test-Signature $Keygen $Signers "ragon-release-key" $NewKeySig $NewKey)) {
+                    Fail "release $Tag names a new release key that no trusted key has signed; nothing was installed."
+                }
+                $Lines += Get-Signers (Get-Content -Path $NewKey)
+            }
+            # LF and no byte-order mark, which ssh-keygen reads as it reads a file written on Linux.
             [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
-            if (-not (Test-Signature $Keygen $Signers "ragon-release-key" $NewKeySig $NewKey)) {
-                Fail "release $Tag names a new release key that no trusted key has signed; nothing was installed."
+            if (-not (Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums)) {
+                Fail "release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key ($VerifyOutput). Nothing was installed."
             }
-            $Lines += Get-Signers (Get-Content -Path $NewKey)
+            $Signed = Read-Sums $SignedSums
+            $SignatureNote = "  release $Tag is signed by Ragon's release key"
+        } elseif (-not $Version) {
+            # Asked for the latest release, an install takes whatever is marked latest: the tag of an
+            # unsigned one is only a name, and an old-looking one (v0.8.9) must not bypass the
+            # signature. A release from before signing is installed only when named with -Version.
+            Fail "the latest release ($Tag) is not signed (it has no SHA256SUMS.sig); nothing was installed. Pass -Version to install a release from before $SignedSince on purpose."
+        } elseif (Test-SigningRequired $Tag) {
+            Fail "release $Tag is not signed (it has no SHA256SUMS.sig); nothing was installed. Every release from $SignedSince on is signed by Ragon's release key, so an unsigned one did not come from its release job."
+        } else {
+            $SignatureNote = "  release $Tag predates signed releases ($SignedSince); it is checked against its checksums only"
         }
-        # LF and no byte-order mark, which ssh-keygen reads as it reads a file written on Linux.
-        [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
-        if (-not (Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums)) {
-            Fail "release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key ($VerifyOutput). Nothing was installed."
+
+        if ($null -eq $Signed -or -not $Signed.ContainsKey("fit.ps1")) {
+            Show-FitUnavailable "release $Tag has no signed fit.ps1" $false
+        } else {
+            $FitFile = $null
+            if ($Assets.ContainsKey("fit.ps1")) {
+                try { $FitFile = Get-Asset "fit.ps1" -Quiet } catch { }
+            }
+            if (-not $FitFile) {
+                Show-FitUnavailable "could not get fit.ps1" $true
+            } elseif ((Get-FileHash -Algorithm SHA256 -LiteralPath $FitFile).Hash.ToLower() -ne $Signed["fit.ps1"]) {
+                Show-FitUnavailable "fit.ps1 does not match its checksum in SHA256SUMS" $true
+            } else {
+                $FitAnswer = Invoke-FitCheck $FitFile
+                if ($FitAnswer) { Show-Fit $FitAnswer } else { Show-FitUnavailable "the check gave no usable answer" $true }
+            }
         }
-        $Signed = Read-Sums $SignedSums
+    }
+
+    $Build = [Environment]::OSVersion.Version.Build
+    if ($Build -lt 22000) {
+        Fail "Ragon needs Windows 11 (build 22000 or later); this is build $Build."
+    }
+
+    # -- the node role: where it goes, who does it, and uninstall ---------------------------------
+
+    $NodeEngineZip = ""
+    if ($Role -eq "node") {
+        $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
+            $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
+            $(if ($env:RAGON_NODE_LINK_ROOT) { $env:RAGON_NODE_LINK_ROOT } else { Join-Path $env:SystemDrive "Ragon" })
+        $NodeSshdConfig = if ($NoSshd) { "" } elseif ($env:RAGON_NODE_SSHD_CONFIG) { $env:RAGON_NODE_SSHD_CONFIG } else { Join-Path $env:ProgramData "ssh\sshd_config" }
+        $NodeTools = @{
+            Ragon = (Join-Path $NodePaths.Bin "ragon.exe")
+            Sc = (Join-Path $env:SystemRoot "System32\sc.exe")
+            Icacls = (Join-Path $env:SystemRoot "System32\icacls.exe")
+            Sshd = $(if (Test-Path (Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe")) { Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe" }
+                     else { (Get-Command sshd.exe -ErrorAction SilentlyContinue).Source })
+        }
+        $NodeHooks = @{
+            Acl = { param($Path) Get-NodeAclShape $Path }
+            Busy = { Get-NodeBusyProcesses }
+            UserExists = { param($Name) [bool](Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) }
+            # A local account for the node's jobs: not an administrator, a long random password. The
+            # first pairing (`ragon node add` on the primary) logs in with it once and authorises the
+            # primary's key, which is then forced to serve-job; it is shown once at the end of the
+            # install, never written to a file or the log.
+            NewUser = {
+                param($Name)
+                $Bytes = New-Object byte[] 18
+                (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($Bytes)
+                $script:NodeJobPassword = "aA1-" + ([Convert]::ToBase64String($Bytes) -replace '\+', '-' -replace '/', '_')
+                $Secret = ConvertTo-SecureString $script:NodeJobPassword -AsPlainText -Force
+                New-LocalUser -Name $Name -Password $Secret -PasswordNeverExpires -UserMayNotChangePassword `
+                    -AccountNeverExpires -Description "Ragon node jobs" | Out-Null
+            }
+            RemoveUser = { param($Name) Remove-LocalUser -Name $Name -ErrorAction SilentlyContinue }
+            # The machine PATH, so the job account (which has no profile of its own) finds `ragon`.
+            AddPath = {
+                param($Dir)
+                Edit-NodeMachinePath $Dir $true
+            }
+            RemovePath = {
+                param($Dir)
+                Edit-NodeMachinePath $Dir $false
+            }
+            # sshd reads its configuration at start. Restarting it from an ssh session ends that session,
+            # so over ssh the script says so instead.
+            OwnerSid = { param($Path) (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value }
+            RestartSshd = {
+                if ($env:SSH_CONNECTION) { Say "  sshd: restart it (Restart-Service sshd) from a console for the new block to apply; this session is an ssh login." }
+                elseif (Get-Service sshd -ErrorAction SilentlyContinue) { Restart-Service sshd }
+            }
+        }
+        $Elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $Elevated) { Fail "the node role needs an elevated PowerShell (Run as administrator); over SSH there is no UAC, so start the shell elevated. Nothing was changed." }
+        if ($Uninstall) {
+            $Gone = Uninstall-RagonNode $NodePaths $NodeTools $NodeHooks $NodeSshdConfig ([bool]$RemoveData)
+            Say "Removed the node: $($Gone -join ', ')."
+            if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
+            return
+        }
+        $Problems = Test-NodeHost $Build $Arch $Elevated
+        if ($Problems.Count -gt 0) { Fail ("not a node host: " + ($Problems -join " ") + " Nothing was changed.") }
+        # Before install payloads are downloaded or the client is touched.
+        # The installing administrator, and the node's own accounts when they exist (a kept state folder
+        # holds the job queue and the node id they wrote).
+        $NodeTrustedAlso = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) +
+            @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
+        $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
+        if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
+    }
+
+    $Required = @("ragon", "codex-code-mode-host")
+    $Optional = @("ragon-search", "ragon-fetch", "ragon-code", "codex-windows-sandbox-setup", "codex-command-runner")
+    $SumsName = "ragon-$Target.sha256sums"
+    foreach ($Name in $Required) {
+        if (-not $Assets.ContainsKey("$Name-$Target.gz")) { Fail "release $Tag carries no $Name for $Target." }
+    }
+    if (-not $Assets.ContainsKey($SumsName)) { Fail "release $Tag has no $SumsName." }
+
+    Say "Installing Ragon $Tag for $Target (preview)"
+    Say $SignatureNote
+
+    $SumsFile = Get-Asset $SumsName
+    if ($null -ne $Signed) {
         if (-not $Signed.ContainsKey($SumsName)) { Fail "SHA256SUMS has no checksum for $SumsName; nothing was installed." }
         if ((Get-FileHash -Algorithm SHA256 -Path $SumsFile).Hash.ToLower() -ne $Signed[$SumsName]) {
             Fail "$SumsName does not match its checksum in SHA256SUMS; nothing was installed."
         }
-        Say "  release $Tag is signed by Ragon's release key"
-    } elseif (-not $Version) {
-        # Asked for the latest release, an install takes whatever is marked latest: the tag of an
-        # unsigned one is only a name, and an old-looking one (v0.8.9) must not bypass the
-        # signature. A release from before signing is installed only when named with -Version.
-        Fail "the latest release ($Tag) is not signed (it has no SHA256SUMS.sig); nothing was installed. Pass -Version to install a release from before $SignedSince on purpose."
-    } elseif (Test-SigningRequired $Tag) {
-        Fail "release $Tag is not signed (it has no SHA256SUMS.sig); nothing was installed. Every release from $SignedSince on is signed by Ragon's release key, so an unsigned one did not come from its release job."
-    } else {
-        Say "  release $Tag predates signed releases ($SignedSince); it is checked against its checksums only"
     }
-
-    # The fit check when no copy sat beside this script: the release's own fit.ps1, run only when
-    # the signed SHA256SUMS lists it with the checksum it has.
-    if (-not $FitDone -and -not $FitLocal) {
-        if ($Signed -and $Assets.ContainsKey("fit.ps1") -and $Signed.ContainsKey("fit.ps1")) {
-            $FitFile = Get-Asset "fit.ps1"
-            if ((Get-FileHash -Algorithm SHA256 -Path $FitFile).Hash.ToLower() -eq $Signed["fit.ps1"]) {
-                $FitAnswer = Invoke-FitCheck $FitFile
-                if ($FitAnswer) { Show-Fit $FitAnswer } else { Say "  fit: not checked (the check gave no answer)" }
-            } else {
-                Say "  fit: not checked (fit.ps1 does not match its checksum in SHA256SUMS)"
-            }
-        } else {
-            Say "  fit: not checked (release $Tag has no fit.ps1)"
-        }
-    }
-
     $Sums = Read-Sums $SumsFile
 
     $Wanted = @()
@@ -1117,7 +1131,7 @@ try {
         }
     }
 } finally {
-    Remove-Item -Recurse -Force -Path $Work -ErrorAction SilentlyContinue
+    if (-not $Uninstall) { Remove-Item -Recurse -Force -LiteralPath $Work -ErrorAction SilentlyContinue }
 }
 
 # -- PATH ------------------------------------------------------------------------------------

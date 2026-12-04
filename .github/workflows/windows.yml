@@ -708,3 +708,6 @@ jobs:
         run: |
           $PSVersionTable.PSVersion
           .\scripts\fit\check_fixtures.ps1
+      - name: Installer fit preflight against signed fixtures
+        shell: powershell
+        run: .\tests\windows\install-fit.tests.ps1

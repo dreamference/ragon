@@ -82,6 +82,7 @@
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
 /install.sh                                     @dreamference/release
 /install.ps1                                    @dreamference/release
+/tests/windows/install-fit.tests.ps1             @dreamference/release
 /setup.py                                       @dreamference/release
 /pyproject.toml                                 @dreamference/release
 /Dockerfile                                     @dreamference/release
