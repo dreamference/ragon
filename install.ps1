@@ -691,6 +691,69 @@ if ($Build -lt 22000) {
     Fail "Ragon needs Windows 11 (build 22000 or later); this is build $Build."
 }
 
+# -- the fit check, the first step ---------------------------------------------------------------
+#
+# scripts/fit/fit.ps1 (specs/DREAMFERENCE_FIT_CARD.md section 6.4) is the one copy of the rule; this
+# script runs it with -Json and never carries thresholds of its own. It is found beside this script
+# (a download folder) or, when this script was piped into iex, downloaded from the release and
+# checked against the signed SHA256SUMS once the release is known. A machine the check cannot read
+# is never refused.
+
+function Invoke-FitCheck([string]$Path) {
+    # Own process: the check ends with exit codes and reads the machine; its answer is JSON.
+    $Shell = Join-Path $PSHOME "powershell.exe"
+    if (-not (Test-Path -LiteralPath $Shell)) { $Shell = "powershell" }
+    try {
+        $Text = (& $Shell -NoProfile -ExecutionPolicy Bypass -File $Path -Json 2>$null) -join "`n"
+        $Fit = $Text | ConvertFrom-Json
+        if ($Fit.tier -in @("full", "entry", "client")) { return $Fit }
+    } catch { }
+    return $null
+}
+
+function Get-FitTierWord([string]$Tier) {
+    switch ($Tier) { "full" { "full node" } "entry" { "entry node" } default { "client only" } }
+}
+
+# The first step line: "fit: full node (Chip, 128 GB)".
+function Get-FitLine($Fit) {
+    $Memory = if ($null -ne $Fit.facts.memory_gb) { ", $($Fit.facts.memory_gb) GB" } else { "" }
+    return "fit: $(Get-FitTierWord $Fit.tier) ($($Fit.facts.chip)$Memory)"
+}
+
+# Why this role is refused on this machine, or "" when it is not (a client is never refused).
+function Get-FitRefusal($Fit, [string]$WantedRole) {
+    if ($WantedRole -eq "node" -and $Fit.tier -eq "client") {
+        return "this machine cannot be a Ragon node: it is client only (Ragon's model does not fit here with room to work). Nothing was downloaded or installed. Install the client here (-Role client) and use a node on your network."
+    }
+    return ""
+}
+
+# The disk warning, or "" when the disk is enough.
+function Get-FitDiskWarning($Fit) {
+    $Short = [int]$Fit.disk_short_gb
+    if ($Short -gt 0) { return "disk: free $Short GB more before the node's model is pulled" }
+    return ""
+}
+
+$FitDone = $false
+function Show-Fit($Fit) {
+    $script:FitDone = $true
+    Say "  $(Get-FitLine $Fit)"
+    $Refusal = Get-FitRefusal $Fit $Role
+    if ($Refusal) { Fail $Refusal }
+    $Warning = Get-FitDiskWarning $Fit
+    if ($Warning) { Say "  WARNING: $Warning" }
+}
+
+$FitLocal = if ($PSScriptRoot) { Join-Path $PSScriptRoot "fit.ps1" } else { "" }
+if ($FitLocal -and (Test-Path -LiteralPath $FitLocal)) {
+    $FitAnswer = Invoke-FitCheck $FitLocal
+    if ($FitAnswer) { Show-Fit $FitAnswer } else { Say "  fit: not checked (the check gave no answer)" }
+} else {
+    $FitLocal = ""
+}
+
 # -- the node role: where it goes, who does it, and uninstall ---------------------------------
 
 $NodeEngineZip = ""
@@ -930,6 +993,22 @@ try {
         Fail "release $Tag is not signed (it has no SHA256SUMS.sig); nothing was installed. Every release from $SignedSince on is signed by Ragon's release key, so an unsigned one did not come from its release job."
     } else {
         Say "  release $Tag predates signed releases ($SignedSince); it is checked against its checksums only"
+    }
+
+    # The fit check when no copy sat beside this script: the release's own fit.ps1, run only when
+    # the signed SHA256SUMS lists it with the checksum it has.
+    if (-not $FitDone -and -not $FitLocal) {
+        if ($Signed -and $Assets.ContainsKey("fit.ps1") -and $Signed.ContainsKey("fit.ps1")) {
+            $FitFile = Get-Asset "fit.ps1"
+            if ((Get-FileHash -Algorithm SHA256 -Path $FitFile).Hash.ToLower() -eq $Signed["fit.ps1"]) {
+                $FitAnswer = Invoke-FitCheck $FitFile
+                if ($FitAnswer) { Show-Fit $FitAnswer } else { Say "  fit: not checked (the check gave no answer)" }
+            } else {
+                Say "  fit: not checked (fit.ps1 does not match its checksum in SHA256SUMS)"
+            }
+        } else {
+            Say "  fit: not checked (release $Tag has no fit.ps1)"
+        }
     }
 
     $Sums = Read-Sums $SumsFile

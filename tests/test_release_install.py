@@ -2801,3 +2801,75 @@ def test_the_memory_thresholds_of_install_and_the_platform_module_agree():
     for name in ("FULL_MIN_VRAM_GB", "FULL_MIN_RAM_GB", "ENTRY_MIN_VRAM_GB", "ENTRY_MIN_RAM_GB"):
         value = getattr(gpu_platform, f"STRIX_{name}")
         assert f"STRIX_{name}={value:.0f}" in script, name
+
+
+# -- the fit check is the installer's first step (specs/DREAMFERENCE_FIT_CARD.md section 6.4) -------
+
+FIT_SH = INSTALL_SH.parent / "scripts" / "fit" / "fit.sh"
+FIT_FIXTURES = INSTALL_SH.parent / "tests" / "fixtures" / "fit"
+
+
+def _fit_beside_the_installer():
+    """Puts fit.sh next to the test's copy of install.sh, as a release download folder has it."""
+    beside = KEYS["installer"].parent / "fit.sh"
+    beside.write_text(FIT_SH.read_text())
+    return beside
+
+
+def test_the_fit_line_is_a_step_and_a_client_only_machine_cannot_be_a_node(
+    tmp_path, release_server
+):
+    beside = _fit_beside_the_installer()
+    try:
+        server = release_server(binaries())
+        env = {"RAGON_FIT_FIXTURES": str(FIT_FIXTURES / "x86-linux-32")}
+        result = run_install(tmp_path, server, "--role", "node", env_extra=env)
+        assert result.returncode == 1
+        assert "client only" in result.stdout
+        assert "cannot be a Ragon node" in result.stderr
+        assert "Nothing was downloaded or installed" in result.stderr
+        assert server.requests == []
+        # The same machine installs the client, with the fit line among the steps.
+        ok = run_install(tmp_path, server, env_extra=env)
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+        assert "fit: client only" in ok.stdout
+    finally:
+        beside.unlink()
+
+
+def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_warns(
+    tmp_path, release_server
+):
+    beside = _fit_beside_the_installer()
+    try:
+        fixtures = tmp_path / "short-disk"
+        shutil.copytree(FIT_FIXTURES / "gb10-linux", fixtures)
+        shutil.copy(FIT_FIXTURES / "fit-table.json", fixtures / "fit-table.json")
+        (fixtures / "df").write_text(
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            "/dev/nvme0n1p2 976490576 924061776 52428800 95% /home\n"
+        )
+        env = {"RAGON_FIT_FIXTURES": str(fixtures)}
+        server = release_server(binaries())
+        stopped = run_install(tmp_path, server, "--role", "node", env_extra=env)
+        assert stopped.returncode == 1
+        assert "fit: full node" in stopped.stdout
+        assert "free at least" in stopped.stderr
+        assert server.requests == []
+        warned = run_install(
+            tmp_path, server, "--role", "node", "--no-model", "--no-host-setup", env_extra=env
+        )
+        assert "more free disk" in warned.stdout
+        assert "free at least" not in warned.stderr
+    finally:
+        beside.unlink()
+
+
+def test_a_release_without_fit_sh_is_installed_and_says_the_fit_was_not_checked(
+    tmp_path, release_server
+):
+    server = release_server(binaries())
+    result = run_install(tmp_path, server)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fit: not checked" in result.stdout
+

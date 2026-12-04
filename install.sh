@@ -82,6 +82,11 @@
 # docker group, lingering), and the model copied from the machine provisioning it. With --no-host-setup this
 # script needs no root, and checks for no system updates.
 #
+# The first step is the fit check (fit.sh beside this script, in the --from folder, or the release's
+# own, checked against SHA256SUMS): its answer is the first line of the summary, --role node on a
+# machine it calls client only stops before anything is downloaded, and a node's disk shortfall is
+# named (the install stops before the model download; --no-model only warns).
+#
 # RAGON_LINGER_DIR, RAGON_PCI_DEVICES and the PATH are where the tests point it at
 # stand-ins; nothing else reads them.
 #
@@ -325,6 +330,45 @@ if [ "$ROLE" = "node" ] && [ "$PLATFORM" != "strix-halo" ] && ! is_gb10; then
     say "⚠️  This machine is not a GB10. The node's model recipes and host-safety checks are written"
     say "   for one; installing the node anyway because --role node was given."
 fi
+
+# -- the fit check, the first step [key] -------------------------------------------------------
+# scripts/fit/fit.sh (specs/DREAMFERENCE_FIT_CARD.md section 6.4) is the one copy of the rule: this
+# script runs it, never carries thresholds of its own. It is found beside this script or in the --from
+# folder; piped from curl there is no "beside", so it is downloaded and checked against the release's
+# SHA256SUMS once the release is known (below). A machine the check cannot read is never refused.
+FIT_DONE=0
+fit_json_str() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -n 1; }
+fit_json_num() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\([0-9][0-9]*\).*/\1/p" | head -n 1; }
+fit_check() {  # fit_check <fit.sh>: the first step line, the node refusal, the disk warning
+    FIT_JSON="$(sh "$1" --json 2>/dev/null | tr '\n' ' ')" || FIT_JSON=""
+    local tier chip mem short sentence word
+    tier="$(fit_json_str tier)"
+    case "$tier" in full|entry|client) ;; *) step off "fit: not checked (the check gave no answer)"; say "ℹ️  fit: not checked (the check gave no answer)"; return 0 ;; esac
+    FIT_DONE=1
+    chip="$(fit_json_str chip)"
+    mem="$(fit_json_num memory_gb)"
+    short="$(fit_json_num disk_short_gb)"
+    case "$tier" in full) word="full node" ;; entry) word="entry node" ;; *) word="client only" ;; esac
+    step done "fit: $word ($chip${mem:+, $mem GB})"
+    say "🔎 fit: $word ($chip${mem:+, $mem GB})"
+    if [ "$tier" = client ] && [ "$ROLE" = "node" ]; then
+        sentence="$(sh "$1" 2>/dev/null | awk '/^  Tier:/ { t = 1; next } t && NF && !s { sub(/^ +/, ""); s = $0 } END { print s }')"
+        fail "this machine cannot be a Ragon node: ${sentence:-it is client only.} Nothing was downloaded or installed. Install the client here (--role client) and use a node on your network."
+    fi
+    if [ -n "$short" ] && [ "$short" -gt 0 ] 2>/dev/null; then
+        step off "⚠️  disk: free $short GB more before the node's model download"
+        say "⚠️  The default model needs about $short GB more free disk than this machine has."
+        if [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ]; then
+            fail "free at least $short GB and run this again, or pass --no-model to install the node without the model. Nothing was downloaded or installed."
+        fi
+    fi
+}
+
+FIT_LOCAL=""
+for candidate in "${FROM:+$FROM/fit.sh}" "${BASH_SOURCE[0]:+$(dirname "${BASH_SOURCE[0]}")/fit.sh}"; do
+    if [ -n "$candidate" ] && [ -f "$candidate" ]; then FIT_LOCAL="$candidate"; break; fi
+done
+if [ -n "$FIT_LOCAL" ]; then fit_check "$FIT_LOCAL"; fi
 
 # A read-only or foreign HOME is named before anything is downloaded: the nearest folder that
 # exists above each place the files go must be writable. Nothing is created here.
@@ -579,6 +623,23 @@ elif signing_required "$TAG"; then
 from $SIGNED_SINCE on is signed by Ragon's release key, so an unsigned one did not come from its release job."
 else
     say "⚠️  Release $TAG predates signed releases ($SIGNED_SINCE); it is checked against its checksums only."
+fi
+
+# The fit check when no copy sat beside this script: the release's own fit.sh, checked against the
+# SHA256SUMS the signature above covers (a copy that is not listed is not run).
+if [ "$FIT_DONE" = 0 ] && [ -z "$FIT_LOCAL" ]; then
+    if [ -n "$(asset_url fit.sh)" ] && { [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; } && fetch fit.sh; then
+        wanted="$(awk '{ f = $2; sub(/^\*/, "", f); if (f == "fit.sh") { print $1; exit } }' "$WORK/SHA256SUMS")"
+        if [ -n "$wanted" ] && [ "$(sha256 "$WORK/fit.sh")" = "$wanted" ]; then
+            fit_check "$WORK/fit.sh"
+        else
+            step off "fit: not checked (fit.sh is not in the release's SHA256SUMS)"
+            say "ℹ️  fit: not checked (fit.sh is not in the release's SHA256SUMS)"
+        fi
+    else
+        step off "fit: not checked (release $TAG has no fit.sh)"
+        say "ℹ️  fit: not checked (release $TAG has no fit.sh)"
+    fi
 fi
 
 # Required, then optional, as `ragon update` treats them. The local file index, ragon-docs,
