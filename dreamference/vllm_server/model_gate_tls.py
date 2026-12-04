@@ -322,13 +322,16 @@ class ModelGateTls:
             connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
         ) -> None:
             nonlocal current, generation
-            staged = certificate.stat()
-            if (
-                not os.path.samestat(generation, staged)
-                or generation.st_mtime_ns != staged.st_mtime_ns
-            ):
-                current = load()
-                generation = staged
+            # Keep established trust and availability during an incomplete publication.
+            # Only a successfully loaded pair advances the generation; the next hello retries.
+            with contextlib.suppress(OSError):
+                staged = certificate.stat()
+                if (
+                    not os.path.samestat(generation, staged)
+                    or generation.st_mtime_ns != staged.st_mtime_ns
+                ):
+                    current = load()
+                    generation = staged
             connection.context = current
 
         current.sni_callback = select_certificate

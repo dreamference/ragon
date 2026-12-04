@@ -459,21 +459,33 @@ class RemoteAccess:
         for kept in ("public_certificate", *RECORD_KEYS):
             if (run["existing"] or {}).get(kept):
                 record[kept] = run["existing"][kept]
-        if not (run["existing"] or {}).get("node_peer") and not cls._join_node(run):
+        enrolled = RemoteSettings.enrolled_overlay_name(run["node_id"], run["existing"])
+        if (
+            not enrolled
+            and not (run["existing"] or {}).get("node_peer")
+            and not cls._join_node(run)
+        ):
             RemoteSettings.write(record)
             print(
                 "⚠️  The box and the tunnel are up, but this node did not join the overlay. "
                 f"Run ragon-admin remote setup {dns_name} again."
             )
             return False
-        held = RemoteSettings.held_overlay_name(run["node_id"], run["existing"])
-        expected = held or overlay_name
+        expected = enrolled or overlay_name
         label = cls.node_label(dns_name, token, expected.split(".", 1)[0])
         if label != expected:
-            RemoteSettings.write(record)
-            if held:
-                cls._refresh_gate_leaf()
-                cls._advertise(None)
+            # A missing or ambiguous management response gives no new ownership evidence.
+            # A definite mismatch withdraws the advert and SAN but never renames the peer.
+            if label is not None or not enrolled:
+                record.update(
+                    overlay_name=expected,
+                    overlay_domain=expected.split(".", 1)[1],
+                    peer_check_pending=True,
+                )
+                RemoteSettings.write(record)
+                if enrolled:
+                    cls._refresh_gate_leaf()
+                    cls._advertise(None)
             print(
                 f"❌ Management names this node {label or 'nothing'}, not {expected}; clients find the node "
                 "only by the latter. `ragon-admin remote peers` shows the peers; remove a stale one with "
@@ -1390,13 +1402,16 @@ class RemoteAccess:
             left = [] if RemoteControlPlane.stop() else ["the control plane's container"]
             RemoteControlPlane.remove_proxy()
             RemotePublicCertificate.remove_timer()
-            if (record or {}).get("node_peer") and not RemoteNodePeer.leave(yes):
+            enrolled = bool(
+                record and (record.get("node_peer") or record.get("peer_check_pending"))
+            )
+            if enrolled and not RemoteNodePeer.leave(yes):
                 left.append("the node's own peer on the overlay")
             import shutil
 
             shutil.rmtree(RemoteSettings.folder(), ignore_errors=True)
             cls._advertise(None)
-            if (record or {}).get("node_peer") and not cls._refresh_gate_leaf():
+            if enrolled and not cls._refresh_gate_leaf():
                 left.append("the overlay name on the gate certificate")
             if left:
                 print(f"❌ Not removed: {', '.join(left)}.")
