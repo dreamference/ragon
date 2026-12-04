@@ -464,6 +464,35 @@ def test_a_failing_function_ends_the_job_failed(manager):
     assert AdminJobs.read(second["id"])["state"] == "failed"
 
 
+@pytest.mark.parametrize("damage", ["corrupt", "mismatched"])
+def test_execute_discards_secrets_under_lock_for_an_unreadable_record(monkeypatch, damage):
+    record = AdminJobs.create("node-a", "models.download", {"hfToken": SECRET}, ADMIN)
+    directory = AdminJobs.job_dir(record["id"])
+    record_path = directory / "record.json"
+    secrets_path = directory / ".secrets.json"
+    assert secrets_path.is_file()
+    other_id = f"{int(record['id'], 16) ^ 1:016x}"
+    record_contents = "{" if damage == "corrupt" else json.dumps({**record, "id": other_id})
+    record_path.write_text(record_contents)
+    assert AdminJobs.read(record["id"]) is None
+
+    unlink = os.unlink
+
+    def check_locked_unlink(path, *, dir_fd=None):
+        if Path(path).name == secrets_path.name:
+            with (directory / ".lock").open("a") as probe, pytest.raises(BlockingIOError):
+                jobs_module.FileLock.lock(probe, wait=False)
+        unlink(path, dir_fd=dir_fd)
+
+    def unexpected_action(*args, **kwargs):
+        pytest.fail("execute ran an action with an unreadable job record")
+
+    monkeypatch.setattr(os, "unlink", check_locked_unlink)
+    assert AdminJobs.execute(record["id"], unexpected_action) == 1
+    assert not secrets_path.exists()
+    assert record_path.read_text() == record_contents
+
+
 def test_cancel_stops_the_unit_and_the_function_cannot_overwrite_it(manager):
     record = start(cancellable=True)
     unit = AdminJobs.unit_name(record["id"])

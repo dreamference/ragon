@@ -375,12 +375,19 @@ class AdminJobs:
         staging.replace(directory / RECORD_FILE)
 
     @classmethod
-    def update(cls, job_id: str, change: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
+    def update(
+        cls,
+        job_id: str,
+        change: Callable[[dict[str, Any]], bool],
+        *,
+        discard_secrets_if_unreadable: bool = False,
+    ) -> dict[str, Any] | None:
         """Reads, changes and writes a record under its lock.
 
         Args:
             job_id: The job's id.
             change: Changes the record in place; returns False to leave the file as it was.
+            discard_secrets_if_unreadable: Removes the secret file if the record cannot be read.
 
         Returns:
             Optional[Dict[str, Any]]: The record as it now stands, or None when there is none.
@@ -390,6 +397,8 @@ class AdminJobs:
         with cls.locked(job_id):
             record = cls.read(job_id)
             if record is None:
+                if discard_secrets_if_unreadable:
+                    cls._discard_secrets(job_id)
                 return None
             if change(record):
                 cls.write(record)
@@ -601,6 +610,15 @@ class AdminJobs:
                 cls.forget_secrets(job_id)
                 return current or record
         return record
+
+    @classmethod
+    def _discard_secrets(cls, job_id: str) -> None:
+        with (
+            suppress(FileNotFoundError, NotADirectoryError),
+            cls._directory_fd(cls.jobs_dir()) as store_fd,
+            cls._directory_fd(job_id, dir_fd=store_fd) as job_fd,
+        ):
+            os.unlink(SECRETS_FILE, dir_fd=job_fd)
 
     @classmethod
     def forget_secrets(cls, job_id: str) -> dict[str, Any]:
@@ -953,7 +971,7 @@ class AdminJobs:
             record["state"] = STATE_RUNNING
             return True
 
-        record = cls.update(job_id, begin)
+        record = cls.update(job_id, begin, discard_secrets_if_unreadable=True)
         if record is None or record.get("state") != STATE_RUNNING:
             return 1
         inputs = {**record.get("inputs", {}), **hidden}
