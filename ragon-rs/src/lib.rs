@@ -1377,6 +1377,11 @@ async fn resolved_probe_client<I: Iterator<Item = std::net::SocketAddr>>(
     deadline: Duration,
     lookup: impl std::future::Future<Output = std::io::Result<I>>,
 ) -> anyhow::Result<reqwest::Client> {
+    // A gate selected under the VPN destination rule already has a DNS answer. Never poll
+    // the fallback lookup, even for the first readiness request.
+    if let Some(route) = destination::checked_name(name) {
+        return Ok(route.apply(proxy::direct_client_builder(Duration::from_secs(1))).build()?);
+    }
     let addresses: Vec<_> = tokio::time::timeout(deadline, lookup).await
         .with_context(|| format!("could not resolve {name} in {} s", deadline.as_secs()))?
         .with_context(|| format!("could not resolve {name}"))?.collect();
