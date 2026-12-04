@@ -119,6 +119,13 @@ Each row has a default; the work proceeds on it until the owner answers (owner r
 
 **FileVault (MN3).** A Mac with FileVault on boots to the unlock screen and starts no daemon until unlocked. `ragon update` and other planned restarts use `fdesetup authrestart` when the user allows it; an unplanned power cut needs one unlock at the machine, and the installer says so.
 
+**Automatic login (owner's decision, 2026-12-04).** A node must come back from a restart or power cut with a user session, not at the login window. Measured: on a Mac Studio left at the login window after a reboot, every long Metal run started over SSH died with the GPU watchdog's "Impacting Interactivity" abort, while short runs and builds passed and the same binary passed on a logged-in Mac. Whether a long run under the engine's LaunchDaemon (MN4 a) with nobody logged in dies too is not yet measured (the boot probe was a short compute probe; the item `mac-probe-metal-daemon` owes the long run), so the requirement is worded as a user session at the console and does not wait for that result. It leaves MN3 and MN4 (a) as decided: the engine stays a LaunchDaemon under `_ragon`; automatic login only gives the machine a session.
+
+- **FileVault off:** the installer turns on automatic login for the node's owner account (the account that runs the install, never `_ragon` or the job user). It asks that account's password once, on the terminal, with echo off; the password is never stored by Ragon, never logged, never put in an argument list or the environment, and is written only to the OS mechanism (`/etc/kcpassword`, root-owned mode 0600, XOR-encoded as macOS does, plus `autoLoginUser` in `/Library/Preferences/com.apple.loginwindow`). `sysadminctl -autologin set` is not used: with the password given as `-` it returns without setting anything on macOS 26 and 27. The installer then reads the setting back and reports ON or OFF; a failed read-back is a failed install step, said plainly, not a silent pass. If automatic login is already set for the same account it changes nothing; if set for another account it reports it and asks before replacing it.
+- **FileVault on:** automatic login is impossible (the disk is locked before any account is). The installer says so: a power cut leaves the node at the unlock screen until someone types the password; planned restarts (`ragon update`, macOS updates) use `fdesetup authrestart`.
+- **Uninstall** (`ragon node uninstall`, the node half of `ragon uninstall --node`) turns automatic login off: it removes `autoLoginUser` and `/etc/kcpassword`, only if Ragon's install set them (recorded in the install state, with the previous value so a pre-existing setting is restored).
+- A node with a user session also has a screen that can lock; the installer leaves the lock settings alone.
+
 ### 4.3 Host safety on unified memory
 
 The rules of the GB10 carry over in meaning (`docs/dev/host-safety.md`, Metal spec §4.8): refuse an unsafe load before it starts, kill the engine and nothing else when memory runs out during one, and never let a model load freeze the host.
@@ -215,13 +222,13 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 1. **Check first, change nothing:** Apple silicon, the macOS version the engine's release names, memory (128 GB for the gate, MN5; the Metal spec's smaller recipes warn), the GPU working-set cap, FileVault state, Remote Login, the Command Line Tools, power source (desktop or laptop), cable or Wi-Fi.
 2. **Client steps as today.**
 3. **Node assets:** the engine tarball, SHA-256 against `SHA256SUMS`, unpacked under `/usr/local/lib/ragon` (root-owned, not user-writable).
-4. **One `sudo`**, for: the role account `_ragon` and the job user (a second hidden, non-administrator account that owns job worktrees and the forced-command key); the LaunchDaemons; `/Library/Application Support/Ragon` and its permissions; firewall rules; `pmset`; the `sshd_config.d` file for the job user. Over SSH, `sudo` asks once on the terminal; the script says so up front.
+4. **One `sudo`**, for: the role account `_ragon` and the job user (a second hidden, non-administrator account that owns job worktrees and the forced-command key); the LaunchDaemons; `/Library/Application Support/Ragon` and its permissions; firewall rules; `pmset`; the `sshd_config.d` file for the job user. With FileVault off, automatic login for the owner account (§4.2): one silent password prompt, written only to `/etc/kcpassword` and the loginwindow preference. Over SSH, `sudo` asks once on the terminal; the script says so up front.
 5. **The model:** download from Hugging Face then `ragon-convert`, or `sync-model` from another node (another Mac sends the converted blob; a GB10 sends the checkpoint and the Mac converts).
 6. **The egress audit** once, printing the verdict.
 
 **Update.** `ragon update` on a node refuses while a job is in flight (or waits with a limit), stops the daemons with `launchctl bootout`, swaps binaries and the engine, starts them with `launchctl bootstrap`, checks health with a canary completion, and rolls back to the kept previous version on failure. A macOS update stays the user's; the supervisor checks the minimum version at start.
 
-**Uninstall.** `ragon uninstall --node` removes the daemons, the role account, the firewall rules and the `pmset` changes, and keeps weights and the forge's data unless asked twice.
+**Uninstall.** `ragon uninstall --node` removes the daemons, the role account, the firewall rules, the `pmset` changes and the automatic login it set (§4.2), and keeps weights and the forge's data unless asked twice.
 
 ---
 
@@ -257,7 +264,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 | G13 | The forge | Push over SSH, `/forge/` through `ragon web`, second mDNS service seen, backup runs |
 | G14 | `ragon web --lan` from a phone and the desktop app | The policy's conformance cases pass |
 | G15 | Memory: a load past the cap, then KV past budget, with the sidecars running | Engine killed, desktop responsive, nothing else killed, memory back, restart succeeds |
-| G16 | Kill and power | Kill the engine at work: restart within the limit. Cut power: back unattended (FileVault off) or after one unlock (on) |
+| G16 | Kill and power | Kill the engine at work: restart within the limit. Cut power: back unattended with a user session at the console (FileVault off, automatic login on; read back with `defaults read` and a console-user check) or after one unlock (on) |
 | G17 | `ragon audit egress` on the node with everything running | Exit 0; at `/airgapped on`, no way out through mDNSResponder or a host socket |
 | G18 | `ragon update` over a running node, then a forced failure | Up to date; rolled back on failure |
 | G19 | 8-hour soak, 60-minute thermal | No restart; step-time drift and thermal state reported |
