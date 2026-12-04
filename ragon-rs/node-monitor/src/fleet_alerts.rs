@@ -178,6 +178,9 @@ struct Delivery {
     reported: BTreeSet<Key>,
     /// First notices that named the episode in its own right.
     paged: BTreeSet<Key>,
+    /// Active child episodes included in this admin's grouped parent pages.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    covered: BTreeSet<Key>,
     last_morning_day: Option<i64>,
     /// Pending windows retain their original start even if their first item is removed.
     #[serde(default)]
@@ -401,7 +404,7 @@ impl Alerts {
                     let ep = &episodes[key];
                     ep.class == Class::Critical
                         && !Self::silenced(ep, now)
-                        && !delivery.paged.contains(key)
+                        && !delivery.has_first_notice(key)
                         && !parents.contains_key(key)
                         && !is_held(ep)
                 })
@@ -419,6 +422,7 @@ impl Alerts {
                 let fresh_digest_only = eligible.iter().any(|key| {
                     !due.contains(key)
                         && !delivery.reported.contains(key)
+                        && !delivery.covered.contains(key)
                         && now.saturating_sub(episodes[key].red_since) < GROUP_SECS
                 });
                 if !grouping
@@ -428,7 +432,7 @@ impl Alerts {
                 {
                     notices.push(Notice {
                         recipient: recipient.id,
-                        events: morning(episodes, &eligible, &parents, delivery, clock, now, today),
+                        events: morning(episodes, &eligible, delivery, clock, now, today),
                     });
                     delivery.last_morning_day = Some(today);
                     delivery.record_send(now, eligible.iter().cloned());
@@ -474,6 +478,7 @@ impl Alerts {
             } else if let Some(ep) = self.state.episodes.remove(&key) {
                 for delivery in self.state.deliveries.values_mut() {
                     delivery.paged.remove(&key);
+                    delivery.covered.remove(&key);
                     for group in &mut delivery.groups {
                         group.pages.remove(&key);
                     }
@@ -626,7 +631,9 @@ impl Delivery {
     ) {
         let now = clock.now();
         for group in &mut self.groups {
-            group.pages.retain(|key| !self.paged.contains(key));
+            group
+                .pages
+                .retain(|key| !self.paged.contains(key) && !self.covered.contains(key));
             // Also reconcile checkpoints written with the old recovery queue.
             group
                 .recoveries
@@ -691,7 +698,12 @@ impl Delivery {
                     day_number(clock, ep.red_since, today),
                     &ep.reason,
                 );
-                e.children = parents.values().filter(|parent| *parent == key).count() as u32;
+                for (child, parent) in parents {
+                    if parent == key {
+                        self.covered.insert(child.clone());
+                        e.children += 1;
+                    }
+                }
                 e.acked = ep.acked;
                 e.ring = !ep.acked;
                 events.push(e);
@@ -734,6 +746,10 @@ impl Delivery {
             .extend(keys.into_iter().map(|key| (now as i64, key)));
     }
 
+    fn has_first_notice(&self, key: &Key) -> bool {
+        self.paged.contains(key) || self.covered.contains(key)
+    }
+
     fn can_send(&self, key: &Key) -> bool {
         rate_limit(
             &self.component_sends,
@@ -749,19 +765,11 @@ impl Delivery {
 fn morning(
     episodes: &BTreeMap<Key, Episode>,
     eligible: &BTreeSet<Key>,
-    parents: &BTreeMap<Key, Key>,
     delivery: &mut Delivery,
     clock: &dyn Clock,
     now: u64,
     today: i64,
 ) -> Vec<Event> {
-    let paged_before = delivery.paged.clone();
-    let already_paged = |key: &Key| {
-        paged_before.contains(key)
-            || parents
-                .get(key)
-                .is_some_and(|parent| paged_before.contains(parent))
-    };
     let mut reds: Vec<_> = eligible.iter().collect();
     reds.sort_by_key(|key| {
         let ep = &episodes[*key];
@@ -779,7 +787,7 @@ fn morning(
         let ep = &episodes[key];
         let mut e = Event::new(Kind::MorningFirst, key, day(ep), &ep.reason);
         e.more = (live - 1) as u32;
-        e.fresh = ep.class == Class::Critical && !already_paged(key);
+        e.fresh = ep.class == Class::Critical && !delivery.has_first_notice(key);
         e
     };
     first.ring = reds[..live].iter().any(|key| {
@@ -791,7 +799,7 @@ fn morning(
         let ep = &episodes[key];
         let (kind, reason) = if Alerts::silenced(ep, now) {
             (Kind::Silenced, ep.silence_reason.as_str())
-        } else if ep.class == Class::Critical && !already_paged(key) {
+        } else if ep.class == Class::Critical && !delivery.has_first_notice(key) {
             (Kind::Red, ep.reason.as_str())
         } else {
             (Kind::StillRed, ep.reason.as_str())
@@ -1295,9 +1303,8 @@ mod tests {
 
         at(&c, 0, 14, 0);
         let v = tick(&mut a, &c, &[green("a", "docker")]);
-        assert_eq!(kinds(&v), [Kind::Red, Kind::Green]);
-        assert_eq!(v[0].component, "model");
-        assert_eq!(v[0].children, 1);
+        assert_eq!(kinds(&v), [Kind::Green]);
+        assert_eq!(v[0].component, "docker");
     }
 
     #[test]
@@ -1827,6 +1834,98 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].recipient, "operator");
         assert_eq!(kinds(&v[0].events), [Kind::Green, Kind::Green]);
+    }
+
+    #[test]
+    fn grouped_parent_pages_only_cover_children_eligible_for_that_recipient() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let delayed = Recipient {
+            id: "delayed",
+            timing: Timing::After24Hours,
+        };
+        let docker = red("a", "docker", Class::Critical, false);
+        let mut model = red("a", "model", Class::Critical, false);
+        model.parent = Some(("a".into(), "docker".into()));
+        assert!(
+            a.tick(&c, &[docker], std::slice::from_ref(&delayed))
+                .is_empty()
+        );
+
+        // The operator binds after both episodes are present and sees the grouped parent page.
+        at(&c, 1, 8, 0);
+        let admins = [delayed, ADMIN];
+        let v = a.tick(&c, &[model], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "delayed");
+        assert_eq!(kinds(&v[0].events), [Kind::MorningFirst]);
+        c.0.set(c.now() + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, ADMIN.id);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].component, "docker");
+        assert_eq!(v[0].events[0].children, 1);
+
+        // Only Docker is 24 hours old when the delayed recipient gets its grouped page.
+        at(&c, 1, 12, 0);
+        assert!(a.tick(&c, &[], &admins).is_empty());
+        c.0.set(c.now() + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "delayed");
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].component, "docker");
+        assert_eq!(v[0].events[0].children, 0);
+
+        at(&c, 2, 8, 0);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 2);
+        for notice in v {
+            let model = notice.events.iter().find(|e| e.component == "model").unwrap();
+            let expected = if notice.recipient == "delayed" {
+                Kind::Red
+            } else {
+                Kind::StillRed
+            };
+            assert_eq!(model.kind, expected, "{}", notice.recipient);
+        }
+    }
+
+    #[test]
+    fn grouped_parent_page_suppresses_duplicate_child_page_after_recovery_and_restart() {
+        let c = Fake(Cell::new(0));
+        for restart in [false, true] {
+            at(&c, 0, 12, 0);
+            let mut a = alerts();
+            let docker = red("a", "docker", Class::Critical, false);
+            let mut model = red("a", "model", Class::Critical, false);
+            model.parent = Some(("a".into(), "docker".into()));
+            let v = tick(&mut a, &c, &[docker.clone(), model.clone()]);
+            assert_eq!(kinds(&v), [Kind::Red]);
+            assert_eq!(v[0].component, "docker");
+            assert_eq!(v[0].children, 1);
+
+            if restart {
+                let store = crate::store::Store::in_memory().unwrap();
+                store.save_fleet_alerts(&a).unwrap();
+                a = store.load_fleet_alerts(a.cfg).unwrap();
+            }
+
+            // The first observation round can report Docker's recovery after a restart.
+            at(&c, 0, 14, 0);
+            let v = tick(&mut a, &c, &[green("a", "docker"), model.clone()]);
+            assert_eq!(kinds(&v), [Kind::Green], "restart={restart}");
+            assert_eq!(v[0].component, "docker");
+
+            // Clearing the child ends the covered episode. Its next red gets a first page.
+            at(&c, 0, 15, 0);
+            tick(&mut a, &c, &[green("a", "model")]);
+            at(&c, 0, 16, 0);
+            let v = tick(&mut a, &c, &[model]);
+            assert_eq!(kinds(&v), [Kind::Red], "restart={restart}");
+            assert_eq!(v[0].component, "model");
+        }
     }
 
     #[test]
