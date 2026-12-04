@@ -961,7 +961,10 @@ mod tests {
         let result = call(App::Gmail, &stub, "gmail_search", &json!({"query": "x"}));
         assert_eq!(result["isError"], true);
         assert!(text(&result).contains("unauthorised"));
-        let down = Stub { answer: Err("connection refused".into()), air_gapped: false, asked: RefCell::new(Vec::new()), file: None, folder: None };
+        let down = Stub {
+            answer: Err("connection refused".into()),
+            ..Stub::new(200, json!({}))
+        };
         let result = call(App::Drive, &down, "drive_search", &json!({"query": "x"}));
         assert!(text(&result).contains(crate::START_HINT));
         let missing = call(App::Gmail, &stub, "gmail_search", &json!({}));
