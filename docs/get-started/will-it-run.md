@@ -45,6 +45,8 @@ A fact the check cannot read is shown as unknown, and an unknown fact never rais
 
 For a node tier, the check also prints the speed to expect on the same chip and memory: reading a long prompt, writing, the wait for the first word, and how many conversations fit at once. Every figure is marked **measured** or **estimated**, with the date of the measurement. A figure nobody has measured yet is shown as not measured yet; nothing is filled in by guess.
 
+The [website fit table](https://ragon.dreamference.ai/#fit) shows each listed chip family and memory size with its tier, any measured or estimated figures, and the source date.
+
 ## The next step
 
 - **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk.
