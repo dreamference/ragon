@@ -198,11 +198,13 @@ pub fn wants_pin(gate: &str) -> bool {
 /// The client that asks a gate its public questions: bound to the proven overlay node (pin only, its
 /// addresses) when the gate is at the overlay name, else lenient about the certificate when the gate is
 /// HTTPS, as the first contact needs.
-fn gate_client(gate: &str) -> reqwest::Result<reqwest::Client> {
+fn gate_client(gate: &str) -> anyhow::Result<reqwest::Client> {
+    let home = ragon_node_locator::codex_home().context("missing client home")?;
+    let route = crate::destination::require_direct(gate, &home)?;
     if crate::proxy::overlay_binding().is_some_and(|bound| bound.covers(gate)) {
-        return crate::proxy::direct_client(start_timeout(gate));
+        return Ok(crate::proxy::direct_client(start_timeout(gate))?);
     }
-    reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(wants_pin(gate)).redirect(reqwest::redirect::Policy::none()).timeout(start_timeout(gate)).build()
+    Ok(route.apply(reqwest::Client::builder()).no_proxy().danger_accept_invalid_certs(wants_pin(gate)).redirect(reqwest::redirect::Policy::none()).timeout(start_timeout(gate)).build()?)
 }
 
 async fn fetch(client: &reqwest::Client, url: &str) -> Option<String> {
@@ -428,6 +430,7 @@ pub async fn secure_gate(host: &str, codex_home: &Path, node_id: &str, node_name
 /// As [`secure_gate`].
 pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_name: &str, overlay: bool) -> anyhow::Result<Secured> {
     let host = host.trim().trim_end_matches('/');
+    let route = crate::destination::require_direct(host, codex_home)?;
     let overlay = at_overlay_host(host, overlay);
     if crate::proxy::is_overlay_host(host) {
         // The destination rule (§16.4.1): a host on the overlay is reached under the pin, which
@@ -442,7 +445,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
         return Ok(Secured::AsIs);
     };
     let pin_of = |id: &str| Some(pin::path(codex_home, id)).filter(|path| !id.is_empty() && path.is_file());
-    let lenient = reqwest::Client::builder()
+    let lenient = route.apply(reqwest::Client::builder())
         .no_proxy()
         .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -459,6 +462,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
             Unanswered::Refuse(line) => bail!("{line}"),
             Unanswered::Gate(gate) => match pin.map(std::fs::read) {
                 Some(Ok(pem)) => {
+                    crate::destination::require_direct(&gate, codex_home)?;
                     crate::proxy::trust_node_ca(&pem);
                     Ok(Secured::Https(gate))
                 }
@@ -479,7 +483,7 @@ pub async fn secure_gate_at(host: &str, codex_home: &Path, node_id: &str, node_n
     // machine not verified yet; the answer's name only when the advert has none usable.
     let gate = https_gate_for(host, node_name).or_else(|| https_gate_for(host, &info.node_name));
     let reached = match (&presented, &gate) {
-        (Some(pem), Some(gate)) => answers_by_name(gate, pem).await,
+        (Some(pem), Some(gate)) => answers_by_name(gate, pem, codex_home).await,
         _ => false,
     };
     let (Some(presented), Some(gate), true) = (presented, gate.clone(), reached) else {
@@ -528,7 +532,8 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> Option<PathBuf> {
         return Some(bound.ca_path);
     }
     let pin_of = |id: &str| Some(pin::path(codex_home, id)).filter(|path| !id.trim().is_empty() && path.is_file());
-    let named = match reqwest::Client::builder().no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
+    let route = crate::destination::require_direct(gate, codex_home).ok()?;
+    let named = match route.apply(reqwest::Client::builder()).redirect(reqwest::redirect::Policy::none()).no_proxy().danger_accept_invalid_certs(true).timeout(Duration::from_secs(3)).build() {
         Ok(lenient) => fetch(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).map(|info| info.node_id),
         Err(_) => None,
     };
@@ -808,11 +813,12 @@ pub fn no_downgrade_line(node_name: &str, gate: Option<&str>) -> String {
 
 /// Whether the HTTPS gate answers its info by name, trusting only the presented CA: the name
 /// resolves here and the certificate names it.
-async fn answers_by_name(gate: &str, pem: &str) -> bool {
+async fn answers_by_name(gate: &str, pem: &str, home: &Path) -> bool {
+    let Ok(route) = crate::destination::require_direct(gate, home) else { return false; };
     let Ok(cert) = reqwest::Certificate::from_pem(pem.as_bytes()) else {
         return false;
     };
-    let Ok(client) = reqwest::Client::builder().no_proxy().add_root_certificate(cert).timeout(Duration::from_secs(15)).build() else {
+    let Ok(client) = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).add_root_certificate(cert).timeout(Duration::from_secs(15)).build() else {
         return false;
     };
     fetch(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(parse_info).is_some()
@@ -830,6 +836,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
     // effort and offline; a file that cannot be repaired is Codex's to report.
     let _ = switcher::fill_account_ids(codex_home);
     let gate = gate.trim_end_matches('/');
+    let route = crate::destination::require_direct(gate, codex_home)?;
     if crate::proxy::is_overlay_host(gate) && !crate::proxy::overlay_binding().is_some_and(|bound| bound.covers(gate)) {
         // A gate at an overlay name is used only after the launcher proved the node under its pin
         // (REMOTE_ACCESS §16.4.1): no CA is fetched, no pin taken, nothing sent.
@@ -850,7 +857,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
     } else if wants_pin(gate) {
         // First contact has no CA to trust yet: the info and the CA are public documents, and what
         // they say is checked against the pin below and by Codex, which trusts only the pin.
-        let client = reqwest::Client::builder()
+        let client = route.apply(reqwest::Client::builder())
             .no_proxy()
             .danger_accept_invalid_certs(true)
             .redirect(reqwest::redirect::Policy::none())
