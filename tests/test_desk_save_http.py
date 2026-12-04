@@ -1,5 +1,6 @@
 """The Google service's file routes over a real socket: what the launcher's `parse_download` reads."""
 
+import email
 import json
 import socket
 import threading
@@ -73,6 +74,27 @@ def test_an_attachment_comes_the_same_way_and_a_bad_number_is_a_json_error(servi
     status, headers, body = raw_get(port, "/message/a%40x%7C1/attachment/x")
     assert "x-ragon-file-type" not in headers
     assert "number" in json.loads(body)["error"]
+
+
+@pytest.mark.parametrize(
+    ("file_type", "expected"),
+    [
+        ("application/p\rdf", "application/pdf"),
+        ("application/p\ndf", "application/pdf"),
+        ("application/p\x7fdf", "application/octet-stream"),
+        (
+            email.message_from_bytes(
+                b"Content-Type: application/p\xffdf\r\n\r\n"
+            ).get_content_type(),
+            "application/octet-stream",
+        ),
+    ],
+)
+def test_an_attachment_file_type_is_printable_ascii(service, file_type, expected):
+    port, answers = service
+    answers["mail"] = {"name": "a.pdf", "type": file_type, "data": b"pdf"}
+    status, headers, body = raw_get(port, "/message/a%40x%7C1/attachment/2")
+    assert (status, body, headers["x-ragon-file-type"]) == (200, b"pdf", expected)
 
 
 def test_an_error_answer_has_no_file_headers(service):
