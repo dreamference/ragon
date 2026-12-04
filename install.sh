@@ -304,8 +304,8 @@ fit_json_num() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\([0-9][0-9]*\)[
 fit_unavailable() {
     step off "fit: not checked ($1)"
     say "ℹ️  fit: not checked ($1)"
-    if [ "$ROLE" = "node" ] && [ -n "$FIT_DIGEST" ]; then
-        fail "cannot install a Ragon node without a usable fit check ($1). Nothing was installed."
+    if [ "$ROLE" = "node" ]; then
+        fail "cannot install a Ragon node without a usable fit check ($1). Nothing was installed. Use a release with a signed fit.sh, or install the client (--role client)."
     fi
 }
 fit_check() {

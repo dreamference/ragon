@@ -162,7 +162,7 @@ exit 9
     Assert-Equal ($Messages[0] -like "*Removed the node: fixture node*") $true
 
     Set-TestManifest -WithoutFit
-    $Messages = Invoke-TestInstall "host preparation reached" ($Verify + @("host")) -FromFile
+    $Messages = Invoke-TestInstall "cannot install a Ragon node without a usable fit check (release $Tag has no signed fit.ps1)" $Verify -FromFile
     Assert-Equal ($Messages[0] -like "*fit: not checked*") $true
     Write-Host "Installer fit gate checks passed."
 } finally {
