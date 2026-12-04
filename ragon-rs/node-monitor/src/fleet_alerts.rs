@@ -1,17 +1,11 @@
-//! Episode rules of the fleet monitor (specs/DREAMFERENCE_FLEET_MONITORING.md, row FM-02a, §8.2,
-//! §8.3, §8.7): the message at once after hysteresis, the morning message with day counts, the one
-//! green line, quiet hours, and acknowledge/silence state.
-//!
-//! This module emits typed [`Event`]s, never text. One renderer maps a [`Kind`] to the message key
-//! `fleet.<kind>` ([`Kind::key`]); the table behind the keys is `messages/en.json` (row FM-01).
-//! The clock is injected ([`Clock`]); nothing here reads the system clock. The state
-//! ([`AlertState`]) is a plain struct so row FM-02b can persist it. Hysteresis (MONITORING §4.2)
-//! happens before this module: an [`Obs`] is already a confirmed red or green.
-//!
-//! Not here (FM-02b): restart carry-over, per-admin "after 24 h", grouping, rate caps and the
-//! dependency rule. The 4-hour reminder for `down` items is not a FM-02a kind either.
+//! Fleet alert rules (FM-02a and FM-02b). The injected clock drives episodes and per-admin
+//! delivery. Observations have already passed hysteresis. The store checkpoints this state;
+//! the caller supplies the current bound admins and delivers the typed notices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use ragon_monitor::alerts::{expire_sends, rate_limit};
+use serde::{Deserialize, Serialize};
 
 /// The injected clock: seconds since the epoch and the primary's offset from UTC.
 pub trait Clock {
@@ -19,7 +13,7 @@ pub trait Clock {
     fn utc_offset_secs(&self) -> i64;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Red,
     StillRed,
@@ -48,7 +42,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Class {
     Critical,
     Notice,
@@ -61,7 +55,7 @@ pub enum Class {
 /// morning message whose reds are all acknowledged, silenced or notices. `Green` lines are quiet
 /// (`ring` false, §8.6). `Green` carries the whole days it
 /// was red in `day` and the seconds in `red_secs`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub kind: Kind,
     pub node: String,
@@ -69,6 +63,8 @@ pub struct Event {
     pub day: u32,
     pub reason: String,
     pub more: u32,
+    /// Red descendants covered by this page.
+    pub children: u32,
     pub ring: bool,
     /// The component is acknowledged: the morning line says so (§8.7).
     pub acked: bool,
@@ -87,6 +83,7 @@ impl Event {
             day,
             reason: reason.to_string(),
             more: 0,
+            children: 0,
             ring: true,
             acked: false,
             fresh: false,
@@ -105,6 +102,9 @@ pub struct Obs {
     pub class: Class,
     /// MONITORING's urgent items (node down, memory down, disk down) break through quiet hours.
     pub urgent: bool,
+    /// Immediate dependency (for example the container runtime for a container).
+    /// A red node reach check takes precedence over local dependencies.
+    pub parent: Option<Key>,
     pub reason: String,
 }
 
@@ -121,7 +121,12 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { enabled: false, quiet_start_min: 23 * 60, quiet_end_min: 7 * 60, daily_min: 8 * 60 }
+        Config {
+            enabled: false,
+            quiet_start_min: 23 * 60,
+            quiet_end_min: 7 * 60,
+            daily_min: 8 * 60,
+        }
     }
 }
 
@@ -129,44 +134,113 @@ pub use crate::fleet_config::fleet_enabled;
 
 pub type Key = (String, String);
 
-#[derive(Clone, Debug)]
-pub struct Episode {
-    pub red_since: u64,
-    pub class: Class,
-    pub urgent: bool,
-    pub reason: String,
-    /// A red message (at once, or as the morning message's first) was sent.
-    pub sent: bool,
-    pub acked: bool,
-    pub silenced_until: Option<u64>,
-    pub silence_reason: String,
+/// Maximum time from the first eligible page to the message for its group.
+pub const GROUP_SECS: u64 = 30;
+const DAY_SECS: u64 = 86_400;
+const MAX_MESSAGES_PER_HOUR: usize = 6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Timing {
+    #[default]
+    AtOnce,
+    After24Hours,
 }
 
-/// Everything the rules remember; plain data for FM-02b to persist.
-#[derive(Clone, Debug, Default)]
-pub struct AlertState {
-    pub episodes: BTreeMap<Key, Episode>,
-    /// Local calendar day number of the last morning message.
-    pub last_morning_day: Option<i64>,
+/// A bound admin supplied by the recipient lookup. The id is stable across monitor restarts.
+pub struct Recipient<'a> {
+    pub id: &'a str,
+    pub timing: Timing,
+}
+
+/// One message for one recipient. The first event supplies the preview and ring flag.
+#[derive(Debug)]
+pub struct Notice<'a> {
+    pub recipient: &'a str,
+    pub events: Vec<Event>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Episode {
+    red_since: u64,
+    class: Class,
+    urgent: bool,
+    reason: String,
+    parent: Option<Key>,
+    acked: bool,
+    silenced_until: Option<u64>,
+    silence_reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Delivery {
+    /// Episodes visible to this admin, by first page or morning message.
+    reported: BTreeSet<Key>,
+    /// First notices that named the episode in its own right.
+    paged: BTreeSet<Key>,
+    last_morning_day: Option<i64>,
+    /// First eligible time of each page waiting for its grouping window or a rate slot.
+    pending: Vec<(u64, Key)>,
+    recoveries: Vec<Event>,
+    component_sends: Vec<(i64, Key)>,
+    /// Physical messages, so a group consumes one slot regardless of its size.
+    message_sends: Vec<(i64, ())>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct AlertState {
+    #[serde(with = "episode_entries")]
+    episodes: BTreeMap<Key, Episode>,
+    deliveries: BTreeMap<String, Delivery>,
+}
+
+// JSON object keys are strings. Encode the tuple keys as entries without joining their parts.
+mod episode_entries {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        state: &BTreeMap<Key, Episode>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(state)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<Key, Episode>, D::Error> {
+        Vec::<(Key, Episode)>::deserialize(d).map(|entries| entries.into_iter().collect())
+    }
 }
 
 pub struct Alerts {
     pub cfg: Config,
-    pub state: AlertState,
+    pub(crate) state: AlertState,
+    restarted: bool,
 }
 
 fn local_day(clock: &dyn Clock, t: u64) -> i64 {
-    (t as i64 + clock.utc_offset_secs()).div_euclid(86_400)
+    (t as i64 + clock.utc_offset_secs()).div_euclid(DAY_SECS as i64)
+}
+
+fn day_number(clock: &dyn Clock, red_since: u64, today: i64) -> u32 {
+    (today - local_day(clock, red_since)).max(0) as u32 + 1
 }
 
 impl Alerts {
     pub fn new(cfg: Config) -> Alerts {
-        Alerts { cfg, state: AlertState::default() }
+        Alerts {
+            cfg,
+            state: AlertState::default(),
+            restarted: false,
+        }
     }
 
-    fn quiet(&self, min: u32) -> bool {
-        let (s, e) = (self.cfg.quiet_start_min, self.cfg.quiet_end_min);
-        if s > e { min >= s || min < e } else { min >= s && min < e }
+    pub(crate) fn restore(cfg: Config, state: AlertState) -> Alerts {
+        Alerts {
+            cfg,
+            state,
+            restarted: true,
+        }
     }
 
     fn silenced(ep: &Episode, now: u64) -> bool {
@@ -175,7 +249,11 @@ impl Alerts {
 
     /// `ack`: holds the reminder, keeps the component in the morning message without ringing.
     pub fn ack(&mut self, node: &str, component: &str) -> bool {
-        match self.state.episodes.get_mut(&(node.into(), component.into())) {
+        match self
+            .state
+            .episodes
+            .get_mut(&(node.into(), component.into()))
+        {
             Some(ep) => {
                 ep.acked = true;
                 true
@@ -190,7 +268,11 @@ impl Alerts {
         if reason.trim().is_empty() {
             return false;
         }
-        match self.state.episodes.get_mut(&(node.into(), component.into())) {
+        match self
+            .state
+            .episodes
+            .get_mut(&(node.into(), component.into()))
+        {
             Some(ep) => {
                 ep.silenced_until = Some(until);
                 ep.silence_reason = reason.to_string();
@@ -210,145 +292,337 @@ impl Alerts {
             .collect()
     }
 
-    /// One pass: apply the confirmed states, then the morning message, then release held reds.
-    pub fn tick(&mut self, clock: &dyn Clock, obs: &[Obs]) -> Vec<Event> {
+    /// Apply confirmed states and return one message per recipient and group.
+    ///
+    /// Call again with no observations at the grouping deadline to release a pending group
+    /// between probe rounds. The daily morning message has its own schedule.
+    pub fn tick<'a>(
+        &mut self,
+        clock: &dyn Clock,
+        obs: &[Obs],
+        recipients: &[Recipient<'a>],
+    ) -> Vec<Notice<'a>> {
         if !self.cfg.enabled {
             return Vec::new();
         }
         let now = clock.now();
         let today = local_day(clock, now);
-        let min = ((now as i64 + clock.utc_offset_secs()).rem_euclid(86_400) / 60) as u32;
-        let quiet = self.quiet(min);
-        let mut out = Vec::new();
-        // The first pass ever, past the daily hour, does not send that day's morning message.
-        if self.state.last_morning_day.is_none() {
-            let past = min >= self.cfg.daily_min;
-            self.state.last_morning_day = Some(if past { today } else { today - 1 });
-        }
+        let minute = minute_at(clock, now);
+        let quiet = episode_in_quiet_hours(&self.cfg, minute);
+        let carried: BTreeSet<Key> = if std::mem::take(&mut self.restarted) {
+            self.state.episodes.keys().cloned().collect()
+        } else {
+            BTreeSet::new()
+        };
 
+        self.apply_observations(now, obs);
+        let episodes = &self.state.episodes;
+        let parents = covering_parents(episodes);
+        let ids: BTreeSet<&str> = recipients.iter().map(|r| r.id).collect();
+        self.state
+            .deliveries
+            .retain(|id, _| ids.contains(id.as_str()));
+        let mut notices = Vec::new();
+
+        for recipient in recipients {
+            let red_age = match recipient.timing {
+                Timing::AtOnce => 0,
+                Timing::After24Hours => DAY_SECS,
+            };
+            let eligible: BTreeSet<Key> = episodes
+                .iter()
+                .filter(|(_, ep)| now.saturating_sub(ep.red_since) >= red_age)
+                .map(|(key, _)| key.clone())
+                .collect();
+            let delivery = self
+                .state
+                .deliveries
+                .entry(recipient.id.into())
+                .or_default();
+            let last = delivery.last_morning_day.get_or_insert_with(|| {
+                if minute >= self.cfg.daily_min {
+                    today
+                } else {
+                    today - 1
+                }
+            });
+            let morning_due = *last < today;
+            if morning_due && minute >= self.cfg.daily_min && !quiet && carried.is_empty() {
+                *last = today;
+                notices.push(Notice {
+                    recipient: recipient.id,
+                    events: morning(episodes, &eligible, &parents, delivery, clock, now, today),
+                });
+            }
+
+            let near_morning = self.cfg.daily_min.abs_diff(self.cfg.quiet_end_min) <= 60;
+            let due: BTreeSet<Key> = eligible
+                .into_iter()
+                .filter(|key| {
+                    let ep = &episodes[key];
+                    let eligible_minute = minute_at(clock, ep.red_since.saturating_add(red_age));
+                    let held_for_morning = near_morning
+                        && morning_due
+                        && episode_in_quiet_hours(&self.cfg, eligible_minute);
+                    ep.class == Class::Critical
+                        && !Self::silenced(ep, now)
+                        && !delivery.paged.contains(key)
+                        && !parents.contains_key(key)
+                        && (ep.urgent || (!quiet && !held_for_morning))
+                })
+                .collect();
+
+            delivery.send(
+                recipient.id,
+                clock,
+                &due,
+                episodes,
+                &parents,
+                &carried,
+                &mut notices,
+            );
+        }
+        notices
+    }
+
+    fn apply_observations(&mut self, now: u64, obs: &[Obs]) {
         for o in obs {
-            let key: Key = (o.node.clone(), o.component.clone());
+            let key = (o.node.clone(), o.component.clone());
             if o.red {
-                let new = !self.state.episodes.contains_key(&key);
-                let ep = self.state.episodes.entry(key.clone()).or_insert_with(|| Episode {
+                let ep = self.state.episodes.entry(key).or_insert_with(|| Episode {
                     red_since: now,
                     class: o.class,
                     urgent: o.urgent,
-                    reason: o.reason.clone(),
-                    sent: false,
+                    reason: String::new(),
+                    parent: None,
                     acked: false,
                     silenced_until: None,
                     silence_reason: String::new(),
                 });
                 ep.class = o.class;
                 ep.urgent = o.urgent;
-                ep.reason = o.reason.clone();
-                let silenced = Self::silenced(ep, now);
-                let go = (new && !quiet) || ep.urgent;
-                if !ep.sent && ep.class == Class::Critical && !silenced && go {
-                    ep.sent = true;
-                    let d = (today - local_day(clock, ep.red_since)) as u32 + 1;
-                    out.push(Event::new(Kind::Red, &key, d, &ep.reason));
-                } else if new && silenced && ep.class == Class::Critical {
-                    // Told by its silence; it lists as "still red" and gets a green line later.
-                    ep.sent = true;
-                }
+                ep.reason.clone_from(&o.reason);
+                ep.parent.clone_from(&o.parent);
             } else if let Some(ep) = self.state.episodes.remove(&key) {
-                if ep.sent && !Self::silenced(&ep, now) {
-                    let secs = now.saturating_sub(ep.red_since);
-                    let days = ((secs / 86_400) as u32).max(1);
-                    let mut e = Event::new(Kind::Green, &key, days, &ep.reason);
-                    e.red_secs = secs;
-                    e.ring = false;
-                    out.push(e);
+                for delivery in self.state.deliveries.values_mut() {
+                    delivery.paged.remove(&key);
+                    delivery.pending.retain(|(_, pending)| pending != &key);
+                    if delivery.reported.remove(&key) && !Self::silenced(&ep, now) {
+                        let secs = now.saturating_sub(ep.red_since);
+                        let mut e = Event::new(
+                            Kind::Green,
+                            &key,
+                            ((secs / DAY_SECS) as u32).max(1),
+                            &ep.reason,
+                        );
+                        e.red_secs = secs;
+                        e.ring = false;
+                        delivery.recoveries.push(e);
+                    }
                 }
             }
         }
+    }
+}
 
-        // The morning message waits for the end of quiet hours, so it never sends a held red inside them.
-        if min >= self.cfg.daily_min && !quiet && self.state.last_morning_day != Some(today) {
-            self.state.last_morning_day = Some(today);
-            out.extend(self.morning(clock, now, today));
+fn minute_at(clock: &dyn Clock, t: u64) -> u32 {
+    ((t as i64 + clock.utc_offset_secs()).rem_euclid(DAY_SECS as i64) / 60) as u32
+}
+
+fn episode_in_quiet_hours(cfg: &Config, min: u32) -> bool {
+    let (s, e) = (cfg.quiet_start_min, cfg.quiet_end_min);
+    if s > e {
+        min >= s || min < e
+    } else {
+        min >= s && min < e
+    }
+}
+
+fn severity<'a>(key: &'a Key, ep: &Episode) -> (bool, Class, u64, &'a Key) {
+    (!ep.urgent, ep.class, ep.red_since, key)
+}
+
+/// Resolve each covered component to the highest red ancestor; reject dependency cycles.
+fn covering_parents(episodes: &BTreeMap<Key, Episode>) -> BTreeMap<Key, Key> {
+    let mut parents = BTreeMap::new();
+    for (key, ep) in episodes {
+        let reach = (key.0.clone(), "reach".to_string());
+        if *key != reach && episodes.contains_key(&reach) {
+            parents.insert(key.clone(), reach);
+            continue;
+        }
+        let mut parent = ep.parent.as_ref();
+        let mut covered_by = None;
+        let mut seen = BTreeSet::from([key]);
+        while let Some((id, ancestor)) = parent.and_then(|id| episodes.get_key_value(id)) {
+            if !seen.insert(id) {
+                covered_by = None;
+                break;
+            }
+            covered_by = Some(id);
+            parent = ancestor.parent.as_ref();
+        }
+        if let Some(ancestor) = covered_by {
+            parents.insert(key.clone(), ancestor.clone());
+        }
+    }
+    parents
+}
+
+impl Delivery {
+    fn send<'a>(
+        &mut self,
+        recipient: &'a str,
+        clock: &dyn Clock,
+        due: &BTreeSet<Key>,
+        episodes: &BTreeMap<Key, Episode>,
+        parents: &BTreeMap<Key, Key>,
+        carried: &BTreeSet<Key>,
+        notices: &mut Vec<Notice<'a>>,
+    ) {
+        let now = clock.now();
+        expire_sends(&mut self.component_sends, now as i64);
+        expire_sends(&mut self.message_sends, now as i64);
+        self.pending.retain(|(_, key)| due.contains(key));
+        let queued: BTreeSet<Key> = self.pending.iter().map(|(_, key)| key.clone()).collect();
+        self.pending
+            .extend(due.difference(&queued).cloned().map(|key| (now, key)));
+        self.pending.sort_unstable();
+
+        for e in std::mem::take(&mut self.recoveries) {
+            let key = (e.node.clone(), e.component.clone());
+            if carried.contains(&key) || !self.can_send(&key) {
+                self.recoveries.push(e);
+            } else {
+                self.component_sends.push((now as i64, key));
+                self.message_sends.push((now as i64, ()));
+                notices.push(Notice {
+                    recipient,
+                    events: vec![e],
+                });
+            }
         }
 
-        // Quiet hours over: release held reds, unless the morning message is within the hour and
-        // still due today, which then carries them as its first message (§8.3).
-        let near = (self.cfg.daily_min as i64 - self.cfg.quiet_end_min as i64).abs() <= 60;
-        let morning_due = self.state.last_morning_day != Some(today);
-        if !quiet && !(near && morning_due) {
-            for (key, ep) in self.state.episodes.iter_mut() {
-                if ep.class == Class::Critical && !ep.sent && !Self::silenced(ep, now) {
-                    ep.sent = true;
-                    let d = (today - local_day(clock, ep.red_since)) as u32 + 1;
-                    out.push(Event::new(Kind::Red, key, d, &ep.reason));
+        // A window starts at the first page that became due. Membership is fixed by due
+        // time even when the next tick (or a rate slot) arrives later than its deadline.
+        let mut waiting = Vec::new();
+        let pending = std::mem::take(&mut self.pending);
+        let mut remaining = pending.as_slice();
+        while let Some((first, _)) = remaining.first() {
+            let close = first.saturating_add(GROUP_SECS);
+            if now < close || self.message_sends.len() >= MAX_MESSAGES_PER_HOUR {
+                waiting.extend_from_slice(remaining);
+                break;
+            }
+            let end = remaining.partition_point(|(at, _)| *at <= close);
+            let mut keys = Vec::new();
+            for (at, key) in &remaining[..end] {
+                if !carried.contains(key) && self.can_send(key) {
+                    keys.push(key);
+                } else {
+                    waiting.push((*at, key.clone()));
                 }
             }
-        }
-        out
-    }
-
-    /// Every silence, with its reason, so a silence is never invisible (§8.7).
-    fn silence_lines(&self, reds: &[(Key, u32)], now: u64, out: &mut Vec<Event>) {
-        for (k, d) in reds {
-            let ep = &self.state.episodes[k];
-            if Self::silenced(ep, now) {
-                let mut e = Event::new(Kind::Silenced, k, *d, &ep.silence_reason);
-                e.ring = false;
-                out.push(e);
-            }
-        }
-    }
-
-    /// The morning message: the first event names the worst red; one line per red follows.
-    fn morning(&mut self, clock: &dyn Clock, now: u64, today: i64) -> Vec<Event> {
-        let mut reds: Vec<(Key, u32)> = Vec::new();
-        for (k, ep) in &self.state.episodes {
-            reds.push((k.clone(), (today - local_day(clock, ep.red_since)) as u32 + 1));
-        }
-        let eps = &self.state.episodes;
-        // Worst first, silenced last: urgent, critical before notice, longest red, then by name.
-        reds.sort_by(|a, b| {
-            let (ea, eb) = (&eps[&a.0], &eps[&b.0]);
-            let (sa, sb) = (Self::silenced(ea, now), Self::silenced(eb, now));
-            (sa, !ea.urgent, ea.class, ea.red_since, &a.0)
-                .cmp(&(sb, !eb.urgent, eb.class, eb.red_since, &b.0))
-        });
-        let mut out = Vec::new();
-        let live = reds.iter().filter(|(k, _)| !Self::silenced(&eps[k], now)).count();
-        let head = if live == 0 { None } else { reds.first().cloned() };
-        let Some((wk, wd)) = head else {
-            let mut e = Event::new(Kind::MorningFirst, &(String::new(), String::new()), 0, "");
-            e.ring = false;
-            let mut out = vec![e];
-            self.silence_lines(&reds, now, &mut out);
-            return out;
-        };
-        let ring = reds.iter().any(|(k, _)| {
-            let ep = &eps[k];
-            ep.class == Class::Critical && !ep.acked && !Self::silenced(ep, now)
-        });
-        let mut first = Event::new(Kind::MorningFirst, &wk, wd, &eps[&wk].reason);
-        first.more = live as u32 - 1;
-        first.fresh = eps[&wk].class == Class::Critical && !eps[&wk].sent && !Self::silenced(&eps[&wk], now);
-        first.ring = ring;
-        out.push(first);
-        for (k, d) in &reds {
-            let ep = self.state.episodes.get_mut(k).unwrap();
-            if Self::silenced(ep, now) {
+            remaining = &remaining[end..];
+            if keys.is_empty() {
                 continue;
             }
-            let kind = if ep.class == Class::Critical && !ep.sent { Kind::Red } else { Kind::StillRed };
-            if kind == Kind::Red {
-                ep.sent = true;
+
+            keys.sort_by_key(|key| severity(key, &episodes[*key]));
+            let today = local_day(clock, now);
+            let mut events = Vec::with_capacity(keys.len());
+            for key in keys {
+                let ep = &episodes[key];
+                let mut e = Event::new(
+                    Kind::Red,
+                    key,
+                    day_number(clock, ep.red_since, today),
+                    &ep.reason,
+                );
+                e.children = parents.values().filter(|parent| *parent == key).count() as u32;
+                e.acked = ep.acked;
+                e.ring = !ep.acked;
+                events.push(e);
+                self.reported.insert(key.clone());
+                self.paged.insert(key.clone());
+                self.component_sends.push((now as i64, key.clone()));
             }
-            let mut e = Event::new(kind, k, *d, &ep.reason);
-            e.ring = ep.class == Class::Critical && !ep.acked;
-            e.acked = ep.acked;
-            out.push(e);
+            events[0].ring = events.iter().any(|e| e.ring);
+            self.message_sends.push((now as i64, ()));
+            notices.push(Notice { recipient, events });
         }
-        self.silence_lines(&reds, now, &mut out);
-        out
+        self.pending = waiting;
     }
+
+    fn can_send(&self, key: &Key) -> bool {
+        rate_limit(
+            &self.component_sends,
+            key,
+            self.message_sends.len(),
+            MAX_MESSAGES_PER_HOUR,
+        )
+        .is_none()
+    }
+}
+
+/// The daily digest lists every eligible red, including covered children, and the active silences.
+fn morning(
+    episodes: &BTreeMap<Key, Episode>,
+    eligible: &BTreeSet<Key>,
+    parents: &BTreeMap<Key, Key>,
+    delivery: &mut Delivery,
+    clock: &dyn Clock,
+    now: u64,
+    today: i64,
+) -> Vec<Event> {
+    let mut reds: Vec<_> = eligible.iter().collect();
+    reds.sort_by_key(|key| {
+        let ep = &episodes[*key];
+        (Alerts::silenced(ep, now), severity(key, ep))
+    });
+    let day = |ep: &Episode| day_number(clock, ep.red_since, today);
+    let live = reds
+        .iter()
+        .take_while(|key| !Alerts::silenced(&episodes[**key], now))
+        .count();
+    let mut first = if live == 0 {
+        Event::new(Kind::MorningFirst, &(String::new(), String::new()), 0, "")
+    } else {
+        let key = reds[0];
+        let ep = &episodes[key];
+        let mut e = Event::new(Kind::MorningFirst, key, day(ep), &ep.reason);
+        e.more = (live - 1) as u32;
+        e.fresh = ep.class == Class::Critical
+            && !delivery.paged.contains(key)
+            && !parents.contains_key(key);
+        e
+    };
+    first.ring = reds[..live].iter().any(|key| {
+        let ep = &episodes[*key];
+        ep.class == Class::Critical && !ep.acked
+    });
+    let mut events = vec![first];
+    for key in reds {
+        let ep = &episodes[key];
+        let (kind, reason) = if Alerts::silenced(ep, now) {
+            (Kind::Silenced, ep.silence_reason.as_str())
+        } else if ep.class == Class::Critical
+            && !parents.contains_key(key)
+            && delivery.paged.insert(key.clone())
+        {
+            (Kind::Red, ep.reason.as_str())
+        } else {
+            (Kind::StillRed, ep.reason.as_str())
+        };
+        let mut e = Event::new(kind, key, day(ep), reason);
+        e.ring = kind != Kind::Silenced && ep.class == Class::Critical && !ep.acked;
+        e.acked = ep.acked;
+        if kind != Kind::Silenced && ep.class == Class::Critical {
+            delivery.reported.insert(key.clone());
+        }
+        events.push(e);
+    }
+    events
 }
 
 /// The English message table (row FM-01).
@@ -371,7 +645,14 @@ pub fn render(e: &Event, table: &serde_json::Value) -> Vec<String> {
     };
     let line = |k: &str| fill(&get(k), e);
     match e.kind {
-        Kind::Red => vec![line("fleet.red"), line("fleet.red.reason"), line("fleet.red.hint")],
+        Kind::Red => {
+            let mut lines = vec![line("fleet.red")];
+            if e.children != 0 {
+                lines.push(get("fleet.morning_first.more").replace("{count}", &e.children.to_string()));
+            }
+            lines.extend([line("fleet.red.reason"), line("fleet.red.hint")]);
+            lines
+        },
         Kind::StillRed => {
             let first = if e.acked { "fleet.still_red.acked" } else { "fleet.still_red" };
             vec![line(first), line("fleet.still_red.reason")]
@@ -422,8 +703,19 @@ mod tests {
     fn alerts() -> Alerts {
         Alerts::new(Config { enabled: true, ..Config::default() })
     }
+    const ADMIN: Recipient<'static> = Recipient { id: "operator", timing: Timing::AtOnce };
+
+    fn tick(a: &mut Alerts, clock: &Fake, obs: &[Obs]) -> Vec<Event> {
+        let start = clock.now();
+        let mut notices = a.tick(clock, obs, &[ADMIN]);
+        clock.0.set(start + GROUP_SECS);
+        notices.extend(a.tick(clock, &[], &[ADMIN]));
+        clock.0.set(start);
+        notices.into_iter().flat_map(|notice| notice.events).collect()
+    }
+
     fn red(node: &str, comp: &str, class: Class, urgent: bool) -> Obs {
-        Obs { node: node.into(), component: comp.into(), red: true, class, urgent, reason: "r".into() }
+        Obs { node: node.into(), component: comp.into(), red: true, class, urgent, parent: None, reason: "r".into() }
     }
     fn green(node: &str, comp: &str) -> Obs {
         Obs { red: false, ..red(node, comp, Class::Critical, false) }
@@ -468,7 +760,7 @@ mod tests {
     fn disabled_is_silent() {
         let c = Fake(Cell::new(12 * H));
         let mut a = Alerts::new(Config::default());
-        assert!(a.tick(&c, &[red("n", "backup", Class::Critical, false)]).is_empty());
+        assert!(tick(&mut a, &c, &[red("n", "backup", Class::Critical, false)]).is_empty());
         assert!(fleet_enabled("[monitor.fleet]\nenabled = true # on\n"));
         assert!(!fleet_enabled("[monitor]\nenabled = true\n"));
         assert!(!fleet_enabled(""));
@@ -480,39 +772,39 @@ mod tests {
         let mut a = alerts();
         let r = [red("node-b", "backup", Class::Critical, false)];
         at(&c, 0, 12, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(kinds(&v), [Kind::Red]);
         assert_eq!(render(&v[0]), "node-b: red, backup");
         // Hourly rounds to the evening: nothing.
         for h in 13..23 {
             at(&c, 0, h, 0);
-            assert!(a.tick(&c, &r).is_empty(), "hour {h}");
+            assert!(tick(&mut a, &c, &r).is_empty(), "hour {h}");
         }
         // Day 1 (second day), 08:00: morning message, day 2.
         at(&c, 1, 7, 59);
-        assert!(a.tick(&c, &r).is_empty());
+        assert!(tick(&mut a, &c, &r).is_empty());
         at(&c, 1, 8, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::StillRed]);
         assert_eq!(render(&v[0]), "Ragon fleet: still red, backup on node-b, day 2");
         assert!(v[0].ring);
         // The next 23 hours: nothing.
         for h in 1..24 {
             c.0.set(D + 8 * H + h * H);
-            assert!(a.tick(&c, &r).is_empty(), "+{h}h");
+            assert!(tick(&mut a, &c, &r).is_empty(), "+{h}h");
         }
         at(&c, 2, 8, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(v[0].day, 3);
         assert_eq!(v[1].kind, Kind::StillRed);
         // Green: one line naming how long it was red; the next morning says all green.
         at(&c, 2, 14, 0);
-        let v = a.tick(&c, &[green("node-b", "backup")]);
+        let v = tick(&mut a, &c, &[green("node-b", "backup")]);
         assert_eq!(kinds(&v), [Kind::Green]);
         assert_eq!(v[0].day, 2, "whole days red");
         assert_eq!(v[0].red_secs, 2 * D + 2 * H);
         at(&c, 3, 8, 0);
-        let v = a.tick(&c, &[]);
+        let v = tick(&mut a, &c, &[]);
         assert_eq!(render(&v[0]), "Ragon fleet: all green");
         assert!(!v[0].ring && v.len() == 1);
     }
@@ -527,9 +819,9 @@ mod tests {
             red("b", "backup", Class::Critical, false),
             red("c", "disk /", Class::Critical, true),
         ];
-        a.tick(&c, &obs);
+        tick(&mut a, &c, &obs);
         at(&c, 1, 8, 0);
-        let v = a.tick(&c, &obs);
+        let v = tick(&mut a, &c, &obs);
         assert_eq!(v[0].kind, Kind::MorningFirst);
         assert_eq!((v[0].node.as_str(), v[0].more), ("c", 2));
         assert!(v[0].ring);
@@ -538,7 +830,7 @@ mod tests {
         a.ack("b", "backup");
         a.ack("c", "disk /");
         at(&c, 2, 8, 0);
-        let v = a.tick(&c, &obs);
+        let v = tick(&mut a, &c, &obs);
         assert!(!v[0].ring);
         assert_eq!(v.len(), 4);
         assert!(v.iter().filter(|e| e.kind == Kind::StillRed && e.class_is_acked()).count() == 2);
@@ -550,10 +842,10 @@ mod tests {
         let mut a = alerts();
         let r = [red("n", "backup", Class::Critical, false)];
         at(&c, 0, 12, 0);
-        a.tick(&c, &r);
+        tick(&mut a, &c, &r);
         assert!(a.silence("n", "backup", 3 * D, "planned move"));
         at(&c, 1, 8, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::Silenced]);
         assert!(!v[0].ring && v[0].node.is_empty());
         assert_eq!(v[1].reason, "planned move");
@@ -564,13 +856,13 @@ mod tests {
         let c = Fake(Cell::new(0));
         let mut a = alerts();
         at(&c, 0, 12, 0);
-        a.tick(&c, &[red("n", "backup", Class::Critical, false)]);
+        tick(&mut a, &c, &[red("n", "backup", Class::Critical, false)]);
         at(&c, 0, 23, 30);
-        a.tick(&c, &[red("n", "disk /", Class::Critical, false)]);
+        tick(&mut a, &c, &[red("n", "disk /", Class::Critical, false)]);
         at(&c, 0, 23, 40);
-        let v = a.tick(&c, &[red("n", "disk /", Class::Critical, true), green("n", "backup")]);
-        assert_eq!(kinds(&v), [Kind::Red, Kind::Green]);
-        assert!(!v[1].ring && v[0].component == "disk /");
+        let v = tick(&mut a, &c, &[red("n", "disk /", Class::Critical, true), green("n", "backup")]);
+        assert_eq!(kinds(&v), [Kind::Green, Kind::Red]);
+        assert!(!v[0].ring && v[1].component == "disk /");
     }
 
     #[test]
@@ -579,17 +871,17 @@ mod tests {
         let mut a = alerts();
         let r = [red("node-b", "backup", Class::Critical, false)];
         at(&c, 0, 3, 10);
-        assert!(a.tick(&c, &r).is_empty());
+        assert!(tick(&mut a, &c, &r).is_empty());
         at(&c, 0, 7, 0); // quiet ends within an hour of 08:00: held for the morning
-        assert!(a.tick(&c, &r).is_empty());
+        assert!(tick(&mut a, &c, &r).is_empty());
         at(&c, 0, 8, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::Red]);
         assert_eq!((v[1].day, v[0].day), (1, 1));
         assert!(v[0].fresh);
         // It is sent now: the next morning is "still red, day 2".
         at(&c, 1, 8, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::StillRed]);
         assert!(!v[0].fresh);
     }
@@ -599,7 +891,8 @@ mod tests {
         let c = Fake(Cell::new(0));
         let mut a = alerts();
         at(&c, 0, 23, 30);
-        let v = a.tick(
+        let v = tick(
+            &mut a,
             &c,
             &[red("n", "backup", Class::Critical, false), red("n", "reach", Class::Critical, true)],
         );
@@ -613,9 +906,9 @@ mod tests {
         let mut a = Alerts::new(Config { enabled: true, daily_min: 12 * 60, ..Config::default() });
         let r = [red("n", "backup", Class::Critical, false)];
         at(&c, 0, 23, 30);
-        assert!(a.tick(&c, &r).is_empty());
+        assert!(tick(&mut a, &c, &r).is_empty());
         at(&c, 1, 7, 0);
-        let v = a.tick(&c, &r);
+        let v = tick(&mut a, &c, &r);
         assert_eq!(kinds(&v), [Kind::Red]);
         assert_eq!(v[0].day, 2);
     }
@@ -626,18 +919,196 @@ mod tests {
         let mut a = alerts();
         at(&c, 0, 12, 0);
         let n = [red("n", "cert", Class::Notice, false), red("n", "backup", Class::Critical, false)];
-        assert_eq!(kinds(&a.tick(&c, &n)), [Kind::Red]);
+        assert_eq!(kinds(&tick(&mut a, &c, &n)), [Kind::Red]);
         assert!(!a.silence("n", "backup", 2 * D, " "), "a reason is required");
         assert!(a.silence("n", "backup", 2 * D, "planned move"));
         assert_eq!(a.silences(c.now()).len(), 1);
         at(&c, 1, 8, 0);
-        let v = a.tick(&c, &n);
+        let v = tick(&mut a, &c, &n);
         assert_eq!(v[0].component, "cert");
         assert!(!v[0].ring);
         assert_eq!(kinds(&v), [Kind::MorningFirst, Kind::StillRed, Kind::Silenced]);
         assert_eq!(v[2].reason, "planned move");
         // A notice going green sends nothing.
         at(&c, 1, 9, 0);
-        assert!(a.tick(&c, &[green("n", "cert")]).is_empty());
+        assert!(tick(&mut a, &c, &[green("n", "cert")]).is_empty());
+    }
+
+    #[test]
+    fn restart_preserves_age_and_skips_first_round_for_carried_reds() {
+        let c = Fake(Cell::new(12 * H));
+        let folder = std::env::temp_dir().join(format!("fleet-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("monitor.sqlite");
+        let store = crate::store::Store::open(&path).unwrap();
+        let r = [red("n", "backup", Class::Critical, false)];
+        let mut a = store.load_fleet_alerts(alerts().cfg).unwrap();
+        assert_eq!(kinds(&tick(&mut a, &c, &r)), [Kind::Red]);
+        assert!(a.ack("n", "backup"));
+        store.save_fleet_alerts(&a).unwrap();
+        drop(store);
+
+        let store = crate::store::Store::open(&path).unwrap();
+        let mut resumed = store.load_fleet_alerts(a.cfg).unwrap();
+        at(&c, 2, 8, 0);
+        assert!(resumed.tick(&c, &r, &[ADMIN]).is_empty());
+        c.0.set(c.now() + 1);
+        let v = resumed.tick(&c, &r, &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::MorningFirst, Kind::StillRed]);
+        assert_eq!(v[0].events[0].day, 3);
+        assert!(!v[0].events[0].ring);
+        store.save_fleet_alerts(&resumed).unwrap();
+        let mut resumed = store.load_fleet_alerts(resumed.cfg).unwrap();
+        assert!(resumed.tick(&c, &r, &[ADMIN]).is_empty());
+        assert!(resumed.tick(&c, &r, &[ADMIN]).is_empty());
+        drop(store);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn delayed_admin_has_independent_first_notice_and_recovery() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let admins = [
+            ADMIN,
+            Recipient {
+                id: "delayed",
+                timing: Timing::After24Hours,
+            },
+        ];
+        let r = [
+            red("n", "backup", Class::Critical, false),
+            red("n", "certificate", Class::Critical, false),
+        ];
+        assert!(a.tick(&c, &r, &admins).is_empty());
+        c.0.set(12 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "operator");
+        assert_eq!(v[0].events.len(), 2);
+
+        at(&c, 0, 15, 0);
+        let v = a.tick(&c, &[green("n", "certificate")], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "operator");
+        assert_eq!(kinds(&v[0].events), [Kind::Green]);
+        at(&c, 1, 8, 0);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 2);
+        assert_eq!(kinds(&v[1].events), [Kind::MorningFirst]);
+        assert!(!v[1].events[0].ring);
+
+        c.0.set(D + 12 * H - 1);
+        assert!(a.tick(&c, &[], &admins).is_empty());
+        c.0.set(c.now() + 1);
+        assert!(a.tick(&c, &[], &admins).is_empty());
+        c.0.set(c.now() + GROUP_SECS);
+        let v = a.tick(&c, &[], &admins);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].recipient, "delayed");
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].day, 2);
+    }
+
+    #[test]
+    fn storm_groups_worst_first_and_suppresses_children_and_fast_recovery() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let runtime = red("a", "docker", Class::Critical, false);
+        let mut container = red("a", "model", Class::Critical, false);
+        container.parent = Some(("a".into(), "docker".into()));
+        let mut engine = red("a", "engine", Class::Critical, false);
+        engine.parent = Some(("a".into(), "model".into()));
+        let first = [
+            runtime,
+            container,
+            engine,
+            red("b", "backup", Class::Critical, false),
+        ];
+        assert!(a.tick(&c, &first, &[ADMIN]).is_empty());
+        c.0.set(c.now() + 25);
+        let second = [
+            green("b", "backup"),
+            red("c", "reach", Class::Critical, true),
+            red("c", "backup", Class::Critical, false),
+        ];
+        assert!(a.tick(&c, &second, &[ADMIN]).is_empty());
+        c.0.set(c.now() + 5);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red, Kind::Red]);
+        assert_eq!(v[0].events[0].component, "reach");
+        assert_eq!(v[0].events[0].children, 1);
+        assert_eq!(v[0].events[1].component, "docker");
+        assert_eq!(v[0].events[1].children, 2);
+
+        at(&c, 0, 14, 0);
+        let v = tick(&mut a, &c, &[green("a", "docker")]);
+        assert_eq!(kinds(&v), [Kind::Green, Kind::Red]);
+        assert_eq!(v[1].component, "model");
+        assert_eq!(v[1].children, 1);
+    }
+
+    #[test]
+    fn storm_holds_seventh_message_and_repeat_component_until_hour_expires() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        for n in 0..6 {
+            // Different grouping windows. The first message includes two components.
+            c.0.set(12 * H + n * 60);
+            let mut reds = vec![red("n", &format!("item-{n}"), Class::Critical, true)];
+            if n == 0 {
+                reds.push(red("n", "extra", Class::Critical, false));
+            }
+            assert!(a.tick(&c, &reds, &[ADMIN]).is_empty());
+            c.0.set(c.now() + GROUP_SECS);
+            let v = a.tick(&c, &[], &[ADMIN]);
+            assert_eq!(v.len(), 1);
+            assert_eq!(v[0].events.len(), if n == 0 { 2 } else { 1 });
+        }
+        let storm = [
+            red("n", "item-6", Class::Critical, true),
+            green("n", "item-1"),
+        ];
+        c.0.set(12 * H + 6 * 60);
+        assert!(a.tick(&c, &storm, &[ADMIN]).is_empty());
+        c.0.set(13 * H + GROUP_SECS - 1);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+
+        let store = crate::store::Store::in_memory().unwrap();
+        store.save_fleet_alerts(&a).unwrap();
+        let mut a = store.load_fleet_alerts(a.cfg).unwrap();
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        c.0.set(13 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].events[0].component, "item-6");
+
+        c.0.set(13 * H + 60 + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Green]);
+        assert_eq!(v[0].events[0].component, "item-1");
+    }
+
+    #[test]
+    fn persisted_unsent_red_has_no_first_page_in_restart_round() {
+        let c = Fake(Cell::new(12 * H));
+        let mut a = alerts();
+        let old_red = red("n", "backup", Class::Critical, true);
+        let store = crate::store::Store::in_memory().unwrap();
+        assert!(
+            a.tick(&c, std::slice::from_ref(&old_red), &[ADMIN])
+                .is_empty()
+        );
+        store.save_fleet_alerts(&a).unwrap();
+        let mut a = store.load_fleet_alerts(a.cfg).unwrap();
+        c.0.set(c.now() + GROUP_SECS);
+        assert!(a.tick(&c, &[old_red], &[ADMIN]).is_empty());
+        c.0.set(c.now() + 1);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
     }
 }
