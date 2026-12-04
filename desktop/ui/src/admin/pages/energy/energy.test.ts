@@ -1,6 +1,7 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { AdminShell } from "../../AdminShell";
 import { mockPrimary, type AdminTransport, type Result, type StepUpRequired } from "../../transport";
 import { EnergyPage, EnergyTables } from "./EnergyPage";
 import { loadEnergy, parseEnergy, saveQuietHours, validQuietHours } from "./energy";
@@ -83,5 +84,11 @@ describe("A56 energy", () => {
     expect(page).toContain("Background quiet hours");
     expect(page).toContain("not the phone quiet hours");
     expect(page).toContain("Quiet hours (UTC)");
+    const shell = render(h(AdminShell, {
+      session: { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false },
+      transport: stub(success), modes: null, initialArea: "energy", initialNode: "member",
+    }));
+    expect(shell).toContain("<h1>Energy on Member</h1>");
+    expect(shell).toContain("Background quiet hours");
   });
 });

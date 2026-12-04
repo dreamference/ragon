@@ -1,5 +1,6 @@
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
+import { helpEn } from "./help/helpText";
 import { mockAudit, type AuditQuery } from "./pages/audit/auditSource";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
@@ -60,6 +61,18 @@ export interface AdminTransport {
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
 
+const energyClock = /^([01]\d|2[0-3]):[0-5]\d$/;
+const sampleDay = 1_764_806_400;
+const daySeconds = 86_400;
+
+helpEn.actionHelp["energy.show"] ??= en.energyShowHelp;
+helpEn.fieldHelp["energy.show.node"] ??= en.energyNodeHelp;
+helpEn.fieldHelp["energy.show.period"] ??= en.energyPeriodHelp;
+helpEn.actionHelp["quiet-hours.set"] ??= en.quietSetHelp;
+helpEn.fieldHelp["quiet-hours.set.node"] ??= en.quietNodeHelp;
+helpEn.fieldHelp["quiet-hours.set.from"] ??= en.quietFromHelp;
+helpEn.fieldHelp["quiet-hours.set.to"] ??= en.quietToHelp;
+
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
@@ -76,22 +89,44 @@ const actions: Action[] = [
     inputs: { role: { label: en.role, kind: ["user", "admin"] } },
     effect: (node, inputs) => en.inviteEffect(String(inputs.role), node),
     command: inputs => `ragon-admin node user invite --role ${inputs.role || "<role>"}` },
+  { id: "energy.show", area: "energy", label: en.energyShow, risk: "read",
+    inputs: { node: { label: en.node, kind: "pick:node.list" }, period: { label: en.energyPeriod, kind: ["24h", "7d", "30d"] } },
+    effect: (node, inputs) => en.energyEffect(node, String(inputs.period || "24h")),
+    command: inputs => `ragon-admin monitor history --window ${inputs.period || "24h"}` },
+  { id: "quiet-hours.set", area: "energy", label: en.quietSet, risk: "change",
+    inputs: { node: { label: en.node, kind: "pick:node.list" }, from: { label: en.quietFrom, kind: "time" }, to: { label: en.quietTo, kind: "time" } },
+    effect: (node, inputs) => en.quietEffect(node, String(inputs.from || ""), String(inputs.to || "")),
+    command: () => "ragon-admin status" },
 ];
+
+export interface MockEnergyNode {
+  quietHours?: { from: string; to: string } | null;
+  telemetryUnavailable?: boolean;
+}
 
 // One in-memory primary per signed-in shell. No IPC, HTTP, storage or process execution.
 // `overlay` stands in for the primary's own arrival-interface check: a risky action then needs step-up too.
-export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport {
+export function mockPrimary(options: { overlay?: boolean; energy?: Record<string, MockEnergyNode> } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
   const proofs = new Map<string, string>();
   const nodes: NodeInfo[] = [
     { id: "primary", name: en.primary, state: "online" }, { id: "member", name: en.member, state: "online" },
   ];
+  const energyState = new Map(nodes.map(node => {
+    const initial = options.energy?.[node.id];
+    const span = initial?.quietHours ?? null;
+    if (span && (!energyClock.test(span.from) || !energyClock.test(span.to) || span.from === span.to)) {
+      throw new Error(en.failed);
+    }
+    return [node.id, { quietHours: span ? { ...span } : null, telemetryUnavailable: initial?.telemetryUnavailable === true }];
+  }));
   return {
     nodes, primary: nodes[0].id,
     catalogue: node => node === nodes[0].id ? actions :
       actions.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false })),
-    picks: (_node, list) => list === "node.user.list" ? [en.sampleAccount] : list === "node.user.channels" ? [en.sampleChannel] : [],
+    picks: (_node, list) => list === "node.list" ? nodes.map(item => item.id) :
+      list === "node.user.list" ? [en.sampleAccount] : list === "node.user.channels" ? [en.sampleChannel] : [],
     async stepUp(request, proof) {
       if (!proof) throw new Error(en.failed);
       const token = String(++sequence);
@@ -108,6 +143,44 @@ export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport
         const bound = proofs.get(token);
         proofs.delete(token);
         if (bound !== JSON.stringify(request)) throw new Error(en.failed);
+      }
+      if (action.id === "energy.show") {
+        if (request.inputs.node !== request.node) throw new Error(en.failed);
+        const period = String(request.inputs.period ?? "");
+        const days = period === "24h" ? 1 : period === "7d" ? 7 : period === "30d" ? 30 : 0;
+        if (!days) throw new Error(en.failed);
+        const state = energyState.get(request.node)!;
+        const quietHours = state.quietHours ? { ...state.quietHours } : null;
+        if (state.telemetryUnavailable) {
+          return { ok: true, summary: en.energyUnavailable, fields: { quiet_hours: quietHours, telemetry_unavailable: true } };
+        }
+        const watts = request.node === nodes[0].id ? 48 : 36;
+        const celsius = request.node === nodes[0].id ? 44 : 41;
+        return {
+          ok: true, summary: en.energyReadings,
+          fields: {
+            current: { ts: sampleDay, watts, temp_c: celsius },
+            series: [{ ts: sampleDay - 3600, watts: watts - 3, temp_c: celsius - 1 }, { ts: sampleDay, watts, temp_c: celsius }],
+            energy_per_day: Array.from({ length: days }, (_, index) => ({
+              day: sampleDay - (index + 1) * daySeconds,
+              estimated_wh: watts * 24 - index * 12,
+            })),
+            quiet_hours: quietHours,
+          },
+        };
+      }
+      if (action.id === "quiet-hours.set") {
+        if (request.inputs.node !== request.node) throw new Error(en.failed);
+        const from = String(request.inputs.from ?? "");
+        const to = String(request.inputs.to ?? "");
+        if (!energyClock.test(from) || !energyClock.test(to)) throw new Error(en.failed);
+        const state = energyState.get(request.node)!;
+        const previous = state.quietHours;
+        state.quietHours = from === to ? null : { from, to };
+        let summary = from === to ? en.quietOff : en.quietSaved(from, to);
+        if (previous) summary += en.quietUndoSet(previous.from, previous.to);
+        else if (from !== to) summary += en.quietUndoClear;
+        return { ok: true, summary };
       }
       // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
       if (action.id === "node.user.reset") return { summary: en.resetSent(String(request.inputs.channel || en.sampleChannel)) };

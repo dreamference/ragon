@@ -5,6 +5,7 @@ import { AdminLayout, AdminPage, ModeSwitch } from "./AdminShell";
 import { Confirmation, Once, submit } from "./ActionForm";
 import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
+import { loadEnergy, saveQuietHours } from "./pages/energy/energy";
 import { canAdmin, mockPrimary, needsStepUp, type Session } from "./transport";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
@@ -28,11 +29,11 @@ describe("T15 shared renderer", () => {
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
         expect(html).toContain(`<h1>${label} on ${node.name}</h1>`);
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
-        for (const action of entries) {
+        for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
           expect(html).toContain("Show command");
         }
-        if (!entries.length && area !== "jobs" && area !== "audit") expect(html).toContain("This node offers no actions in this area.");
+        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "energy") expect(html).toContain("This node offers no actions in this area.");
       }
     }
   });
@@ -134,5 +135,69 @@ describe("A21 audit area wiring", () => {
     await expect(odd([{ when: "x" }]).exportLines("2026-12-01", "2026-12-01")).rejects.toThrow();
     const extra = { when: "w", who: "a", what: "b", node: "primary", result: "ok", via: "page", secret: "s" };
     expect(await odd([extra]).exportLines("2026-12-01", "2026-12-01")).toEqual([{ when: "w", who: "a", what: "b", node: "primary", result: "ok", via: "page" }]);
+  });
+});
+
+describe("A56 energy area wiring", () => {
+  it("mounts EnergyPage for the selected node in AdminLayout and lists both Energy actions", () => {
+    const transport = mockPrimary();
+    for (const node of transport.nodes) {
+      expect(transport.catalogue(node.id).filter(a => a.area === "energy").map(a => a.id)).toEqual(["energy.show", "quiet-hours.set"]);
+      expect(transport.picks(node.id, "node.list")).toEqual(["primary", "member"]);
+      const html = render(h(AdminLayout, {
+        session: admin, transport, modes: null, phone: false, initialArea: "energy", initialNode: node.id,
+      }));
+      expect(html).toContain('aria-current="page">Energy</button>');
+      expect(html).toContain(`<h1>Energy on ${node.name}</h1>`);
+      expect(html).toContain("Background quiet hours");
+      expect(html).toContain("Quiet hours (UTC)");
+      expect(html).toContain("From (HH:MM)");
+      expect(html).toContain("To (HH:MM)");
+      expect(html).toContain("Save quiet hours");
+      expect(html).toContain("Clear quiet hours");
+      expect(html).not.toContain("This node offers no actions in this area.");
+    }
+    expect(render(h(AdminPage, { area: "monitor", node: transport.nodes[0], session: admin, transport, openJob: noop })))
+      .not.toContain("Background quiet hours");
+    expect(render(h(AdminPage, {
+      area: "energy", node: { ...transport.nodes[1], state: "offline" }, session: admin, transport, openJob: noop,
+    }))).toContain("This node is offline.");
+  });
+
+  it("loads, sets and clears quiet hours per node on mockPrimary", async () => {
+    const transport = mockPrimary({ overlay: true });
+    const initial = await loadEnergy(transport, "primary", "24h");
+    expect(initial.quietHours).toBeNull();
+    expect(initial.telemetry?.current).toEqual({ at: 1_764_806_400, watts: 48, celsius: 44 });
+    expect(await saveQuietHours(transport, "primary", { from: "22:00", to: "06:00" }))
+      .toBe("Background quiet hours set to 22:00-06:00 UTC. To undo, use Clear quiet hours.");
+    expect((await loadEnergy(transport, "primary", "7d")).quietHours).toEqual({ from: "22:00", to: "06:00" });
+    expect((await loadEnergy(transport, "member", "24h")).quietHours).toBeNull();
+    expect(await saveQuietHours(transport, "primary", { from: "23:00", to: "05:00" }))
+      .toBe("Background quiet hours set to 23:00-05:00 UTC. To undo, set 22:00-06:00 UTC.");
+    expect(await saveQuietHours(transport, "primary", null))
+      .toBe("Background quiet hours are off. To undo, set 23:00-05:00 UTC.");
+    expect((await loadEnergy(transport, "primary", "24h")).quietHours).toBeNull();
+    await expect(transport.run({ node: "primary", action: "energy.show", inputs: { node: "member", period: "24h" } })).rejects.toThrow();
+    await expect(transport.run({ node: "primary", action: "quiet-hours.set", inputs: { node: "primary", from: "25:00", to: "06:00" } })).rejects.toThrow();
+  });
+
+  it("retains, updates and clears quiet hours during a telemetry outage", async () => {
+    const transport = mockPrimary({
+      energy: { primary: { quietHours: { from: "22:00", to: "06:00" }, telemetryUnavailable: true } },
+    });
+    expect(await loadEnergy(transport, "primary", "24h")).toEqual({
+      telemetry: null, quietHours: { from: "22:00", to: "06:00" },
+    });
+    expect(await saveQuietHours(transport, "primary", { from: "21:30", to: "05:30" }))
+      .toBe("Background quiet hours set to 21:30-05:30 UTC. To undo, set 22:00-06:00 UTC.");
+    expect(await loadEnergy(transport, "primary", "24h")).toEqual({
+      telemetry: null, quietHours: { from: "21:30", to: "05:30" },
+    });
+    expect(await saveQuietHours(transport, "primary", null))
+      .toBe("Background quiet hours are off. To undo, set 21:30-05:30 UTC.");
+    expect(await loadEnergy(transport, "primary", "24h")).toEqual({
+      telemetry: null, quietHours: null,
+    });
   });
 });

@@ -4,6 +4,7 @@ import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
+import { EnergyPage } from "./pages/energy/EnergyPage";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -35,19 +36,21 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
+    : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
     : actions.length ? actions.map(action =>
       <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;
 }
 
-export function AdminLayout({ session, transport, modes, phone }: {
+export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode }: {
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
+  initialArea?: Area; initialNode?: string;
 }) {
-  const [area, setArea] = useState<Area>("dashboard");
-  const [target, setTarget] = useState(transport.primary);
+  const [area, setArea] = useState<Area>(initialArea);
+  const [target, setTarget] = useState(initialNode ?? transport.primary);
   const [expanded, setExpanded] = useState(false);
   const [jobId, setJobId] = useState<string>();
-  const node = transport.nodes.find(item => item.id === target)!;
+  const node = transport.nodes.find(item => item.id === target) ?? transport.nodes[0];
   const job = transport.jobs(node.id).find(item => item.id === jobId);
   return <div className="admin-shell">
     <aside>{modes}

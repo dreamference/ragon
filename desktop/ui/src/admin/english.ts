@@ -4,7 +4,7 @@ export const areas = {
   accounts: "Accounts", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  settings: "Settings", audit: "Audit",
+  settings: "Settings", energy: "Energy", audit: "Audit",
 };
 export type Area = keyof typeof areas;
 export const en = {
@@ -29,4 +29,22 @@ export const en = {
   inviteLink: "Invite link", sampleInvite: "sample-invite-value", stepNeeded: "This action needs your password again.",
   jobLog: "Stopping the sample server.", channel: "Chat", sampleChannel: "sample-chat",
   uploadLimit: (bytes: number) => `Choose a file of at most ${bytes} bytes.`,
+  energyShow: "Show energy", energyPeriod: "Period", energyReadings: "Energy readings",
+  energyUnavailable: "Energy readings unavailable",
+  energyEffect: (node: string, period: string) => `Show energy readings (${period}) on ${node}.`,
+  energyShowHelp: "Shows sampled watts and temperature, estimated daily energy and background quiet hours.",
+  energyNodeHelp: "The node whose energy readings and background quiet hours are shown.",
+  energyPeriodHelp: "How far back to show sampled watts, temperature and estimated daily energy.",
+  quietSet: "Set background quiet hours", quietFrom: "From (HH:MM)", quietTo: "To (HH:MM)",
+  quietEffect: (node: string, from: string, to: string) =>
+    from && from === to ? `Clear background quiet hours on ${node}.` :
+      `Set background quiet hours to ${from || "<from>"}-${to || "<to>"} UTC on ${node}.`,
+  quietOff: "Background quiet hours are off.",
+  quietSaved: (from: string, to: string) => `Background quiet hours set to ${from}-${to} UTC.`,
+  quietUndoSet: (from: string, to: string) => ` To undo, set ${from}-${to} UTC.`,
+  quietUndoClear: " To undo, use Clear quiet hours.",
+  quietSetHelp: "Sets or clears the node's UTC hours when indexing, Night Shift and benchmarks do not start.",
+  quietNodeHelp: "The node whose background quiet hours are changed.",
+  quietFromHelp: "Start of the UTC quiet-hours window as HH:MM. Equal start and end clears the schedule.",
+  quietToHelp: "End of the UTC quiet-hours window as HH:MM. Equal start and end clears the schedule.",
 };
