@@ -1,0 +1,4 @@
+NAME="Fedora Linux"
+VERSION_ID="42"
+HOME_URL="https://zebra-host-77.example"
+PRETTY_NAME="Fedora Linux on zebra-host-77"

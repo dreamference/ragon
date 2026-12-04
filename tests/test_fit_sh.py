@@ -31,6 +31,8 @@ CASES = {
         0,
     ),
     "amd-gfx1151-linux-carveout": ("full", "fc.full", 128, {"read_tps": 335}, "fc.next_node", 0),
+    "amd-gfx1151-linux-64": ("entry", "fc.entry", 64, None, "fc.next_node", 0),
+    "amd-gfx1151-linux-auto2": ("full", "fc.full", 128, {"read_tps": 335}, "fc.next_node", 0),
     "m5max-128-macos26": (
         "full",
         "fc.full",
