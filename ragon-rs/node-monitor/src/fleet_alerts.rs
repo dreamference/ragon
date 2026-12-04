@@ -387,25 +387,6 @@ impl Alerts {
                 }
             });
             let morning_due = *last < today;
-            let morning_ready = morning_due && minute >= self.cfg.daily_min && !quiet;
-            let mut blocked_pages = &carried;
-            if morning_ready && !awaiting_first_round && carried.is_empty() {
-                if delivery.message_sends.len() < MAX_MESSAGES_PER_HOUR
-                    && eligible.iter().all(|key| delivery.can_send(key))
-                {
-                    notices.push(Notice {
-                        recipient: recipient.id,
-                        events: morning(episodes, &eligible, &parents, delivery, clock, now, today),
-                    });
-                    delivery.last_morning_day = Some(today);
-                    delivery.record_send(now, eligible.iter().cloned());
-                } else {
-                    // Let the digest claim the next slot for its components. Sending one
-                    // separately while the digest waits would start another hourly cooldown.
-                    blocked_pages = &eligible;
-                }
-            }
-
             let near_morning = self.cfg.daily_min.abs_diff(self.cfg.quiet_end_min) <= 60;
             let due: BTreeSet<Key> = eligible
                 .iter()
@@ -424,13 +405,44 @@ impl Alerts {
                 .cloned()
                 .collect();
 
+            delivery.queue_pages(now, &due);
+            let mut blocked_pages = carried.clone();
+            let morning_ready = morning_due && minute >= self.cfg.daily_min && !quiet;
+            if morning_ready && !awaiting_first_round && carried.is_empty() {
+                let grouping = delivery
+                    .groups
+                    .iter()
+                    .any(|group| now < group.deadline() && !group.pages.is_empty());
+                // Digest-only reds have no page group to give them a recovery window.
+                let fresh_digest_only = eligible.iter().any(|key| {
+                    !due.contains(key)
+                        && !delivery.reported.contains(key)
+                        && now.saturating_sub(episodes[key].red_since) < GROUP_SECS
+                });
+                if !grouping
+                    && !fresh_digest_only
+                    && delivery.message_sends.len() < MAX_MESSAGES_PER_HOUR
+                    && eligible.iter().all(|key| delivery.can_send(key))
+                {
+                    notices.push(Notice {
+                        recipient: recipient.id,
+                        events: morning(episodes, &eligible, &parents, delivery, clock, now, today),
+                    });
+                    delivery.last_morning_day = Some(today);
+                    delivery.record_send(now, eligible.iter().cloned());
+                } else {
+                    // Hold nonurgent pages for the digest. Urgent pages can use their
+                    // own component and message slots as soon as their group is due.
+                    blocked_pages.extend(due.iter().filter(|key| !episodes[*key].urgent).cloned());
+                }
+            }
+
             delivery.send(
                 recipient.id,
                 clock,
-                &due,
                 episodes,
                 &parents,
-                blocked_pages,
+                &blocked_pages,
                 awaiting_first_round,
                 &mut notices,
             );
@@ -564,11 +576,21 @@ impl Delivery {
         }
     }
 
+    fn queue_pages(&mut self, now: u64, due: &BTreeSet<Key>) {
+        let mut queued = BTreeSet::new();
+        for group in &mut self.groups {
+            group.pages.retain(|key| due.contains(key));
+            queued.extend(group.pages.iter().cloned());
+        }
+        for key in due.difference(&queued) {
+            self.group_at(now).pages.insert(key.clone());
+        }
+    }
+
     fn send<'a>(
         &mut self,
         recipient: &'a str,
         clock: &dyn Clock,
-        due: &BTreeSet<Key>,
         episodes: &BTreeMap<Key, Episode>,
         parents: &BTreeMap<Key, Key>,
         blocked_pages: &BTreeSet<Key>,
@@ -576,21 +598,13 @@ impl Delivery {
         notices: &mut Vec<Notice<'a>>,
     ) {
         let now = clock.now();
-        let mut queued = BTreeSet::new();
-        for group in &mut self.groups {
-            group.pages.retain(|key| due.contains(key));
-            queued.extend(group.pages.iter().cloned());
+        // A later tick or rate slot can delay a group without changing its membership.
+        for mut group in std::mem::take(&mut self.groups) {
+            group.pages.retain(|key| !self.paged.contains(key));
             // Also reconcile checkpoints written with the old recovery queue.
             group
                 .recoveries
                 .retain(|recovery| !episodes.contains_key(&recovery.key));
-        }
-        for key in due.difference(&queued) {
-            self.group_at(now).pages.insert(key.clone());
-        }
-
-        // A later tick or rate slot can delay a group without changing its membership.
-        for mut group in std::mem::take(&mut self.groups) {
             if now < group.deadline() {
                 self.groups.push(group);
                 continue;
@@ -1335,6 +1349,59 @@ mod tests {
         let v = a.tick(&c, &[], &[ADMIN]);
         assert_eq!(v.len(), 1);
         assert_eq!(kinds(&v[0].events), [Kind::Green]);
+    }
+
+    #[test]
+    fn morning_cannot_hold_an_unrelated_urgent_page_with_capacity() {
+        let c = Fake(Cell::new(8 * H - 600));
+        let mut a = alerts();
+        assert_eq!(
+            kinds(&tick(&mut a, &c, &[red("n", "disk", Class::Critical, true)])),
+            [Kind::Red]
+        );
+        c.0.set(8 * H);
+        assert!(
+            a.tick(&c, &[red("n", "reach", Class::Critical, true)], &[ADMIN])
+                .is_empty()
+        );
+        c.0.set(8 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(kinds(&v[0].events), [Kind::Red]);
+        assert_eq!(v[0].events[0].component, "reach");
+
+        // The digest still observes both component cooldowns.
+        c.0.set(9 * H + GROUP_SECS - 1);
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        c.0.set(9 * H + GROUP_SECS);
+        let v = a.tick(&c, &[], &[ADMIN]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(
+            kinds(&v[0].events),
+            [Kind::MorningFirst, Kind::StillRed, Kind::StillRed]
+        );
+    }
+
+    #[test]
+    fn morning_first_red_respects_the_fast_recovery_window() {
+        let c = Fake(Cell::new(8 * H - 1));
+        let mut a = alerts();
+        assert!(a.tick(&c, &[], &[ADMIN]).is_empty());
+        c.0.set(8 * H);
+        assert!(
+            a.tick(&c, &[red("n", "reach", Class::Critical, true)], &[ADMIN])
+                .is_empty()
+        );
+        c.0.set(8 * H + 15);
+        let mut notices = a.tick(&c, &[green("n", "reach")], &[ADMIN]);
+        c.0.set(8 * H + GROUP_SECS);
+        notices.extend(a.tick(&c, &[], &[ADMIN]));
+        c.0.set(9 * H);
+        notices.extend(a.tick(&c, &[], &[ADMIN]));
+        assert_eq!(notices.len(), 1);
+        assert_eq!(kinds(&notices[0].events), [Kind::MorningFirst]);
+        assert!(notices[0].events[0].component.is_empty());
+        assert!(!notices[0].events[0].ring);
     }
 
     #[test]
