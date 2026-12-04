@@ -1,0 +1,112 @@
+// English source for the Models and Adapters area (spec sections 7.2 and 7.14) until the translation table lands.
+export const modelsText = {
+  installedTitle: "Installed models and disk use",
+  loading: "Reading models on this node…",
+  unreadable: "Model state could not be read from this node.",
+  diskUse: (used: string) => `Model and tensorizer caches use ${used} on disk.`,
+  servedNow: (model: string | null, configured: string) =>
+    model ? `Serving ${model} (configured: ${configured}).` : `Server stopped (configured: ${configured}).`,
+  columns: {
+    name: "Model",
+    size: "Disk size",
+    memory: "Min memory",
+    onDisk: "On disk",
+    tensorized: "Tensorized",
+    state: "State",
+  },
+  yes: "Yes",
+  no: "No",
+  inUse: "Serving",
+  configured: "Configured",
+  availableState: "Available",
+  noModels: "No models are offered in this build.",
+  downloadsTitle: "Active downloads",
+  downloadProgress: (label: string, fetched: string, total: string, pct: number) =>
+    `${label}: ${fetched} of ${total} (${pct}%)`,
+  openJob: "View job",
+  airgapped: "This node is air-gapped.",
+  downloadTitle: "Download model",
+  downloadLabel: "Download model",
+  downloadModelField: "Model repository or alias",
+  downloadAllField: "Download all offered models",
+  tensorizeField: "Build tensorizer cache after download",
+  downloadEffect: (node: string, target: string) => `Download ${target} onto ${node}.`,
+  switchTitle: "Switch served model",
+  switchLabel: "Switch model",
+  switchField: "Main model",
+  switchHint: "Checks available unified memory and host safety before changing the configured model.",
+  switchEffect: (node: string, model: string) =>
+    `Set ${model} as the main model on ${node} after checking host memory.`,
+  switched: (model: string, previous: string) =>
+    `Main model set to ${model} (was ${previous}); restart the server to use it. Switch back by choosing ${previous}.`,
+  memoryRefused: (model: string, required: number, available: number) =>
+    `Cannot switch to ${model}: requires ${required.toFixed(1)} GB free memory, ${available.toFixed(1)} GB is available.`,
+  hostUnsafe: (model: string) =>
+    `Cannot switch to ${model}: host safety checks failed. Run ragon-admin host setup first.`,
+  inspectTitle: "Inspect main model",
+  inspectLabel: "Inspect main model",
+  inspectDeepField: "Run deep acceptance profile",
+  inspectEffect: (node: string, deep: boolean) =>
+    `Inspect the main model${deep ? " with the deep workload profile" : ""} on ${node}.`,
+  diffusionTitle: "Diffusion sidecar model",
+  diffusionLabel: "Set diffusion model",
+  diffusionField: "Diffusion model",
+  diffusionEffect: (node: string, name: string) => `Set the diffusion model to ${name} on ${node}.`,
+  syncTitle: "Sync model to another node",
+  syncLabel: "Sync model",
+  syncTargetField: "Destination node",
+  syncModelField: "Model to copy",
+  syncNoPeer: "Pair another node to copy models over SSH.",
+  syncEffect: (source: string, target: string, model: string) =>
+    `Copy ${model} and its signed adapters from ${source} to ${target}.`,
+  synced: (model: string, target: string, size: string) => `Copied ${model} (${size}) to ${target}.`,
+  cachesTitle: "Model caches",
+  clearTensorizeLabel: "Clear tensorizer cache",
+  clearTensorizeEffect: (node: string) =>
+    `Delete serialized tensorizer files on ${node}. Next tensorized load rebuilds them.`,
+  clearModelCacheLabel: "Clear model cache",
+  clearModelCacheEffect: (node: string) =>
+    `Delete all downloaded model weights and tensorizer files on ${node}. Fetching them again can take hours.`,
+  adaptersTitle: "LoRA adapters",
+  adapterBase: (base: string | null) =>
+    base ? `Base model for adapters: ${base}.` : "No served base model resolved yet.",
+  adapterColumns: {
+    name: "Adapter",
+    version: "Version",
+    rank: "Rank",
+    trust: "Trust",
+    base: "Base check",
+    actions: "Actions",
+  },
+  signed: "Signed by Dreamference",
+  thirdPartyBadge: "Third-party",
+  baseOk: "Matches",
+  baseMismatch: "Base mismatch",
+  noAdapters: "No adapters installed on this node.",
+  cataloguedTitle: "Catalogued in this release",
+  noCatalogued: "No catalogued adapters reported.",
+  installedMark: "installed",
+  notInstalledMark: "not installed",
+  adapterInstallTitle: "Install adapter",
+  adapterInstallLabel: "Install adapter",
+  adapterNameField: "Catalogued adapter",
+  adapterRepoField: "Repository (owner/name)",
+  adapterThirdPartyField: "Allow unsigned third-party adapter",
+  adapterTokenField: "Hugging Face token",
+  adapterInstallEffect: (node: string, target: string, thirdParty: boolean) =>
+    thirdParty
+      ? `Install unsigned third-party adapter ${target} on ${node}. An unsigned adapter can alter model output and is verified by manifest checksum only.`
+      : `Download, verify and install adapter ${target} on ${node}.`,
+  adapterRemoveLabel: "Remove adapter",
+  adapterRemoveButton: (name: string) => `Remove ${name}`,
+  adapterRemoveField: "Installed adapter",
+  adapterRemoveEffect: (node: string, name: string) =>
+    `Remove adapter ${name} on ${node}. Active sessions using it return to the base model on their next request.`,
+  adapterVerifyLabel: "Verify adapters",
+  adapterVerifyField: "Adapter to verify (leave empty for all)",
+  adapterVerifyEffect: (node: string, name?: string) =>
+    `Check signature, files and base match for ${name || "all installed adapters"} on ${node}.`,
+  listModelsLabel: "Refresh models",
+  listAdaptersLabel: "Refresh adapters",
+  actionFailed: "The action could not be completed.",
+};

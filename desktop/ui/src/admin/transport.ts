@@ -1,6 +1,7 @@
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
 import { mockAudit, type AuditQuery } from "./pages/audit/auditSource";
+import { createModelsMock, type ModelsMockOptions, type ModelsSnapshot } from "./pages/models/models";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
@@ -29,19 +30,28 @@ export async function webSession(): Promise<Session | null> {
 }
 
 export type Inputs = Record<string, string | boolean | number | File>;
-export interface NodeInfo { id: string; name: string; state: "online" | "offline" | "unknown" }
+export interface NodeInfo { id: string; name: string; state: "online" | "offline" | "unknown"; airgapped?: boolean }
 export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
   inputs: Record<string, { label: string; kind: string | string[] }>;
   cuts?: boolean;
+  long?: boolean;
+  network?: boolean;
   /** Raises the class for inputs the page can see (the early dialog); the primary's resolved risk decides. */
   when?: (inputs: Inputs) => "risky" | "danger" | undefined;
   effect: (node: string, inputs: Inputs) => string;
   command: (inputs: Inputs) => string;
 }
 export interface Request { node: string; action: string; inputs: Inputs }
-export interface Job { id: string; node: string; label: string; state: "running" | "cancelled"; log: string[] }
-export interface Result { summary: string; once?: Record<string, string>; job?: string }
+export interface Job {
+  id: string; node: string; action?: string; label: string;
+  state: "running" | "done" | "failed" | "cancelled"; log: string[];
+  progress?: number; bytesFetched?: number; totalBytes?: number;
+}
+export interface Result {
+  summary: string; once?: Record<string, string>; job?: string;
+  ok?: boolean; refused?: string; greyed?: boolean; reason?: string; fields?: Record<string, unknown>;
+}
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
 export interface StepUpRequired { stepUp: "required"; risk: "risky" | "danger" }
 export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRequired => "stepUp" in answer;
@@ -56,6 +66,8 @@ export interface AdminTransport {
   cancel(id: string): void;
   /** Read-only catalogue calls (class 1, no step-up): `audit.search` and `audit.export` answer with audit lines. */
   read(node: string, action: "audit.search" | "audit.export", args: Record<string, string>): Promise<unknown>;
+  /** Optional synchronous snapshot for in-memory preview and SSR tests; real hosts load via `run`. */
+  modelsState?(node: string): ModelsSnapshot | undefined;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -80,18 +92,28 @@ const actions: Action[] = [
 
 // One in-memory primary per signed-in shell. No IPC, HTTP, storage or process execution.
 // `overlay` stands in for the primary's own arrival-interface check: a risky action then needs step-up too.
-export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport {
+export function mockPrimary(options: { overlay?: boolean; models?: boolean | ModelsMockOptions } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
   const proofs = new Map<string, string>();
   const nodes: NodeInfo[] = [
     { id: "primary", name: en.primary, state: "online" }, { id: "member", name: en.member, state: "online" },
   ];
+  const modelsMock = options.models
+    ? createModelsMock(nodes, jobs, () => String(++sequence), typeof options.models === "object" ? options.models : {})
+    : undefined;
   return {
     nodes, primary: nodes[0].id,
-    catalogue: node => node === nodes[0].id ? actions :
-      actions.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false })),
-    picks: (_node, list) => list === "node.user.list" ? [en.sampleAccount] : list === "node.user.channels" ? [en.sampleChannel] : [],
+    catalogue: node => {
+      const base = node === nodes[0].id ? actions :
+        actions.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false }));
+      return modelsMock ? [...base, ...modelsMock.catalogue] : base;
+    },
+    picks: (node, list) => {
+      const modelPicks = modelsMock?.picks(node, list);
+      if (modelPicks) return modelPicks;
+      return list === "node.user.list" ? [en.sampleAccount] : list === "node.user.channels" ? [en.sampleChannel] : [];
+    },
     async stepUp(request, proof) {
       if (!proof) throw new Error(en.failed);
       const token = String(++sequence);
@@ -102,12 +124,16 @@ export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport
       const action = this.catalogue(request.node).find(entry => entry.id === request.action);
       if (!nodes.some(node => node.id === request.node) || !action) throw new Error(en.failed);
       // The primary's resolved risk, never the page's: danger always, risky over the overlay.
-      const resolved = request.inputs.role === "admin" && action.id === "node.user.invite" ? "danger" : action.risk;
+      const resolved = inputRisk(action, request.inputs);
       if (resolved === "danger" || (resolved === "risky" && options.overlay)) {
         if (token === undefined) return { stepUp: "required", risk: resolved };
         const bound = proofs.get(token);
         proofs.delete(token);
         if (bound !== JSON.stringify(request)) throw new Error(en.failed);
+      }
+      if (modelsMock) {
+        const handled = modelsMock.handle(request);
+        if (handled) return handled;
       }
       // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
       if (action.id === "node.user.reset") return { summary: en.resetSent(String(request.inputs.channel || en.sampleChannel)) };
@@ -127,6 +153,7 @@ export function mockPrimary(options: { overlay?: boolean } = {}): AdminTransport
       if (action === "audit.export") return source.exportLines(args.from ?? "", args.to ?? "");
       return source.search({ result: "any", ...args, from: args.from ?? "", to: args.to ?? "" } as AuditQuery);
     },
+    modelsState: modelsMock ? node => modelsMock.snapshot(node) : undefined,
     cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
   };
 }

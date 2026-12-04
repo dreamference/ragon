@@ -4,6 +4,8 @@ import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
+import { ModelsPage } from "./pages/models/ModelsPage";
+import type { ModelsController } from "./pages/models/controller";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -24,9 +26,9 @@ export function ModeSwitch({ view, admin, select, children }: {
   </nav>;
 }
 
-export function AdminPage({ area, node, session, transport, openJob, save = downloadFile }: {
+export function AdminPage({ area, node, session, transport, openJob, save = downloadFile, modelsController }: {
   area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
-  save?(name: string, text: string): void;
+  save?(name: string, text: string): void; modelsController?: ModelsController;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
@@ -35,18 +37,20 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
+    : area === "models" ? <ModelsPage key={node.id} {...{ node, session, transport, openJob }} controller={modelsController} />
     : actions.length ? actions.map(action =>
       <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;
 }
 
-export function AdminLayout({ session, transport, modes, phone }: {
+export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialJobId, modelsController }: {
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
+  initialArea?: Area; initialJobId?: string; modelsController?: ModelsController;
 }) {
-  const [area, setArea] = useState<Area>("dashboard");
+  const [area, setArea] = useState<Area>(initialArea);
   const [target, setTarget] = useState(transport.primary);
   const [expanded, setExpanded] = useState(false);
-  const [jobId, setJobId] = useState<string>();
+  const [jobId, setJobId] = useState<string | undefined>(initialJobId);
   const node = transport.nodes.find(item => item.id === target)!;
   const job = transport.jobs(node.id).find(item => item.id === jobId);
   return <div className="admin-shell">
@@ -59,10 +63,12 @@ export function AdminLayout({ session, transport, modes, phone }: {
     <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       <p className="admin-preview">{en.preview}</p>
-      <AdminPage key={JSON.stringify([area, node.id])} {...{ area, node, session, transport }} openJob={setJobId} />
+      <AdminPage key={JSON.stringify([area, node.id])} {...{ area, node, session, transport, modelsController }} openJob={setJobId} />
     </main>
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
-      <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p><pre>{job.log.join("\n")}</pre>
+      <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p>
+      {job.bytesFetched !== undefined && !!job.totalBytes && <progress value={job.bytesFetched} max={job.totalBytes} />}
+      <pre>{job.log.join("\n")}</pre>
       {job.state === "running" && <button onClick={() => { transport.cancel(job.id); setJobId(undefined); }}>{en.stopJob}</button>}
       <button onClick={() => setJobId(undefined)}>{en.close}</button>
     </Dialog>}

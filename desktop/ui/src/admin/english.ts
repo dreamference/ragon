@@ -18,7 +18,7 @@ export const en = {
   nameCheck: (node: string) => `Type ${node} to confirm.`,
   disconnect: (node: string) => `Your connection to ${node} will drop. The page reconnects when it is back.`,
   failed: "The action could not be completed.", noJobs: "No jobs for this node.", job: "Job details",
-  running: "Running", cancelled: "Cancelled", stopJob: "Cancel job", started: "Job started.",
+  running: "Running", done: "Done", cancelled: "Cancelled", stopJob: "Cancel job", started: "Job started.",
   stop: "Stop server", reset: "Send reset link", summary: "Node summary",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
   stopEffect: (node: string, port?: number) =>
