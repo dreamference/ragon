@@ -614,7 +614,7 @@ pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/") || path == "/api/automations" || path.starts_with("/api/automations/")
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/") || path == "/api/automations/reports"
 }
 
 fn secured(mut response: Response) -> Response {
