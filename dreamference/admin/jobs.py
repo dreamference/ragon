@@ -47,6 +47,27 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
+# Actions that can return one-time secrets must run inline. Keep in step with admin/run.
+SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
+    {
+        "node.join-code",
+        "node.user.invite",
+        "node.user.key",
+        "node.user.reset",
+        "node.service-key.rotate",
+        "remote.code",
+        "chat.telegram.pair",
+        "signal.pair-code",
+        "signal.setup",
+        "second-step.enrol",
+        "second-step.confirm",
+        "chat.pair-code",
+        "forge.password",
+        "admin.key.mint",
+        "matrix.add-user",
+    }
+)
+SYNC_ONLY_ERROR: Final[str] = "This action requires a synchronous one-time result."
 
 STATE_QUEUED: Final[str] = "queued"
 STATE_RUNNING: Final[str] = "running"
@@ -592,12 +613,14 @@ class AdminJobs:
             Dict[str, Any]: The record.
 
         Raises:
-            ValueError: When the node id or the admin is not well formed.
+            ValueError: When the node id or admin is invalid, or the action must run inline.
         """
         if not isinstance(node, str) or not NODE_ID.fullmatch(node):
             raise ValueError("not a node id")
         if not isinstance(admin.get("id"), str) or not isinstance(admin.get("username"), str):
             raise ValueError("the admin needs an id and a username")
+        if action in SECRET_OUTPUT:
+            raise ValueError(SYNC_ONLY_ERROR)
         shown, hidden = cls.redact(inputs, secret_fields)
         job_id = cls.new_id()
         record: dict[str, Any] = {
@@ -751,7 +774,7 @@ class AdminJobs:
         Args:
             job_id: The job's id.
             state: One of the final states.
-            result: The result envelope; its `once` field is dropped.
+            result: The job's public result envelope. Excludes `once` when writing the record.
             note: A one-line reason.
 
         Returns:
@@ -1157,6 +1180,10 @@ class AdminJobs:
         record = cls.update(job_id, begin, discard_secrets_if_unreadable=True)
         if record is None or record.get("state") != STATE_RUNNING:
             return 1
+        # A queued record can predate the inline-only check in create().
+        if record.get("action") in SECRET_OUTPUT:
+            cls.finish(job_id, STATE_FAILED, {"ok": False, "error": SYNC_ONLY_ERROR})
+            return 1
         inputs = {**record.get("inputs", {}), **hidden}
         log = cls.log_hook(job_id, hidden)
         try:
@@ -1166,6 +1193,11 @@ class AdminJobs:
             message = cls.scrub(str(error), hidden)
             log(f"error: {type(error).__name__}: {message}")
             cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
+            return 1
+        if result.get(ONCE_FIELD):
+            # A job has no waiting caller. Treat a miswired output as a failure and keep
+            # the entire result out of the record, including any copies in other fields.
+            cls.finish(job_id, STATE_FAILED, {"ok": False, "error": SYNC_ONLY_ERROR})
             return 1
         result = cls.scrub(result, hidden)
         state = STATE_DONE if result.get("ok", True) else STATE_FAILED

@@ -236,7 +236,7 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
 
     def function(inputs, progress, log):
         seen.update(inputs)
-        return {"ok": True, "once": "a-token-shown-once", "summary": "done"}
+        return {"ok": True, "once": {}, "summary": "done"}
 
     assert AdminJobs.execute(record["id"], function) == 0
     assert seen == {"model": "m1", "token": "s3cret"}
@@ -245,7 +245,49 @@ def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     assert stored["state"] == "done"
     assert stored["result"] == {"ok": True, "summary": "done"}
     every_file = "".join(path.read_text() for path in directory.iterdir())
-    assert "s3cret" not in every_file and "a-token-shown-once" not in every_file
+    assert "s3cret" not in every_file
+
+
+def test_one_time_actions_cannot_be_queued(manager):
+    with pytest.raises(ValueError, match="requires a synchronous one-time result"):
+        start(action="signal.setup")
+    assert not list(AdminJobs.jobs_dir().glob("*/record.json"))
+    assert not manager.active
+
+
+def test_a_preexisting_one_time_job_fails_before_invoking_its_handler(manager):
+    job_id = start(inputs={"credential": "planted-input"}, secret_fields=("credential",))["id"]
+
+    def legacy(record):
+        record["action"] = "signal.setup"
+        return True
+
+    AdminJobs.update(job_id, legacy)
+    assert AdminRunner.run_job(job_id, lambda *args, **kwargs: pytest.fail("ran legacy job")) == 1
+    stored = AdminJobs.read(job_id)
+    assert stored["state"] == "failed"
+    assert stored["result"] == {"ok": False, "error": jobs_module.SYNC_ONLY_ERROR}
+    assert not (AdminJobs.job_dir(job_id) / ".secrets.json").exists()
+
+
+def test_unexpected_one_time_output_fails_the_job_without_storing_it(manager):
+    job_id = start()["id"]
+    secret = "planted-output-code"
+
+    def function(inputs, progress, log):
+        return {"ok": True, "once": {"code": secret}, "fields": {"duplicate": secret}}
+
+    assert AdminRunner.run_job(job_id, function) == 1
+    stored = AdminJobs.read(job_id)
+    assert stored["state"] == "failed"
+    assert stored["result"] == {"ok": False, "error": jobs_module.SYNC_ONLY_ERROR}
+    assert secret not in every_text(AdminJobs.job_dir(job_id))
+
+
+def test_finish_still_excludes_once_from_the_record(manager):
+    job_id = start()["id"]
+    stored = AdminJobs.finish(job_id, "done", {"ok": True, "once": {"code": "planted-output-code"}})
+    assert stored["result"] == {"ok": True}
 
 
 class _FailingCloseHandle:
