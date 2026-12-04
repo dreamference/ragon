@@ -114,8 +114,18 @@ pub async fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let accounts = node_accounts(args).await;
-    ragon_chat::run_cli(args, ragon_chat::Environment { codex_home, home, ragon, accounts }).await
+    let secondary_refusal = ragon_chat::is_bridge_command(args)
+        && matches!(
+            ragon_node_locator::node_role(&home),
+            ragon_node_locator::NodeRole::Secondary { .. }
+        );
+    let accounts = if secondary_refusal { None } else { node_accounts(args).await };
+    ragon_chat::run_cli_with_browse(
+        args,
+        ragon_chat::Environment { codex_home, home, ragon, accounts },
+        &|id| crate::node::browse_name_by_id(id, std::time::Duration::from_secs(2)),
+    )
+    .await
 }
 
 /// Seconds `serve` keeps asking a gate that does not answer: the bridge's unit may start before it.

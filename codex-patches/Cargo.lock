@@ -10219,6 +10219,7 @@ dependencies = [
  "futures",
  "libc",
  "ragon-airgapped",
+ "ragon-node-locator",
  "ragon-web-server",
  "reqwest 0.12.28",
  "rustls",
