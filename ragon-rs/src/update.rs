@@ -462,8 +462,130 @@ fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     Some((file, record))
 }
 
+/// Folder beside the binaries holding the release the last update replaced, so that a roll back
+/// needs no download.
+pub const PREVIOUS_DIR: &str = "previous";
+/// File in [`PREVIOUS_DIR`] naming the version of the kept binaries.
+const PREVIOUS_RELEASE: &str = "RELEASE";
+
+/// What `ragon update` was asked: the latest release (nothing), one named release (`--version`,
+/// older ones included), or the kept previous release (`--rollback`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    pub version: Option<String>,
+    pub rollback: bool,
+}
+
+impl Request {
+    /// Reads the arguments after `update`; an unknown argument is an error.
+    pub fn parse<I: IntoIterator<Item = String>>(args: I) -> anyhow::Result<Self> {
+        let mut request = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            if arg == "--rollback" {
+                request.rollback = true;
+            } else if arg == "--version" {
+                let value = args.next().context("--version needs a release tag")?;
+                request.version = Some(value);
+            } else if let Some(value) = arg.strip_prefix("--version=") {
+                request.version = Some(value.to_string());
+            } else {
+                bail!("unknown argument to `ragon update`: {arg}");
+            }
+        }
+        if request.rollback && request.version.is_some() {
+            bail!("`ragon update` takes --rollback or --version, not both");
+        }
+        if let Some(version) = &request.version {
+            let tag = version.trim_start_matches('v');
+            let clean = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '+');
+            if !clean {
+                bail!("`{version}` is not a release tag");
+            }
+        }
+        Ok(request)
+    }
+}
+
+/// With a release named, the named one installs whatever its order against this build; only the
+/// same version is "up to date".
+pub fn decide_pinned(current: Option<&str>, wanted: &str) -> Decision {
+    if current == Some(wanted) {
+        Decision::UpToDate
+    } else {
+        Decision::Install
+    }
+}
+
+/// Copies the binaries about to be replaced into [`PREVIOUS_DIR`] with the version they are, so
+/// the release they belong to can come back. Replaces an earlier kept release. Fails, so that
+/// nothing is replaced, when the copy cannot be made.
+pub fn keep_previous(install_dir: &Path, names: &[String], version: &str) -> anyhow::Result<()> {
+    let dir = install_dir.join(PREVIOUS_DIR);
+    let staging = install_dir.join(format!("{PREVIOUS_DIR}.new"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).with_context(|| format!("could not create {}", staging.display()))?;
+    let mut kept = 0;
+    for name in names {
+        let source = install_dir.join(name);
+        if source.is_file() {
+            std::fs::copy(&source, staging.join(name))
+                .with_context(|| format!("could not keep {} for a roll back", source.display()))?;
+            kept += 1;
+        }
+    }
+    if kept == 0 {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Ok(());
+    }
+    std::fs::write(staging.join(PREVIOUS_RELEASE), version)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&staging, &dir).with_context(|| format!("could not keep the previous release in {}", dir.display()))?;
+    Ok(())
+}
+
+/// The kept previous release: its version and binaries (`(file name, bytes)`), `None` when none
+/// is kept.
+pub fn read_previous(install_dir: &Path) -> Option<(String, Vec<(String, Vec<u8>)>)> {
+    let dir = install_dir.join(PREVIOUS_DIR);
+    let version = std::fs::read_to_string(dir.join(PREVIOUS_RELEASE)).ok()?.trim().to_string();
+    let mut binaries = Vec::new();
+    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == PREVIOUS_RELEASE || !entry.path().is_file() {
+            continue;
+        }
+        binaries.push((name, std::fs::read(entry.path()).ok()?));
+    }
+    // ragon first, as the installer expects.
+    binaries.sort_by_key(|(name, _)| name != &installed_name("ragon"));
+    if binaries.is_empty() {
+        return None;
+    }
+    Some((version, binaries))
+}
+
+/// `ragon update --rollback`: puts the kept previous release back, with no download. The release
+/// being replaced becomes the kept one, so a second roll back returns to it.
+fn roll_back() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let install_dir = exe.parent().context("the running executable has no parent directory")?;
+    let Some((version, binaries)) = read_previous(install_dir) else {
+        bail!("no previous release is kept in {}; roll back needs one update to have run first", install_dir.join(PREVIOUS_DIR).display());
+    };
+    let names: Vec<String> = binaries.iter().map(|(name, _)| name.clone()).collect();
+    keep_previous(install_dir, &names, RAGON_VERSION.unwrap_or("unknown"))?;
+    install_binaries(install_dir, binaries)?;
+    println!("✅ Ragon rolled back to {version} in {}", install_dir.display());
+    Ok(())
+}
+
 /// Runs `ragon update`.
 pub async fn run() -> anyhow::Result<()> {
+    let request = Request::parse(std::env::args().skip_while(|arg| arg != "update").skip(1))?;
+    if request.rollback {
+        return roll_back();
+    }
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
@@ -493,7 +615,10 @@ pub async fn run() -> anyhow::Result<()> {
         _ => request,
     };
 
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = match &request.version {
+        Some(version) => format!("{GITHUB_API}repos/{repo}/releases/tags/v{}", version.trim_start_matches('v')),
+        None => format!("{GITHUB_API}repos/{repo}/releases/latest"),
+    };
     let response = authorized(
         &latest_url,
         client
@@ -530,7 +655,11 @@ pub async fn run() -> anyhow::Result<()> {
     let node = crate::node_update::installed()
         .filter(|node| matches!(decide(Some(node.tag.trim_start_matches('v')), latest), Decision::Install));
 
-    let binaries_due = match decide(RAGON_VERSION, latest) {
+    let decision = match &request.version {
+        Some(_) => decide_pinned(RAGON_VERSION, latest),
+        None => decide(RAGON_VERSION, latest),
+    };
+    let binaries_due = match decision {
         Decision::UpToDate if app.is_none() && node.is_none() => {
             println!("✅ Ragon {latest} is the latest release.");
             return Ok(());
@@ -646,7 +775,10 @@ pub async fn run() -> anyhow::Result<()> {
         finish_app(staged_app, &work, tag)?;
         return node_result;
     }
-    if let Err(error) = install_binaries(install_dir, binaries) {
+    let names: Vec<String> = binaries.iter().map(|(name, _)| name.clone()).collect();
+    if let Err(error) = keep_previous(install_dir, &names, RAGON_VERSION.unwrap_or("unknown"))
+        .and_then(|()| install_binaries(install_dir, binaries))
+    {
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
     }
@@ -1546,5 +1678,52 @@ mod tests {
         assert_eq!(sums.get("ragon-x.gz").map(String::as_str), Some("abcd"));
         assert_eq!(sums.get("other.gz").map(String::as_str), Some("ef01"));
         assert_eq!(sums.len(), 2);
+    }
+
+    #[test]
+    fn the_update_request_reads_a_version_or_a_rollback() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(Request::parse(args(&[])).unwrap(), Request::default());
+        assert!(Request::parse(args(&["--rollback"])).unwrap().rollback);
+        assert_eq!(Request::parse(args(&["--version", "v0.9.8"])).unwrap().version.as_deref(), Some("v0.9.8"));
+        assert_eq!(Request::parse(args(&["--version=0.9.8"])).unwrap().version.as_deref(), Some("0.9.8"));
+        assert!(Request::parse(args(&["--rollback", "--version", "0.9.8"])).is_err());
+        assert!(Request::parse(args(&["--version"])).is_err());
+        assert!(Request::parse(args(&["--version", "../x"])).is_err());
+        assert!(Request::parse(args(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn a_named_release_installs_even_when_older() {
+        assert_eq!(decide_pinned(Some("0.9.9"), "0.9.8"), Decision::Install);
+        assert_eq!(decide_pinned(Some("0.9.8"), "0.9.8"), Decision::UpToDate);
+        assert_eq!(decide_pinned(None, "0.9.8"), Decision::Install);
+    }
+
+    #[test]
+    fn the_replaced_release_is_kept_and_read_back() {
+        let dir = install_scratch("keep-previous");
+        std::fs::write(dir.join("ragon"), b"old ragon").unwrap();
+        std::fs::write(dir.join("ragon-search"), b"old search").unwrap();
+        let names = vec!["ragon".to_string(), "ragon-search".to_string(), "ragon-code".to_string()];
+        keep_previous(&dir, &names, "0.9.8").unwrap();
+        let (version, binaries) = read_previous(&dir).unwrap();
+        assert_eq!(version, "0.9.8");
+        assert_eq!(binaries.len(), 2);
+        assert_eq!(binaries[0], (installed_name("ragon"), b"old ragon".to_vec()));
+        // A later update replaces the kept release.
+        std::fs::write(dir.join("ragon"), b"newer ragon").unwrap();
+        keep_previous(&dir, &names, "0.9.9").unwrap();
+        assert_eq!(read_previous(&dir).unwrap().0, "0.9.9");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_kept_release_reads_as_none() {
+        let dir = install_scratch("no-previous");
+        assert!(read_previous(&dir).is_none());
+        keep_previous(&dir, &["ragon".to_string()], "0.9.8").unwrap();
+        assert!(read_previous(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
