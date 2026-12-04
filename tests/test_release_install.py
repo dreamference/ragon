@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference import release_signature
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.chat.desktop_runner import DesktopRunner
 from dreamference.node import fleet_bundle, node_provisioner
@@ -3075,6 +3076,137 @@ def test_a_release_fleet_bundle_refreshes_incomplete_caches_and_installs_offline
     assert "fit: full node" in result.stdout.splitlines()[0]
     assert (tmp_path / ".local/bin/ragon-admin").is_symlink()
     assert not server.requests
+
+
+def _cached_release_assets(case):
+    installer = b'#!/bin/bash\ntouch "$HOME/installer-ran"\n'
+    assets = node_release()
+    if case == "historical":
+        del assets["fit.sh"]
+    if case != "unsigned-installer-entry":
+        assets["install.sh"] = installer
+    signing_key = "release"
+    if case in {"rotated-key", "unendorsed-key"}:
+        signing_key = "next"
+        transition = KEYS["next"].with_suffix(".pub").read_bytes()
+        assets["release-key-transition.pub"] = transition
+        endorser = "release" if case == "rotated-key" else "attacker"
+        assets["release-key-transition.pub.sig"] = ssh_sign(
+            transition, endorser, "ragon-release-key"
+        )
+    sign(assets, key=signing_key)
+    if case == "wrong-namespace":
+        assets["SHA256SUMS.sig"] = ssh_sign(assets["SHA256SUMS"], namespace="ragon-adapter")
+    elif case == "changed-manifest":
+        assets["SHA256SUMS"] += b"\n"
+    if case == "changed-fit":
+        assets["fit.sh"] += b"\n"
+    if case == "changed-installer":
+        assets["install.sh"] = b'#!/bin/bash\ntouch "$HOME/changed-installer-ran"\n'
+    elif case == "unsigned-installer-entry":
+        assets["install.sh"] = installer
+    return assets
+
+
+@pytest.fixture
+def cached_fleet_release(tmp_path, monkeypatch, case):
+    bundleroot = tmp_path / "bundles"
+    cache = bundleroot / "bundle-v9.9.9"
+    cache.mkdir(parents=True)
+    (cache / "VERSION").write_text("v9.9.9\n")
+    for name, body in _cached_release_assets(case).items():
+        (cache / name).write_bytes(body)
+
+    monkeypatch.setattr(
+        release_signature, "RELEASE_KEYS", (KEYS["release"].with_suffix(".pub").read_text(),)
+    )
+    monkeypatch.setattr(fleet_bundle, "BUNDLE_ROOT", str(bundleroot))
+    monkeypatch.setattr(FleetBundle, "target", classmethod(lambda cls: TARGET))
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: False))
+    monkeypatch.setattr("dreamference.__version__", "9.9.9")
+    monkeypatch.setattr(fleet_bundle.shutil, "which", lambda name: "/usr/bin/gh")
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    monkeypatch.setattr(node_provisioner, "REMOTE_BUNDLE_DIR", str(remote))
+    monkeypatch.setattr(NodeProvisioner, "_resolve_hosts", lambda self: True)
+    monkeypatch.setattr(NodeProvisioner, "_reprobe", lambda *args: True)
+
+    run = subprocess.run
+
+    def no_download(argv, **kwargs):
+        assert argv[0] != "gh", "the fixture already has a populated release cache"
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(fleet_bundle.subprocess, "run", no_download)
+    actions = []
+
+    class Session:
+        def rsync(self, source, destination):
+            actions.append("copy")
+            shutil.copytree(source, destination)
+            if case == "remote-installer":
+                (Path(destination) / "install.sh").write_bytes(
+                    b'#!/bin/bash\ntouch "$HOME/changed-installer-ran"\n'
+                )
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        def run(self, command, **kwargs):
+            actions.append("install command")
+            return run(
+                ["bash", "-c", command],
+                env={**os.environ, "HOME": str(tmp_path)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+    def provision(provisioner):
+        actions.append("connect")
+        provisioner.results["test-node"] = {"done": []}
+        installed = provisioner._step_install("test-node", Session())
+        provisioner.results["test-node"]["complete"] = installed
+
+    monkeypatch.setattr(NodeProvisioner, "_questions_first", provision)
+    return cache, actions
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("valid", None),
+        ("rotated-key", None),
+        ("wrong-namespace", "SHA256SUMS.sig could not be verified"),
+        ("unendorsed-key", "release-key-transition.pub.sig could not be verified"),
+        ("historical", "SHA256SUMS does not list fit.sh"),
+        ("unsigned-installer-entry", "SHA256SUMS does not list install.sh"),
+        ("changed-installer", "install.sh does not match signed SHA256SUMS"),
+        ("changed-fit", "fit.sh does not match signed SHA256SUMS"),
+        ("changed-manifest", "SHA256SUMS.sig could not be verified"),
+        ("remote-installer", "install.sh: FAILED"),
+    ],
+)
+def test_fleet_provision_authenticates_the_cached_release_before_running_it(
+    tmp_path, capsys, cached_fleet_release, case, error
+):
+    cache, actions = cached_fleet_release
+    # "this" on an installed release also resolves to a release. The cached VERSION marker
+    # cannot reclassify that bundle as an unsigned checkout.
+    source = "this" if case == "changed-installer" else "release=9.9.9"
+    if source == "this":
+        (cache / "VERSION").write_text("this-fixture\n")
+    result = NodeProvisioner(["test-node"], {"source": source}).run()
+    if error is None:
+        assert result == 0
+        assert actions == ["connect", "copy", "install command"]
+        assert (tmp_path / "installer-ran").is_file()
+    else:
+        assert result == 1
+        assert error in capsys.readouterr().out
+        assert actions == (
+            ["connect", "copy", "install command"] if case == "remote-installer" else []
+        )
+        assert not (tmp_path / "installer-ran").exists()
+        assert not (tmp_path / "changed-installer-ran").exists()
 
 
 def test_a_release_without_fit_sh_is_installed_and_says_the_fit_was_not_checked(
