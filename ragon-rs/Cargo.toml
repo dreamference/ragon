@@ -49,6 +49,8 @@ ragon-web-server = { path = "web" }
 ragon-log = { path = "log" }
 # Ragon's apps for `/apps` (patch 0022) and as MCP tools (src/apps.rs).
 ragon-apps = { path = "apps" }
+# Browser use: `ragon browser serve`, a stdio MCP server (src/lib.rs `browser`).
+ragon-browser = { path = "browser" }
 # Observation masking: the rule Codex's core calls (patch 0021); the launcher sets its policy.
 ragon-masking = { path = "masking" }
 # Ragon Digest inside Ragon: Codex's core hands it each command output (patch 0043); the launcher
