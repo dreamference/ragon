@@ -1,0 +1,1 @@
+Make a project status deck `project_status.pptx` from `projects.csv`: a title slide and a slide with a table of all projects with their owner, status and comment. Colour the status cell green, amber or red to match the status.

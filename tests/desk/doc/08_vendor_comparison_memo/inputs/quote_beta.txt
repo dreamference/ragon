@@ -1,0 +1,7 @@
+Supplier: Beta Industrial Ltd
+Order Quantity: 500 scanner cradles
+Unit Price: $74.00
+One-Time Setup Fee: $3,500
+Annual Maintenance: $3,000
+Lead Time: 14 days
+Warranty: 24 months

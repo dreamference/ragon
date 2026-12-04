@@ -1,0 +1,1 @@
+The table of transactions in `statement.pdf` needs to go into a spreadsheet. Save it as `statement.xlsx` with a header row (Date, Description, Amount) and one row per transaction, amounts as numbers, not text.

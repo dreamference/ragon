@@ -1,0 +1,7 @@
+Supplier: Gamma Components Ltd
+Order Quantity: 500 scanner cradles
+Unit Price: $76.00
+One-Time Setup Fee: $4,000
+Annual Maintenance: $2,800
+Lead Time: 10 days
+Warranty: 18 months

@@ -1,0 +1,1 @@
+Build a short deck `q3_results.pptx` from `q3_results.csv`: a title slide, then one slide with a table of every region showing revenue, costs and profit (revenue minus costs), and a Total row at the bottom.

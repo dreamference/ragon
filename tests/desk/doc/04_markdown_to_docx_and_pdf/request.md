@@ -1,0 +1,1 @@
+Convert `onboarding_guide.md` into both a formatted document `onboarding_guide.docx` (using real document headings and a real table, with no raw `#` or `|` Markdown syntax) and a matching `onboarding_guide.pdf`.

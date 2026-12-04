@@ -1,0 +1,4 @@
+Loan for the new delivery van, from Example Ltd's bank
+Amount borrowed: 12,000
+Annual interest rate: 6%
+Term: 12 monthly payments, equal instalments, first one a month after the loan starts

@@ -1,0 +1,1 @@
+The footer on every slide of `planning_deck.pptx` says Example Ltd | Confidential with the date 12 March 2026. Change the footer to Example Ltd | Internal use and the date to 15 June 2026 on all slides, and save as `planning_deck_updated.pptx`.

@@ -1,0 +1,1 @@
+The logo has changed. In `brand_deck.pptx` the old logo is in the top right corner of every slide; please swap it for `new_logo.png` on every slide and save the deck as `brand_deck_new.pptx`. Don't change any text.

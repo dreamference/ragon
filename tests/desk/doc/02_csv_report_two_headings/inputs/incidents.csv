@@ -1,0 +1,9 @@
+IncidentID,Date,Zone,Severity,DowntimeHours,CostUSD
+INC-101,2026-01-08,Loading,Medium,4,1800
+INC-102,2026-01-19,North,Low,3,1200
+INC-103,2026-01-27,South,Medium,5,1600
+INC-104,2026-02-04,Loading,High,6,2400
+INC-105,2026-02-14,North,High,7,2900
+INC-106,2026-02-23,Loading,Medium,5,2100
+INC-107,2026-03-06,South,Low,3,1100
+INC-108,2026-03-18,North,Medium,4,1500

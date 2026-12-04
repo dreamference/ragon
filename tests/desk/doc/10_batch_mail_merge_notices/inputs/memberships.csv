@@ -1,0 +1,5 @@
+MemberID,Organization,Tier,RenewalDate,AnnualDuesUSD
+MEM-301,Example Manufacturing Ltd,Gold,2026-05-01,"$2,400"
+MEM-302,Example Logistics Ltd,Silver,2026-05-15,"$1,500"
+MEM-303,Example Retail Group,Platinum,2026-06-01,"$3,800"
+MEM-304,Example Services Ltd,Silver,2026-06-15,"$1,500"

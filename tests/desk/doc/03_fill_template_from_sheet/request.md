@@ -1,0 +1,1 @@
+Fill `service_agreement_template.docx` using the row for contract `CTR-2026-019` in `contracts.xlsx`. Replace every `{{...}}` placeholder in both the paragraphs and the schedule table while keeping all standard agreement clauses unchanged, and save the result as `service_agreement_CTR-2026-019.docx`.

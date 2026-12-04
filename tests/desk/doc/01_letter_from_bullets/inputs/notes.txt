@@ -1,0 +1,8 @@
+- Sender: Facilities Manager, Example Ltd
+- Recipient: Property Management Office, Harbour Business Park
+- Premises: Suite 4B, 100 Example Street, Sampleton
+- Reference code: REF-LEASE-408
+- Current lease expiry: 2026-06-30
+- Requested renewal term: 24 months (2026-07-01 through 2028-06-30)
+- Proposed monthly rent: $4,850
+- Requested written confirmation deadline: 2026-04-15

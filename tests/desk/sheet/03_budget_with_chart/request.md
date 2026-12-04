@@ -1,0 +1,1 @@
+In `budget.xlsx` add a Total column that adds up the four quarters for each category and a Total row at the bottom, both with formulas. Then put a bar chart on the sheet that compares the yearly total of each category. Save it as `budget_with_chart.xlsx`.

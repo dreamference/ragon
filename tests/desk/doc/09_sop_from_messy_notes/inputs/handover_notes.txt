@@ -1,0 +1,5 @@
+Cold-room backup generator monthly test notes (from Service Technician):
+- Why we run this: verify automatic backup generator readiness for Cold Room B.
+- Before starting: wear hearing protection, verify fuel tank >= 80%, notify Control Desk.
+- Steps: (1) inspect coolant & oil levels; (2) switch ATS test key to TEST; (3) verify transfer occurs in <= 8 seconds; (4) run at 75% load bank for 20 minutes; (5) log oil pressure (>= 45 PSI), coolant temp (< 92 C), and output frequency (60.0 Hz); (6) return ATS key to AUTO and confirm 5-minute cool-down.
+- If any reading fails, call Facilities Supervisor at extension 4410 immediately.

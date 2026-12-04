@@ -1,0 +1,1 @@
+`reps.xlsx` has each rep's sales and a Rates sheet with the commission tiers. Add a Rate column and a Commission column on the Sales sheet, with formulas that pick the rate from the Rates sheet (a sale of exactly the tier's minimum gets that tier), and a Total commission line at the bottom. Save it as `commissions.xlsx`.

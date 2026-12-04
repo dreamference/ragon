@@ -1,0 +1,1 @@
+`timesheet.xlsx` has the weekly hours of three employees. Anything over 40 hours a week is overtime paid at one and a half times the hourly rate. Add the columns Regular Hours, Overtime Hours and Pay with formulas, and a Total line for the pay at the bottom. Save it as `timesheet_pay.xlsx`.

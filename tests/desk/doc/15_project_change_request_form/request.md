@@ -1,0 +1,1 @@
+Complete `blank_change_request.docx` using all details in `cr_brief.md` (both the header form table and the three-row `Subsystem Impact Assessment` table) and save the completed form as `change_request_CR-2026-014.docx`.

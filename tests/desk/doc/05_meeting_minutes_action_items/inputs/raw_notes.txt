@@ -1,0 +1,11 @@
+Operations Weekly Sync - 2026-02-11 09:30 UTC - Room C-102
+Present: Operations Lead, Procurement Officer, Quality Engineer, Warehouse Supervisor
+
+[09:34] Dock B inbound carrier window will shift to 07:00-11:00 starting 2026-03-01 (agreed).
+[09:42] Approved switching thermal barcode label stock to SKU-LBL-90 after zero-smudge test.
+[09:50] Weekly cycle counts for high-value bins will run every Thursday at 16:00 (agreed).
+[09:55] Tasks:
+  * ACT-01: Warehouse Supervisor to circulate revised Dock B carrier timetable by 2026-02-18.
+  * ACT-02: Procurement Officer to place initial 40-roll order for SKU-LBL-90 by 2026-02-20.
+  * ACT-03: Quality Engineer to update bin inspection checklist v3 by 2026-02-25.
+  * ACT-04: Operations Lead to review March staffing roster by 2026-02-27.

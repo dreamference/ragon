@@ -1,0 +1,1 @@
+Write a formal one-page business letter saved as `lease_renewal_letter.docx` using the points in `notes.txt`. Address it to the Property Management Office at Harbour Business Park from the Facilities Manager at Example Ltd, include every date, amount, term, suite, and reference code (`REF-LEASE-408`), and format it as complete prose paragraphs rather than raw bullet shorthand.

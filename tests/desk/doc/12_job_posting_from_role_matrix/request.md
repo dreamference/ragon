@@ -1,0 +1,1 @@
+Using `role_catalog.xlsx`, create a job posting saved as `job_posting_ROLE-OPS-04.docx` for `ROLE-OPS-04` only. Include sections `Role Summary` (title, role code, pay band, location, reporting role), `Required Qualifications`, and `Preferred Qualifications`, excluding requirements belonging to other role codes.

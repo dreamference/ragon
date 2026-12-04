@@ -1,0 +1,1 @@
+`revenue.xlsx` has the revenue of each product line for 2025 and 2026. Add a Change column (2026 minus 2025) and a Change % column (the change as a percentage of 2025, formatted as a percentage), both with formulas, and a Total line at the bottom with the same columns. Save it as `revenue_variance.xlsx`.

@@ -1,0 +1,7 @@
+Supplier: Alpha Supply Ltd
+Order Quantity: 500 scanner cradles
+Unit Price: $78.00
+One-Time Setup Fee: $4,200
+Annual Maintenance: $3,000
+Lead Time: 18 days
+Warranty: 24 months

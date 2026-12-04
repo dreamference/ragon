@@ -1,0 +1,207 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 6 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/AcroForm 14 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+>>
+endobj
+6 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/Helv 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 13 0 R
+/Annots [ 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R ]
+>>
+endobj
+7 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (claim\137no)
+/V (CLM\0552026\055031)
+/DV ()
+/Rect [ 220 695 545 713 ]
+/F 4
+/P 6 0 R
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+8 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (period)
+/V (2026\05503)
+/DV ()
+/Rect [ 220 661 545 679 ]
+/F 4
+/P 6 0 R
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+9 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (claimant\137role)
+/V (Field Technician)
+/DV ()
+/Rect [ 220 627 545 645 ]
+/F 4
+/P 6 0 R
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+10 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (meals\137total)
+/V (81\05600)
+/DV ()
+/Rect [ 220 593 545 611 ]
+/F 4
+/P 6 0 R
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+11 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (travel\137total)
+/V (124\05670)
+/DV ()
+/Rect [ 220 559 545 577 ]
+/F 4
+/P 6 0 R
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+12 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (grand\137total)
+/V (205\05670)
+/DV ()
+/Rect [ 220 525 545 543 ]
+/F 4
+/P 6 0 R
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+13 0 obj
+<<
+/Length 327
+>>
+stream
+BT
+/F2 14 Tf
+1 0 0 1 48 742 Tm
+(Expense Claim) Tj
+/F1 10 Tf
+1 0 0 1 48 699 Tm
+(Claim number:) Tj
+/F1 10 Tf
+1 0 0 1 48 665 Tm
+(Period:) Tj
+/F1 10 Tf
+1 0 0 1 48 631 Tm
+(Claimant role:) Tj
+/F1 10 Tf
+1 0 0 1 48 597 Tm
+(Meals total:) Tj
+/F1 10 Tf
+1 0 0 1 48 563 Tm
+(Travel total:) Tj
+/F1 10 Tf
+1 0 0 1 48 529 Tm
+(Grand total:) Tj
+ET
+endstream
+endobj
+14 0 obj
+<<
+/Fields [ 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R ]
+/NeedAppearances true
+/DR <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/Helv 4 0 R
+>>
+>>
+/DA (\057Helv 10 Tf 0 g)
+>>
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000113 00000 n 
+0000000179 00000 n 
+0000000276 00000 n 
+0000000378 00000 n 
+0000000584 00000 n 
+0000000756 00000 n 
+0000000915 00000 n 
+0000001090 00000 n 
+0000001256 00000 n 
+0000001424 00000 n 
+0000001591 00000 n 
+0000001970 00000 n 
+trailer
+<<
+/Size 15
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+2144
+%%EOF

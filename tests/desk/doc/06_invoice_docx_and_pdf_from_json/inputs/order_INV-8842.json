@@ -1,0 +1,40 @@
+{
+  "invoice_id": "INV-8842",
+  "issue_date": "2026-03-01",
+  "payment_terms": "Net 30",
+  "vendor": "Example Services Ltd",
+  "bill_to": "Example Retail Group",
+  "tax_rate_pct": 8,
+  "items": [
+    {
+      "code": "SVC-10",
+      "description": "Network Rack Cabling Audit",
+      "qty": 12,
+      "unit_price": 150.0
+    },
+    {
+      "code": "SVC-20",
+      "description": "UPS Battery Replacement",
+      "qty": 8,
+      "unit_price": 225.0
+    },
+    {
+      "code": "SVC-30",
+      "description": "Firewall Rulebase Review",
+      "qty": 5,
+      "unit_price": 310.0
+    },
+    {
+      "code": "SVC-40",
+      "description": "Access Point Site Survey",
+      "qty": 4,
+      "unit_price": 175.0
+    },
+    {
+      "code": "SVC-50",
+      "description": "After-Hours Cutover Support",
+      "qty": 2,
+      "unit_price": 200.0
+    }
+  ]
+}

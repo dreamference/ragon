@@ -1,0 +1,224 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 5
+/Kids [ 7 0 R 9 0 R 11 0 R 13 0 R 15 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica-Bold
+/Encoding /WinAnsiEncoding
+>>
+endobj
+6 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Courier
+/Encoding /WinAnsiEncoding
+>>
+endobj
+7 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/F3 6 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 8 0 R
+>>
+endobj
+8 0 obj
+<<
+/Length 107
+>>
+stream
+BT
+/F2 13 Tf
+1 0 0 1 48 740 Tm
+(Delivery note 1) Tj
+/F1 10 Tf
+1 0 0 1 48 720 Tm
+(Pallets received: 4) Tj
+ET
+endstream
+endobj
+9 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/F3 6 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 10 0 R
+/Rotate 90
+>>
+endobj
+10 0 obj
+<<
+/Length 107
+>>
+stream
+BT
+/F2 13 Tf
+1 0 0 1 48 740 Tm
+(Delivery note 2) Tj
+/F1 10 Tf
+1 0 0 1 48 720 Tm
+(Pallets received: 8) Tj
+ET
+endstream
+endobj
+11 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/F3 6 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 12 0 R
+>>
+endobj
+12 0 obj
+<<
+/Length 108
+>>
+stream
+BT
+/F2 13 Tf
+1 0 0 1 48 740 Tm
+(Delivery note 3) Tj
+/F1 10 Tf
+1 0 0 1 48 720 Tm
+(Pallets received: 12) Tj
+ET
+endstream
+endobj
+13 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/F3 6 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 14 0 R
+/Rotate 270
+>>
+endobj
+14 0 obj
+<<
+/Length 108
+>>
+stream
+BT
+/F2 13 Tf
+1 0 0 1 48 740 Tm
+(Delivery note 4) Tj
+/F1 10 Tf
+1 0 0 1 48 720 Tm
+(Pallets received: 16) Tj
+ET
+endstream
+endobj
+15 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F1 4 0 R
+/F2 5 0 R
+/F3 6 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 16 0 R
+>>
+endobj
+16 0 obj
+<<
+/Length 108
+>>
+stream
+BT
+/F2 13 Tf
+1 0 0 1 48 740 Tm
+(Delivery note 5) Tj
+/F1 10 Tf
+1 0 0 1 48 720 Tm
+(Pallets received: 20) Tj
+ET
+endstream
+endobj
+xref
+0 17
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000140 00000 n 
+0000000189 00000 n 
+0000000286 00000 n 
+0000000388 00000 n 
+0000000483 00000 n 
+0000000635 00000 n 
+0000000793 00000 n 
+0000000957 00000 n 
+0000001116 00000 n 
+0000001270 00000 n 
+0000001430 00000 n 
+0000001596 00000 n 
+0000001756 00000 n 
+0000001910 00000 n 
+trailer
+<<
+/Size 17
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+2070
+%%EOF

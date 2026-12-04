@@ -1,0 +1,1 @@
+Please turn `meeting_notes.md` into a 6 slide PowerPoint called `ops_meeting.pptx`: a title slide, then one slide each for Safety, Throughput, Staffing, Budget and Next Actions, with the points from the notes as bullets.

@@ -1,0 +1,1 @@
+Turn the procedure in `sop_receiving.md` into a training deck `receiving_training.pptx`. One slide per step, in order, each with a clear title and no more than 3 short bullets. A title slide at the start is fine.

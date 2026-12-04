@@ -1,0 +1,1 @@
+The file `export.csv` came out of the old system in a mess. Please clean it: make every signup date look like 2026-03-04, turn the amounts into plain numbers without dollar signs or commas, remove extra spaces in the names, and delete the duplicate customers so each id appears once. Save the result as `clean_export.csv`.

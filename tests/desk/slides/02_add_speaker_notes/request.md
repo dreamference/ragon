@@ -1,0 +1,1 @@
+Here is the onboarding deck and the speaker notes in `speaker_notes.md`. Please put each block into the notes of the matching slide and save the result as `onboarding_with_notes.pptx`. Keep the slides as they are.

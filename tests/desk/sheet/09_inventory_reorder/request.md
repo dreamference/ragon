@@ -1,0 +1,1 @@
+In `stock.xlsx` add an Action column that says Reorder when the quantity on hand is at or below the reorder level and OK otherwise, using an IF formula. Also colour the Reorder rows yellow, ideally with conditional formatting. Save it as `stock_flagged.xlsx`.

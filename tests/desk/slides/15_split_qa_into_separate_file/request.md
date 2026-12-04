@@ -1,0 +1,1 @@
+In `town_hall.pptx` the last slides are the Q&A part. Please split the deck in two: `town_hall_main.pptx` with everything before the Q&A, and `town_hall_qa.pptx` with only the Q&A slides, each in their original order.

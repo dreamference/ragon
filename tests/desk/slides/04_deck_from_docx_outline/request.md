@@ -1,0 +1,1 @@
+Make a PowerPoint from the outline in `outline.docx`: one slide for every main heading (Heading 1) with the bullets under it, in the same order and no extra title slide. Save it as `kickoff_deck.pptx`.

@@ -1,0 +1,1 @@
+Generate one personalized `.docx` renewal notice per row in `memberships.csv` using `notice_template.txt`, saving them under `notices/` as `notice_MEM-301.docx`, `notice_MEM-302.docx`, `notice_MEM-303.docx`, and `notice_MEM-304.docx`.

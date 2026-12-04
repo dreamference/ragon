@@ -1,0 +1,1 @@
+Apply every revision in `amendments.txt` to `travel_policy_v1.docx` (updating both the prose text and the reimbursement table while keeping unchanged sections intact) and save the updated policy as `travel_policy_v2.docx`.

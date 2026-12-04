@@ -1,0 +1,1 @@
+Turn `shift_handbook.pdf` into Markdown, `shift_handbook.md`: the document title as a `#` heading, each numbered section title as a `##` heading and each bullet as a `-` list item. No page numbers or stray characters.

@@ -1,0 +1,1 @@
+From the dates in `key_dates.md` make `project_timeline.pptx`: an Agenda slide that lists the milestones, and a Timeline slide that shows each date with its milestone in date order, earliest first. Write dates in full, like 2 March 2026, with day, month name and year.

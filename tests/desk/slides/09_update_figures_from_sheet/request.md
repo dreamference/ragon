@@ -1,0 +1,1 @@
+The numbers in `kpi_deck.pptx` are out of date. Update every figure from `new_figures.xlsx` (keep the same style, such as $ and %) and save the deck as `kpi_deck_updated.pptx`. Leave anything that did not change.

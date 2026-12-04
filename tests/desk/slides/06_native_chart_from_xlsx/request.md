@@ -1,0 +1,1 @@
+Take the numbers in `monthly_sales.xlsx` and make a two slide deck `sales_chart.pptx`: a title slide and a slide with a real PowerPoint chart (not a picture) showing North and South units for each month.

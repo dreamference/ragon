@@ -1,0 +1,1 @@
+In `grades.xlsx` add an Average column for each student (the four scores), with a formula, and a Rank column where 1 is the highest average. Also add a Class Average line at the bottom of the average column. Save the workbook as `gradebook.xlsx`.

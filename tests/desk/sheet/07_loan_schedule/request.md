@@ -1,0 +1,1 @@
+Read `loan_terms.txt` and build a loan payment schedule in `loan_schedule.xlsx`, one row per month with the columns Month, Payment, Interest, Principal and Balance. Use formulas so the numbers follow from the loan amount, the rate and the term, and the balance must reach zero after the last payment.

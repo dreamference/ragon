@@ -1,0 +1,1 @@
+`transactions.xlsx` lists the purchases. Add a sheet called Summary that shows, for each category, how many purchases there were, the total spent and the average, worked out with SUMIF and COUNTIF formulas so it updates. Keep the Data sheet as it is and save the workbook as `transactions_summary.xlsx`.

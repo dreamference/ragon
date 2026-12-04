@@ -1,0 +1,1 @@
+From the Staff sheet of `staff.xlsx` (ignore the Summary sheet) make a CSV file `staff_contacts.csv` with only three columns in this order: Name, Department and Email. Leave out salaries and notes, and keep the header row.

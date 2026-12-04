@@ -1,0 +1,30 @@
+"""Checker for this desk task: asserts facts about the output, nothing about looks."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
+from tests.desk._checklib import (
+    PdfView,
+    expect,
+    find_output,
+    run_checker,
+)
+
+
+def check(workdir: Path) -> list[str]:
+    errors: list[str] = []
+    path = find_output(workdir, "scan_batch_fixed.pdf", errors)
+    if path is None:
+        return errors
+    view = PdfView(path)
+    expect(errors, view.page_count == 5, f"expected 5 pages, got {view.page_count}")
+    expect(errors, all(r == 0 for r in view.rotations), f"pages still rotated: {view.rotations}")
+    for i in range(min(5, view.page_count)):
+        expect(errors, f"Delivery note {i + 1}" in view.page_text(i), f"page {i + 1} out of order")
+    return errors
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_checker(check))

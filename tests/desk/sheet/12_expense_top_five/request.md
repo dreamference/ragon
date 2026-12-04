@@ -1,0 +1,1 @@
+From `expenses.xlsx` find the five biggest Travel expenses. Make a new workbook `top_expenses.xlsx` with one sheet called Top 5 that has the same columns as the original and only those five rows, largest amount first. Only Travel counts.

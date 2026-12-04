@@ -1,0 +1,1 @@
+Organize `handover_notes.txt` into a structured Standard Operating Procedure saved as `generator_test_sop.docx` with headings `Purpose`, `Safety Prerequisites`, `Test Procedure`, `Acceptance Thresholds` (as a table of parameter and target threshold), and `Escalation`.

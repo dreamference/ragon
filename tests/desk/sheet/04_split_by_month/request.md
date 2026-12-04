@@ -1,0 +1,1 @@
+`orders.xlsx` has every order of the first quarter on one sheet. Split it into one sheet per month, named January, February and March, each with the same header row and only that month's orders in date order. Save the new workbook as `orders_by_month.xlsx`.

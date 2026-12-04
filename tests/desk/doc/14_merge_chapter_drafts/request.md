@@ -1,0 +1,1 @@
+Combine `ch1_receiving.docx`, `ch2_storage.docx`, and `ch3_dispatch.docx` in chapter order into `warehouse_manual.docx`. Add main title `Warehouse Operations Manual`, a front `Chapter Index` table (`Chapter`, `Title`, `DocumentCode`, `OwnerRole`), and explicit page breaks separating the chapters.

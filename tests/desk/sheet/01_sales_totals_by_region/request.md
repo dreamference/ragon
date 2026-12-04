@@ -1,0 +1,1 @@
+Open `sales.xlsx`. On the Sales sheet add a Revenue column (units times unit price) using a formula in every row, and a Total line at the bottom that adds the revenue up. Then add a second sheet called Regional Totals with one row per region and its revenue worked out with a formula, plus a grand total. Save it as `sales_totals.xlsx`.

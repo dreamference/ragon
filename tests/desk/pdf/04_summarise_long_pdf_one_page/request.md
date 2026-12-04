@@ -1,0 +1,1 @@
+Read `governance_policy.pdf` and write a one-page summary for managers as `governance_summary.docx`. Keep it under 300 words, with a title, and make sure the retention period, the incident reporting deadline, the review cycle and the spending approval limit are in it.

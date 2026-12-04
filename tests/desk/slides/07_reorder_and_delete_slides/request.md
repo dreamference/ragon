@@ -1,0 +1,1 @@
+Please put the slides in `review_deck.pptx` in the order given in `agenda.md` and delete the two slides the agenda says to drop. Save it as `review_final.pptx` and keep the speaker notes of the slides that remain.

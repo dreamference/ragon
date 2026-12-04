@@ -1,0 +1,1 @@
+In `orders_customers.xlsx` the Orders sheet only has a customer id. Add the customer name and region next to each order, looked up from the Customers sheet with a lookup formula (VLOOKUP or XLOOKUP). If an id is not in the list, show Not found. Save it as `orders_enriched.xlsx`.

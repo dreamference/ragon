@@ -1,0 +1,82 @@
+[
+  {
+    "id": "AUD-01",
+    "status": "Closed",
+    "severity": "Minor",
+    "dept": "Receiving",
+    "due": "2026-01-31",
+    "action": "Relabel dock bay signage"
+  },
+  {
+    "id": "AUD-02",
+    "status": "Open",
+    "severity": "Critical",
+    "dept": "IT Systems",
+    "due": "2026-04-10",
+    "action": "Rotate backup vault encryption keys"
+  },
+  {
+    "id": "AUD-03",
+    "status": "Open",
+    "severity": "Major",
+    "dept": "Warehouse",
+    "due": "2026-04-20",
+    "action": "Repair aisle 4 emergency exit sensor"
+  },
+  {
+    "id": "AUD-04",
+    "status": "Closed",
+    "severity": "Major",
+    "dept": "Procurement",
+    "due": "2026-02-15",
+    "action": "Archive signed supplier NDA register"
+  },
+  {
+    "id": "AUD-05",
+    "status": "Open",
+    "severity": "Major",
+    "dept": "Facilities",
+    "due": "2026-04-25",
+    "action": "Test main switchgear thermal relay"
+  },
+  {
+    "id": "AUD-06",
+    "status": "Closed",
+    "severity": "Minor",
+    "dept": "Finance",
+    "due": "2026-02-28",
+    "action": "Update petty cash dual-sign log"
+  },
+  {
+    "id": "AUD-07",
+    "status": "Open",
+    "severity": "Minor",
+    "dept": "Logistics",
+    "due": "2026-05-05",
+    "action": "Standardize pallet shrink-wrap spec"
+  },
+  {
+    "id": "AUD-08",
+    "status": "Open",
+    "severity": "Major",
+    "dept": "Quality",
+    "due": "2026-04-30",
+    "action": "Recalibrate torque bench gauges"
+  },
+  {
+    "id": "AUD-09",
+    "status": "Closed",
+    "severity": "Minor",
+    "dept": "HR Admin",
+    "due": "2026-03-01",
+    "action": "Refresh contractor badge return log"
+  },
+  {
+    "id": "AUD-10",
+    "status": "Open",
+    "severity": "Minor",
+    "dept": "Support",
+    "due": "2026-05-12",
+    "action": "Document escalation runbook v2"
+  }
+]

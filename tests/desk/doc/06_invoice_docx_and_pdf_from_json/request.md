@@ -1,0 +1,1 @@
+Generate an itemized invoice from `order_INV-8842.json` and save it as both `invoice_INV-8842.docx` and `invoice_INV-8842.pdf`. Include invoice number, dates/terms (`Net 30`), vendor and client names, a line-item table with computed line totals, subtotal, 8% tax, and grand total.

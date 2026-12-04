@@ -1,0 +1,1 @@
+`financial_summary.pdf` lists revenue by quarter. Write `growth.csv` with the columns `quarter`, `revenue` and `growth_pct`, where growth_pct is the change from the previous quarter in percent with one decimal (leave it empty for the first quarter).

@@ -1,0 +1,1 @@
+Turn `raw_notes.txt` into formal meeting minutes saved as `operations_minutes_2026-02-11.docx` with sections `Meeting Details`, `Decisions`, and `Action Items`. Present `Action Items` as a four-column table (`ActionID`, `Description`, `OwnerRole`, `DueDate`) containing `ACT-01` through `ACT-04`.

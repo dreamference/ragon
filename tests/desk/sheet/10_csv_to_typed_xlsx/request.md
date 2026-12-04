@@ -1,0 +1,1 @@
+Turn `products.csv` into an Excel file `products.xlsx` with a sheet called Products. Price must be a number, stock a whole number and added a real date, but the sku must stay text so the leading zeros survive. Make the header row bold with a coloured background and freeze it so it stays visible when scrolling.

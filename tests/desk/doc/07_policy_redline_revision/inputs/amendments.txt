@@ -1,0 +1,7 @@
+Policy Revision Directives for Version 2.0:
+- Update header/version to Version 2.0 and Effective Date to 2026-04-01.
+- Raise Daily Meals cap from $55 to $70.
+- Raise Hotel Lodging nightly cap from $180 to $220.
+- Raise Mileage Rate from $0.62 per km to $0.68 per km.
+- Raise Receipt Threshold from $25 to $30.
+- Update both the prose paragraph and the summary table; keep Sections 1 and 3 unchanged.

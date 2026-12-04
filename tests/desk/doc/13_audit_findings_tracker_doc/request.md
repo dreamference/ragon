@@ -1,0 +1,1 @@
+From `findings_log.json`, generate both `open_audit_findings.docx` and `open_audit_findings.pdf`. Include an executive summary stating total findings reviewed, closed count, and open count broken down by severity (`Critical`, `Major`, `Minor`), followed by a table containing ONLY the `Open` findings sorted by ID.

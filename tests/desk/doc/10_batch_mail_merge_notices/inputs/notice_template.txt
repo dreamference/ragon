@@ -1,0 +1,6 @@
+Subject: Annual Membership Renewal — {{MemberID}}
+Organization: {{Organization}}
+Membership Tier: {{Tier}}
+Renewal Due Date: {{RenewalDate}}
+Annual Dues: {{AnnualDuesUSD}}
+Please remit payment to Trade Association Billing Office before the renewal due date.

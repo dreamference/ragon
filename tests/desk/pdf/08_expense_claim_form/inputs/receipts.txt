@@ -1,0 +1,4 @@
+Claim CLM-2026-031, period 2026-03.
+Meals: 18.40, 22.15, 31.00, 9.45
+Travel: 64.00, 12.50, 48.20
+Claimant role: Field Technician
