@@ -67,6 +67,15 @@ class AccountsMigrate:
         NodeServiceFile.update(auth_primary=NodeSettings.auth_primary())
 
     @classmethod
+    def choose_primary(cls, primary: str | None) -> None:
+        """Changes the role and reports when the previous Admin pairing was cleared."""
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if NodeAdminRuntime.choose_primary(primary):
+            remedy = f" Pair this node again from {primary}." if primary else ""
+            cls._say(f"Admin pairing from the old primary is cleared.{remedy}")
+
+    @classmethod
     def run_primary(
         cls,
         args: argparse.Namespace,
@@ -86,7 +95,7 @@ class AccountsMigrate:
             return 2
         own = NodeIdentity.read()
         if args.primary_self:
-            NodeSettings.set_self_primary()
+            cls.choose_primary(None)
             cls.advertise()
             cls.follow_role()
             cls.provision_service_key(own)
@@ -225,7 +234,7 @@ class AccountsMigrate:
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(pem)
-        NodeSettings.set_pinned_primary(node_id)
+        cls.choose_primary(node_id)
         cls.advertise()
         cls.follow_role()
         return fingerprint
@@ -302,7 +311,7 @@ class AccountsMigrate:
             "Is this node the primary (keeps the accounts) or a secondary? [primary/secondary] "
         )
         if answer.strip().lower().startswith("p"):
-            NodeSettings.set_self_primary()
+            cls.choose_primary(None)
             cls.advertise()
             cls.follow_role()
             return CHOICE_PRIMARY
@@ -347,7 +356,7 @@ class AccountsMigrate:
         """
         if not own_id:
             raise AccountsError("This node has no id: run ragon-admin node enable first.")
-        NodeSettings.set_self_primary()
+        cls.choose_primary(None)
         cls.advertise()
         ids = [own_id, *[node for node in secondary_ids if node and node != own_id]]
         accounts = [store.ensure_service_account(node)["username"] for node in dict.fromkeys(ids)]
