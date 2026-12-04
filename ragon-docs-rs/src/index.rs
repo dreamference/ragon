@@ -113,6 +113,14 @@ pub fn lock_held(path: &Path) -> bool {
         })
 }
 
+#[path = "../../ragon-code-rs/src/index/quiet_hours.rs"]
+mod quiet_hours;
+
+/// Why the user's node currently refuses new index work.
+pub fn quiet_hours_refusal() -> Option<&'static str> {
+    quiet_hours::refusal(&config::user_home())
+}
+
 /// Indexes every enabled collection, or one. Holds `docs/index.lock` for the whole run, so two
 /// runs never write one database at once.
 pub fn run(
@@ -128,6 +136,10 @@ pub fn run(
     }
     let mut out = Vec::new();
     for collection in docs.enabled().filter(|c| only.is_none_or(|n| n == c.name)) {
+        if let Some(reason) = quiet_hours::refusal(&env.user_home) {
+            out.push((collection.name.clone(), Outcome::Deferred(reason.into())));
+            continue;
+        }
         if rebuild {
             remove_database(&collection.name)?;
         }
@@ -318,7 +330,7 @@ fn upsert(
 }
 
 /// Indexes one collection.
-pub fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
+fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
     if night_shift_active(&config::night_dir()) {
         return Ok(Outcome::Deferred(
             "a Night Shift or benchmark run holds the runner lock".into(),

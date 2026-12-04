@@ -218,6 +218,9 @@ fn request_index(request: Request) -> Result<String> {
         requests::append(&config::docs_dir(), &request)?;
         return Ok("indexing starts in the background".to_string());
     }
+    if let Some(reason) = index::quiet_hours_refusal() {
+        return Ok(format!("deferred: {reason}"));
+    }
     let mut args = vec!["index".to_string()];
     match &request {
         Request::All => {}

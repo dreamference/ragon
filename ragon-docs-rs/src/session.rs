@@ -114,7 +114,11 @@ pub fn run(parent: Option<i32>) -> Result<()> {
             Some(c) => c.try_wait()?.is_none(),
             None => false,
         };
-        if !busy && !pending.is_empty() && !crate::index::night_shift_active(&config::night_dir()) {
+        if !busy
+            && !pending.is_empty()
+            && crate::index::quiet_hours_refusal().is_none()
+            && !crate::index::night_shift_active(&config::night_dir())
+        {
             if let Some(args) = next_run(&mut pending) {
                 let log = File::create(dir.join("index.log"))?;
                 child = Some(spawn_detached(&exe, &args, log)?);
