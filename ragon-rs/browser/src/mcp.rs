@@ -1,22 +1,30 @@
 //! `ragon browser serve`: the stdio MCP loop, one JSON-RPC message per line.
 
+use crate::config::{BrowserConfig, system_requirements_file};
 use crate::tools;
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, Write};
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// Runs the server on the process's stdin and stdout. Returns the exit code.
 pub fn serve() -> i32 {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    match run(stdin.lock(), stdout.lock()) {
+    match serve_stdio() {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("ragon browser serve: {error}");
             1
         }
     }
+}
+
+fn serve_stdio() -> io::Result<()> {
+    let home = ragon_airgapped::codex_home()
+        .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
+    let requirements = system_requirements_file();
+    let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
+    enabled()?;
+    run_with_feature(io::stdin().lock(), io::stdout().lock(), enabled)
 }
 
 /// `ragon browser …` from a shell. Returns the exit code.
@@ -30,16 +38,26 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
-/// The protocol loop.
-pub fn run(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+/// The protocol loop with browser use enabled, for in-memory clients.
+pub fn run(input: impl BufRead, output: impl Write) -> io::Result<()> {
+    run_with_feature(input, output, || Ok(true))
+}
+
+fn run_with_feature(
+    input: impl BufRead,
+    mut output: impl Write,
+    enabled: impl Fn() -> io::Result<bool>,
+) -> io::Result<()> {
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => handle(&message),
-            Err(_) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
+            Ok(message) => handle_with_feature(&message, &enabled),
+            Err(_) => Some(
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}),
+            ),
         };
         if let Some(reply) = reply {
             writeln!(output, "{reply}")?;
@@ -51,18 +69,30 @@ pub fn run(input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &Value) -> Option<Value> {
+    handle_with_feature(message, &|| Ok(true))
+}
+
+fn handle_with_feature(message: &Value, enabled: &impl Fn() -> io::Result<bool>) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
-    let result: Result<Value, Value> = match method {
-        "initialize" => Ok(json!({
+    let feature = if matches!(method, "tools/list" | "tools/call") {
+        enabled()
+    } else {
+        Ok(true)
+    };
+    let result: Result<Value, Value> = match (method, feature) {
+        (_, Err(_)) => Err(json!({"code": -32603, "message": "could not read browser configuration"})),
+        ("tools/list", Ok(false)) => Ok(json!({"tools": []})),
+        ("tools/call", Ok(false)) => Err(json!({"code": -32602, "message": "browser use is disabled"})),
+        ("initialize", Ok(true)) => Ok(json!({
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "ragon-browser", "version": env!("CARGO_PKG_VERSION")},
         })),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tools::all().iter().map(tools::Tool::to_json).collect::<Vec<_>>()})),
-        "tools/call" => {
+        ("ping", Ok(true)) => Ok(json!({})),
+        ("tools/list", Ok(true)) => Ok(json!({"tools": tools::all().iter().map(tools::Tool::to_json).collect::<Vec<_>>()})),
+        ("tools/call", Ok(true)) => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             if tools::all().iter().any(|t| t.name == name) {
                 Ok(json!({"isError": true, "content": [{"type": "text", "text": format!("{name} is not implemented yet.")}]}))
@@ -110,6 +140,36 @@ mod tests {
         ]);
         assert_eq!(out[0]["result"]["isError"], true);
         assert!(out[1]["error"]["message"].as_str().unwrap().contains("unknown tool"));
+    }
+
+    #[test]
+    fn checks_feature_on_each_tool_request_and_fails_closed_on_reload_error() {
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
+        let input = format!("{list}\n{list}\n{call}\n{list}\n");
+        let states = std::cell::RefCell::new(
+            [
+                Ok(true),
+                Ok(false),
+                Ok(false),
+                Err(io::Error::other("unreadable")),
+            ]
+            .into_iter(),
+        );
+        let mut output = Vec::new();
+        run_with_feature(input.as_bytes(), &mut output, || {
+            states.borrow_mut().next().unwrap()
+        })
+        .unwrap();
+        let replies: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(replies[1]["result"]["tools"], json!([]));
+        assert_eq!(replies[2]["error"]["message"], "browser use is disabled");
+        assert_eq!(replies[3]["error"]["code"], -32603);
     }
 
     #[test]
