@@ -339,7 +339,7 @@ describe("Admin mode's action catalogue (adminActions)", () => {
 
   it("offers an admin key only the actions no rule, inherit or noKey touches", () => {
     const mint = (name: string) => () => vetAdminInputs("admin.key.mint", { name: "monitor", actions: [name], expires: "1d" });
-    for (const name of ["fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle"]) {
+    for (const name of ["fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code", "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle", "fleet.export"]) {
       expect(mint(name), name).toThrow(AdminRefusal);
     }
     expect(mint("node.list")).not.toThrow();

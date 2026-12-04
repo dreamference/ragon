@@ -614,7 +614,10 @@ export function vetAdminInputs(action: string, inputs: unknown, lists: Readonly<
   new AdminVetter(policy.adminActions, lists).inputs(action, inputs);
 }
 
-/** What an action is for these (checked) inputs: its `when` rules applied, and `fleet.run` raised to the action it runs. */
+/** Resolves the action flags after input rules and inheritance. Use the resolved risk
+ * for confirmation. A fleet export with accounts resolves to danger and needs step-up
+ * on every connection. The primary enforces step-up.
+ */
 export function adminEffective(action: string, inputs: JsonObject, policy: Policy = POLICY): { risk: AdminRisk; root: string; long: boolean; network: boolean; cuts: boolean } {
   const entry = policy.adminActions.actions[action];
   const result = { risk: entry.risk, root: entry.root, long: entry.long, network: entry.network, cuts: entry.cuts };
