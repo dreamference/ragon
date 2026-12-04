@@ -567,6 +567,9 @@ fn probe_with_budget(
 ) -> Vec<Item> {
     let (sources, discovery_error) = sources(host, node, admin, config);
     let table = read_mount_table(host);
+    if let Ok(table) = &table {
+        mounts.retain_mounted(table);
+    }
     let mut groups = BTreeMap::<String, Vec<_>>::new();
     let mut items = vec![None; sources.len()];
     for (index, source) in sources.into_iter().enumerate() {
@@ -1180,6 +1183,16 @@ enabled = false
         host = host.file("/proc/self/mountinfo", &mounted());
         assert!(round(&host, &mut mounts).detail.contains("timed out"));
         assert_eq!(*host.backup_starts.borrow(), [vec!["/mnt/bk"]]);
+        assert_eq!(round(&host, &mut mounts).state, State::Down);
+
+        host.reap_backup.set(true);
+        host = host.file(
+            "/proc/self/mountinfo",
+            "36 1 8:1 / / rw - ext4 /dev/sda1 rw",
+        );
+        assert_eq!(round(&host, &mut mounts).state, State::Unknown);
+        host = host.file("/proc/self/mountinfo", &mounted());
+        assert_eq!(round(&host, &mut mounts).state, State::Unknown);
     }
 
     #[test]
@@ -1269,7 +1282,7 @@ enabled = false
             mount: false,
             every_secs: Some(3600),
         };
-        let host = RealHost { root: "/".into() };
+        let host = RealHost::new("/".into());
         assert!(probe_source(&host, &source).detail.contains("empty"));
         std::fs::write(base.join("b.tar"), b"x").unwrap();
         assert_eq!(probe_source(&host, &source).state, State::Ok);

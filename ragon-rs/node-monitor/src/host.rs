@@ -146,6 +146,23 @@ pub fn parse_http_response(raw: &[u8], elapsed: Duration) -> io::Result<HttpResp
 /// The real machine. `root` is prefixed to every file read, so `--proc-root` can point at a copy.
 pub struct RealHost {
     pub root: PathBuf,
+    backup_probe_exe: Option<PathBuf>,
+}
+
+impl RealHost {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            backup_probe_exe: None,
+        }
+    }
+
+    /// Use the built monitor binary when the current executable is a test harness.
+    #[doc(hidden)]
+    pub fn with_backup_probe_exe(mut self, executable: PathBuf) -> Self {
+        self.backup_probe_exe = Some(executable);
+        self
+    }
 }
 
 impl Host for RealHost {
@@ -154,7 +171,11 @@ impl Host for RealHost {
         mount: &str,
         sources: &[Source],
     ) -> io::Result<Box<dyn ProbeChild>> {
-        child_probe::spawn(self, mount, sources)
+        let executable = match &self.backup_probe_exe {
+            Some(executable) => executable.clone(),
+            None => std::env::current_exe()?,
+        };
+        child_probe::spawn(&executable, &self.root, mount, sources)
     }
 
     fn read_file(&self, path: &str) -> io::Result<String> {

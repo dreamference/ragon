@@ -62,7 +62,7 @@ fn run(args: Vec<String>) -> i32 {
     if !engine_given {
         config.engine_port = Config::engine_port_for(config.public_port);
     }
-    let items = collect(&RealHost { root }, &config);
+    let items = collect(&RealHost::new(root), &config);
     if json {
         println!("{}", status_json(&items));
     } else {
@@ -226,7 +226,7 @@ fn run_sampler(args: Vec<String>) -> i32 {
             return 1;
         }
     };
-    let host = RealHost { root };
+    let host = RealHost::new(root);
     let mut sampler = Sampler::new(now());
     loop {
         if let Err(e) = sampler.tick(now(), &host, &config, &mut store) {
