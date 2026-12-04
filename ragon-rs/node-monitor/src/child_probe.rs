@@ -119,7 +119,7 @@ struct Running {
     mount: String,
     sources: Sources,
     child: Box<dyn ProbeChild>,
-    full_budget: bool,
+    initial_batch: bool,
 }
 
 struct Abandoned {
@@ -132,7 +132,7 @@ struct Abandoned {
 pub struct MountProbes {
     abandoned: BTreeMap<String, Abandoned>,
     misses: BTreeMap<String, u8>,
-    last_full_attempt: Option<String>,
+    last_initial_attempt: Option<String>,
 }
 
 impl MountProbes {
@@ -148,6 +148,26 @@ impl MountProbes {
         items: &mut [Option<Item>],
         budget: Duration,
     ) {
+        self.round_with(
+            groups,
+            items,
+            budget,
+            |mount, sources| host.start_backup_probe(mount, sources),
+            Instant::now,
+            std::thread::sleep,
+        );
+    }
+
+    fn round_with(
+        &mut self,
+        groups: BTreeMap<String, Sources>,
+        items: &mut [Option<Item>],
+        budget: Duration,
+        mut start: impl FnMut(&str, &[Source]) -> io::Result<Box<dyn ProbeChild>>,
+        now: impl Fn() -> Instant,
+        sleep: impl Fn(Duration),
+    ) {
+        let deadline = now() + budget;
         self.abandoned.retain(|_, job| !job.child.try_reap());
         let mut pending = VecDeque::new();
         for (mount, sources) in groups {
@@ -163,45 +183,44 @@ impl MountProbes {
                 None => pending.push_back((mount, sources)),
             }
         }
-        // Start after the last mount offered a full budget so deferred mounts move forward.
-        if let Some(last) = &self.last_full_attempt {
+        // Start after the last initial admission so deferred mounts move forward.
+        if let Some(last) = &self.last_initial_attempt {
             let offset = pending.partition_point(|(mount, _)| mount <= last);
             pending.rotate_left(offset);
         }
         let mut running = Vec::<Running>::new();
-        let mut deadline = None;
-        while deadline.is_none_or(|end| Instant::now() < end) {
+        let mut initial_batch = true;
+        while now() < deadline {
             // Abandoned children keep their own mount keys. Active slots stay available for
             // other mounts even when the kernel cannot reap the abandoned ones.
             while running.len() < MAX_RUNNING
-                && deadline.is_none_or(|end| Instant::now() < end)
+                && now() < deadline
                 && let Some((mount, sources)) = pending.pop_front()
             {
-                let full_budget = deadline.is_none();
-                if full_budget {
-                    self.last_full_attempt = Some(mount.clone());
+                if initial_batch {
+                    self.last_initial_attempt = Some(mount.clone());
                 }
                 let request = sources
                     .iter()
                     .map(|(_, source)| source.clone())
                     .collect::<Vec<_>>();
-                match host.start_backup_probe(&mount, &request) {
+                match start(&mount, &request) {
                     Ok(child) => running.push(Running {
                         mount,
                         sources,
                         child,
-                        full_budget,
+                        initial_batch,
                     }),
                     Err(_) => {
                         self.inconclusive(&mount, sources, items, "the share probe could not start")
                     }
                 }
             }
-            // Give the initial group a full budget after launch. Replacements can use the
-            // remaining time but an unfinished replacement is deferred, not a timeout.
-            let end = *deadline.get_or_insert_with(|| Instant::now() + budget);
+            // Only initial admissions advance rotation and count as a miss at cutoff.
+            // Replacements share the remaining time and can be deferred.
+            initial_batch = false;
             let mut index = 0;
-            while index < running.len() && Instant::now() < end {
+            while index < running.len() && now() < deadline {
                 let result = match running[index].child.try_result() {
                     Ok(None) => {
                         index += 1;
@@ -231,11 +250,11 @@ impl MountProbes {
             if running.is_empty() && pending.is_empty() {
                 break;
             }
-            std::thread::sleep(POLL_INTERVAL.min(end.saturating_duration_since(Instant::now())));
+            sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(now())));
         }
         for job in running {
             self.abandon(&job.mount, job.child, true);
-            if job.full_budget {
+            if job.initial_batch {
                 self.missed(&job.mount, job.sources, items);
             } else {
                 self.inconclusive(
@@ -332,6 +351,76 @@ mod tests {
             .stat("/mnt/e/latest", false, 1, 0)
             .volume("/mnt/e", 1, 100, 50);
         (host, groups)
+    }
+
+    #[test]
+    fn slow_initial_starts_share_one_round_deadline() {
+        let (mut host, groups) = shares(5);
+        host.hung_backups.push("/mnt/a".into());
+        let mut probes = MountProbes::default();
+        let mut items = vec![None; 5];
+        let budget = Duration::from_secs(20);
+        let begin = Instant::now();
+        let clock = std::cell::Cell::new(begin);
+        let advance = |duration| clock.set(clock.get() + duration);
+        let mut attempts = Vec::new();
+
+        probes.round_with(
+            groups.clone(),
+            &mut items,
+            budget,
+            |mount, sources| {
+                attempts.push(mount.to_owned());
+                match mount {
+                    "/mnt/a" => {
+                        advance(Duration::from_secs(4));
+                        host.start_backup_probe(mount, sources)
+                    }
+                    "/mnt/b" | "/mnt/c" => {
+                        advance(Duration::from_secs(8));
+                        Err(io::ErrorKind::WouldBlock.into())
+                    }
+                    _ => panic!("unexpected admission: {mount}"),
+                }
+            },
+            || clock.get(),
+            advance,
+        );
+
+        assert_eq!(clock.get(), begin + budget);
+        assert_eq!(attempts, ["/mnt/a", "/mnt/b", "/mnt/c"]);
+        assert_eq!(host.backup_kills.get(), 1);
+        assert!(probes.abandoned["/mnt/a"].reached_deadline);
+        assert_eq!(probes.misses.len(), 1);
+        assert_eq!(probes.misses["/mnt/a"], 1);
+        for item in &items[1..3] {
+            assert_eq!(
+                item.as_ref().unwrap().detail,
+                "the share probe could not start"
+            );
+        }
+        for item in &items[3..] {
+            assert_eq!(
+                item.as_ref().unwrap().detail,
+                "the share probe did not start this round"
+            );
+        }
+
+        attempts.clear();
+        probes.round_with(
+            groups,
+            &mut items,
+            budget,
+            |mount, sources| {
+                attempts.push(mount.to_owned());
+                host.start_backup_probe(mount, sources)
+            },
+            || clock.get(),
+            advance,
+        );
+        assert_eq!(attempts, ["/mnt/d", "/mnt/e", "/mnt/b", "/mnt/c"]);
+        assert_eq!(items[4].as_ref().unwrap().state, State::Ok);
+        assert_eq!(probes.misses["/mnt/a"], 2);
     }
 
     #[test]
