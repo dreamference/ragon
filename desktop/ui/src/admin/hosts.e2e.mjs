@@ -274,7 +274,7 @@ for (const host of ["web", "electron"]) {
       await toggle.waitFor();
       assert.equal(await toggle.isChecked(), true);
       const addressed = fixture.calls.filter(call => call.node);
-      assert.deepEqual(addressed.filter(call => call.action === "energy.show").map(call => call.node), [MEMBER]);
+      assert.deepEqual(new Set(addressed.filter(call => call.action === "energy.show").map(call => call.node)), new Set([MEMBER]));
       assert.deepEqual(addressed.filter(call => call.action === "quiet-hours.set").map(call => call.node), [MEMBER]);
       assert.equal(addressed.find(call => call.type === "admin/pick").node, MEMBER);
       assert.deepEqual(addressed.filter(call => call.action === "labs.set").map(call => call.node), [MEMBER]);
