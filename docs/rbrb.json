@@ -82,7 +82,7 @@
       "other_generated_tokens": 27996899,
       "rbrb_share": 0.0186,
       "ragon_tasks": {"attempted": 19, "landed": 11},
-      "commits": {"ragon": 30, "all": 617},
+      "commits": {"ragon": 30, "all": 622},
       "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
       "method_version": 0,
       "provisional": true,
@@ -115,7 +115,7 @@
       "ragon_reverted": 0,
       "ragon_commits": 30,
       "other_reverted": 0,
-      "other_commits": 587,
+      "other_commits": 592,
       "rework": null,
       "provisional": true,
       "band": "met"
