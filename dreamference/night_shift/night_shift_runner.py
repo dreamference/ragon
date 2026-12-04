@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
+from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.night_shift_autofill import NO_FINDINGS, NightShiftAutofill
 from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
 from dreamference.night_shift.night_shift_compaction_audit import NightShiftCompactionAudit
@@ -89,6 +90,8 @@ class NightShiftRunner:
             int: 0 when the run completed (whatever its tasks did), 1 when it could not run.
         """
         settings = settings or NightShiftSettings()
+        if cls._quiet_hours_stop():
+            return 0
         night_dir = night_dir or NightShiftQueue.night_dir()
         started = datetime.now().astimezone()
         end = cls.window_end(started, until, minutes, settings.window)
@@ -178,6 +181,14 @@ class NightShiftRunner:
             f"✅ Night Shift finished: {summary}. Report: {path or f'not written, see {night_dir / "tasks"}'}"
         )
         return 0 if path else 1
+
+    @classmethod
+    def _quiet_hours_stop(cls) -> bool:
+        """Says so and returns True when background quiet hours forbid a Night Shift start now."""
+        quiet = BackgroundQuietHours.refusal("night")
+        if quiet:
+            print(f"⚠️  {quiet}. The tasks stay queued.")  # noqa: T201 - CLI output
+        return bool(quiet)
 
     @classmethod
     def _reread(cls, night_dir: Path, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -317,6 +328,10 @@ class NightShiftRunner:
             notes: The morning report's notes, appended to.
         """
         if not settings.index:
+            return
+        quiet = BackgroundQuietHours.refusal("index")
+        if quiet:
+            notes.append(f"Code indexes not refreshed: {quiet}.")
             return
         binary = cls.index.executable()
         if binary is None:
