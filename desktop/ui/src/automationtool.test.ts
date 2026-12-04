@@ -162,4 +162,97 @@ describe("automation_update tool client logic", () => {
     expect(html).toContain("Create automation");
     expect(html).toContain("Decline");
   });
+
+  it("enforces exact 3,600-byte heartbeat envelope math, slugged id cost, and destination='thread' (B1)", () => {
+    expect(
+      parseAutomationCall(
+        { mode: "create", kind: "heartbeat", name: "hb", prompt: "a\n".repeat(500), rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseAutomationCall(
+        { mode: "create", kind: "heartbeat", name: "hb", prompt: "a".repeat(3350), rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseAutomationCall(
+        { mode: "create", kind: "heartbeat", name: "hb", prompt: "€".repeat(1250), rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseAutomationCall(
+        { mode: "create", kind: "heartbeat", name: "n".repeat(130), prompt: "a".repeat(3200), rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseAutomationCall(
+        { mode: "create", id: "hb", kind: "heartbeat", name: "hb", prompt: "a".repeat(3322), rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(true);
+    expect(
+      parseAutomationCall(
+        { mode: "create", id: "hb", kind: "heartbeat", name: "hb", prompt: "a".repeat(3323), rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseAutomationCall(
+        { mode: "create", kind: "heartbeat", destination: "local", name: "hb", prompt: "ok", rrule: "FREQ=MINUTELY;INTERVAL=15" },
+        "th-1",
+        null,
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseAutomationCall({ mode: "update", id: "hb", kind: "heartbeat", prompt: "a".repeat(3323) }, null, null).ok,
+    ).toBe(false);
+  });
+
+  it("enforces RFC 5545 ranges, combinations, lowercase rrule: prefix, and nested permission checks (B2/B3)", () => {
+    expect(
+      parseAutomationCall(
+        { mode: "create", name: "Lower prefix", prompt: "ok", rrule: "rrule:FREQ=DAILY;BYHOUR=9;BYMINUTE=0" },
+        null,
+        "/repo",
+      ).ok,
+    ).toBe(true);
+
+    for (const bad of [
+      "FREQ=DAILY;BYHOUR=25",
+      "FREQ=DAILY;BYMINUTE=99",
+      "FREQ=DAILY;BYSECOND=60",
+      "FREQ=DAILY;BYSECOND=-1",
+      "FREQ=MONTHLY;BYMONTH=0",
+      "FREQ=MONTHLY;BYMONTH=13",
+      "FREQ=MONTHLY;BYMONTHDAY=0",
+      "FREQ=MONTHLY;BYMONTHDAY=32",
+      "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+      "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=400",
+      "FREQ=DAILY;FREQ=WEEKLY",
+      "FREQ=DAILY;COUNT=3;UNTIL=20270101T000000Z",
+      "FREQ=DAILY;UNTIL=notadate",
+      "FREQ=WEEKLY;BYDAY=1MO",
+      "FREQ=WEEKLY;BYMONTHDAY=10",
+    ]) {
+      expect(parseAutomationCall({ mode: "create", name: "Bad", prompt: "x", rrule: bad }, null, "/repo").ok).toBe(false);
+    }
+
+    expect(
+      parseAutomationCall(
+        { mode: "create", name: "Nested", prompt: "x", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", extra: { sandbox: "danger-full-access" } },
+        null,
+        "/repo",
+      ).ok,
+    ).toBe(false);
+  });
 });
