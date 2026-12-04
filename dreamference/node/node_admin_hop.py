@@ -36,9 +36,6 @@ SKEW_S: Final[int] = 5
 NO_ANSWER: Final[dict[str, Any]] = {"ok": False, "summary": "The runner gave no answer."}
 ENVELOPE_MAX_BYTES: Final[int] = 1_048_576
 TOKEN_MAX_CHARS: Final[int] = 16_384
-# The JSON objects, arrays and members (counted as `{`, `[`, `,`, `:`) an envelope past 1 MiB may
-# hold: a node step has a few dozen; base64 and a token contain none of these characters.
-LARGE_STRUCTURE_MAX: Final[int] = 512
 ENVELOPE_LIFETIME_S: Final[int] = 120
 ENVELOPE_ISSUER: Final[str] = "ragon-primary"
 PRIMARY_KEY_FILE: Final[str] = "primary-jwt.pub.pem"
@@ -86,13 +83,16 @@ class NodeAdminHop:
         if (operation == ADMIN_JOB and verb not in ADMIN_JOB_VERBS) or len(arguments) != wanted:
             sys.stderr.write(REFUSAL + "\n")
             return 2
-        from dreamference.node.move_primary import MAX_STEP_BYTES
+        from dreamference.node.move_primary import MAX_STEP_BYTES, MovePrimary
 
         # Only `admin-action` may carry a node step past 1 MiB; a job verb's envelope is never
-        # read past the usual cap, so it is refused unread.
+        # read past the usual cap, so it is refused unread. The cap counts bytes.
         limit = MAX_STEP_BYTES if operation == ADMIN_ACTION else ENVELOPE_MAX_BYTES
-        raw = source.read(limit + 1)
-        answer = cls.hop_answer(raw, verb, arguments[1] if len(arguments) > 1 else "")
+        raw, size = MovePrimary.read_request(source, limit)
+        if raw is None or size > limit:
+            answer = cls.hop_refused("bad_envelope")
+        else:
+            answer = cls.hop_answer(raw, verb, arguments[1] if len(arguments) > 1 else "")
         sys.stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sys.stdout.flush()
         return 0
@@ -145,7 +145,10 @@ class NodeAdminHop:
             header = json.loads(decode(head_part))
             claims = json.loads(decode(claims_part))
             key = serialization.load_pem_public_key(cls.primary_key_path().read_bytes())
-            if header.get("alg") != ALGORITHM or not isinstance(key, rsa.RSAPublicKey):
+            # A header that is no JSON object (`[]`, a number) is a bad signature, not a crash.
+            if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
+                return None
+            if not isinstance(key, rsa.RSAPublicKey):
                 return None
             key.verify(
                 decode(signature_part),
@@ -294,15 +297,14 @@ class NodeAdminHop:
 
         The parse comes before the signature check, so an envelope past 1 MiB must first show a
         node step's shape: a job verb's is refused unread, and one with more than a few JSON
-        objects, arrays or members is refused unparsed (many small containers cost a parser about
-        25 times their text; a node step is a handful of fields and one long base64 string).
+        objects, arrays or members, or any character outside ASCII, is refused unparsed
+        (`MovePrimary.large_request_ok`, the same gate as the runner's).
         """
-        from dreamference.node.move_primary import MAX_STEP_BYTES
+        from dreamference.node.move_primary import MovePrimary
 
-        large = len(raw) > ENVELOPE_MAX_BYTES
-        if len(raw) > MAX_STEP_BYTES or (large and verb != ""):
-            return None
-        if large and sum(raw.count(mark) for mark in "{[,:") > LARGE_STRUCTURE_MAX:
+        size = len(raw) if raw.isascii() else len(raw.encode("utf-8", "surrogatepass"))
+        large = size > ENVELOPE_MAX_BYTES
+        if large and (verb != "" or not MovePrimary.large_request_ok(raw, size)):
             return None
         try:
             envelope = json.loads(raw)
