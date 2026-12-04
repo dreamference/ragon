@@ -19,8 +19,7 @@ struct Network {
 }
 
 impl Network {
-    fn from_status(text: &str) -> Option<Self> {
-        let status: Value = serde_json::from_str(text).ok()?;
+    fn from_status(status: &Value) -> Option<Self> {
         let mut addresses = Vec::new();
         for key in ["netbirdIp", "netbirdIpv6"] {
             let Some(value) = status[key].as_str().filter(|s| !s.is_empty()) else {
@@ -109,11 +108,29 @@ impl Network {
         };
         let mut command = std::process::Command::new(program);
         command.args(["status", "--json"]);
-        let live = locator::output_within(command, std::time::Duration::from_secs(2))
-            .and_then(|s| Self::from_status(&s));
-        Ok(Some(
-            Self::remember_at(path, live)?.context("cannot read the installed VPN's network")?,
-        ))
+        let status = locator::output_within(command, std::time::Duration::from_secs(2))
+            .and_then(|text| serde_json::from_str(&text).ok());
+        Self::network_for_status(path, status.as_ref())
+    }
+
+    fn network_for_status(path: &Path, status: Option<&Value>) -> Result<Option<Self>> {
+        let known = Self::remember_at(path, status.and_then(Self::from_status))?;
+        if known.is_some() {
+            return Ok(known);
+        }
+        // A fresh install can report a real logged-out state before it owns any network.
+        if status.is_some_and(|s| {
+            matches!(
+                s["daemonStatus"].as_str(),
+                Some("NeedsLogin" | "Disconnected" | "Idle")
+            ) && s["management"]["connected"].as_bool() != Some(true)
+                && ["netbirdIp", "netbirdIpv6"]
+                    .iter()
+                    .all(|key| s[*key].is_null() || s[*key].as_str() == Some(""))
+        }) {
+            return Ok(None);
+        }
+        bail!("cannot read the installed VPN's network")
     }
 
     fn recorded(record: &Value) -> Result<Option<Self>> {
@@ -657,16 +674,27 @@ mod tests {
             serde_json::json!({"address": "test.invalid", "node": "chosen"}).to_string(),
         )
         .unwrap();
-        let state = Network::from_status(
-            &serde_json::json!({
-                "netbirdIp": format!("{local}/16"), "fqdn": "peer.overlay.invalid"
-            })
-            .to_string(),
-        )
+        let state = Network::from_status(&serde_json::json!({
+            "netbirdIp": format!("{local}/16"), "fqdn": "peer.overlay.invalid"
+        }))
         .unwrap();
         assert!(state.covers_name("alias.overlay.invalid."));
         assert!(!state.covers_name("alias.otheroverlay.invalid"));
+        let logged_out = serde_json::json!({"daemonStatus": "NeedsLogin", "netbirdIp": ""});
+        assert_eq!(
+            Network::network_for_status(&path, Some(&logged_out)).unwrap(),
+            None
+        );
+        assert!(Network::network_for_status(&path, None).is_err());
         Network::remember_at(&path, Some(state.clone())).unwrap();
+        assert_eq!(
+            Network::network_for_status(&path, Some(&logged_out)).unwrap(),
+            Some(state.clone())
+        );
+        assert_eq!(
+            Network::network_for_status(&path, None).unwrap(),
+            Some(state.clone())
+        );
         assert_eq!(Network::remember_at(&path, None).unwrap(), Some(state));
         assert_eq!(locator::remembered_at(&path).unwrap().node, "chosen");
     }
