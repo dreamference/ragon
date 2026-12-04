@@ -149,7 +149,7 @@ pub fn clear_profile(codex_home: &Path) -> io::Result<()> {
 
 struct Profile {
     path: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Profile {
@@ -188,8 +188,16 @@ impl Profile {
         })?;
         Ok(Some(Self {
             path: root.join("profile"),
-            _lock: lock,
+            lock,
         }))
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // A concurrent fork can still hold a copy of this descriptor until exec closes it.
+        // Release the lock explicitly so that copy cannot hold up the next session.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -322,6 +330,16 @@ printf 'closed\n' >> "$profile/session"
         clear_profile(&scratch.0).unwrap();
         assert!(!profile.exists());
         assert!(scratch.0.join("browser/other-data").exists());
+    }
+
+    #[test]
+    fn releasing_the_profile_unlocks_even_with_an_inherited_descriptor() {
+        let scratch = Scratch::new();
+        let profile = Profile::acquire(&scratch.0, true).unwrap().unwrap();
+        let inherited_descriptor = profile.lock.try_clone().unwrap();
+        drop(profile);
+        assert!(Profile::acquire(&scratch.0, false).unwrap().is_some());
+        drop(inherited_descriptor);
     }
 
     #[test]
