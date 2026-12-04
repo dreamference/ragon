@@ -363,3 +363,94 @@ def test_a_job_token_naming_a_node_step_only_reads_the_job(member, monkeypatch, 
     answer = _answer(envelope, verb=verb, job=job)
     assert answer["ok"] is True
     assert read == [job] and member == [] and stepped == []
+
+
+def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypatch, capsys, member):
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+    from dreamference.node.node_settings import NodeSettings
+
+    pin = Hop.primary_key_path()
+    pin.unlink()
+    NodeSettings.set_self_primary()
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_runtime.NodeIdentity.read", classmethod(lambda cls: "primary")
+    )
+    pairing_key = NodeAdminRuntime.pairing_key("ssh-ed25519 synthetic sample", NODE)
+
+    def sign(envelope):
+        claims = json.loads(base64.urlsafe_b64decode(envelope["token"].split(".")[1] + "=="))
+        request = json.dumps({"op": "sign", "claims": claims})
+        output = io.StringIO()
+        assert NodeAdminRuntime.run(io.StringIO(request), output) == 0
+        envelope["token"] = json.loads(output.getvalue())
+        return envelope
+
+    envelope = sign(_envelope())
+    job = sign(_envelope("server.stop", nonce="n2"))
+    wrong_node = sign(_envelope(node="other", nonce="n3"))
+
+    NodeSettings.set_pinned_primary("primary")
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_hop.NodeIdentity.read", classmethod(lambda cls: NODE)
+    )
+    monkeypatch.setattr(
+        "dreamference.node.node_serve.NodeIdentity.ensure", classmethod(lambda cls: NODE)
+    )
+    assert not Serve.authorize(pairing_key.replace(f":{NODE}:", ":other:"))
+    assert not pin.exists()
+    assert Serve.authorize(pairing_key)
+    capsys.readouterr()
+    assert Serve.authorize(pairing_key)
+    other_der = OTHER_KEY.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    assert not Serve.authorize(
+        pairing_key[: pairing_key.rfind(":") + 1] + base64.b64encode(other_der).decode()
+    )
+    assert _answer({**envelope, "inputs": {"changed": True}})["refused"] == "changed"
+    assert _answer(envelope) == {"ok": True, "summary": "done"}
+    assert _answer(envelope)["refused"] == "used"
+    assert _answer(wrong_node)["refused"] == "wrong_node"
+    starts = []
+
+    def start(cls, request, executable):
+        starts.append(request)
+        return {"id": "0123456789abcdef"}
+
+    monkeypatch.setattr("dreamference.admin.jobs.AdminJobs.start", classmethod(start))
+    assert _answer(job, verb="start")["job"] == "0123456789abcdef"
+    assert _answer(job, verb="start")["refused"] == "used"
+    assert [request["action"] for request in starts] == ["server.stop"]
+    assert member == ["status"]
+
+
+def test_t9_production_resolver_uses_paired_node_id_and_strict_ssh(monkeypatch):
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_settings import NodeSettings
+
+    NodeSettings.set_self_primary()
+    path = NodePairing.record_path(NODE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"node": NODE, "user": "sample", "address": "stale.example"}))
+    calls = []
+
+    def resolve(cls, record):
+        calls.append(record["node"])
+        return "member.example"
+
+    monkeypatch.setattr(NodePairing, "resolve", classmethod(resolve))
+    output = io.StringIO()
+    request = json.dumps({"op": "resolve", "node": NODE})
+    assert NodeAdminRuntime.run(io.StringIO(request), output) == 0
+    argv = json.loads(output.getvalue())
+    assert argv[0] == "ssh"
+    assert argv[-1] == "sample@member.example"
+    assert "StrictHostKeyChecking=yes" in argv
+    assert f"HostKeyAlias={NodePairing.host_alias(NODE)}" in argv
+    assert "stale.example" not in " ".join(argv)
+    assert calls == [NODE]
+
+    path.unlink()
+    assert NodeAdminRuntime.run(io.StringIO(request), io.StringIO()) == 1
+    assert calls == [NODE]

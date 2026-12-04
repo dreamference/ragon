@@ -606,7 +606,12 @@ class NodePairing:
             return None
         if not cls.pin_host_keys(record["node"], session.host_key_lines()):
             return None
-        authorized = session.run(f"{REMOTE_ADMIN} node authorize", input_text=public_key + "\n")
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        authorized = session.run(
+            f"{REMOTE_ADMIN} node authorize",
+            input_text=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
+        )
         authorized.stdout = cls.keep_wipe_token(record, authorized.stdout or "")
         if authorized.returncode != 0:
             print(
@@ -680,6 +685,8 @@ class NodePairing:
         Returns:
             bool: True if the node reported success.
         """
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
         command = [
             "ssh",
             *cls.identity_options(identity or cls.ssh_config(record["address"])[1]),
@@ -699,7 +706,7 @@ class NodePairing:
         try:
             result = subprocess.run(
                 command,
-                input=public_key + "\n",
+                input=NodeAdminRuntime.pairing_key(public_key, record["node"]) + "\n",
                 capture_output=True,
                 text=True,
                 check=False,

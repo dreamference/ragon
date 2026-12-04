@@ -143,7 +143,11 @@ class NodeServe:
         except (ValueError, IndexError):
             _say("❌ That is not a public key.")
             return False
-        NodeIdentity.ensure()
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        if not NodeAdminRuntime.pin_pairing_key(public_key, NodeIdentity.ensure()):
+            _say("❌ Could not pin the primary Admin signing key.")
+            return False
         path = cls.authorized_keys()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         existing = path.read_text().splitlines() if path.is_file() else []
