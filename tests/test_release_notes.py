@@ -489,6 +489,41 @@ def test_code_does_not_count_as_prose_or_placeholders(notes, tmp_path):
     assert len(problems) == 19 and all("untranslated" in problem for problem in problems)
 
 
+@pytest.mark.parametrize("closing_fence", ["``", "``` trailing text"])
+def test_a_malformed_locale_fence_cannot_hide_untranslated_prose(
+    notes, tmp_path, monkeypatch, capsys, closing_fence
+):
+    folder = _bundle(tmp_path)
+    monkeypatch.setattr(notes, "ROOT", tmp_path)
+    english, german = folder / "en.md", folder / "de.md"
+    paragraph = "Restart the agent to read the new release notes."
+    for row in folder.glob("*.md"):
+        with row.open("a", encoding="utf-8") as stream:
+            stream.write(f"\n```sh\nprintf 'ready'\n```\n\n{paragraph} {row.stem}\n")
+    bundle_args = ["--check-bundle", "9.9.9"]
+    assert notes.main(bundle_args) == 0
+    german_body = german.read_text(encoding="utf-8").replace(f"{paragraph} de", f"{paragraph} en")
+    row_args = ["--check-row", "de", str(english), str(german)]
+    german.write_text(german_body, encoding="utf-8")
+    assert notes.main(row_args) == 1
+    assert "untranslated" in capsys.readouterr().err
+
+    german.write_text(german_body.replace("\n```\n", f"\n{closing_fence}\n"), encoding="utf-8")
+    for args in (row_args, bundle_args):
+        assert notes.main(args) == 1
+        errors = capsys.readouterr().err
+        assert "de.md has an unclosed code fence" in errors
+        assert "code fence boundary differs from English" in errors
+
+
+def test_a_closed_locale_fence_cannot_move_past_english_prose(notes):
+    source = ["```sh", "printf 'ready'", "```", "Restart the agent."]
+    row = ["```sh", "printf 'ready'", "Restart the agent.", "```"]
+    assert notes._check_row("de", row, source) == [
+        "de.md line 3: code fence boundary differs from English"
+    ]
+
+
 def test_current_notes_allow_unwrapped_multi_sentence_paragraphs(notes, tmp_path):
     rendered = [
         notes.render(path)

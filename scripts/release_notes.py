@@ -257,13 +257,14 @@ def _text_lines(text: str) -> List[str]:
     return [line for line in text.splitlines() if line.strip()]
 
 
-def _prose_lines(lines: list[str]) -> list[str]:
-    """Mask fenced blocks and inline code while retaining row alignment."""
-    prose: list[str] = []
+def _prose_lines(lines: list[str]) -> list[tuple[str, bool]]:
+    """Return each line's prose and whether a fence is open after the line."""
+    prose: list[tuple[str, bool]] = []
     fence: str | None = None
     for line in lines:
         next_fence = _fence_after(line, fence)
-        prose.append("" if fence or next_fence else INLINE_CODE.sub(" ", line))
+        line_prose = "" if fence or next_fence else INLINE_CODE.sub(" ", line)
+        prose.append((line_prose, next_fence is not None))
         fence = next_fence
     return prose
 
@@ -275,7 +276,8 @@ def check_bundle(folder: Path) -> List[str]:
     English file's non-blank line count; its placeholders (``{name}``) match line by line; no line
     is longer than the limit; the whole is at most four times the English length; and a language
     other than English does not carry English prose unchanged, except for the product/version
-    heading. Code blocks and spans are ignored when checking prose and placeholders.
+    heading. Fences must close and their boundaries must match English on non-blank lines.
+    Code blocks and spans are ignored when checking prose and placeholders.
 
     Args:
         folder: ``docs/releases/<version>``.
@@ -316,8 +318,11 @@ def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
         problems.append(f"{code}.md has {len(lines)} lines, English has {len(english)}")
     if len(lines) == len(english) and sum(map(len, lines)) > MAX_GROWTH * sum(map(len, english)):
         problems.append(f"{code}.md is more than {MAX_GROWTH} times as long as English")
-    english_prose = _prose_lines(english)
-    for number, (line, prose) in enumerate(zip(lines, _prose_lines(lines), strict=True), start=1):
+    row_prose = _prose_lines(lines)
+    if row_prose[-1][1]:
+        problems.append(f"{code}.md has an unclosed code fence")
+    english_prose = row_prose if code == "en" else _prose_lines(english)
+    for number, (line, (prose, fenced)) in enumerate(zip(lines, row_prose, strict=True), start=1):
         prefix = f"{code}.md line {number}"
         if len(line) > MAX_LINE_CHARS:
             problems.append(f"{prefix}: longer than {MAX_LINE_CHARS} characters")
@@ -325,7 +330,10 @@ def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
             problems.append(f"{prefix}: malformed placeholders")
         if code == "en" or number > len(english):
             continue
-        source = english_prose[number - 1]
+        source, source_fenced = english_prose[number - 1]
+        if fenced != source_fenced:
+            problems.append(f"{prefix}: code fence boundary differs from English")
+            continue
         if _names(prose) != _names(source):
             problems.append(f"{prefix}: placeholders differ from English")
         if prose.split() == source.split() and _has_prose(source):
