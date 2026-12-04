@@ -1,0 +1,394 @@
+"""T35: the move-primary wizard (specs/DREAMFERENCE_RAGON_ADMIN_UI.md RQ-45.1, RQ-45.2; row A30).
+
+Four mocked nodes, each with its own home. Every node step runs the real `MovePrimary.node_step`
+in that node's home, and every envelope from one node to another is a real RS256 token checked
+by the member's real `NodeAdminHop.hop_claims` against its `primary-jwt.pub.pem`: a node that
+follows the new primary refuses the old one. The root helpers and the bridges are fakes that keep
+the same rule (a helper takes `primary-key set` only with a ticket signed by the key it pins).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import itertools
+import json
+import os
+import sqlite3
+import time
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.accounts.accounts_jwt import AccountsJwt
+from dreamference.admin.fleet_busy_error import FleetBusyError
+from dreamference.node import move_primary as mp
+from dreamference.node.move_primary import MovePrimary
+from dreamference.node.node_admin_hop import NodeAdminHop
+from dreamference.node.node_settings import NodeSettings
+
+OLD, NEW, MEMBER, OTHER = "node-old", "node-new", "node-member", "node-other"
+GROUP = (OLD, NEW, MEMBER, OTHER)
+
+
+@contextlib.contextmanager
+def at(home: Path) -> Iterator[None]:
+    """Runs the block as the node whose home is `home`."""
+    before = os.environ["HOME"]
+    os.environ["HOME"] = str(home)
+    try:
+        yield
+    finally:
+        os.environ["HOME"] = before
+
+
+@pytest.fixture(scope="module")
+def signing_keys(tmp_path_factory: pytest.TempPathFactory) -> dict[str, bytes]:
+    """One RSA signing key per node, made once for the module (key generation is slow)."""
+    folder = tmp_path_factory.mktemp("keys")
+    keys = {}
+    for node in GROUP:
+        AccountsJwt(folder / node, issuer="")
+        keys[node] = (folder / node).read_bytes()
+    return keys
+
+
+SIGNERS: dict[bytes, AccountsJwt] = {}
+
+
+def signer_for(path: Path) -> AccountsJwt:
+    """The signer of the key at `path`, loaded once per key (loading an RSA key is slow)."""
+    data = path.read_bytes()
+    if data not in SIGNERS:
+        SIGNERS[data] = AccountsJwt(path, issuer="")
+    return SIGNERS[data]
+
+
+class FakeGroup:
+    """The primary's wire to four mocked nodes, with failures injected at one call."""
+
+    def __init__(self, root: Path, keys: Mapping[str, bytes], monkeypatch: pytest.MonkeyPatch):
+        """Builds the group: OLD is the primary, the others follow it; OTHER has no accounts."""
+        self.homes = {node: root / node for node in GROUP}
+        self.calls: list[tuple[str, str, str]] = []
+        self.fail_at: int | None = None
+        self.lost = False
+        self.locked: list[str] = []
+        self.busy: str | None = None
+        self.helpers: dict[str, str] = {}
+        self.used: set[str] = set()
+        self.bridges: dict[str, list[str]] = {node: [] for node in GROUP}
+        self.bridges[OLD] = ["chat", "signal"]
+        self.stopped: dict[str, list[str]] = {}
+        self.tickets = itertools.count()
+        monkeypatch.setattr(
+            MovePrimary, "helper_installed", staticmethod(lambda: (Path.home() / "helper").exists())
+        )
+        for node, home in self.homes.items():
+            home.mkdir(parents=True)
+            with at(home):
+                self.set_up(node, home, keys[node])
+        for node in GROUP:
+            if node != OTHER:
+                self.helpers[node] = self.ticket_public(OLD)
+
+    def set_up(self, node: str, home: Path, key: bytes) -> None:
+        """One node before the move: OLD is the primary with the accounts, the others follow it."""
+        paths = MovePrimary.paths()
+        MovePrimary.write(paths["signingKey"], key, 0o600)
+        if node == OLD:
+            NodeSettings.set_self_primary()
+            MovePrimary.ticket_public(paths["ticketKey"], paths["ticketPublic"])
+            with contextlib.closing(sqlite3.connect(paths["accounts"])) as db:
+                db.execute("create table users (name text, role text)")
+                db.execute("insert into users values ('admin', 'admin')")
+                db.commit()
+        else:
+            NodeSettings.set_pinned_primary(OLD)
+            MovePrimary.write(paths["primaryKey"], self.public(OLD).encode(), 0o644)
+        if node == MEMBER:
+            MovePrimary.write(paths["accounts"], b"SQLite format 3\x00member", 0o600)
+        if node != OTHER:
+            (home / "helper").write_text("")
+
+    def public(self, node: str) -> str:
+        """The node's JWT public key, PEM."""
+        from cryptography.hazmat.primitives import serialization
+
+        signer = signer_for(self.homes[node] / ".local/share/dreamference/accounts/signing-key.pem")
+        return signer.public.public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode("ascii")
+
+    def ticket_public(self, node: str) -> str:
+        """The node's `admin-ticket` public key, or empty."""
+        path = self.homes[node] / ".local/share/dreamference/accounts/admin-ticket.pub"
+        return path.read_text().strip() if path.exists() else ""
+
+    def accepts(self, signer: str, node: str) -> bool:
+        """Whether `node`'s real hop check takes an envelope signed by `signer`."""
+        key = self.homes[signer] / ".local/share/dreamference/accounts/signing-key.pem"
+        if not key.exists():
+            return False
+        token = signer_for(key).sign({"iss": "ragon-primary", "node": node})
+        with at(self.homes[node]):
+            return NodeAdminHop.hop_claims(token, time.time()) is not None
+
+    # ----- FleetTransport
+
+    @contextlib.contextmanager
+    def lock(self, node: str, action: str) -> Iterator[None]:
+        """Each node's change lock; `busy` names a node another admin holds."""
+        if node == self.busy:
+            raise FleetBusyError("other-admin", "server.restart", "12:00")
+        self.locked.append(node)
+        try:
+            yield
+        finally:
+            self.locked.remove(node)
+
+    def run(self, node: str, action: str, inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The old primary's hop."""
+        return self.deliver(OLD, node, action, dict(inputs))
+
+    def deliver(self, signer: str, node: str, action: str, inputs: dict) -> dict:
+        """One envelope; the injected call fails before it runs, or runs and loses its answer."""
+        index = len(self.calls)
+        self.calls.append((signer, node, action))
+        if index == self.fail_at and not self.lost:
+            raise ConnectionError(node)
+        answer = self.execute(signer, node, action, inputs)
+        if index == self.fail_at:
+            raise ConnectionError(node)
+        return answer
+
+    def execute(self, signer: str, node: str, action: str, inputs: dict) -> dict:
+        """The node's side: the signature first, then the step."""
+        if signer != node and not self.accepts(signer, node):
+            return {"ok": False, "summary": "bad_signature"}
+        if action == mp.RELAY:
+            return self.deliver(node, inputs["node"], inputs["action"], inputs["inputs"])
+        if action == mp.TICKET:
+            return self.ticket(node, inputs)
+        if action == mp.TICKET_KEY:
+            return self.ticket_key(node, inputs)
+        if action in (mp.BRIDGES_STOP, mp.BRIDGES_START):
+            return self.bridge(node, action, inputs)
+        with at(self.homes[node]):
+            return MovePrimary.node_step(action, inputs)
+
+    def ticket(self, node: str, inputs: dict) -> dict:
+        """Signs a ticket with the node's own ticket key (a fake signature naming the key)."""
+        by = self.ticket_public(node)
+        if not by:
+            return {"ok": False, "summary": "key_unreadable"}
+        body = {"by": by, "node": inputs["node"], "key": inputs["key"], "id": next(self.tickets)}
+        return {"ok": True, "ticket": json.dumps(body)}
+
+    def ticket_key(self, node: str, inputs: dict) -> dict:
+        """The helper's `primary-key set`: only with a ticket signed by the key it pins."""
+        ticket = json.loads(inputs["ticket"])
+        if (
+            node not in self.helpers
+            or ticket["by"] != self.helpers[node]
+            or ticket["node"] != node
+            or ticket["key"] != inputs["key"]
+            or ticket["id"] in self.used
+        ):
+            return {"ok": False, "summary": "refused: ticket"}
+        self.used.add(ticket["id"])
+        self.helpers[node] = inputs["key"]
+        return {"ok": True}
+
+    def bridge(self, node: str, action: str, inputs: dict) -> dict:
+        """Stops the running bridges (kept by move id) or starts the listed or kept ones."""
+        if action == mp.BRIDGES_STOP:
+            if "move" in inputs:
+                self.stopped[inputs["move"]] = list(self.bridges[node])
+                gone = self.bridges[node]
+            else:
+                gone = inputs["bridges"]
+            self.bridges[node] = [b for b in self.bridges[node] if b not in gone]
+            return {"ok": True, "bridges": gone}
+        start = self.stopped.get(inputs["move"], []) if "move" in inputs else inputs["bridges"]
+        self.bridges[node] = sorted(set(self.bridges[node]) | set(start))
+        return {"ok": True}
+
+    # ----- what the test compares
+
+    def state(self) -> dict:
+        """Every file of every home (bytes and mode), every helper's pin, every node's bridges."""
+        files = {}
+        for node, home in self.homes.items():
+            for path in sorted(home.rglob("*")):
+                if path.is_file():
+                    files[f"{node}/{path.relative_to(home)}"] = (
+                        path.read_bytes(),
+                        path.stat().st_mode & 0o777,
+                    )
+        return {"files": files, "helpers": dict(self.helpers), "bridges": dict(self.bridges)}
+
+    def move(self) -> dict:
+        """Runs the wizard on OLD towards NEW."""
+        return MovePrimary.run({"primaryId": NEW}, self, list(GROUP), OLD)
+
+
+@pytest.fixture
+def group(tmp_path: Path, signing_keys: dict, monkeypatch: pytest.MonkeyPatch) -> FakeGroup:
+    """A fresh group of four mocked nodes."""
+    return FakeGroup(tmp_path / "group", signing_keys, monkeypatch)
+
+
+def read_users(home: Path) -> list[tuple[str, str]]:
+    """The users of a node's accounts database."""
+    path = home / ".local/share/dreamference/accounts/accounts.db"
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        return db.execute("select name, role from users").fetchall()
+
+
+def test_the_move_hands_everything_to_the_new_primary_and_every_secondary_follows(group):
+    """RQ-45.1, RQ-45.2: accounts, keys, bridges and the role move; the old primary follows."""
+    answer = group.move()
+
+    assert answer["ok"], answer
+    assert answer["primary"] == NEW
+    assert answer["manual"] == []
+    assert [line["step"] for line in answer["steps"]] == list(mp.STEPS)
+    new_key = group.public(NEW)
+    with at(group.homes[NEW]):
+        assert NodeSettings.auth_primary()
+    for node in (MEMBER, OTHER, OLD):
+        with at(group.homes[node]):
+            assert NodeSettings.pinned_primary() == NEW
+            assert not NodeSettings.auth_primary()
+            assert NodeAdminHop.primary_key_path().read_text() == new_key
+    assert read_users(group.homes[NEW]) == [("admin", "admin")]
+    assert group.bridges[NEW] == ["chat", "signal"]
+    assert group.bridges[OLD] == []
+    new_ticket = group.ticket_public(NEW)
+    assert new_ticket.startswith("ssh-ed25519 ")
+    assert group.helpers == {OLD: new_ticket, NEW: new_ticket, MEMBER: new_ticket}
+    assert group.locked == []
+    assert not [p for home in group.homes.values() for p in home.joinpath(mp.STATE_DIR).glob("*")]
+
+
+def test_a_member_hop_verifies_against_the_key_the_move_wrote(group):
+    """A member's real hop check takes the new primary's envelope after the move.
+
+    The MUST-DO of review-adm-A20 (follow-up 5): the move writes `primary-jwt.pub.pem`, and the
+    old primary's envelope is refused from then on.
+    """
+    assert group.accepts(OLD, MEMBER)
+    assert not group.accepts(NEW, MEMBER)
+
+    assert group.move()["ok"]
+
+    for node in (MEMBER, OTHER, OLD):
+        assert group.accepts(NEW, node), node
+    assert not group.accepts(OLD, MEMBER)
+    assert not group.accepts(OLD, NEW), "the sealed new primary still takes the old one's envelope"
+    pem = group.homes[MEMBER] / ".config/dreamference/primary-jwt.pub.pem"
+    assert pem.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_mocked_failure_at_each_step_rolls_every_node_back(tmp_path, signing_keys, monkeypatch):
+    """T35: a failure at any call of the move rolls every node back.
+
+    The failure comes before the call runs or with its answer lost; every node ends exactly as it
+    was (every file byte for byte, every helper pin, every bridge).
+    """
+    clean = FakeGroup(tmp_path / "clean", signing_keys, monkeypatch)
+    assert clean.move()["ok"]
+    steps_end = next(i for i, call in enumerate(clean.calls) if call[2] == mp.FORGET)
+    seal = next(i for i, call in enumerate(clean.calls) if call[2] == mp.SEAL)
+    assert steps_end > 30, "the move made fewer calls than its steps need"
+
+    for index in range(steps_end):
+        for lost in (False, True):
+            run = FakeGroup(tmp_path / f"run-{index}-{lost}", signing_keys, monkeypatch)
+            before = run.state()
+            run.fail_at, run.lost = index, lost
+            answer = run.move()
+            label = f"call {index} {clean.calls[index]} lost={lost}"
+            assert not answer["ok"], label
+            assert answer["primary"] == OLD, label
+            assert run.locked == [], label
+            if lost and index == seal:
+                # The new primary sealed itself and the answer never came: nobody else may
+                # command it now, so the page names the manual step instead of claiming success.
+                assert answer["manual"], label
+                assert NEW in answer["summary"], label
+                continue
+            assert answer["manual"] == [], label
+            assert "rolled back" in answer["summary"], label
+            assert run.state() == before, label
+
+
+def test_nothing_starts_when_a_node_is_busy_or_the_target_is_wrong(group):
+    """The checks before the first change: a held lock, no target, this node, a stranger."""
+    before = group.state()
+    group.busy = MEMBER
+    answer = group.move()
+    assert not answer["ok"]
+    assert "busy" in answer["summary"]
+    group.busy = None
+    for target in ("", OLD, "node-stranger"):
+        assert not MovePrimary.run({"primaryId": target}, group, list(GROUP), OLD)["ok"]
+    assert group.calls == []
+    assert group.state() == before
+
+
+def test_a_secondary_that_does_not_follow_this_primary_stops_the_move(group):
+    """Every secondary must follow the old primary before the move (RQ-45.2)."""
+    with at(group.homes[OTHER]):
+        NodeSettings.set_pinned_primary("node-elsewhere")
+    before = group.state()
+    answer = group.move()
+    assert not answer["ok"]
+    assert OTHER in answer["summary"]
+    assert group.state() == before
+
+
+def test_an_unreachable_new_primary_during_roll_back_names_the_manual_steps(group):
+    """An unreachable new primary leaves the manual steps in the answer.
+
+    A member that follows the new primary can only be set back through it; when the new primary
+    is gone too, the answer says which nodes were not rolled back and what to run there.
+    """
+    calls = 0
+
+    real = group.execute
+
+    def failing(signer: str, node: str, action: str, inputs: dict) -> dict:
+        nonlocal calls
+        if action == mp.TICKET_KEY and node == MEMBER and signer == NEW and calls == 0:
+            calls += 1
+            group.homes_down = True
+            raise ConnectionError(node)
+        if getattr(group, "homes_down", False) and (node == NEW or signer == NEW):
+            raise ConnectionError(node)
+        return real(signer, node, action, inputs)
+
+    group.execute = failing
+    answer = group.move()
+    assert not answer["ok"]
+    assert "Not rolled back" in answer["summary"]
+    assert any(MEMBER in line for line in answer["manual"])
+
+
+def test_node_steps_refuse_what_they_do_not_take(tmp_path, monkeypatch):
+    """The node side refuses what it does not take.
+
+    An unknown step, a bad move id, a key that is not an RSA PEM; the steps another module runs
+    say so instead of claiming success.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert not MovePrimary.node_step("move-primary.nope", {})["ok"]
+    assert not MovePrimary.node_step(mp.SNAPSHOT, {"move": "../../etc"})["ok"]
+    assert not MovePrimary.node_step(mp.FOLLOW, {"primaryId": "x", "jwtKey": "not a key"})["ok"]
+    assert not MovePrimary.node_step(mp.FOLLOW, {"primaryId": "a b", "jwtKey": ""})["ok"]
+    assert not MovePrimary.node_step(mp.ACCOUNTS_TAKE, {"accounts": "bm90IHNxbGl0ZQ=="})["ok"]
+    for step in mp.NOT_HERE:
+        assert not MovePrimary.node_step(step, {})["ok"]
+    assert not (tmp_path / ".config/dreamference/primary-jwt.pub.pem").exists()
