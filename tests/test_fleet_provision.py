@@ -1126,7 +1126,10 @@ def test_bundle_from_this_packs_binaries_builds_wheel_and_reuses_cache(
     bundle_root = tmp_path / "bundles"
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    (repo_root / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (repo_root / "install.sh").write_bytes((ROOT / "install.sh").read_bytes())
+    fit = repo_root / "scripts" / "fit" / "fit.sh"
+    fit.parent.mkdir(parents=True)
+    fit.write_bytes(b"#!/bin/sh\n")
 
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(install_dir))
     monkeypatch.setattr(builder_module, "REPO_ROOT", str(repo_root))
@@ -1214,7 +1217,17 @@ def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
         if argv[:3] == ["gh", "release", "view"]:
             return subprocess.CompletedProcess(argv, 0, "v0.10.0\n", "")
         dest = Path(argv[argv.index("-D") + 1])
-        (dest / f"ragon-{FleetBundle.target()}.sha256sums").write_text("ok\n", encoding="utf-8")
+        target = FleetBundle.target()
+        for name in (
+            f"ragon-{target}.sha256sums",
+            f"ragon-{target}.gz",
+            f"codex-code-mode-host-{target}.gz",
+            "install.sh",
+            "SHA256SUMS",
+            "SHA256SUMS.sig",
+            "dreamference-0.9.0-py3-none-any.whl",
+        ):
+            (dest / name).write_bytes(b"")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(bundle_module.subprocess, "run", fake_gh)
