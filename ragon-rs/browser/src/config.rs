@@ -1,9 +1,10 @@
 //! The user and managed `[browser_use]` settings from §4.6.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use url::{Host, Origin, Url};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -21,11 +22,20 @@ pub enum ApprovalLifetime {
 }
 
 #[derive(Default, Deserialize)]
-struct Document<T> {
+struct UserDocument {
     #[serde(default)]
     features: Features,
     #[serde(default)]
-    browser_use: T,
+    browser_use: UserConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct RequirementsDocument {
+    #[serde(default, alias = "feature_requirements")]
+    features: Features,
+    allow_browser_and_computer_use: Option<bool>,
+    #[serde(default)]
+    browser_use: Requirements,
 }
 
 #[derive(Default, Deserialize)]
@@ -40,7 +50,7 @@ struct UserConfig {
     _allow_history_access: Option<bool>,
     #[serde(default)]
     default_origin_policy: UserOrigin,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_origins")]
     origins: BTreeMap<String, UserOrigin>,
 }
 
@@ -66,7 +76,7 @@ struct Requirements {
     _disable_auto_review: Option<bool>,
     #[serde(default)]
     default_origin_policy: ManagedOrigin,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_origins")]
     origins: BTreeMap<String, ManagedOrigin>,
 }
 
@@ -99,8 +109,8 @@ pub struct OriginPolicy {
 /// A snapshot of the user configuration and managed requirements.
 #[derive(Default)]
 pub struct BrowserConfig {
-    user: Document<UserConfig>,
-    managed: Document<Requirements>,
+    user: UserDocument,
+    managed: RequirementsDocument,
 }
 
 impl BrowserConfig {
@@ -114,11 +124,13 @@ impl BrowserConfig {
     }
 
     pub fn enabled(&self) -> bool {
-        self.managed
-            .features
-            .browser_use
-            .or(self.user.features.browser_use)
-            .unwrap_or(true)
+        self.managed.allow_browser_and_computer_use != Some(false)
+            && self
+                .managed
+                .features
+                .browser_use
+                .or(self.user.features.browser_use)
+                .unwrap_or(true)
     }
 
     pub fn allow_history_access(&self) -> bool {
@@ -135,10 +147,13 @@ impl BrowserConfig {
 
     /// Look up the serialized origin from the navigation gate.
     pub fn origin_policy(&self, origin: &str) -> OriginPolicy {
+        let origin = canonical_origin(origin);
         let managed = &self.managed.browser_use;
-        let managed_origin = managed.origins.get(origin);
+        let managed_origin = origin
+            .as_ref()
+            .and_then(|origin| managed.origins.get(origin));
         let user = &self.user.browser_use;
-        let user_origin = user.origins.get(origin);
+        let user_origin = origin.as_ref().and_then(|origin| user.origins.get(origin));
         OriginPolicy {
             access: managed_origin
                 .and_then(|rule| rule.access)
@@ -147,7 +162,16 @@ impl BrowserConfig {
                 .or(user.default_origin_policy.access),
             downloads: managed_origin
                 .and_then(|rule| rule.downloads)
-                .or_else(|| user_origin.and_then(|rule| rule.downloads)),
+                // Only an explicit origin can allow downloads without approval.
+                .or(managed
+                    .default_origin_policy
+                    .downloads
+                    .filter(|rule| *rule == Access::Deny))
+                .or_else(|| user_origin.and_then(|rule| rule.downloads))
+                .or(user
+                    .default_origin_policy
+                    .downloads
+                    .filter(|rule| *rule == Access::Deny)),
             access_approval_lifetime: managed_origin
                 .and_then(|rule| rule.access_approval_lifetime)
                 .or(managed.default_origin_policy.access_approval_lifetime)
@@ -159,6 +183,50 @@ impl BrowserConfig {
                     != Some(false),
         }
     }
+}
+
+fn deserialize_origins<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let mut origins = BTreeMap::new();
+    for (key, rule) in BTreeMap::<String, T>::deserialize(deserializer)? {
+        let origin =
+            canonical_origin(&key).ok_or_else(|| de::Error::custom("expected an origin"))?;
+        if origins.insert(origin, rule).is_some() {
+            return Err(de::Error::custom("duplicate canonical origin"));
+        }
+    }
+    Ok(origins)
+}
+
+fn canonical_origin(value: &str) -> Option<String> {
+    let (scheme, authority) = value.split_once("://")?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    // Check the spelling before URL parsing can normalize paths or discard whitespace.
+    if authority.is_empty()
+        || authority.contains(['/', '\\', '?', '#', '@'])
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let mut origin = Url::parse(value).ok()?.origin();
+    let Origin::Tuple(origin_scheme, host, _) = &mut origin else {
+        return None;
+    };
+    if !scheme.eq_ignore_ascii_case(origin_scheme) {
+        return None;
+    }
+    if let Host::Domain(domain) = host {
+        if domain.ends_with('.') {
+            domain.pop();
+        }
+        if domain.is_empty() || domain.ends_with('.') {
+            return None;
+        }
+    }
+    Some(origin.ascii_serialization())
 }
 
 fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {
@@ -175,14 +243,43 @@ fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Res
 pub(crate) fn system_requirements_file() -> PathBuf {
     #[cfg(windows)]
     {
-        std::env::var_os("ProgramData")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
+        windows_program_data_dir()
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
             .join(r"OpenAI\Codex\requirements.toml")
     }
     #[cfg(not(windows))]
     PathBuf::from("/etc/codex/requirements.toml")
+}
+
+#[cfg(windows)]
+fn windows_program_data_dir() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+
+    let mut path = std::ptr::null_mut::<u16>();
+    // SAFETY: path is a valid out pointer. The API returns a NUL-terminated
+    // UTF-16 string on success and requires freeing any returned allocation.
+    unsafe {
+        let result = SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, 0, &mut path);
+        if path.is_null() {
+            return None;
+        }
+        let directory = if result == 0 {
+            let mut len = 0;
+            while *path.add(len) != 0 {
+                len += 1;
+            }
+            Some(PathBuf::from(OsString::from_wide(
+                std::slice::from_raw_parts(path, len),
+            )))
+        } else {
+            None
+        };
+        CoTaskMemFree(path.cast());
+        directory.filter(|path| path.is_absolute())
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +419,168 @@ mod tests {
         let other = config.origin_policy("https://example.org");
         assert!(other.persistent_approval_permitted);
         assert_eq!(other.access_approval_lifetime, ApprovalLifetime::Turn);
+    }
+
+    #[test]
+    fn download_defaults_can_deny_but_only_origin_rules_can_allow() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let user = home.path().join("config.toml");
+        let default = "[browser_use.default_origin_policy]\n";
+        let user_origin = "[browser_use.origins.'https://example.com']\ndownloads = 'allow'\n";
+        let managed_origin = "[browser_use.origins.'https://example.org']\ndownloads = 'allow'\n";
+
+        std::fs::write(
+            &user,
+            format!("{default}downloads = 'allow'\n{user_origin}"),
+        )
+        .unwrap();
+        for managed_default in ["allow", "deny"] {
+            std::fs::write(
+                &requirements,
+                format!("{default}downloads = '{managed_default}'\n{managed_origin}"),
+            )
+            .unwrap();
+            let config = BrowserConfig::load(home.path(), &requirements).unwrap();
+            let denied = managed_default == "deny";
+            assert_eq!(
+                config.origin_policy("https://example.com").downloads,
+                Some(if denied { Access::Deny } else { Access::Allow })
+            );
+            assert_eq!(
+                config.origin_policy("https://example.org").downloads,
+                Some(Access::Allow)
+            );
+            assert_eq!(
+                config.origin_policy("https://example.net").downloads,
+                denied.then_some(Access::Deny)
+            );
+        }
+
+        std::fs::remove_file(&requirements).unwrap();
+        let config = BrowserConfig::load(home.path(), &requirements).unwrap();
+        assert_eq!(config.origin_policy("https://example.net").downloads, None);
+        std::fs::write(&user, format!("{default}downloads = 'deny'\n{user_origin}")).unwrap();
+        let config = BrowserConfig::load(home.path(), &requirements).unwrap();
+        assert_eq!(
+            config.origin_policy("https://example.net").downloads,
+            Some(Access::Deny)
+        );
+        assert_eq!(
+            config.origin_policy("https://example.com").downloads,
+            Some(Access::Allow)
+        );
+    }
+
+    #[test]
+    fn canonicalizes_origins_in_both_files_and_on_lookup() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let user = home.path().join("config.toml");
+        std::fs::write(
+            &user,
+            "[browser_use.origins.'https://example.com']\naccess = 'allow'\n[browser_use.origins.'https://Example.org.:443/']\naccess = 'allow'",
+        ).unwrap();
+
+        let spellings = [
+            "https://Example.com",
+            "https://example.com/",
+            "https://example.com:443",
+            "https://example.com.",
+        ];
+        for spelling in spellings {
+            std::fs::write(
+                &requirements,
+                format!("[browser_use.origins.'{spelling}']\naccess = 'deny'"),
+            )
+            .unwrap();
+            let config = BrowserConfig::load(home.path(), &requirements).unwrap();
+            for lookup in spellings {
+                assert_eq!(config.origin_policy(lookup).access, Some(Access::Deny));
+            }
+            assert_eq!(
+                config.origin_policy("https://example.com:8443").access,
+                None
+            );
+            assert_eq!(
+                config.origin_policy("https://example.org").access,
+                Some(Access::Allow)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_origin_and_duplicate_keys_in_either_file() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let user = home.path().join("config.toml");
+        for file in [&user, &requirements] {
+            for invalid in [
+                "https://example.com/admin",
+                "https://example.com/.",
+                "https:example.com/../://other.example",
+                "https://example.com..",
+                "https://example.com/?q=test",
+                "https://example.com/#fragment",
+                "https://someone@example.com",
+                "example.com",
+            ] {
+                std::fs::write(
+                    file,
+                    format!("[browser_use.origins.'{invalid}']\naccess = 'deny'"),
+                )
+                .unwrap();
+                assert_eq!(
+                    BrowserConfig::load(home.path(), &requirements)
+                        .err()
+                        .unwrap()
+                        .kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+            std::fs::write(
+                file,
+                r#"
+                [browser_use.origins."https://example.com"]
+                access = "deny"
+                [browser_use.origins."https://Example.com.:443/"]
+                access = "allow"
+            "#,
+            )
+            .unwrap();
+            assert_eq!(
+                BrowserConfig::load(home.path(), &requirements)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_requirements_ignore_program_data_environment() {
+        use std::process::Command;
+
+        const REDIRECT: &str = "RAGON_TEST_PROGRAM_DATA_REDIRECT";
+        if let Some(redirect) = std::env::var_os(REDIRECT) {
+            assert!(!system_requirements_file().starts_with(PathBuf::from(redirect)));
+            return;
+        }
+
+        let redirect = tempfile::tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::tests::system_requirements_ignore_program_data_environment",
+            ])
+            .env("ProgramData", redirect.path())
+            .env(REDIRECT, redirect.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]
