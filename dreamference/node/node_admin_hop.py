@@ -35,6 +35,9 @@ NONCE_MAX: Final[int] = 128
 SKEW_S: Final[int] = 5
 NO_ANSWER: Final[dict[str, Any]] = {"ok": False, "summary": "The runner gave no answer."}
 ENVELOPE_MAX_BYTES: Final[int] = 1_048_576
+# The JSON objects, arrays and members (counted as `{`, `[`, `,`, `:`) an envelope past 1 MiB may
+# hold: a node step has a few dozen; base64 and a token contain none of these characters.
+LARGE_STRUCTURE_MAX: Final[int] = 512
 ENVELOPE_LIFETIME_S: Final[int] = 120
 ENVELOPE_ISSUER: Final[str] = "ragon-primary"
 PRIMARY_KEY_FILE: Final[str] = "primary-jwt.pub.pem"
@@ -84,7 +87,10 @@ class NodeAdminHop:
             return 2
         from dreamference.node.move_primary import MAX_STEP_BYTES
 
-        raw = source.read(MAX_STEP_BYTES + 1)
+        # Only `admin-action` may carry a node step past 1 MiB; a job verb's envelope is never
+        # read past the usual cap, so it is refused unread.
+        limit = MAX_STEP_BYTES if operation == ADMIN_ACTION else ENVELOPE_MAX_BYTES
+        raw = source.read(limit + 1)
         answer = cls.hop_answer(raw, verb, arguments[1] if len(arguments) > 1 else "")
         sys.stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sys.stdout.flush()
@@ -279,16 +285,24 @@ class NodeAdminHop:
 
     @classmethod
     def hop_parse(cls, raw: str, verb: str) -> object:
-        """The envelope's JSON, or None; only a node step's `admin-action` may pass 1 MiB."""
+        """The envelope's JSON, or None; only a node step's `admin-action` may pass 1 MiB.
+
+        The parse comes before the signature check, so an envelope past 1 MiB must first show a
+        node step's shape: a job verb's is refused unread, and one with more than a few JSON
+        objects, arrays or members is refused unparsed (many small containers cost a parser about
+        25 times their text; a node step is a handful of fields and one long base64 string).
+        """
         from dreamference.node.move_primary import MAX_STEP_BYTES
 
-        if len(raw) > MAX_STEP_BYTES:
+        large = len(raw) > ENVELOPE_MAX_BYTES
+        if len(raw) > MAX_STEP_BYTES or (large and verb != ""):
+            return None
+        if large and sum(raw.count(mark) for mark in "{[,:") > LARGE_STRUCTURE_MAX:
             return None
         try:
             envelope = json.loads(raw)
         except (ValueError, RecursionError):
             return None
-        large = len(raw) > ENVELOPE_MAX_BYTES
         step = verb == "" and isinstance(envelope, dict) and cls.hop_step(envelope.get("action"))
         return None if large and not step else envelope
 

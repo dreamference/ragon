@@ -230,3 +230,35 @@ def test_a_signed_node_step_reaches_move_primary_through_the_runner(member, monk
     # The relay and the bridges are not wired yet: check says so, and the move refuses on it.
     assert not set(NOT_HERE) & set(answer["steps"])
     assert "move-primary.snapshot" in answer["steps"]
+
+
+def test_a_job_envelope_past_one_mib_is_refused_unread(member, monkeypatch, capsys):
+    from dreamference.node.node_admin_hop import ENVELOPE_MAX_BYTES
+
+    stream = io.StringIO(json.dumps(_envelope("status", {"x": "A" * (3 * ENVELOPE_MAX_BYTES)})))
+    assert Hop.serve("admin-job", ["start"], stream) == 0
+    assert stream.tell() == ENVELOPE_MAX_BYTES + 1
+    assert json.loads(capsys.readouterr().out)["refused"] == "bad_envelope"
+
+
+def test_a_large_envelope_of_many_containers_is_refused_unparsed(member, monkeypatch):
+    import types
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("parsed")
+
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_hop.json",
+        types.SimpleNamespace(loads=never, dumps=json.dumps),
+    )
+    many = "[" + "{}," * 400_000 + "{}]"
+    raw = json.dumps({"action": "move-primary.accounts-take", "inputs": {}})[:-2] + ',"x":' + many
+    assert len(raw) > 1024 * 1024
+    assert Hop.hop_parse(raw + "}}", "") is None
+
+
+def test_a_node_step_cannot_read_or_cancel_a_job(member):
+    job = "0123456789abcdef"
+    envelope = _envelope("move-primary.check", {"job": job})
+    assert _answer(envelope, verb="status", job=job)["refused"] == "changed"
+    assert member == []
