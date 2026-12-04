@@ -4857,7 +4857,11 @@ class DreamferenceCLIController:
             from dreamference.context_engine import ContextEngine
 
             ctx_engine = ContextEngine()
-            summary = ctx_engine.index_workspace(force_reindex=True)
+            try:
+                summary = ctx_engine.index_workspace(force_reindex=True)
+            except PermissionError as error:
+                console.print(f"⚠️  {error}")
+                summary = None
 
             # The module-level console. Rebinding `console` anywhere in run_cli made it a local for
             # the whole function, so every other branch that printed with it (e.g. `endpoints`)
@@ -4876,10 +4880,11 @@ class DreamferenceCLIController:
                 f"   [cyan]HF Auth Token:[/cyan]    {'Configured' if config.hf_token else 'Not Configured'}"
             )
             console.print(f"   [cyan]Target Host:[/cyan]     {config.vllm_host}")
-            console.print(
-                f"   [cyan]Indexed Files:[/cyan]   {summary['total_indexed_files']} "
-                f"({summary['total_ast_symbols']} AST symbols)"
-            )
+            if summary is not None:
+                console.print(
+                    f"   [cyan]Indexed Files:[/cyan]   {summary['total_indexed_files']} "
+                    f"({summary['total_ast_symbols']} AST symbols)"
+                )
             # The first run, one command (owner Q105): install checks, model download, server
             # start and a first `ragon` turn, each still a command of its own.
             from dreamference.cli.first_run import FirstRun
@@ -5313,8 +5318,12 @@ class DreamferenceCLIController:
             from dreamference.context_engine import ContextEngine
 
             ctx_engine = ContextEngine(workspace_root=target_dir)
-            with console.status("[bold green]Indexing workspace AST & vectors...[/bold green]"):
-                summary = ctx_engine.index_workspace(force_reindex=args.force)
+            try:
+                with console.status("[bold green]Indexing workspace AST & vectors...[/bold green]"):
+                    summary = ctx_engine.index_workspace(force_reindex=args.force)
+            except PermissionError as error:
+                console.print(f"⚠️  {error}")
+                sys.exit(1)
             console.print("[bold green]✅ Workspace Indexed![/bold green]")
             console.print(f"   Files Indexed: {summary['total_indexed_files']}")
             console.print(f"   AST Symbols:   {summary['total_ast_symbols']}")
