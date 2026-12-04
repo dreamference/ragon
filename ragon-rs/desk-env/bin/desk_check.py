@@ -22,6 +22,7 @@ FILE_TYPES: Final = {"docx", "xlsx", "pptx", "pdf"}
 TEXT_ONLY: Final = "Looked at as text only: LibreOffice is not installed"
 VIEW_IMAGES: Final = "View each image with `view_image` before answering."
 EXTRACT_JSON_LIMIT: Final = 1024 * 1024
+LINE_BREAKS: Final = ("\n", "\r")
 
 
 class CheckError(Exception):
@@ -138,7 +139,11 @@ def _report(
     if images:
         print()
         for image in images:
-            print(image)
+            path = str(image)
+            # Work reads one preview per line. JSON preserves line breaks in the path.
+            if any(break_char in path for break_char in LINE_BREAKS):
+                path = f"Preview image: {json.dumps(path)}"
+            print(path)
         print(VIEW_IMAGES)
 
 
