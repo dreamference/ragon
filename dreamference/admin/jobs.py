@@ -529,8 +529,13 @@ class AdminJobs:
             request.get("cancellable", False),
         )
         # After the new record, so the 200 the history keeps count the new job too.
-        cls.prune()
-        cls.install_unit(admin_bin)
+        try:
+            cls.prune()
+            cls.install_unit(admin_bin)
+        except Exception as error:  # noqa: BLE001 - any failure must not leave secrets behind
+            cls.forget_secrets(record["id"])
+            note = TEXT["start_failed"].format(reason=str(error).strip()[-ERROR_MAX:])
+            return cls.finish(record["id"], STATE_FAILED, note=note) or record
         started = cls.systemctl(["start", "--no-block", cls.unit_name(record["id"])])
         if started.returncode == 0:
             return record
