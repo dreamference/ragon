@@ -5,3 +5,6 @@ tsconfig.json
 vitest.config.mts
 package-lock.json
 **/*.map
+scripts/**
+*.vsix
+.gitignore

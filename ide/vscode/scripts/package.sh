@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Packs the extension into one .vsix in ide/vscode and gates it with the T4 bundle test
+# (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11). `npm run package` runs this.
+#
+# RAGON_VERSION, when set, is the version written into the package (the release workflow sets it
+# to the release's version); package.json is not rewritten. Without it the manifest's version is
+# used. The result is ragon-vscode-<version>.vsix, the only .vsix left in the folder: the bundle
+# test refuses to pick one of several.
+#
+# The package has no runtime dependencies (the bundle test holds it to that), no repository field
+# (vsce would write links into its manifest) and no licence file of its own: the extension is the
+# repository's code under the repository's licence, named in the manifest.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$here"
+
+manifest_version="$(node -p 'require("./package.json").version')"
+version="${RAGON_VERSION:-$manifest_version}"
+version="${version#v}"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+  echo "❌ not a release version: $version" >&2
+  exit 1
+fi
+out="ragon-vscode-$version.vsix"
+
+if [[ ! -x node_modules/.bin/vsce || ! -x node_modules/.bin/esbuild ]]; then
+  echo "❌ the build tools are not installed: run npm ci in $here first" >&2
+  exit 1
+fi
+
+rm -f -- ./*.vsix
+rm -rf dist
+# One bundled file: the extension's own modules and the shared ones it imports from desktop/,
+# with the editor's API left to the editor. Node 20 is the runtime of the engines floor, 1.96.
+npx --no-install esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 \
+  --external:vscode --outfile=dist/extension.js --log-level=warning
+
+args=(package --out "$out" --no-dependencies --skip-license --allow-missing-repository)
+if [[ "$version" != "$manifest_version" ]]; then
+  args+=("$version" --no-update-package-json --no-git-tag-version)
+fi
+npx --no-install vsce "${args[@]}"
+
+# The gate: the whole suite with the bundle test reading this archive, not the staged files.
+RAGON_VSIX="$here/$out" npx --no-install vitest run
+
+echo "✅ $out"
