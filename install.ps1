@@ -754,10 +754,10 @@ function Show-Fit($Fit) {
     }
 }
 
-function Show-FitUnavailable([string]$Reason, [bool]$RequiredFit) {
+function Show-FitUnavailable([string]$Reason) {
     Say "  fit: not checked ($Reason)"
-    if ($Role -eq "node" -and $RequiredFit) {
-        Fail "cannot install a Ragon node without a usable fit check ($Reason). Nothing was installed."
+    if ($Role -eq "node") {
+        Fail "cannot install a Ragon node without a usable fit check ($Reason). Nothing was installed. Use a release with a signed fit.ps1, or install the client (-Role client)."
     }
 }
 
@@ -923,19 +923,19 @@ try {
         }
 
         if ($null -eq $Signed -or -not $Signed.ContainsKey("fit.ps1")) {
-            Show-FitUnavailable "release $Tag has no signed fit.ps1" $false
+            Show-FitUnavailable "release $Tag has no signed fit.ps1"
         } else {
             $FitFile = $null
             if ($Assets.ContainsKey("fit.ps1")) {
                 try { $FitFile = Get-Asset "fit.ps1" -Quiet } catch { }
             }
             if (-not $FitFile) {
-                Show-FitUnavailable "could not get fit.ps1" $true
+                Show-FitUnavailable "could not get fit.ps1"
             } elseif ((Get-FileHash -Algorithm SHA256 -LiteralPath $FitFile).Hash.ToLower() -ne $Signed["fit.ps1"]) {
-                Show-FitUnavailable "fit.ps1 does not match its checksum in SHA256SUMS" $true
+                Show-FitUnavailable "fit.ps1 does not match its checksum in SHA256SUMS"
             } else {
                 $FitAnswer = Invoke-FitCheck $FitFile
-                if ($FitAnswer) { Show-Fit $FitAnswer } else { Show-FitUnavailable "the check gave no usable answer" $true }
+                if ($FitAnswer) { Show-Fit $FitAnswer } else { Show-FitUnavailable "the check gave no usable answer" }
             }
         }
     }
