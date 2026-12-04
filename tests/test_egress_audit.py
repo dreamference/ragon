@@ -447,7 +447,11 @@ home = os.environ["CODEX_HOME"]
 record = {{"args": args, "cwd": os.getcwd(), "CODEX_HOME": home, "pid": os.getpid(), "tty": sys.stdin.isatty(),
           "term": os.environ.get("TERM"), "config": open(os.path.join(home, "config.toml")).read(), "typed": []}}
 def save():
-    json.dump(record, open({str(calls)!r}, "w"))
+    # The audit can kill this stand-in at any point after the prompt appears.
+    pending = {str(calls.with_suffix(".tmp"))!r}
+    with open(pending, "w") as handle:
+        json.dump(record, handle)
+    os.replace(pending, {str(calls)!r})
 save()
 print(">_ Ragon (v0.0.0)", flush=True)
 print("› ", end="", flush=True)

@@ -4296,9 +4296,24 @@ def test_a_review_that_changes_the_diff_is_what_is_collected_and_its_lines_are_c
     assert "changed the patch in 1 (+6 -1 lines)" in SweBenchReport.render(store)
 
 
-def test_a_review_that_reaches_the_time_limit_submits_the_tree_as_it_stands(bench):
+def test_a_review_that_reaches_the_time_limit_submits_the_tree_as_it_stands(bench, monkeypatch):
     bench["docker"].review_modes = {"acme__widget-1": "hang"}
     bench["settings"] = SweBenchSettings({"task_timeout": "1s"})
+    now = time.time()
+    monkeypatch.setattr(
+        "dreamference.swe_bench.swe_bench_instance_run.time",
+        types.SimpleNamespace(time=lambda: now, localtime=time.localtime, strftime=time.strftime),
+    )
+    original_wait = SweBenchInstanceRun._wait_turn
+
+    def wait_turn(instance, process):
+        nonlocal now
+        if process.hang:
+            # The fake review has edited the tree. Expire the deadline as it hangs.
+            now = instance.deadline
+        return original_wait(instance, process)
+
+    monkeypatch.setattr(SweBenchInstanceRun, "_wait_turn", wait_turn)
     assert run(bench, instances=["acme__widget-1"], review_turn=True) == 0
     store = SweBenchRunStore("r1")
     state = store.state("acme__widget-1")

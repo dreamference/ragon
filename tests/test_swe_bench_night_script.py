@@ -794,6 +794,7 @@ def remote(tmp_path):
         folder.mkdir()
     (state / "m0").touch()
     calls = tmp_path / "docker.txt"
+    calls.touch()  # The detached restore may start after the first read.
     stubs = {
         "docker": f'#!/bin/bash\necho "$*" >> "{calls}"\ncase "$1" in\n'
         f'  ps) case "$*" in *m0-prod8000*) [ -e "{state}/m0" ] && echo c0ffee ;; esac ;;\n'
