@@ -413,15 +413,25 @@ function checkRenderedPages(cwd: string, turns: readonly TurnView[], targetFile:
 
     const paths = new Set<string>();
     const add = (value: string) => {
-      const path = deskPath(cwd, unquote(value.trim()));
+      const path = deskPath(cwd, value);
       if (paths.size < 8 && folders.some((folder) => inTaskFolder(folder, path)) && /\.(?:png|jpe?g|webp)$/i.test(path)) paths.add(path);
     };
+    const previewPrefix = "Preview image: ";
     for (const line of checked.aggregatedOutput?.split("\n") ?? []) {
-      // The checker prints one path per line, optionally quoted or as a list item.
-      add(line.replace(/^\s*[-*]\s+/, ""));
+      if (line.startsWith(previewPrefix)) {
+        try {
+          const path: unknown = JSON.parse(line.slice(previewPrefix.length));
+          if (typeof path === "string") add(path);
+        } catch {
+          // A malformed preview line cannot identify an image.
+        }
+      } else {
+        // Plain paths can be quoted or printed as list items.
+        add(unquote(line.replace(/^\s*[-*]\s+/, "").trim()));
+      }
     }
     for (const item of turn.items.slice(turn.items.indexOf(checked) + 1)) {
-      if (item.type === "imageView") add(item.path);
+      if (item.type === "imageView") add(unquote(item.path.trim()));
     }
     return [...paths];
   }
