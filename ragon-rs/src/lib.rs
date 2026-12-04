@@ -932,6 +932,24 @@ fn browser_session(tui: bool, app_server: bool, automation: bool, user_args: &[S
         && (tui || (app_server && option_values(user_args, &["--listen"]).last().is_none_or(|url| url == "stdio://")))
 }
 
+const BROWSER_MCP_SERVER: &str = "ragon_browser";
+
+/// Environment variables `ragon browser serve` must see beyond Codex's short allow-list: where the
+/// home, configuration and air-gap seals live (§9.2), and the Unix display, profile and user
+/// systemd variables a headed or attached browser and its memory scope need (§5.1–§5.5).
+const BROWSER_FORWARDED_ENV: &[&str] = &[
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "CODEX_HOME",
+    "DREAMFERENCE_CONFIG_PATH",
+    "DREAMFERENCE_RAGON_AIRGAPPED",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
 async fn with_browser_server(
     args: Vec<OsString>,
     user_args: &[String],
@@ -945,20 +963,41 @@ async fn with_browser_server(
     if !browser_session(tui, app_server, automation, user_args) {
         return args;
     }
+    let cli_args: Vec<String> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .take_while(|arg| arg != "--")
+        .collect();
+    let raw_overrides: Vec<String> = option_values(&cli_args, &["-c", "--config"]).map(str::to_string).collect();
+    let Ok(parsed_overrides) = codex_utils_cli::CliConfigOverrides { raw_overrides }.parse_overrides() else {
+        return args;
+    };
+    let cli_layer = codex_config::build_cli_overrides_layer(&parsed_overrides);
+    if cli_layer
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(BROWSER_MCP_SERVER))
+        .is_some()
+    {
+        return args;
+    }
     let cwd = tui.then(|| code_index::session_dir(user_args));
     if !browser_use_enabled(codex_home, cwd, user_args, loader).await.unwrap_or(false) {
         return args;
     }
     let Ok(binary) = std::env::current_exe() else { return args };
     let Some(binary) = binary.to_str() else { return args };
-    compat_tui::with_settings(
-        args,
-        &[
-            format!("mcp_servers.ragon_browser.command={}", toml::Value::String(binary.to_string())),
-            "mcp_servers.ragon_browser.args=[\"browser\", \"serve\"]".to_string(),
-            "mcp_servers.ragon_browser.env_vars=[\"HOME\", \"CODEX_HOME\", \"DREAMFERENCE_RAGON_AIRGAPPED\"]".to_string(),
-        ],
-    )
+    let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
+    let forwarded: Vec<String> = BROWSER_FORWARDED_ENV.iter().map(|name| quoted(name)).collect();
+    let mut settings = vec![
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.command={}", quoted(binary)),
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.args=[\"browser\", \"serve\"]"),
+        format!("mcp_servers.{BROWSER_MCP_SERVER}.env_vars=[{}]", forwarded.join(", ")),
+    ];
+    if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+        settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+    }
+    compat_tui::with_settings(args, &settings)
 }
 
 async fn browser_use_enabled(
@@ -2023,11 +2062,76 @@ mod tests {
             "mcp_servers.ragon_browser.command={}",
             toml::Value::String(std::env::current_exe()?.to_string_lossy().into_owned()),
         );
+        let expected_env = [
+            "HOME",
+            "XDG_RUNTIME_DIR",
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            "DREAMFERENCE_CONFIG_PATH",
+            "DREAMFERENCE_RAGON_AIRGAPPED",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ];
+        let env_vars = format!(
+            "mcp_servers.ragon_browser.env_vars=[{}]",
+            expected_env
+                .iter()
+                .map(|name| toml::Value::String((*name).to_string()).to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        let grace = format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS);
         assert_eq!(declared[1], "-c");
         assert_eq!(declared[2], command.as_str());
         assert_eq!(declared[4], "mcp_servers.ragon_browser.args=[\"browser\", \"serve\"]");
+        assert_eq!(declared[6], env_vars.as_str());
+        assert_eq!(declared[8], grace.as_str());
         assert_eq!(declared.last().unwrap(), "app-server");
         assert!(!config.exists());
+
+        for caller_override in [
+            &["-c", "mcp_servers.ragon_browser.url=\"http://127.0.0.1:9000/mcp\"", "app-server"][..],
+            &["--config=mcp_servers.ragon_browser.command=\"/custom/browser\"", "app-server"][..],
+            &["-c", "mcp_servers.ragon_browser={url=\"http://127.0.0.1:9000/mcp\"}", "app-server"][..],
+        ] {
+            let expected: Vec<OsString> =
+                std::iter::once(OsString::from("ragon")).chain(caller_override.iter().map(OsString::from)).collect();
+            assert_eq!(declare(caller_override, false, true).await, expected);
+        }
+        let other_server = declare(&["-c", "mcp_servers.ragon_apps.enabled=false", "app-server"], false, true).await;
+        assert_eq!(other_server[2], command.as_str());
+        assert_eq!(other_server[8], grace.as_str());
+        let prompt_mention = declare(&["--", "mcp_servers.ragon_browser.command"], true, false).await;
+        assert_eq!(prompt_mention[2], command.as_str());
+
+        let pre_set_grace = with_browser_server(
+            vec!["ragon".into(), "-c".into(), grace.clone().into(), "app-server".into()],
+            &strings(&app),
+            home.path(),
+            false,
+            true,
+            loader.clone(),
+        )
+        .await;
+        assert_eq!(
+            pre_set_grace
+                .iter()
+                .filter(|arg| arg.to_string_lossy().contains("mcp_optional_startup_grace_ms"))
+                .count(),
+            1,
+        );
+        let caller_grace = declare(&["-c", "mcp_optional_startup_grace_ms=5000", "app-server"], false, true).await;
+        assert_eq!(
+            caller_grace
+                .iter()
+                .filter(|arg| arg.to_string_lossy().contains("mcp_optional_startup_grace_ms"))
+                .count(),
+            1,
+        );
+        assert!(caller_grace.contains(&OsString::from("mcp_optional_startup_grace_ms=5000")));
+
         assert_eq!(declare(&["--disable", "browser_use"], true, false).await, ["ragon", "--disable", "browser_use"]);
 
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
