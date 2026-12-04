@@ -58,6 +58,9 @@
 # Quality
 /tests/                                         @dreamference/quality
 /tests/desk/                                    @dreamference/quality
+/tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
+/tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
+/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release
 /tests/test_desk_tasks.py                       @dreamference/quality
 /conftest.py                                    @dreamference/quality
 /scripts/auth_compat_nightly.py              @dreamference/security

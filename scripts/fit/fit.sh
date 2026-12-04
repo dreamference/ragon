@@ -28,7 +28,9 @@ FIT_TABLE='
 "rows": [
 {"family": "nvidia-gb10", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 2190, "kind": "M"}, "conversations": {"value": 10, "kind": "M"}, "compare": {"date": "2026-11-30"}},
 {"family": "apple-m5", "memory_gb": 128, "os": "macos", "tier": "full", "read_tps": {"value": 934, "kind": "M"}, "write_tps": {"value": 80.6, "kind": "M"}, "first_token_2k_s": {"value": 2.42, "kind": "M"}, "conversations": {"value": 14, "kind": "E"}, "compare": {"date": "2026-11-30"}},
-{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11"}}
+{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11"}},
+{"family": "amd-gfx1151", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 460, "kind": "M"}, "write_tps": {"value": 38.1, "kind": "M"}, "first_token_2k_s": {"value": 3.93, "kind": "M"}, "conversations": {"value": 3, "kind": "E"}},
+{"family": "amd-gfx1151", "memory_gb": 64, "os": "linux", "tier": "entry"}
 ]}
 # --- fit-table end ---
 '
@@ -116,6 +118,20 @@ probe_gpu_cores() { # macOS: gpu-core-count of the GPU accelerator class only
         sed -n 's/.*"gpu-core-count" *= *\([0-9][0-9]*\).*/\1/p' | head -1
 }
 
+probe_strix_vram_bytes() { # BIOS carve-out of the integrated GPU only
+    [ "$OS" = linux ] || return 0
+    if [ -z "$STRIX_PCI" ]; then
+        printf '%s\n' "$CPU" | grep -Eiq 'Ryzen AI Max' || return 0
+    fi
+    if fixtures; then fx vram; return 0; fi
+    for d in /sys/bus/pci/devices/*; do
+        [ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
+        [ "$(cat "$d/vendor"):$(cat "$d/device")" = 0x1002:0x1586 ] || continue
+        if [ -r "$d/mem_info_vram_total" ]; then cat "$d/mem_info_vram_total"; fi
+        return 0
+    done
+}
+
 probe_memory_bytes() { # nominal memory as honestly as the platform allows (spec 3.3)
     if [ "$OS" = macos ]; then
         if fixtures; then fx memsize; else fit_run sysctl -n hw.memsize; fi | head -1
@@ -124,14 +140,7 @@ probe_memory_bytes() { # nominal memory as honestly as the platform allows (spec
         kb=$(printf '%s\n' "$info" | sed -n 's/^MemTotal: *\([0-9][0-9]*\).*/\1/p' | head -1)
         [ -n "$kb" ] || return 0
         # amdgpu on the Ryzen AI Max: the BIOS carve-out for the GPU is missing from MemTotal
-        vram=0
-        if ! printf '%s\n' "$CPU" | grep -Eiq 'Ryzen AI Max'; then :
-        elif fixtures; then vram=$(fx vram); else
-            for f in /sys/class/drm/card*/device/mem_info_vram_total; do
-                if [ -r "$f" ]; then vram=$((vram + $(cat "$f"))); fi
-            done
-        fi
-        awk -v kb="$kb" -v v="${vram:-0}" 'BEGIN { printf "%.0f\n", kb * 1024 + v }'
+        awk -v kb="$kb" -v v="${STRIX_VRAM:-0}" 'BEGIN { printf "%.0f\n", kb * 1024 + v }'
     fi
 }
 
@@ -217,6 +226,10 @@ family_of() { # first family whose match block fits this machine; sets FAM (a ta
             [ -n "$hit" ] || continue
         fi
         f_re=$(jstr cpu_brand_re "$line" | sed 's/\\\\/\\/g')
+        if [ -n "$STRIX_PCI" ] && [ "$(jstr id "$line")" = amd-gfx1151 ]; then
+            FAM=$line
+            break
+        fi
         if [ -n "$f_re" ]; then
             printf '%s\n' "$CPU" | grep -Eiq "$f_re" || continue
         fi
@@ -301,6 +314,7 @@ print_json() {
     printf '           "memory_gb": %s, "disk_free_gb": %s},\n' "${MEM_JSON:-null}" "${DISK_FREE:-null}"
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
+    if [ -n "$CARVEOUT_WARNING" ]; then printf ' "warning": "%s",\n' "$CARVEOUT_WARNING"; fi
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
 }
 
@@ -368,6 +382,7 @@ print_text() {
         else printf '    conversations at once: not measured yet\n'; fi
         printf '\n'
     fi
+    if [ -n "$CARVEOUT_WARNING" ]; then printf '  Warning: %s\n' "$CARVEOUT_WARNING"; fi
     case "$TIER" in
         full|entry) printf '  Next: install the node with install.sh --role node (from the latest Ragon release).\n' ;;
         *)            printf '  Next: install the client with install.sh, and use a node on your network.\n' ;;
@@ -392,6 +407,8 @@ OS_VER=$(probe_os_version)
 CPU=$(probe_cpu)
 GPU_NAME=$(probe_gpu_name)
 PCI=$(probe_pci)
+STRIX_PCI=$(printf '%s\n' "$PCI" | grep -ix '1002:1586' | head -1)
+STRIX_VRAM=$(probe_strix_vram_bytes)
 GPU_CORES=$(probe_gpu_cores)
 MEM_BYTES=$(probe_memory_bytes)
 DISK_FREE=$(probe_disk_free_gb)
@@ -406,6 +423,12 @@ if [ "$MEM_GB" = 0 ]; then
     if [ -n "$MEM_BYTES" ]; then MEM_LABEL="under $(printf '%s\n' "$SIZES" | awk '{ print $1 }') GB"; else MEM_LABEL="memory not read"; fi
 fi
 decide
+
+CARVEOUT_WARNING=
+if [ "$OS" = linux ] && [ "$(jstr id "$FAM")" = amd-gfx1151 ] && [ "$MEM_GB" -ge 64 ] &&
+    awk -v v="$STRIX_VRAM" 'BEGIN { exit !(v ~ /^[0-9]+$/ && v + 0 < 34000000000) }'; then
+    CARVEOUT_WARNING="BIOS GPU carve-out is below 34 GB. Check the UMA Frame Buffer Size before installing the node. The factory Auto setting can reserve too little GPU memory."
+fi
 
 CHIP=$CPU
 if [ -n "$FAM" ] && [ -n "$(jstr gpu_name "$FAM")" ]; then
