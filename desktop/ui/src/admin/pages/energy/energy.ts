@@ -1,36 +1,65 @@
-import type { AdminTransport } from "../../transport";
+import { needsStepUp, type AdminTransport } from "../../transport";
 
 export const periods = ["24h", "7d", "30d"] as const;
 export type Period = (typeof periods)[number];
-export interface Reading { at: string; watts: number; celsius: number }
-export interface DayEnergy { day: string; wh: number }
-export interface EnergyView { readings: Reading[]; perDay: DayEnergy[] }
+export interface Reading { at: number; watts: number | null; celsius: number | null }
+export interface DayEnergy { day: number; wh: number | null }
+export interface QuietHours { from: string; to: string }
+export interface EnergyView {
+  readings: Reading[];
+  perDay: DayEnergy[];
+  current: Reading | null;
+  quietHours: QuietHours | null;
+}
 
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const validQuietHours = (from: string, to: string): boolean => clock.test(from) && clock.test(to) && from !== to;
 
-/** Keeps the time, watts and temperature of each reading and the day's energy; any other field is dropped. */
-export function parseEnergy(summary: string): EnergyView {
-  let data: unknown;
-  try { data = JSON.parse(summary); } catch { throw new Error("report"); }
-  const d = data as { readings?: unknown; perDay?: unknown };
-  if (!Array.isArray(d?.readings) || !Array.isArray(d?.perDay)) throw new Error("report");
+const number = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+function reading(value: unknown): Reading {
+  const row = value as { ts?: unknown; watts?: unknown; temp_c?: unknown } | null;
+  const at = number(row?.ts);
+  if (at === null) throw new Error("report timestamp");
+  return { at, watts: number(row?.watts), celsius: number(row?.temp_c) };
+}
+
+function energyDay(value: unknown): DayEnergy {
+  const row = value as { day?: unknown; estimated_wh?: unknown } | null;
+  const day = number(row?.day);
+  if (day === null) throw new Error("report day");
+  return { day, wh: number(row?.estimated_wh) };
+}
+
+export function parseEnergy(fields: Record<string, unknown> | undefined): EnergyView {
+  if (!Array.isArray(fields?.series) || !Array.isArray(fields.energy_per_day)) throw new Error("report");
+  const span = fields.quiet_hours as Partial<QuietHours> | null;
+  let quietHours = null;
+  if (span !== null) {
+    if (typeof span?.from !== "string" || typeof span.to !== "string" ||
+        !validQuietHours(span.from, span.to)) throw new Error("quiet hours");
+    quietHours = { from: span.from, to: span.to };
+  }
   return {
-    readings: d.readings.map((r: Record<string, unknown>) => ({ at: typeof r?.at === "string" ? r.at : "", watts: num(r?.watts), celsius: num(r?.celsius) })),
-    perDay: d.perDay.map((r: Record<string, unknown>) => ({ day: typeof r?.day === "string" ? r.day : "", wh: num(r?.wh) })),
+    readings: fields.series.map(reading),
+    perDay: fields.energy_per_day.map(energyDay),
+    current: fields.current == null ? null : reading(fields.current),
+    quietHours,
   };
 }
 
 export async function loadEnergy(transport: AdminTransport, node: string, period: Period): Promise<EnergyView> {
-  if (!(periods as readonly string[]).includes(period)) throw new Error("period");
+  if (!periods.includes(period)) throw new Error("period");
   const answer = await transport.run({ node, action: "energy.show", inputs: { node, period } });
-  return parseEnergy(answer.summary);
+  if (needsStepUp(answer) || answer.ok === false) throw new Error("energy.show");
+  return parseEnergy(answer.fields);
 }
 
-const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
-/** Both ends are HH:MM and differ (a span may wrap midnight). */
-export const validQuietHours = (from: string, to: string): boolean => clock.test(from) && clock.test(to) && from !== to;
-
-export async function saveQuietHours(transport: AdminTransport, node: string, from: string, to: string): Promise<void> {
-  if (!validQuietHours(from, to)) throw new Error("time");
-  await transport.run({ node, action: "quiet-hours.set", inputs: { node, from, to } });
+export async function saveQuietHours(transport: AdminTransport, node: string, span: QuietHours | null): Promise<string> {
+  if (span && !validQuietHours(span.from, span.to)) throw new Error("time");
+  const { from, to } = span ?? { from: "00:00", to: "00:00" };
+  const answer = await transport.run({ node, action: "quiet-hours.set", inputs: { node, from, to } });
+  if (needsStepUp(answer) || answer.ok === false) throw new Error("quiet-hours.set");
+  return answer.summary;
 }

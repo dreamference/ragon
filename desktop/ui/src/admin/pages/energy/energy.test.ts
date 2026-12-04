@@ -1,47 +1,70 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { mockPrimary, type AdminTransport } from "../../transport";
+import { mockPrimary, type AdminTransport, type Result, type StepUpRequired } from "../../transport";
 import { EnergyPage, EnergyTables } from "./EnergyPage";
 import { loadEnergy, parseEnergy, saveQuietHours, validQuietHours } from "./energy";
 
-const body = JSON.stringify({
-  readings: [{ at: "2026-12-04T10:00", watts: 210, celsius: 61, prompt: "secret" }],
-  perDay: [{ day: "2026-12-03", wh: 4800, user: "x" }],
-});
-const stub = (summary: string, seen: unknown[] = []): AdminTransport => ({
-  ...mockPrimary(), run: async request => { seen.push(request); return { summary }; },
+const span = { from: "22:00", to: "06:00" };
+const fields = {
+  current: { ts: 120, watts: null, temp_c: -2 },
+  series: [{ ts: 60, watts: 0, temp_c: null }],
+  energy_per_day: [{ day: 0, estimated_wh: 4800, measured_wh: 50, covered_secs: 900 }],
+  quiet_hours: span,
+};
+const success = { ok: true, summary: "Energy readings", fields };
+const stub = (answer: Result | StepUpRequired, seen: unknown[] = []): AdminTransport => ({
+  ...mockPrimary(), run: async request => { seen.push(request); return answer; },
 });
 
 describe("A56 energy", () => {
-  it("keeps only time, watts, temperature and day energy", () => {
-    const v = parseEnergy(body);
-    expect(v.readings).toEqual([{ at: "2026-12-04T10:00", watts: 210, celsius: 61 }]);
-    expect(v.perDay).toEqual([{ day: "2026-12-03", wh: 4800 }]);
-    expect(() => parseEnergy("nope")).toThrow();
-    expect(() => parseEnergy("{}")).toThrow();
+  it("uses A7 fields, keeping null sensors distinct from zero", () => {
+    expect(parseEnergy(fields)).toEqual({
+      current: { at: 120, watts: null, celsius: -2 },
+      readings: [{ at: 60, watts: 0, celsius: null }],
+      perDay: [{ day: 0, wh: 4800 }],
+      quietHours: span,
+    });
+    expect(() => parseEnergy({})).toThrow();
   });
-  it("asks energy.show for the node and period, and refuses a bad period unsent", async () => {
+
+  it("asks the runner for the selected node and period", async () => {
     const seen: unknown[] = [];
-    await loadEnergy(stub(body, seen), "n1", "7d");
+    expect(await loadEnergy(stub(success, seen), "n1", "7d")).toEqual(parseEnergy(fields));
     expect(seen).toEqual([{ node: "n1", action: "energy.show", inputs: { node: "n1", period: "7d" } }]);
-    await expect(loadEnergy(stub(body, seen), "n1", "1y" as never)).rejects.toThrow();
+    await expect(loadEnergy(stub(success, seen), "n1", "1y" as never)).rejects.toThrow();
     expect(seen).toHaveLength(1);
   });
-  it("sets background quiet hours only for two different HH:MM times", async () => {
-    expect(validQuietHours("22:00", "06:00")).toBe(true);
-    for (const [a, b] of [["22:00", "22:00"], ["24:00", "01:00"], ["9:00", "10:00"], ["", ""]]) expect(validQuietHours(a, b)).toBe(false);
+
+  it("saves a different pair of HH:MM times and clears with equal endpoints", async () => {
+    expect(validQuietHours(span.from, span.to)).toBe(true);
+    for (const [a, b] of [["22:00", "22:00"], ["24:00", "01:00"], ["9:00", "10:00"], ["", ""]]) {
+      expect(validQuietHours(a, b)).toBe(false);
+    }
     const seen: unknown[] = [];
-    await saveQuietHours(stub("{}", seen), "n1", "22:00", "06:00");
-    expect(seen).toEqual([{ node: "n1", action: "quiet-hours.set", inputs: { node: "n1", from: "22:00", to: "06:00" } }]);
-    await expect(saveQuietHours(stub("{}", seen), "n1", "22:00", "22:00")).rejects.toThrow();
-    expect(seen).toHaveLength(1);
+    await saveQuietHours(stub(success, seen), "n1", span);
+    await saveQuietHours(stub(success, seen), "n1", null);
+    expect(seen).toEqual([
+      { node: "n1", action: "quiet-hours.set", inputs: { node: "n1", ...span } },
+      { node: "n1", action: "quiet-hours.set", inputs: { node: "n1", from: "00:00", to: "00:00" } },
+    ]);
   });
-  it("renders the tables, the empty state and the separate quiet-hours form", () => {
-    expect(render(h(EnergyTables, { view: parseEnergy(body) }))).toContain("4800");
-    expect(render(h(EnergyTables, { view: { readings: [], perDay: [] } }))).toContain("No readings");
-    const page = render(h(EnergyPage, { transport: stub(body), node: "n1" }));
+
+  it("refuses a failed action or unexpected step-up on either request", async () => {
+    for (const answer of [{ stepUp: "required", risk: "risky" } as const, { ok: false, summary: "Refused" }]) {
+      await expect(loadEnergy(stub(answer), "n1", "24h")).rejects.toThrow();
+      await expect(saveQuietHours(stub(answer), "n1", span)).rejects.toThrow();
+    }
+  });
+
+  it("renders current values, availability, estimates and a separate UTC form", () => {
+    const tables = render(h(EnergyTables, { view: parseEnergy(fields) }));
+    expect(tables).toContain("Current watts");
+    expect(tables).toContain("Unavailable");
+    expect(tables).toContain("1970-01-01");
+    const page = render(h(EnergyPage, { transport: stub(success), node: "n1" }));
     expect(page).toContain("Background quiet hours");
     expect(page).toContain("not the phone quiet hours");
+    expect(page).toContain("Quiet hours (UTC)");
   });
 });
