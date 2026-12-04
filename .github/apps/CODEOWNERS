@@ -61,6 +61,7 @@
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
+/contracts/ragon-rs-automations/                 @dreamference/agent
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
 /codex-tests/                                   @dreamference/agent

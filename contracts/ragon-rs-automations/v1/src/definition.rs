@@ -1,0 +1,783 @@
+//! Public Rust interface of `ragon-rs/automations` (`ragon-rs-automations@1`).
+//!
+//! Covers Phase 1 of `specs/DREAMFERENCE_RAGON_AUTOMATIONS.md`:
+//! - Upstream `automation.toml` model with unknown keys kept and format-preserving edits (§1.2, §3.1)
+//! - Heartbeat envelope, `automation_info`, and findings rules (§1.3, §4.4, §4.9)
+//! - Ragon sidecar `ragon.toml`, `scheduler.json`, and `AutomationStore` (§3.2, §4.8)
+//! - Run records `runs/<run_id>.json` (§3.2, §4.4, §4.5)
+//! - RFC 5545 RRULE parsing and due-time calculation (§6.1)
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const MAX_ID_LEN: usize = 128;
+pub const HEARTBEAT_ENVELOPE_LIMIT: usize = 3_600;
+pub const MAX_STANDALONE_PROMPT_CHARS: usize = 32_000;
+pub const MAX_PROJECTS_PER_AUTOMATION: usize = 10;
+pub const MEMORY_WARN_BYTES: u64 = 64 * 1024;
+pub const DEFAULT_MAX_MINUTES: u32 = 30;
+pub const MIN_MAX_MINUTES: u32 = 1;
+pub const MAX_MAX_MINUTES: u32 = 90;
+pub const DEFAULT_CATCH_UP_HOURS: u32 = 12;
+pub const DEFAULT_HEARTBEAT_FLOOR_MINUTES: u32 = 5;
+pub const DEFAULT_KEEP_WORKTREES: usize = 15;
+pub const RUN_RETENTION_DAYS: u32 = 90;
+pub const TRASH_RETENTION_DAYS: u32 = 30;
+
+pub const NO_FINDINGS_SENTINEL: &str = "NO_FINDINGS";
+pub const THREAD_SOURCE_AUTOMATION: &str = "automation";
+pub const TURN_TRIGGER_CRON: &str = "automation_cron_scheduled";
+pub const TURN_TRIGGER_HEARTBEAT: &str = "automation_heartbeat_scheduled";
+pub const ADDITIONAL_CONTEXT_KEY: &str = "automation_info";
+
+pub type Result<T> = std::result::Result<T, AutomationError>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutomationError {
+    InvalidId(String),
+    TomlParse(String),
+    Json(String),
+    Validation(String),
+    InvalidRrule(String),
+    NotFound(String),
+    Io(String),
+}
+
+impl fmt::Display for AutomationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidId(msg) => write!(f, "invalid automation id: {msg}"),
+            Self::TomlParse(msg) => write!(f, "TOML parse error: {msg}"),
+            Self::Json(msg) => write!(f, "JSON error: {msg}"),
+            Self::Validation(msg) => write!(f, "validation error: {msg}"),
+            Self::InvalidRrule(msg) => write!(f, "invalid RRULE: {msg}"),
+            Self::NotFound(msg) => write!(f, "not found: {msg}"),
+            Self::Io(msg) => write!(f, "I/O error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AutomationError {}
+
+impl From<std::io::Error> for AutomationError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.to_string())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AutomationKind {
+    Cron,
+    Heartbeat,
+}
+
+impl AutomationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cron => "cron",
+            Self::Heartbeat => "heartbeat",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum AutomationStatus {
+    Active,
+    Paused,
+}
+
+impl AutomationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Paused => "PAUSED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutomationCreate {
+    pub id: Option<String>,
+    pub kind: AutomationKind,
+    pub name: String,
+    pub prompt: String,
+    pub status: AutomationStatus,
+    pub rrule: String,
+    pub cwds: Vec<String>,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub target_thread_id: Option<String>,
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPatch {
+    pub kind: Option<AutomationKind>,
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    pub status: Option<AutomationStatus>,
+    pub rrule: Option<String>,
+    pub cwds: Option<Vec<String>>,
+    pub model: Option<Option<String>>,
+    pub reasoning_effort: Option<Option<String>>,
+    pub target_thread_id: Option<Option<String>>,
+    pub destination: Option<Option<String>>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AutomationFile {
+    pub version: u32,
+    pub id: String,
+    pub kind: AutomationKind,
+    pub name: String,
+    pub prompt: String,
+    pub status: AutomationStatus,
+    pub rrule: String,
+    pub cwds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub extra: BTreeMap<String, toml::Value>,
+    #[serde(skip)]
+    pub(crate) raw_toml: Option<String>,
+}
+
+impl PartialEq for AutomationFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.id == other.id
+            && self.kind == other.kind
+            && self.name == other.name
+            && self.prompt == other.prompt
+            && self.status == other.status
+            && self.rrule == other.rrule
+            && self.cwds == other.cwds
+            && self.model == other.model
+            && self.reasoning_effort == other.reasoning_effort
+            && self.target_thread_id == other.target_thread_id
+            && self.destination == other.destination
+            && self.created_at == other.created_at
+            && self.updated_at == other.updated_at
+            && self.extra == other.extra
+    }
+}
+
+impl AutomationFile {
+    pub fn new(input: AutomationCreate, now_ms: i64) -> Result<Self> {
+        crate::standin::file_new(input, now_ms)
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        crate::standin::file_parse(raw, true)
+    }
+
+    pub fn parse_lenient(raw: &str) -> Result<Self> {
+        crate::standin::file_parse(raw, false)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        crate::standin::file_validate(self)
+    }
+
+    pub fn apply_patch(&mut self, patch: &AutomationPatch, now_ms: i64) -> Result<()> {
+        crate::standin::file_apply_patch(self, patch, now_ms)
+    }
+
+    pub fn to_toml_string(&self) -> Result<String> {
+        crate::standin::file_to_toml_string(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunMode {
+    #[default]
+    Worktree,
+    Local,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatchUpPolicy {
+    #[default]
+    Once,
+    Skip,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyPolicy {
+    #[default]
+    Findings,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidecarKind {
+    Night,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NightRole {
+    Window,
+    Template,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sidecar {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_in: Option<RunMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<CatchUpPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up_hours: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SidecarKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<NightRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_end: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_of: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_queued: Option<String>,
+}
+
+impl Sidecar {
+    pub fn parse(raw: &str) -> Result<Self> {
+        crate::standin::sidecar_parse(raw)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        crate::standin::sidecar_validate(self)
+    }
+
+    pub fn to_toml_string(&self) -> Result<String> {
+        crate::standin::sidecar_to_toml_string(self)
+    }
+
+    pub fn effective_run_in(&self) -> RunMode {
+        self.run_in.unwrap_or_default()
+    }
+
+    pub fn effective_catch_up(&self) -> CatchUpPolicy {
+        self.catch_up.unwrap_or_default()
+    }
+
+    pub fn effective_catch_up_hours(&self) -> u32 {
+        self.catch_up_hours.unwrap_or(DEFAULT_CATCH_UP_HOURS)
+    }
+
+    pub fn effective_notify(&self) -> NotifyPolicy {
+        self.notify.unwrap_or_default()
+    }
+
+    pub fn effective_max_minutes(&self) -> u32 {
+        self.max_minutes.unwrap_or(DEFAULT_MAX_MINUTES)
+    }
+
+    pub fn is_night(&self) -> bool {
+        self.kind == Some(SidecarKind::Night)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchedulerState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tick_ms: Option<i64>,
+    #[serde(default)]
+    pub next_due_ms: BTreeMap<String, Option<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedAutomation {
+    pub id: String,
+    pub file: Option<AutomationFile>,
+    pub sidecar: Sidecar,
+    pub validation_error: Option<String>,
+}
+
+impl LoadedAutomation {
+    pub fn is_valid(&self) -> bool {
+        self.file.is_some() && self.validation_error.is_none()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.is_valid()
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|f| f.status == AutomationStatus::Active)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Starting,
+    Running,
+    NeedsApproval,
+    Done,
+    Failed,
+    TimedOut,
+    Skipped,
+    Missed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub run_id: String,
+    pub automation_id: String,
+    pub scheduled_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
+    pub state: RunState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_stat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<String>,
+    #[serde(default)]
+    pub findings: bool,
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub night_task_id: Option<String>,
+}
+
+impl RunRecord {
+    pub fn starting(
+        run_id: impl Into<String>,
+        automation_id: impl Into<String>,
+        scheduled_at_ms: i64,
+        started_at_ms: i64,
+        machine: Option<String>,
+    ) -> Self {
+        Self {
+            run_id: run_id.into(),
+            automation_id: automation_id.into(),
+            scheduled_at_ms,
+            started_at_ms: Some(started_at_ms),
+            ended_at_ms: None,
+            state: RunState::Starting,
+            machine,
+            thread_id: None,
+            worktree: None,
+            branch: None,
+            diff_stat: None,
+            final_message: None,
+            error: None,
+            sandbox: None,
+            approval_policy: None,
+            findings: false,
+            read: false,
+            archived: false,
+            pinned: false,
+            skip_reason: None,
+            night_task_id: None,
+        }
+    }
+
+    pub fn skipped(
+        run_id: impl Into<String>,
+        automation_id: impl Into<String>,
+        scheduled_at_ms: i64,
+        now_ms: i64,
+        machine: Option<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            run_id: run_id.into(),
+            automation_id: automation_id.into(),
+            scheduled_at_ms,
+            started_at_ms: None,
+            ended_at_ms: Some(now_ms),
+            state: RunState::Skipped,
+            machine,
+            thread_id: None,
+            worktree: None,
+            branch: None,
+            diff_stat: None,
+            final_message: None,
+            error: None,
+            sandbox: None,
+            approval_policy: None,
+            findings: false,
+            read: false,
+            archived: true,
+            pinned: false,
+            skip_reason: Some(reason.into()),
+            night_task_id: None,
+        }
+    }
+
+    pub fn missed(
+        run_id: impl Into<String>,
+        automation_id: impl Into<String>,
+        scheduled_at_ms: i64,
+        now_ms: i64,
+        machine: Option<String>,
+    ) -> Self {
+        Self {
+            run_id: run_id.into(),
+            automation_id: automation_id.into(),
+            scheduled_at_ms,
+            started_at_ms: None,
+            ended_at_ms: Some(now_ms),
+            state: RunState::Missed,
+            machine,
+            thread_id: None,
+            worktree: None,
+            branch: None,
+            diff_stat: None,
+            final_message: None,
+            error: None,
+            sandbox: None,
+            approval_policy: None,
+            findings: false,
+            read: false,
+            archived: true,
+            pinned: false,
+            skip_reason: None,
+            night_task_id: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RruleFreq {
+    Minutely,
+    Hourly,
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RruleWeekday {
+    Mo,
+    Tu,
+    We,
+    Th,
+    Fr,
+    Sa,
+    Su,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByDayRule {
+    pub ordinal: Option<i8>,
+    pub weekday: RruleWeekday,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedRrule {
+    pub freq: RruleFreq,
+    pub interval: u32,
+    pub count: Option<u32>,
+    pub until_ms: Option<i64>,
+    pub by_second: Vec<u8>,
+    pub by_minute: Vec<u8>,
+    pub by_hour: Vec<u8>,
+    pub by_day: Vec<ByDayRule>,
+    pub by_month_day: Vec<i8>,
+    pub by_month: Vec<u8>,
+    pub by_set_pos: Vec<i16>,
+    pub had_prefix: bool,
+    pub rounded_bysecond: bool,
+}
+
+pub fn parse_rrule(rrule: &str) -> Result<ParsedRrule> {
+    crate::standin::parse_rrule(rrule)
+}
+
+pub fn next_occurrences(
+    rrule: &str,
+    tz: &str,
+    anchor_ms: i64,
+    after_ms: i64,
+    limit: usize,
+    min_interval_minutes: Option<u32>,
+) -> Result<Vec<i64>> {
+    crate::standin::next_occurrences(rrule, tz, anchor_ms, after_ms, limit, min_interval_minutes)
+}
+
+pub fn next_due_time(
+    rrule: &str,
+    tz: &str,
+    anchor_ms: i64,
+    after_ms: i64,
+    min_interval_minutes: Option<u32>,
+) -> Result<Option<i64>> {
+    Ok(
+        next_occurrences(rrule, tz, anchor_ms, after_ms, 1, min_interval_minutes)?
+            .into_iter()
+            .next(),
+    )
+}
+
+pub fn due_between(
+    rrule: &str,
+    tz: &str,
+    anchor_ms: i64,
+    after_ms: i64,
+    up_to_ms: i64,
+    min_interval_minutes: Option<u32>,
+) -> Result<Vec<i64>> {
+    crate::standin::due_between(
+        rrule,
+        tz,
+        anchor_ms,
+        after_ms,
+        up_to_ms,
+        min_interval_minutes,
+    )
+}
+
+pub fn validate_automation_id(id: &str) -> Result<()> {
+    crate::standin::validate_automation_id(id)
+}
+
+pub fn make_automation_id(name: &str) -> String {
+    crate::standin::make_automation_id(name)
+}
+
+pub fn make_run_id(now_ms: i64) -> String {
+    crate::standin::make_run_id(now_ms)
+}
+
+pub fn format_heartbeat_envelope(
+    automation_id: &str,
+    current_time_iso: &str,
+    instructions: &str,
+) -> Result<String> {
+    crate::standin::format_heartbeat_envelope(automation_id, current_time_iso, instructions)
+}
+
+/// Validates that `instructions` fits inside the 3,600-unit heartbeat envelope for any
+/// RFC 3339 timestamp up to 35 characters (`YYYY-MM-DDTHH:MM:SS.999999999+00:00`).
+pub fn validate_heartbeat_prompt(automation_id: &str, instructions: &str) -> Result<()> {
+    crate::standin::validate_heartbeat_prompt(automation_id, instructions)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutomationInfo<'a> {
+    pub automation_id: &'a str,
+    pub name: &'a str,
+    pub run_id: &'a str,
+    pub scheduled_time_iso: &'a str,
+    pub memory_path: &'a Path,
+    pub memory_bytes: u64,
+}
+
+pub fn format_automation_info(info: &AutomationInfo<'_>) -> String {
+    crate::standin::format_automation_info(info)
+}
+
+pub fn has_findings(worktree_changed: bool, final_message: &str) -> bool {
+    crate::standin::has_findings(worktree_changed, final_message)
+}
+
+#[derive(Clone, Debug)]
+pub struct AutomationStore {
+    pub(crate) codex_home: PathBuf,
+}
+
+impl AutomationStore {
+    pub fn new(codex_home: impl Into<PathBuf>) -> Self {
+        crate::standin::store_new(codex_home.into())
+    }
+
+    pub fn codex_home(&self) -> &Path {
+        &self.codex_home
+    }
+
+    pub fn automations_root(&self) -> PathBuf {
+        self.codex_home.join("automations")
+    }
+
+    pub fn automation_dir(&self, id: &str) -> PathBuf {
+        self.automations_root().join(id)
+    }
+
+    pub fn automation_toml_path(&self, id: &str) -> PathBuf {
+        self.automation_dir(id).join("automation.toml")
+    }
+
+    pub fn memory_md_path(&self, id: &str) -> PathBuf {
+        self.automation_dir(id).join("memory.md")
+    }
+
+    pub fn sidecars_root(&self) -> PathBuf {
+        self.codex_home.join("ragon-automations")
+    }
+
+    pub fn sidecar_dir(&self, id: &str) -> PathBuf {
+        self.sidecars_root().join(id)
+    }
+
+    pub fn sidecar_toml_path(&self, id: &str) -> PathBuf {
+        self.sidecar_dir(id).join("ragon.toml")
+    }
+
+    pub fn runs_dir(&self, id: &str) -> PathBuf {
+        self.sidecar_dir(id).join("runs")
+    }
+
+    pub fn run_record_path(&self, id: &str, run_id: &str) -> PathBuf {
+        self.runs_dir(id).join(format!("{run_id}.json"))
+    }
+
+    pub fn scheduler_state_path(&self) -> PathBuf {
+        self.sidecars_root().join("scheduler.json")
+    }
+
+    pub fn lock_path(&self) -> PathBuf {
+        self.sidecars_root().join(".lock")
+    }
+
+    pub fn trash_dir(&self) -> PathBuf {
+        self.codex_home.join("automations-trash")
+    }
+
+    pub fn list(&self) -> Result<Vec<LoadedAutomation>> {
+        crate::standin::store_list(self)
+    }
+
+    pub fn load(&self, id: &str) -> Result<LoadedAutomation> {
+        crate::standin::store_load(self, id)
+    }
+
+    pub fn create(
+        &self,
+        file: &AutomationFile,
+        sidecar: Option<&Sidecar>,
+    ) -> Result<LoadedAutomation> {
+        crate::standin::store_create(self, file, sidecar)
+    }
+
+    pub fn save_file(&self, file: &AutomationFile) -> Result<()> {
+        crate::standin::store_save_file(self, file)
+    }
+
+    pub fn update(
+        &self,
+        id: &str,
+        patch: &AutomationPatch,
+        sidecar: Option<&Sidecar>,
+        now_ms: i64,
+    ) -> Result<LoadedAutomation> {
+        crate::standin::store_update(self, id, patch, sidecar, now_ms)
+    }
+
+    pub fn save_sidecar(&self, id: &str, sidecar: &Sidecar) -> Result<()> {
+        crate::standin::store_save_sidecar(self, id, sidecar)
+    }
+
+    pub fn ensure_memory_file(&self, id: &str) -> Result<PathBuf> {
+        crate::standin::store_ensure_memory_file(self, id)
+    }
+
+    pub fn remove_to_trash(&self, id: &str, now_ms: i64) -> Result<PathBuf> {
+        crate::standin::store_remove_to_trash(self, id, now_ms)
+    }
+
+    pub fn prune_trash(&self, now_ms: i64) -> Result<usize> {
+        crate::standin::store_prune_trash(self, now_ms)
+    }
+
+    pub fn import_from_upstream(
+        &self,
+        upstream_codex_home: &Path,
+        now_ms: i64,
+    ) -> Result<Vec<String>> {
+        crate::standin::store_import_from_upstream(self, upstream_codex_home, now_ms)
+    }
+
+    pub fn save_run(&self, record: &RunRecord) -> Result<()> {
+        crate::standin::store_save_run(self, record)
+    }
+
+    pub fn load_run(&self, automation_id: &str, run_id: &str) -> Result<RunRecord> {
+        crate::standin::store_load_run(self, automation_id, run_id)
+    }
+
+    pub fn find_run(&self, run_id: &str) -> Result<RunRecord> {
+        crate::standin::store_find_run(self, run_id)
+    }
+
+    pub fn list_runs(
+        &self,
+        automation_id: Option<&str>,
+        after_ms: Option<i64>,
+    ) -> Result<Vec<RunRecord>> {
+        crate::standin::store_list_runs(self, automation_id, after_ms)
+    }
+
+    pub fn prune_runs(&self, now_ms: i64) -> Result<usize> {
+        crate::standin::store_prune_runs(self, now_ms)
+    }
+
+    pub fn load_scheduler_state(&self) -> Result<SchedulerState> {
+        crate::standin::store_load_scheduler_state(self)
+    }
+
+    pub fn save_scheduler_state(&self, state: &SchedulerState) -> Result<()> {
+        crate::standin::store_save_scheduler_state(self, state)
+    }
+}
