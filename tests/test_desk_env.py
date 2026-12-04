@@ -817,6 +817,31 @@ def test_desk_check_word_text_only_checks_headings_placeholders_and_images(desk)
     assert "View each image" not in result.stdout
 
 
+def test_desk_check_word_body_outline_overrides_heading_inheritance(desk):
+    import docx
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    word = docx.Document()
+    paragraph = word.add_paragraph("Direct body override", style="Heading 3")
+    body_style = word.styles.add_style("BodyOverride", WD_STYLE_TYPE.PARAGRAPH)
+    body_style.base_style = word.styles["Heading 3"]
+    derived = word.styles.add_style("DerivedBody", WD_STYLE_TYPE.PARAGRAPH)
+    derived.base_style = body_style
+    word.add_paragraph("Inherited body override", style=derived)
+    for properties in (paragraph._p.get_or_add_pPr(), body_style.element.get_or_add_pPr()):
+        outline = OxmlElement("w:outlineLvl")
+        outline.set(qn("w:val"), "9")
+        properties.append(outline)
+
+    path = desk.root.parent / "body.docx"
+    word.save(path)
+    result = _check(desk, path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Heading level" not in result.stdout
+
+
 def _office_output(desk, **outputs):
     """Stand in for LibreOffice while exercising the same conversion profile and dispatcher."""
     desk.host_tool(
@@ -913,6 +938,22 @@ def test_desk_check_slides_uses_rendered_text_and_checks_placeholders(desk):
     assert "Slide 3 has no title" in result.stdout
     assert f"text in {overflow.name!r} is clipped or extends beyond its box" in result.stdout
     assert f"Slide 1: text in {box.name!r}" not in result.stdout
+
+
+def test_desk_check_slides_content_placeholder_does_not_supply_title(desk):
+    import pptx
+
+    deck = pptx.Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    title = slide.shapes.title
+    title.element.getparent().remove(title.element)
+    slide.placeholders[1].text = "First bullet\nSecond bullet"
+    path = desk.root.parent / "untitled.pptx"
+    deck.save(path)
+
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Slide 1 has no title." in result.stdout
 
 
 def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
@@ -1032,6 +1073,27 @@ def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
         assert ImageChops.difference(img_a, img_b).getbbox() is not None
 
 
+@pytest.mark.parametrize("override", ["custom-ragon-docs", "./custom-ragon-docs"])
+def test_desk_check_relative_extractor_override_ignores_path(desk, override):
+    import docx
+
+    path = desk.root.parent / "report.docx"
+    document = docx.Document()
+    document.add_paragraph("Library fallback text")
+    document.save(path)
+    desk.host_tool("custom-ragon-docs", "print('unexpected PATH lookup')")
+    _executable(
+        desk.root.parent / "custom-ragon-docs",
+        f"#!{sys.executable}\n"
+        'print(\'{"pages": [{"page": 1, "text": "Local extractor text"}]}\')\n',
+    )
+    desk.env["RAGON_DOCS_BIN"] = override
+
+    result = _check(desk, path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Local extractor text" in result.stdout
+
+
 def test_desk_check_word_converted_pages_include_empty_pages(desk):
     import docx
     import pypdfium2  # noqa: F401
@@ -1101,3 +1163,32 @@ def test_desk_check_spreadsheet_without_office_uses_syntax_and_sheet_markers(des
     )
     ref_result = _check(desk, products)
     assert ref_result.returncode == 0, ref_result.stdout + ref_result.stderr
+
+
+def test_desk_check_spreadsheet_rejects_adjacent_operands_and_accepts_references(desk):
+    import openpyxl
+
+    path = desk.root.parent / "references.xlsx"
+    book = openpyxl.Workbook()
+    for row, formula in enumerate(
+        (
+            '=1+"x"2',
+            "=1 2",
+            "=(1)(2)",
+            "=SUM(A1:B3 B2:C4)",
+            "=SUM((A1,A3))",
+            "=SUM(A1 : B2)",
+            "=SUM(INDEX(A:A,1):A3)",
+            "=IF(TRUE,,--1%)",
+            "=SUM({1,2;3,4})",
+        ),
+        1,
+    ):
+        book.active.cell(row, 5, formula)
+    book.save(path)
+
+    result = _check(desk, path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert [line for line in result.stdout.splitlines() if "invalid formula syntax" in line] == [
+        f"- Sheet!E{row} has invalid formula syntax." for row in (1, 2, 3)
+    ]
