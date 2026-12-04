@@ -58,7 +58,13 @@ function useFileBytes(props: FileViewProps): [Bytes, () => void, () => void] {
   return [bytes, () => void load(), () => setForce(true)];
 }
 
-export function ArtifactView(props: FileViewProps & { onOpenFile: (path: string) => void; onPreview?: (path: string) => void }) {
+interface ArtifactViewProps extends FileViewProps {
+  onOpenFile: (path: string) => void;
+  onPreview?: (path: string) => void;
+  allowLocalReference?: (path: string) => boolean;
+}
+
+export function ArtifactView(props: ArtifactViewProps) {
   const kind = artifactKind(props.path) as ArtifactKind;
   const [mode, setMode] = useState<"rendered" | "source">(kind === "latex" ? "source" : "rendered");
   const sourceAvailable = hasSource(props.path);
@@ -76,7 +82,7 @@ export function ArtifactView(props: FileViewProps & { onOpenFile: (path: string)
   );
 }
 
-function Rendered(props: FileViewProps & { kind: ArtifactKind; onOpenFile: (path: string) => void; onPreview?: (path: string) => void }) {
+function Rendered(props: ArtifactViewProps & { kind: ArtifactKind }) {
   if (props.kind === "office") return <OfficeArtifact path={props.path} root={props.root} />;
   return <FileRendered {...props} />;
 }
@@ -112,7 +118,7 @@ function OfficeArtifact(props: { path: string; root: string | null }) {
   );
 }
 
-function FileRendered(props: FileViewProps & { kind: ArtifactKind; onOpenFile: (path: string) => void; onPreview?: (path: string) => void }) {
+function FileRendered(props: ArtifactViewProps & { kind: ArtifactKind }) {
   const [bytes, reload, force] = useFileBytes(props);
   if (bytes.status === "loading") return <p className="empty small">Reading…</p>;
   if (bytes.status === "error") return <div className="notice">{bytes.message}</div>;
@@ -223,10 +229,10 @@ function PdfArtifact(props: { data: Uint8Array<ArrayBuffer>; stamp: number }) {
 }
 
 /** Markdown or HTML: rendered into a shadow root, local images read through the server, local links opened in a tab. */
-function DocumentArtifact(props: FileViewProps & { data: Uint8Array<ArrayBuffer>; kind: "markdown" | "html"; onOpenFile: (path: string) => void; onPreview?: (path: string) => void }) {
+function DocumentArtifact(props: ArtifactViewProps & { data: Uint8Array<ArrayBuffer>; kind: "markdown" | "html" }) {
   const host = useRef<HTMLDivElement>(null);
   const [removed, setRemoved] = useState(0);
-  const { client, path, onOpenFile } = props;
+  const { client, path, onOpenFile, allowLocalReference } = props;
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -252,7 +258,7 @@ function DocumentArtifact(props: FileViewProps & { data: Uint8Array<ArrayBuffer>
     // Images: a local one read through the server; a remote one stays its alt text (nothing leaves the machine).
     for (const image of [...shadow.querySelectorAll<HTMLImageElement>("img[data-ref], img[data-local]")]) {
       const local = image.dataset.local ?? localReference(path, image.dataset.ref ?? "");
-      if (!local) {
+      if (!local || allowLocalReference?.(local) === false) {
         image.replaceWith(Object.assign(document.createElement("span"), { className: "image-alt", textContent: `[${image.alt || "image"}]` }));
         continue;
       }
@@ -269,7 +275,7 @@ function DocumentArtifact(props: FileViewProps & { data: Uint8Array<ArrayBuffer>
       if (!target) return;
       event.preventDefault();
       const local = localReference(path, target.dataset.href ?? "");
-      if (local) onOpenFile(local);
+      if (local && allowLocalReference?.(local) !== false) onOpenFile(local);
     };
     shadow.addEventListener("click", onClick);
     return () => {
@@ -277,7 +283,7 @@ function DocumentArtifact(props: FileViewProps & { data: Uint8Array<ArrayBuffer>
       shadow.removeEventListener("click", onClick);
       for (const url of urls) URL.revokeObjectURL(url);
     };
-  }, [props.data, props.kind, path, client, onOpenFile]);
+  }, [props.data, props.kind, path, client, onOpenFile, allowLocalReference]);
   return (
     <div className="document-artifact">
       {props.kind === "html" ? (

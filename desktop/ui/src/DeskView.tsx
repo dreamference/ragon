@@ -3,7 +3,7 @@
 // offered as default and created on first use, and the three-column plain workspace (Files, Preview
 // with "What Ragon made" and "What Ragon looked at", and Steps with "Show details").
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { ArtifactView } from "./ArtifactView";
 import { artifactKind } from "./artifacts";
@@ -14,6 +14,7 @@ import {
   DeskFolderSession,
   deskFileList,
   ensureDeskFolder,
+  inTaskFolder,
   type DeskFileEntry,
   type DeskSnapshot,
   type FolderViewMode,
@@ -160,6 +161,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
   refresh: () => void;
 }) {
   const { root, client, listen, snapshot: snap, openDirs, selectFile, toggleSubfolder } = props;
+  const allowLocalReference = useCallback((path: string) => inTaskFolder(root, path), [root]);
   const renderTree = (entries: DeskFileEntry[], depth: number): ReactNode => {
     if (entries.length === 0) {
       return <p className="empty small desk-empty">{depth === 0 ? "No documents in this folder yet." : "Empty"}</p>;
@@ -260,6 +262,7 @@ export function DeskWorkspaceContent(props: Omit<DeskWorkspaceProps, "turns" | "
                   notice={props.notice}
                   onMention={props.onMention}
                   onOpenFile={selectFile}
+                  allowLocalReference={allowLocalReference}
                 />
               ) : (
                 <FileView

@@ -2,8 +2,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, ensureDeskFolder, folderViewMode, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -150,6 +151,12 @@ describe("the plain Work view", () => {
     } finally {
       session.stop();
     }
+  });
+
+  it("keeps local document references inside the task folder", () => {
+    const document = root + "/exports/report.html";
+    expect(inTaskFolder(root, localReference(document, "../images/chart.png")!)).toBe(true);
+    expect(inTaskFolder(root, localReference(document, "../../other/chart.png")!)).toBe(false);
   });
 
   it("creates the default folder on selection and reuses it on subsequent selections", async () => {

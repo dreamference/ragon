@@ -770,7 +770,7 @@ export class DeskFolderSession {
     const { listings, marks, present, producedFile } = this.compute();
     const files = deskFileList(this.root, listings[this.root] ?? [], marks);
     const chosen = this.chosenFile && present.has(this.chosenFile) ? this.chosenFile : null;
-    const selectedFile = chosen ?? producedFile ?? files.find((entry) => !entry.isDirectory && entry.mark !== "removed")?.path ?? null;
+    const selectedFile = chosen ?? producedFile;
     return {
       listings, marks, files, producedFile, selectedFile,
       checkPages: checkRenderedPages(this.root, this.turns, selectedFile),
