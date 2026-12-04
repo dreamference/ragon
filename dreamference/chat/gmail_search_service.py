@@ -172,6 +172,9 @@ MAX_RESULT_LIMIT: Final[int] = 20
 # How much of a message body to return. Long threads are quoted repeatedly, and the tail is almost
 # always older quoted copies of what is already above it.
 MAX_BODY_CHARACTERS: Final[int] = 20_000
+MAX_ATTACHMENT_SAVE_BYTES: Final[int] = 25 * 1024 * 1024
+ATTACHMENT_INFIX: Final[str] = "/attachment/"
+DRIVE_SAVE_SEGMENT: Final[str] = "save"
 
 SERVICE_PORT: Final[int] = 8000
 
@@ -1163,15 +1166,20 @@ class GmailSearchService:
         return found.group(1).decode("ascii") if found else ""
 
     @classmethod
-    def _fetch_body(cls, connection: imaplib.IMAP4_SSL, uid: str) -> dict[str, Any]:
+    def _fetch_body(
+        cls, connection: imaplib.IMAP4_SSL, uid: str, attachment: int | None = None
+    ) -> dict[str, Any]:
         """Reads one message in full, without marking it read.
 
         Args:
             connection (imaplib.IMAP4_SSL): A connection with a folder selected.
             uid (str): The message's UID in that folder.
+            attachment (int | None): The number of one attachment (from the `attachments` list),
+                to return its bytes instead of the text.
 
         Returns:
-            Dict[str, Any]: The headers and the plain-text body, or an `error`.
+            Dict[str, Any]: The headers, the plain-text body and the attachment list; or `name`,
+                `type` and `data` of the attachment asked for; or an `error`.
         """
         try:
             status, fetched = connection.uid("FETCH", uid, "(X-GM-MSGID BODY.PEEK[])")
@@ -1185,7 +1193,18 @@ class GmailSearchService:
         if status != IMAP_OK or not raw:
             return {"error": "Message could not be read."}
         parsed = email.message_from_bytes(raw)
+        attachments = cls._attachments(parsed)
+        if attachment is not None:
+            return cls._attachment_bytes(attachments, attachment)
         return {
+            "attachments": [
+                {
+                    "number": number,
+                    "name": cls._decode_header(part.get_filename() or ""),
+                    "type": part.get_content_type(),
+                }
+                for number, part in enumerate(attachments, 1)
+            ],
             "id": cls._message_id(prefix),
             "from": cls._decode_header(parsed.get("From", "")),
             "to": cls._decode_header(parsed.get("To", "")),
@@ -1193,6 +1212,41 @@ class GmailSearchService:
             "date": cls._decode_header(parsed.get("Date", "")),
             "body": cls._extract_text(parsed)[:MAX_BODY_CHARACTERS],
         }
+
+    @classmethod
+    def _attachment_bytes(cls, attachments: list[Message], number: int) -> dict[str, Any]:
+        """Returns one attachment's name, type and bytes, within the cap.
+
+        Args:
+            attachments (list[Message]): The message's attachment parts.
+            number (int): The 1-based number asked for.
+
+        Returns:
+            dict[str, Any]: `name`, `type`, `data`; or `error`.
+        """
+        if not 1 <= number <= len(attachments):
+            return {"error": "That message has no attachment with that number."}
+        part = attachments[number - 1]
+        data = part.get_payload(decode=True) or b""
+        if len(data) > MAX_ATTACHMENT_SAVE_BYTES:
+            return {"error": "The attachment is larger than 25 MiB."}
+        return {
+            "name": cls._decode_header(part.get_filename() or "") or "attachment",
+            "type": part.get_content_type(),
+            "data": data,
+        }
+
+    @classmethod
+    def _attachments(cls, message: Message) -> list[Message]:
+        """Lists a message's attachment parts in document order, numbered from 1 by position.
+
+        Args:
+            message (Message): The parsed message.
+
+        Returns:
+            list[Message]: The parts that carry a file name.
+        """
+        return [part for part in message.walk() if not part.is_multipart() and part.get_filename()]
 
     @classmethod
     def workspace(cls, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
@@ -1229,8 +1283,15 @@ class GmailSearchService:
                 if terms
                 else {"error": "q is required"}
             )
-        if path.startswith("/drive/file/") and len(segments) == DRIVE_FILE_SEGMENT_COUNT:
-            return GoogleWorkspaceReader.drive_read(accounts, segments[1])
+        if (
+            path.startswith(("/drive/file/", "/drive/save/"))
+            and len(segments) == DRIVE_FILE_SEGMENT_COUNT
+        ):
+            return (
+                GoogleWorkspaceReader.drive_save(accounts, segments[1], arg("format"))
+                if segments[0] == DRIVE_SAVE_SEGMENT
+                else GoogleWorkspaceReader.drive_read(accounts, segments[1])
+            )
         if path == CALENDAR_EVENTS_PATH:
             now = time.time()
             start = arg("from") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
@@ -1248,8 +1309,16 @@ class GmailSearchService:
         return {"error": "not found"}
 
     @classmethod
-    def message(cls, message_id: str) -> dict[str, Any]:
-        """Reads one message body."""
+    def message(cls, message_id: str, attachment: int | None = None) -> dict[str, Any]:
+        """Reads one message body, or one of its attachments (`gmail_save_attachment`).
+
+        Args:
+            message_id (str): `"<account>|<id>"` or the bare id.
+            attachment (int | None): The attachment number, to get its bytes instead.
+
+        Returns:
+            dict[str, Any]: The message, the attachment, or an `error`.
+        """
         if MESSAGE_ID_SEPARATOR in message_id:
             email, real_id = message_id.split("|", 1)
         else:
@@ -1265,7 +1334,7 @@ class GmailSearchService:
 
         # Every account was logged in to find the one holding the message; all are logged out.
         try:
-            return cls._find_message(connections, email, real_id)
+            return cls._find_message(connections, email, real_id, attachment)
         finally:
             for conn in connections.values():
                 cls._logout(conn)
@@ -1283,7 +1352,11 @@ class GmailSearchService:
 
     @classmethod
     def _find_message(
-        cls, connections: dict[str, imaplib.IMAP4_SSL], email: str | None, real_id: str
+        cls,
+        connections: dict[str, imaplib.IMAP4_SSL],
+        email: str | None,
+        real_id: str,
+        attachment: int | None = None,
     ) -> dict[str, Any]:
         """Reads a message from the account named, or from the first account that holds it.
 
@@ -1291,33 +1364,35 @@ class GmailSearchService:
             connections (dict[str, imaplib.IMAP4_SSL]): Open mailboxes by address.
             email (str | None): The account the message id came from, when it says.
             real_id (str): Gmail's message id, digits only.
+            attachment (int | None): The attachment number, to read its bytes instead.
 
         Returns:
             dict[str, Any]: Headers and `body`, or an error.
         """
         if email and email in connections:
             try:
-                found = cls._read_by_gmail_id(connections[email], real_id)
+                found = cls._read_by_gmail_id(connections[email], real_id, attachment)
             except MAILBOX_ERRORS as e:
                 return {"error": str(e)}
             return found if found is not None else {"error": "Message not found"}
 
         for conn in connections.values():
             with contextlib.suppress(*MAILBOX_ERRORS):
-                found = cls._read_by_gmail_id(conn, real_id)
+                found = cls._read_by_gmail_id(conn, real_id, attachment)
                 if found and KEY_ERROR not in found:
                     return found
         return {"error": "Message not found"}
 
     @classmethod
     def _read_by_gmail_id(
-        cls, connection: imaplib.IMAP4_SSL, real_id: str
+        cls, connection: imaplib.IMAP4_SSL, real_id: str, attachment: int | None = None
     ) -> dict[str, Any] | None:
         """Reads the message with a Gmail id from one mailbox.
 
         Args:
             connection (imaplib.IMAP4_SSL): A connection with a folder selected.
             real_id (str): Gmail's message id, digits only.
+            attachment (int | None): The attachment number, to read its bytes instead.
 
         Returns:
             dict[str, Any] | None: What `_fetch_body` read, or None when the mailbox does not hold it.
@@ -1325,7 +1400,7 @@ class GmailSearchService:
         status, data = connection.uid("SEARCH", None, "X-GM-MSGID", real_id)  # type: ignore[arg-type]  # None means no charset
         if status != IMAP_OK or not data[0]:
             return None
-        return cls._fetch_body(connection, data[0].split()[0].decode("ascii"))
+        return cls._fetch_body(connection, data[0].split()[0].decode("ascii"), attachment)
 
     @classmethod
     def _close(cls, connection: imaplib.IMAP4_SSL) -> None:
@@ -1489,6 +1564,24 @@ class GmailSearchService:
                 self.send_header("Content-Length", str(len(encoded)))
                 self.end_headers()
                 self.wfile.write(encoded)
+
+            def _reply_file(self, answer: dict[str, Any]) -> None:
+                """Answers with a file's bytes, or with the JSON error."""
+                data = answer.get("data")
+                if not isinstance(data, bytes):
+                    self._reply(200, answer if KEY_ERROR in answer else {"error": "No file."})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header(
+                    "X-Ragon-File-Name", urllib.parse.quote(str(answer.get("name", "")), safe="")
+                )
+                self.send_header(
+                    "X-Ragon-File-Type", str(answer.get("type", "")).replace("\n", " ")
+                )
+                self.end_headers()
+                self.wfile.write(data)
 
             def _redirect(self, location: str) -> None:
                 self.send_response(302)
@@ -1680,8 +1773,18 @@ class GmailSearchService:
                 """Answers the routes that read the user's data, behind the shared secret."""
                 if path == SEARCH_PATH:
                     self._search(query)
+                elif path.startswith("/drive/save/"):
+                    self._reply_file(cls.workspace(path, query))
                 elif path.startswith(("/drive/", "/calendar/")):
                     self._reply(200, cls.workspace(path, query))
+                elif path.startswith("/message/") and ATTACHMENT_INFIX in path:
+                    # `/message/<id>/attachment/<n>`: the file's bytes, for the launcher to save.
+                    ident, _, number = path[len("/message/") :].partition(ATTACHMENT_INFIX)
+                    self._reply_file(
+                        cls.message(urllib.parse.unquote(ident), int(number))
+                        if number.isdigit()
+                        else {"error": "The attachment number must be a number."}
+                    )
                 elif path.startswith("/message/"):
                     # Decoded: a client may percent-encode the `@` and `|` in "<account>|<id>".
                     message_id = urllib.parse.unquote(path.rsplit("/", 1)[-1])

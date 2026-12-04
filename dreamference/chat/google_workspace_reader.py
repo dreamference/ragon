@@ -35,6 +35,22 @@ MAX_TEXT_CHARACTERS: Final[int] = 20_000
 # A plain-text file is downloaded whole only below this; Google refuses exports over 10 MB anyway.
 MAX_DOWNLOAD_BYTES: Final[int] = 1024 * 1024
 
+MAX_DRIVE_SAVE_BYTES: Final[int] = 50 * 1024 * 1024
+KEY_ERROR: Final[str] = "error"
+
+# What `drive_save` exports a Google file as (specs/DREAMFERENCE_RAGON_DESK_WORK.md §8.1).
+SAVE_FORMATS: Final[dict[str, tuple[str, str]]] = {
+    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+    "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+    "pptx": ("application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+    "pdf": ("application/pdf", "pdf"),
+}
+SAVE_DEFAULTS: Final[dict[str, str]] = {
+    "application/vnd.google-apps.document": "docx",
+    "application/vnd.google-apps.spreadsheet": "xlsx",
+    "application/vnd.google-apps.presentation": "pptx",
+}
+
 # Google Workspace types and what each is exported as.
 EXPORT_TYPES: Final[dict[str, str]] = {
     "application/vnd.google-apps.document": "text/plain",
@@ -245,6 +261,84 @@ class GoogleWorkspaceReader:
             "modified": meta.get("modifiedTime", ""),
             "text": text[:MAX_TEXT_CHARACTERS],
         }
+
+    @classmethod
+    def _save_target(cls, meta: dict[str, Any], quoted: str, fmt: str) -> dict[str, str]:
+        """Chooses what to download: an export of a Google file, or a binary file's own bytes.
+
+        Args:
+            meta (dict[str, Any]): The file's `name`, `mimeType` and `size`.
+            quoted (str): The percent-encoded file id.
+            fmt (str): The format asked for, or empty.
+
+        Returns:
+            dict[str, str]: `name`, `type` and `url`; or `error`.
+        """
+        mime = meta.get("mimeType", "")
+        name = meta.get("name", "") or "download"
+        if not mime.startswith("application/vnd.google-apps."):
+            if fmt:
+                return {
+                    "error": f"{name} is not a Google file: it is saved as it is, without a format."
+                }
+            if int(meta.get("size") or 0) > MAX_DRIVE_SAVE_BYTES:
+                return {"error": "The file is larger than 50 MiB."}
+            url = f"{DRIVE_API}/files/{quoted}?alt=media&supportsAllDrives=true"
+            return {"name": name, "type": mime, "url": url}
+        chosen = fmt or SAVE_DEFAULTS.get(mime, "pdf")
+        if chosen not in SAVE_FORMATS:
+            return {"error": "format must be docx, xlsx, pptx or pdf."}
+        out_mime, extension = SAVE_FORMATS[chosen]
+        if not name.lower().endswith("." + extension):
+            name = f"{name}.{extension}"
+        query = urllib.parse.urlencode({"mimeType": out_mime})
+        return {"name": name, "type": out_mime, "url": f"{DRIVE_API}/files/{quoted}/export?{query}"}
+
+    @classmethod
+    def drive_save(
+        cls, accounts: list[Account], qualified_id: str, fmt: str = ""
+    ) -> dict[str, Any]:
+        """Fetches one file's bytes: a Google file exported, a binary file as it is.
+
+        The service runs in a container, so it returns the bytes and the launcher's MCP server
+        writes them into the thread's folder.
+
+        Args:
+            accounts (List[Account]): Connected accounts with fresh access tokens.
+            qualified_id (str): `"<account>|<file id>"`, as `drive_search` returned it.
+            fmt (str): `docx`, `xlsx`, `pptx` or `pdf` for a Google file; empty for the default.
+
+        Returns:
+            Dict[str, Any]: `name`, `type` and `data` (bytes), or `error`.
+        """
+        account, file_id = cls._split(accounts, DRIVE_SCOPE, qualified_id)
+        if account is None or not file_id:
+            return {"error": "No connected account with Drive access holds that file."}
+        token = account["access_token"]
+        quoted = urllib.parse.quote(file_id, safe="")
+        status, meta = cls._get(
+            f"{DRIVE_API}/files/{quoted}?supportsAllDrives=true&fields=id,name,mimeType,size", token
+        )
+        if status != HTTP_OK:
+            return {"error": meta.get("error", f"HTTP {status}")}
+        target = cls._save_target(meta, quoted, fmt)
+        if KEY_ERROR in target:
+            return target
+        name, out_mime, url = target["name"], target["type"], target["url"]
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        try:
+            with cls.opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                data = response.read(MAX_DRIVE_SAVE_BYTES + 1)
+        except (urllib.error.URLError, OSError) as error:
+            code = getattr(error, "code", None)
+            return {
+                "error": f"Drive refused the download (HTTP {code})."
+                if code
+                else "Drive could not be reached."
+            }
+        if len(data) > MAX_DRIVE_SAVE_BYTES:
+            return {"error": "The file is larger than 50 MiB."}
+        return {"name": name, "type": out_mime, "data": data}
 
     @classmethod
     def _calendars(cls, account: Account) -> tuple[list[str], str | None]:

@@ -15,11 +15,37 @@ pub const AUTH_HEADER: &str = "X-Ragon-Gmail-Token";
 /// a guard against a runaway, not a limit a correct answer reaches.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
+/// The largest file a download reads: the 50 MiB cap of `drive_save` and its headers.
+pub const MAX_DOWNLOAD_BYTES: usize = 51 * 1024 * 1024;
+
+/// What a download answered: the status, the file's name and type from the service's headers, and the bytes.
+pub struct Download {
+    /// The HTTP status.
+    pub status: u16,
+    /// `X-Ragon-File-Name`, percent-decoded; empty when absent.
+    pub name: String,
+    /// `X-Ragon-File-Type`; empty when absent.
+    pub content_type: String,
+    /// The body.
+    pub body: Vec<u8>,
+}
+
 /// Sends `GET path` to `addr` and returns the status code and the body.
 ///
 /// Args: `secret` goes in [`AUTH_HEADER`] when given; `timeout` bounds the connect, each read and
 /// each write.
 pub fn get(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<(u16, String), String> {
+    let raw = fetch(addr, path, secret, timeout, MAX_RESPONSE_BYTES)?;
+    parse_response(&raw)
+}
+
+/// Like [`get`], for a file: the body stays bytes and at most [`MAX_DOWNLOAD_BYTES`] are read.
+pub fn download(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<Download, String> {
+    let raw = fetch(addr, path, secret, timeout, MAX_DOWNLOAD_BYTES)?;
+    parse_download(&raw)
+}
+
+fn fetch(addr: &str, path: &str, secret: Option<&str>, timeout: Duration, max: usize) -> Result<Vec<u8>, String> {
     let target = addr
         .to_socket_addrs()
         .map_err(|error| format!("bad address {addr}: {error}"))?
@@ -36,10 +62,56 @@ pub fn get(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> R
     stream.write_all(request.as_bytes()).map_err(|error| error.to_string())?;
     let mut raw = Vec::new();
     stream
-        .take(MAX_RESPONSE_BYTES as u64)
+        .take(max as u64)
         .read_to_end(&mut raw)
         .map_err(|error| error.to_string())?;
-    parse_response(&raw)
+    Ok(raw)
+}
+
+/// Splits a raw response for a download; a body that reached the read cap is refused as truncated.
+pub fn parse_download(raw: &[u8]) -> Result<Download, String> {
+    if raw.len() >= MAX_DOWNLOAD_BYTES {
+        return Err("the file is larger than 50 MiB".into());
+    }
+    let split = raw.windows(4).position(|window| window == b"\r\n\r\n").ok_or("no end of headers")?;
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or("no status line")?;
+    let header = |wanted: &str| {
+        head.lines().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim().eq_ignore_ascii_case(wanted).then(|| value.trim().to_string())
+        })
+    };
+    Ok(Download {
+        status,
+        name: decode(&header("x-ragon-file-name").unwrap_or_default()),
+        content_type: header("x-ragon-file-type").unwrap_or_default(),
+        body: raw[split + 4..].to_vec(),
+    })
+}
+
+/// Reverses [`encode`].
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(value) = text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(value);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Splits a raw HTTP response into its status code and body (chunked bodies are decoded).
@@ -100,6 +172,15 @@ pub fn encode(text: &str) -> String {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn a_download_keeps_its_bytes_name_and_type() {
+        let raw = b"HTTP/1.0 200 OK\r\nX-Ragon-File-Name: a%20b.pdf\r\nX-Ragon-File-Type: application/pdf\r\n\r\n\x00\xff%PDF";
+        let got = parse_download(raw).expect("parsed");
+        assert_eq!((got.status, got.name.as_str(), got.content_type.as_str()), (200, "a b.pdf", "application/pdf"));
+        assert_eq!(got.body, b"\x00\xff%PDF");
+        assert!(parse_download(&vec![b'x'; MAX_DOWNLOAD_BYTES]).is_err());
+    }
 
     #[test]
     fn plain_and_chunked_bodies() {
