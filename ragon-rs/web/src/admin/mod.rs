@@ -730,7 +730,48 @@ fn resolve(server: &Server, caller: &Caller, action: &str, inputs: &Value) -> cr
     effective
 }
 
-/// What a reset's answer may not carry: the link goes to the person's own chat only (T21).
+/// Whether admin/run can start a job. Keep the inline-only actions in step with
+/// SECRET_OUTPUT in the Python runner and job store.
+fn runs_as_job(action: &str, long: bool, cuts: bool) -> bool {
+    (long || cuts)
+        && !matches!(
+            action,
+            "admin.key.mint"
+                | "chat.pair-code"
+                | "chat.telegram.pair"
+                | "forge.password"
+                | "matrix.add-user"
+                | "node.join-code"
+                | "node.service-key.rotate"
+                | "node.user.invite"
+                | "node.user.key"
+                | "node.user.reset"
+                | "remote.code"
+                | "second-step.confirm"
+                | "second-step.enrol"
+                | "signal.pair-code"
+                | "signal.setup"
+        )
+}
+
+/// Takes the one-time output before constructing the replayable result.
+fn take_once(action: &str, inputs: &Value, result: &mut Value, ok: bool) -> Option<Value> {
+    let once = result.as_object_mut()?.remove("once")?;
+    if !ok {
+        return None;
+    }
+    if action == "node.user.reset" {
+        // The member checks that the target has no bound chat. At this boundary
+        // only an explicit hand-over request can receive the link.
+        if inputs["handOver"] != true || inputs.get("channel").is_some() {
+            return None;
+        }
+        return once["link"].as_str().map(|link| json!({ "link": link }));
+    }
+    Some(once)
+}
+
+/// Scrubs any reset link or code from the public result (T21).
 fn scrub(action: &str, result: &Value) -> Value {
     if action != "node.user.reset" {
         return result.clone();
@@ -863,7 +904,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
-    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: runs_as_job(&action, effective.long, effective.cuts), admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let outcome = if action.starts_with("admin.key.") {
         key_actions::run(server, caller, headers, &action, &inputs).await
     } else {
@@ -892,12 +933,12 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             answer(StatusCode::ACCEPTED, first)
         }
-        RunAnswer::Done { result } => {
+        RunAnswer::Done { mut result } => {
             release();
             let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
             write(if ok { "ok" } else { "failed" }, None);
-            let mut result = scrub(&action, &result);
-            let once = result.as_object_mut().and_then(|fields| fields.remove("once"));
+            let once = take_once(&action, &inputs, &mut result, ok);
+            let result = scrub(&action, &result);
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             if let Some(once) = once {
@@ -916,6 +957,56 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             admin.state().forget(&caller.user_id, &nonce);
             write("failed", None);
             failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+        }
+    }
+}
+
+#[cfg(test)]
+mod once_tests {
+    use super::{runs_as_job, scrub, take_once};
+    use serde_json::json;
+
+    #[test]
+    fn one_time_actions_use_the_inline_route_even_when_long_or_cutting() {
+        assert!(!runs_as_job("signal.setup", true, false));
+        assert!(!runs_as_job("node.join-code", false, true));
+        assert!(runs_as_job("server.start", true, false));
+        assert!(runs_as_job("cert.revoke", false, true));
+        assert!(!runs_as_job("chat.stop", false, false));
+    }
+
+    #[test]
+    fn one_time_output_is_extracted_from_the_replayable_result() {
+        let mut result = json!({ "ok": true, "once": { "qr": "fixture-pairing-value" } });
+        let once = take_once("signal.setup", &json!({}), &mut result, true);
+        assert_eq!(once, Some(json!({ "qr": "fixture-pairing-value" })));
+        assert_eq!(result, json!({ "ok": true }));
+    }
+
+    #[test]
+    fn only_a_successful_reset_handover_can_return_a_link() {
+        let link = "https://example.invalid/reset#fixture-link";
+        for (inputs, ok, allowed) in [
+            (json!({ "handOver": true }), true, true),
+            (json!({ "handOver": true }), false, false),
+            (json!({ "channel": "signal" }), true, false),
+            (json!({ "channel": "signal", "handOver": true }), true, false),
+            (json!({}), true, false),
+        ] {
+            let mut result = json!({
+                "ok": ok,
+                "once": { "link": link },
+                "fields": { "link": link },
+                "log": [link]
+            });
+            assert_eq!(
+                take_once("node.user.reset", &inputs, &mut result, ok),
+                allowed.then(|| json!({ "link": link })),
+            );
+            assert_eq!(
+                scrub("node.user.reset", &result),
+                json!({ "ok": ok, "fields": {}, "log": [] }),
+            );
         }
     }
 }

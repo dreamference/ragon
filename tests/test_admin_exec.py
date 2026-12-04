@@ -105,6 +105,54 @@ def test_t12_secrets_and_once_stay_out_of_every_recorded_place(monkeypatch):
     assert "hf_SECRET_9" not in json.dumps(shown)
 
 
+@pytest.mark.parametrize("ok", [True, False])
+def test_admin_exec_delivers_one_time_results_from_a_long_action(monkeypatch, ok):
+    qr, code = "planted-pairing-qr", "planted-pairing-code"
+
+    def setup(inputs):
+        AdminRunner.emit_once("code", code)
+        print(f"Pairing values: {qr} {code}")
+        return {
+            "ok": ok,
+            "summary": f"Pairing code: {code}",
+            "fields": {"preview": [qr]},
+            "once": {"qr": {"value": qr}},
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "signal.setup", setup)
+    monkeypatch.setattr(AdminRunner, "platform_name", lambda: "linux")
+    monkeypatch.setattr(AdminRunner, "airgap_level", lambda: "off")
+    request = {
+        "action": "signal.setup",
+        "inputs": {"voice": False, "refresh": False, "dryRun": False},
+    }
+    sink = io.StringIO()
+
+    assert AdminRunner.main(io.StringIO(json.dumps(request)), sink) == 0
+    answer = json.loads(sink.getvalue())
+    assert answer["ok"] is ok
+    assert answer.pop("once") == ({"code": code, "qr": {"value": qr}} if ok else {})
+    public = json.dumps(answer)
+    assert qr not in public and code not in public
+    assert answer["log"] == ["Pairing values: <secret> <secret>"]
+
+
+def test_emitting_a_one_time_value_requires_an_inline_caller():
+    with pytest.raises(RuntimeError, match="requires a synchronous one-time result") as error:
+        AdminRunner.emit_once("code", "planted-pairing-code")
+    assert "planted-pairing-code" not in str(error.value)
+
+
+def test_signal_setup_without_a_structured_handler_is_greyed_out(monkeypatch):
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: pytest.fail("ran"))
+    answer = AdminRunner.run(
+        {"action": "signal.setup", "inputs": {"voice": False, "refresh": False, "dryRun": False}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert answer["greyed"] is True and answer["once"] == {}
+
+
 def test_t12_a_failure_names_no_message_and_drops_once(monkeypatch):
     def command(namespace):
         AdminRunner.emit_once("code", "LEAK")

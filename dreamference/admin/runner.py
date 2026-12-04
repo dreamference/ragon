@@ -29,7 +29,7 @@ from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
-from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.jobs import ONCE_FIELD, SECRET_OUTPUT, SYNC_ONLY_ERROR, AdminJobs
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
@@ -96,26 +96,6 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
 )
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
-# Actions whose output is a secret shown once: greyed until a result function of their own hands
-# the secret over through `emit_once` (a printed line would reach `log` and `summary`).
-SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
-    {
-        "node.join-code",
-        "node.user.invite",
-        "node.user.key",
-        "node.user.reset",
-        "node.service-key.rotate",
-        "remote.code",
-        "chat.telegram.pair",
-        "signal.pair-code",
-        "second-step.enrol",
-        "second-step.confirm",
-        "chat.pair-code",
-        "forge.password",
-        "admin.key.mint",
-        "matrix.add-user",
-    }
-)
 # `noKey` actions whose output holds no secret.
 NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
@@ -229,8 +209,9 @@ class AdminRunner:
             value: The secret; it never reaches the log, a record or the audit.
         """
         bag = cls._once.get()
-        if bag is not None:
-            bag[key] = value
+        if bag is None:
+            raise RuntimeError(SYNC_ONLY_ERROR)
+        bag[key] = value
 
     @classmethod
     def _refused(cls, why: str, **extra: object) -> dict[str, Any]:
@@ -629,14 +610,15 @@ class AdminRunner:
         grey = cls.platform_answer(action, platform)
         if reason is None and grey is not None:
             return grey
-        if reason is None and action in SECRET_OUTPUT and cls.handler(action) is None:
-            reason = cls._text("secret_output")
         if reason is None:
             down = cls.airgap_level() != AIRGAP_OFF if airgapped is None else airgapped
             if catalogue.effective(action, inputs, section)["network"] and down:
                 return cls._refused(cls._text("airgapped"), refused="airgapped")
-            if cls.handler(action) is None and not cls.wired(action, inputs):
-                reason = cls._text("not_wired")
+            if cls.handler(action) is None:
+                if action in SECRET_OUTPUT:
+                    reason = cls._text("secret_output")
+                elif not cls.wired(action, inputs):
+                    reason = cls._text("not_wired")
         if reason is None:
             return None
         return cls._refused(reason, greyed=True, reason=reason)
@@ -679,6 +661,7 @@ class AdminRunner:
             try:
                 with cls._captured(sink):
                     result, summary = cls._invoke(action, inputs, namespace)
+                    ok = result.get("ok", True) is not False
             except SystemExit as stop:
                 if stop.code not in (0, None):
                     ok, summary = False, cls._text("exited", code=str(stop.code))
@@ -689,16 +672,31 @@ class AdminRunner:
             sink.flush()
             sink.seek(0)
             text = sink.read()
-        hidden = [*secrets, *[str(v) for v in bag.values()]]
+        returned_once = result.get(ONCE_FIELD, {})
+        if not isinstance(returned_once, dict):
+            return cls._refused(cls._text("failed"))
+        hidden = [*secrets, *cls._once_values(bag), *cls._once_values(returned_once)]
+        fields = AdminJobs.scrub(result.get("fields", {}), {secret: secret for secret in hidden})
         log = cls._clean(text, hidden)
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
         return {
             "ok": ok,
             "summary": cls._scrub(summary, hidden),
-            "fields": result.get("fields", {}) if ok else {},
+            "fields": fields if ok else {},
             "log": log,
-            "once": bag if ok else {},
+            ONCE_FIELD: {**bag, **returned_once} if ok else {},
         }
+
+    @classmethod
+    def _once_values(cls, value: object) -> Iterator[str]:
+        if isinstance(value, dict):
+            for item in value.values():
+                yield from cls._once_values(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from cls._once_values(item)
+        elif value is not None:
+            yield str(value)
 
     @classmethod
     def _invoke(
