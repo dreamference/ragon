@@ -175,8 +175,7 @@ RELEASE_PRINT = "SHA256:jJFz+58pRIsOwhybW+1STmSODE+gA2rz9OnqIsVxukI"
 
 
 @pytest.fixture
-def install_root(tmp_path, monkeypatch):
-
+def helper_root(tmp_path, monkeypatch):
     sbin, sudoers_d = tmp_path / "sbin", tmp_path / "sudoers.d"
     for folder in (sbin, sudoers_d):
         folder.mkdir(mode=0o755)
@@ -186,7 +185,6 @@ def install_root(tmp_path, monkeypatch):
     monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
     monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
     monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
-    monkeypatch.setattr(HostRootHelper, "desktop_profile", classmethod(lambda cls: PROFILE))
     calls, answers = [], {}
 
     def recorder(argv, **kwargs):
@@ -197,6 +195,12 @@ def install_root(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", recorder)
     return {"sbin": sbin, "sudoers.d": sudoers_d, "calls": calls, "answers": answers}
+
+
+@pytest.fixture
+def install_root(helper_root, monkeypatch):
+    monkeypatch.setattr(HostRootHelper, "desktop_profile", classmethod(lambda cls: PROFILE))
+    return helper_root
 
 
 def _cli(argv, monkeypatch, euid=0, sudo_user="agent", platform="linux"):
@@ -470,6 +474,79 @@ def test_a_folder_on_the_way_not_owned_by_root_is_refused(install_root, monkeypa
 
 
 # Spec §6.2 rule 1: install pins the content the verbs may trust; status shows fingerprints.
+
+
+@pytest.fixture
+def desktop_release_binary(helper_root, tmp_path, monkeypatch):
+    binary = tmp_path / "usr/lib/ragon/Ragon"
+    binary.parent.mkdir(parents=True)
+    for folder in (binary.parent, binary.parent.parent, tmp_path / "usr"):
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "desktop_release_binary", binary)
+    return binary
+
+
+def test_install_pins_the_system_package_desktop_profile(
+    helper_root, desktop_release_binary, monkeypatch, capsys
+):
+    desktop_release_binary.touch()
+    desktop_release_binary.chmod(0o755)
+
+    assert _cli(["install"], monkeypatch) == 0
+    text = (helper_root["sbin"] / "ragon-node-root").read_text()
+    profile = HostRootHelper.installed_pins(text)["desktop_profile"]
+    assert 'profile ragon "/usr/lib/ragon/Ragon" flags=(unconfined)' in profile
+    assert "  userns," in profile
+    assert "  include if exists <local/ragon>" in profile
+    assert "apparmor_parser -r /etc/apparmor.d/ragon\n" in text
+    assert "No desktop profile was pinned" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("layout", ["checkout", "per-user release"])
+def test_install_reports_no_desktop_profile_without_a_system_package(
+    layout, helper_root, desktop_release_binary, tmp_path, monkeypatch, capsys
+):
+    from dreamference.chat import desktop_runner
+
+    source = tmp_path / "desktop/electron"
+    user_app = tmp_path / "local/share/dreamference/ragon/app/Ragon"
+    binary = source / "node_modules/electron/dist/electron" if layout == "checkout" else user_app
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o755)
+    monkeypatch.setattr(desktop_runner, "ELECTRON_DIR", source)
+
+    # Replace a previously pinned checkout profile, then report its absence on a no-op reinstall.
+    helper = helper_root["sbin"] / "ragon-node-root"
+    helper.write_text(HostRootHelper.render(desktop_profile=PROFILE))
+    helper.chmod(0o755)
+    for _ in range(2):
+        assert _cli(["install"], monkeypatch) == 0
+        assert HostRootHelper.installed_pins(helper.read_text())["desktop_profile"] == ""
+        assert "No desktop profile was pinned" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "unsafe", ["writable binary", "writable parent", "symlink", "non-executable"]
+)
+def test_desktop_profile_refuses_an_unsafe_system_package_path(
+    unsafe, desktop_release_binary, tmp_path
+):
+    binary = desktop_release_binary
+    if unsafe == "symlink":
+        target = tmp_path / "other"
+        target.touch(mode=0o755)
+        binary.symlink_to(target)
+    else:
+        binary.touch()
+        binary.chmod(0o755)
+        if unsafe == "writable parent":
+            binary.parent.parent.chmod(0o775)
+        elif unsafe == "writable binary":
+            binary.chmod(0o775)
+        else:
+            binary.chmod(0o644)
+
+    assert HostRootHelper.desktop_profile() == ""
 
 
 def test_install_pins_the_release_keys_the_package_list_the_profile_and_the_ticket_key(

@@ -44,6 +44,18 @@ from typing import Any, Final
 from dreamference.vllm_server.host_root_helper_refusal import HelperRefusedError
 
 HELPER_PATH: Final[str] = "/usr/local/sbin/ragon-node-root"
+# The system .deb installs this executable and policy (desktop/electron/linux/postinst).
+# Keep the package's profile name and destination so AppArmor has one attachment for it.
+DESKTOP_RELEASE_BINARY: Final[Path] = Path("/usr/lib/ragon/Ragon")
+DESKTOP_RELEASE_PROFILE_PATH: Final[str] = "/etc/apparmor.d/ragon"
+DESKTOP_RELEASE_PROFILE: Final[str] = (
+    "abi <abi/4.0>,\n"
+    "include <tunables/global>\n\n"
+    f'profile ragon "{DESKTOP_RELEASE_BINARY}" flags=(unconfined) {{\n'
+    "  userns,\n"
+    "  include if exists <local/ragon>\n"
+    "}\n"
+)
 # Each verb is one step of `HostSafetySetup`; `sysctl` takes one of the two names it raises.
 VERBS: Final[tuple[str, ...]] = (
     "probe",
@@ -625,6 +637,7 @@ class HostRootHelper:
 
     helper_path: str = HELPER_PATH
     sudoers_path: str = SUDOERS_PATH
+    desktop_release_binary: Path = DESKTOP_RELEASE_BINARY
     root_uid: int = 0
     root_gid: int = 0
     # The folder chain is checked from each file's folder up to this one, inclusive.
@@ -709,7 +722,11 @@ class HostRootHelper:
             "SERVICE_PATH": shlex.quote(str(NodeServiceFile.service_path)),
             "BRIDGE_BINARY": shlex.quote(BRIDGE_BINARY),
             "BRIDGE_UNIT_PATH": shlex.quote(BRIDGE_UNIT_PATH),
-            "DESKTOP_PROFILE_PATH": shlex.quote(APPARMOR_PROFILE_PATH),
+            "DESKTOP_PROFILE_PATH": shlex.quote(
+                DESKTOP_RELEASE_PROFILE_PATH
+                if desktop_profile == DESKTOP_RELEASE_PROFILE
+                else APPARMOR_PROFILE_PATH
+            ),
             "OVERLAY_CA_PATH": shlex.quote(OVERLAY_CA_PATH),
             "OVERLAY_PACKAGE": shlex.quote(OVERLAY_PACKAGE),
             "RELEASE_BIN": shlex.quote(RELEASE_BIN),
@@ -842,20 +859,25 @@ class HostRootHelper:
 
     @classmethod
     def desktop_profile(cls) -> str:
-        """Return the desktop app's sandbox profile for the binaries this node runs.
-
-        The text `ragon-admin desktop install` writes; empty when it cannot be built here.
+        """Return the built-in profile for a trusted system desktop release.
 
         Returns:
-            str: The AppArmor profile text, or "".
+            str: The AppArmor profile text, or "" when the system binary is absent or unsafe.
         """
+        binary = cls.desktop_release_binary
         try:
-            from dreamference.chat.desktop_installer import DesktopInstaller
-            from dreamference.chat.desktop_runner import DesktopRunner
-
-            return DesktopInstaller.apparmor_profile(DesktopRunner.dev_binaries())
-        except (ImportError, OSError, ValueError):
+            cls._trusted_directory(binary.parent)
+            info = binary.lstat()
+        except (HelperRefusedError, OSError):
             return ""
+        if (
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == cls.root_uid
+            and info.st_mode & stat.S_IXOTH
+            and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            return DESKTOP_RELEASE_PROFILE
+        return ""
 
     @classmethod
     def user_node_id(cls, user: str) -> str | None:
