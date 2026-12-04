@@ -633,6 +633,17 @@ def _pid_alive(pid: int) -> bool:
 
 
 def test_killed_caller_group_terminates_conversion_cleans_profile_and_frees_lock(desk, tmp_path):
+    def acquire_released_lock(lock_handle, deadline):
+        # The supervisor can hold the lock until it exits after removing the profile.
+        while True:
+            try:
+                fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+
     ready = tmp_path / "ready.json"
     desk.host_tool(
         "soffice",
@@ -688,7 +699,7 @@ def test_killed_caller_group_terminates_conversion_cleans_profile_and_frees_lock
         assert not any(_pid_alive(pid) for pid in recorded_pids), recorded_pids
         assert not profile_dir.exists()
         with (desk.root / ".conversion.lock").open("rb") as lock_handle:
-            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire_released_lock(lock_handle, cleanup_deadline)
             fcntl.flock(lock_handle, fcntl.LOCK_UN)
     finally:
         with contextlib.suppress(ProcessLookupError, PermissionError):
