@@ -98,6 +98,7 @@ fn run_repos_cli(args: &[String]) -> i32 {
 /// and returns the spec §2.2 secondary refusal sentence when this command must be refused before
 /// `use_ragon_home()` creates `~/.ragon` or `arg0` writes helper files.
 pub fn secondary_refusal_for_argv<I, S>(
+    mut command: clap::Command,
     argv: I,
     home: &Path,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
@@ -106,21 +107,17 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let words: Vec<String> = argv
-        .into_iter()
+    let argv = argv.into_iter().map(|arg| arg.as_ref().to_owned()).collect();
+    let argv = crate::refine::without_flags(argv);
+    let argv = crate::compat::without_flag(argv);
+    let (argv, _) = crate::adapter::without_flag(argv);
+    let words: Vec<_> = argv
+        .iter()
         .skip(1)
-        .map(|arg| arg.as_ref().to_str().map(ToOwned::to_owned))
-        .collect::<Option<Vec<_>>>()?;
-    let mut index = 0;
-    while let Some(word) = words.get(index).map(String::as_str) {
-        if !word.starts_with('-') {
-            break;
-        }
-        index += 1;
-        if matches!(word, "-c" | "--config" | "-p" | "--profile" | "-m" | "--model" | "-C" | "--cd" | "--local-provider" | "--compat") {
-            index += 1;
-        }
-    }
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    command.build();
+    let index = crate::first_positional(&command, &words)?;
     if words.get(index).map(String::as_str) != Some("chat") {
         return None;
     }
@@ -129,17 +126,18 @@ where
 
 /// Refuses `ragon chat start|serve|<adapter> setup` on a secondary at the very start of `main()`,
 /// before `~/.ragon` creation, `.codex` migration, `arg0`, or `CODEX_HOME` validation.
-pub fn exit_if_secondary_bridge_argv<I, S>(argv: I)
+pub fn exit_if_secondary_bridge_argv<I, S>(command: clap::Command, argv: I)
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    exit_if_secondary_bridge_argv_with_browse(argv, &|id| {
+    exit_if_secondary_bridge_argv_with_browse(command, argv, &|id| {
         crate::node::browse_name_by_id(id, std::time::Duration::from_secs(2))
     });
 }
 
-pub fn exit_if_secondary_bridge_argv_with_browse<I, S>(
+fn exit_if_secondary_bridge_argv_with_browse<I, S>(
+    command: clap::Command,
     argv: I,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) where
@@ -149,7 +147,7 @@ pub fn exit_if_secondary_bridge_argv_with_browse<I, S>(
     let Some(home) = ragon_node_locator::home_dir() else {
         return;
     };
-    if let Some(refusal) = secondary_refusal_for_argv(argv, &home, browse) {
+    if let Some(refusal) = secondary_refusal_for_argv(command, argv, &home, browse) {
         eprintln!("{refusal}");
         std::process::exit(2);
     }
@@ -294,6 +292,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn startup_command() -> clap::Command {
+        clap::Command::new("ragon")
+            .arg(clap::Arg::new("config").short('c').num_args(1))
+            .arg(clap::Arg::new("enable").long("enable").num_args(1))
+    }
+
     #[test]
     fn startup_argv_guard_refuses_secondary_chat_before_creating_or_migrating_ragon_home() {
         let scratch = std::env::temp_dir().join(format!("ragon-chat-startup-{}", std::process::id()));
@@ -312,15 +316,16 @@ mod tests {
             (&["ragon", "chat", "serve"], "ragon chat serve"),
             (&["ragon", "--oss", "chat", "telegram", "setup"], "ragon chat telegram setup"),
             (&["ragon", "-c", "a=1", "chat", "discord", "setup"], "ragon chat discord setup"),
+            (&["ragon", "--enable", "test", "--adapter", "test", "chat", "start"], "ragon chat start"),
         ] {
             assert_eq!(
-                secondary_refusal_for_argv(argv, &home, &|_| Some("primary-box".to_string())),
+                secondary_refusal_for_argv(startup_command(), argv, &home, &|_| Some("primary-box".to_string())),
                 Some(format!(
                     "Phone bridges run only on the primary node, primary-box; run `{rendered}` there."
                 ))
             );
             assert_eq!(
-                secondary_refusal_for_argv(argv, &home, &|_| None),
+                secondary_refusal_for_argv(startup_command(), argv, &home, &|_| None),
                 Some(format!(
                     "Phone bridges run only on the primary node, node-7c1e0c7a; run `{rendered}` there."
                 ))
@@ -328,11 +333,11 @@ mod tests {
         }
         assert!(!home.join(".ragon").exists());
         assert_eq!(
-            secondary_refusal_for_argv(&["ragon", "chat", "status"], &home, &|_| panic!("no browse")),
+            secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "status"], &home, &|_| panic!("no browse")),
             None
         );
         assert_eq!(
-            secondary_refusal_for_argv(&["ragon", "chat", "stop"], &home, &|_| panic!("no browse")),
+            secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "stop"], &home, &|_| panic!("no browse")),
             None
         );
         let _ = std::fs::remove_dir_all(&scratch);
@@ -344,14 +349,14 @@ mod tests {
         if let Ok(home_str) = std::env::var(CHILD_ENV) {
             // Point HOME at the scratch secondary home and CODEX_HOME at a relative path that
             // `find_codex_home()` would reject if reached.
-            unsafe {
-                std::env::set_var("HOME", &home_str);
-                std::env::set_var("CODEX_HOME", "relative-invalid-codex-home");
-            }
-            exit_if_secondary_bridge_argv_with_browse(["ragon", "chat", "start"], &|_| {
-                Some("primary-box".to_string())
+            assert!(!home_str.is_empty());
+            crate::home::use_ragon_home_with_guard(|| {
+                exit_if_secondary_bridge_argv_with_browse(
+                    startup_command(),
+                    ["ragon", "chat", "start"],
+                    &|_| Some("Test Primary".to_string()),
+                )
             });
-            crate::home::use_ragon_home();
             std::process::exit(0);
         }
 
@@ -369,12 +374,14 @@ mod tests {
             .arg("chat::tests::real_use_ragon_home_exits_2_on_secondary_chat_without_touching_disk_or_codex_home")
             .arg("--nocapture")
             .env(CHILD_ENV, &home)
+            .env("HOME", &home)
+            .env("CODEX_HOME", "relative-invalid-codex-home")
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
-            "Phone bridges run only on the primary node, primary-box; run `ragon chat start` there.\n"
+            "Phone bridges run only on the primary node, Test Primary; run `ragon chat start` there.\n"
         );
         assert!(!home.join(".ragon").exists());
         let _ = std::fs::remove_dir_all(&scratch);
