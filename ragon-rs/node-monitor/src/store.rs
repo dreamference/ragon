@@ -50,7 +50,9 @@ impl Store {
                  PRIMARY KEY(item, ts)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS rollup_1h(ts INTEGER NOT NULL, item TEXT NOT NULL,
                  n INTEGER NOT NULL, worst TEXT NOT NULL, rank INTEGER NOT NULL,
-                 PRIMARY KEY(item, ts)) WITHOUT ROWID;",
+                 PRIMARY KEY(item, ts)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS fleet_alert_state(id INTEGER PRIMARY KEY CHECK(id = 1),
+                 snapshot TEXT NOT NULL);",
         )
         .map_err(err)?;
         conn.execute_batch(crate::metrics::SCHEMA).map_err(err)?;
@@ -58,6 +60,42 @@ impl Store {
             conn,
             cap_bytes: CAP_BYTES,
         })
+    }
+
+    /// Resume fleet alert rules from their last checkpoint.
+    pub fn load_fleet_alerts(
+        &self,
+        cfg: crate::fleet_alerts::Config,
+    ) -> io::Result<crate::fleet_alerts::Alerts> {
+        use rusqlite::OptionalExtension;
+        let snapshot: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT snapshot FROM fleet_alert_state WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        match snapshot {
+            Some(data) => serde_json::from_str(&data)
+                .map(|state| crate::fleet_alerts::Alerts::restore(cfg, state))
+                .map_err(io::Error::other),
+            None => Ok(crate::fleet_alerts::Alerts::new(cfg)),
+        }
+    }
+
+    /// Checkpoint the episodes and their delivery state together.
+    pub fn save_fleet_alerts(&self, alerts: &crate::fleet_alerts::Alerts) -> io::Result<()> {
+        let snapshot = serde_json::to_string(&alerts.state).map_err(io::Error::other)?;
+        self.conn
+            .execute(
+                "INSERT INTO fleet_alert_state(id, snapshot) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot",
+                [snapshot],
+            )
+            .map_err(err)?;
+        Ok(())
     }
 
     /// The connection, for the metrics history (`crate::metrics`), which shares the file.
