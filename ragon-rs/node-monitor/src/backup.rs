@@ -6,14 +6,18 @@
 //! folder on the root disk); it is readable and not empty; the newest entry is young enough; it is
 //! larger than zero; there is room for two more. Only names, sizes and times are read: nothing is
 //! opened, no key or passphrase is touched and no backup tool runs. A destination on a network
-//! mount is read through a child process with a deadline by a later row (FM-08b); `network_mount`
-//! tells that row which sources need it.
+//! mount is read through a child process with a deadline.
 
+use crate::child_probe::{DEADLINE, MountProbes};
 use crate::fleet_config::FleetConfig;
 use crate::host::{BackupEntries, Host};
 use crate::{Item, State, Weight};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
+use std::path::Path;
+use std::time::Instant;
 
 const HOUR: u64 = 3600;
 /// The forge backs up nightly (`ragon-forge-backup.timer`).
@@ -22,11 +26,19 @@ const FORGE_EVERY_SECS: u64 = 24 * HOUR;
 const MAX_ENTRIES: usize = 5000;
 const MAX_DEPTH: usize = 32;
 
+/// Where the monitor learned about a backup destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    Forge,
+    Admin,
+    File,
+}
+
 /// Where one backup lives and how often it should be new.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
-    /// `forge`, `admin` or `file` (the additions file).
-    pub origin: &'static str,
+    pub origin: Origin,
     pub path: String,
     /// Whether the destination should be a mount point.
     pub mount: bool,
@@ -98,7 +110,7 @@ fn forge_source(host: &dyn Host) -> io::Result<Option<Source>> {
         Some(_) => return Err(io::Error::new(ErrorKind::InvalidData, "invalid forge role")),
     };
     Ok(Some(Source {
-        origin: "forge",
+        origin: Origin::Forge,
         path: format!("{home}/.local/share/dreamference/forge/{folder}"),
         mount: false,
         every_secs,
@@ -131,7 +143,7 @@ pub fn sources(
             .iter()
             .filter(|b| b.node == node)
             .map(|b| Source {
-                origin: "file",
+                origin: Origin::File,
                 path: b.path.clone(),
                 mount: b.mount,
                 every_secs: Some(b.every_secs),
@@ -190,25 +202,18 @@ pub fn is_network_fs(fstype: &str) -> bool {
 
 /// The mount a path sits on: the longest mount point that is the path or its parent.
 pub fn mount_of<'a>(table: &'a [MountEntry], path: &str) -> Option<&'a MountEntry> {
-    let path = path.trim_end_matches('/');
+    let path = Path::new(path);
     table
         .iter()
-        .filter(|m| {
-            let p = m.point.trim_end_matches('/');
-            p.is_empty() || path == p || path.starts_with(&format!("{p}/"))
-        })
+        .filter(|m| path.starts_with(&m.point))
         .max_by_key(|m| (m.point.len(), is_network_fs(&m.fstype)))
 }
 
-/// Whether a source is read over the network (decided from the mount table, never by touching it).
-pub fn network_mount(host: &dyn Host, source: &Source) -> bool {
-    let table = host
-        .read_file("/proc/self/mountinfo")
-        .map(|t| parse_mountinfo(&t));
-    table
-        .ok()
-        .and_then(|t| mount_of(&t, &source.path).map(|m| is_network_fs(&m.fstype)))
-        .unwrap_or(false)
+/// The network mount containing a source, decided without accessing the destination.
+fn network_mount<'a>(table: &'a [MountEntry], source: &Source) -> Option<&'a str> {
+    mount_of(table, &source.path)
+        .filter(|m| is_network_fs(&m.fstype))
+        .map(|m| m.point.as_str())
 }
 
 fn red(source: &Source, why: impl Into<String>) -> Item {
@@ -216,7 +221,7 @@ fn red(source: &Source, why: impl Into<String>) -> Item {
         .with_values(json!({"origin": source.origin, "path": source.path}))
 }
 
-fn item_name(source: &Source) -> String {
+pub(crate) fn item_name(source: &Source) -> String {
     format!("backup:{}", source.path)
 }
 
@@ -304,7 +309,7 @@ fn newest(
     let mut newest: Option<Newest> = None;
     for name in names {
         let name = name?;
-        if source.origin == "forge" && name.starts_with(".receiving-") {
+        if source.origin == Origin::Forge && name.starts_with(".receiving-") {
             continue;
         }
         has_entries = true;
@@ -343,14 +348,13 @@ fn no_receipts(source: &Source) -> Item {
 
 /// Probes one source: the six checks in order, stopping at the first red. A bare automount is
 /// checked before stat so the probe can report it without triggering the mount.
-pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
+pub(crate) fn probe_source(host: &dyn Host, source: &Source) -> Item {
     let dest = &source.path;
     let mount = source.mount.then(|| {
         let table = parse_mountinfo(&host.read_file("/proc/self/mountinfo")?);
-        let want = dest.trim_end_matches('/');
         let mounted = table
             .iter()
-            .any(|m| m.point.trim_end_matches('/') == want && m.fstype != "autofs");
+            .any(|m| Path::new(&m.point) == Path::new(dest) && m.fstype != "autofs");
         let autofs = mount_of(&table, dest).is_some_and(|m| m.fstype == "autofs");
         Ok::<_, io::Error>((mounted, autofs))
     });
@@ -475,12 +479,52 @@ pub fn probe_source(host: &dyn Host, source: &Source) -> Item {
     .with_values(values)
 }
 
-/// Probes every source of this node.
-pub fn probe(host: &dyn Host, node: &str, admin: &[Source], config: &FleetConfig) -> Vec<Item> {
+/// Probes every source of this node. Keep `mounts` across rounds.
+pub fn probe(
+    host: &dyn Host,
+    node: &str,
+    admin: &[Source],
+    config: &FleetConfig,
+    mounts: &mut MountProbes,
+) -> Vec<Item> {
+    probe_until(host, node, admin, config, mounts, Instant::now() + DEADLINE)
+}
+
+fn probe_until(
+    host: &dyn Host,
+    node: &str,
+    admin: &[Source],
+    config: &FleetConfig,
+    mounts: &mut MountProbes,
+    deadline: Instant,
+) -> Vec<Item> {
     let (sources, discovery_error) = sources(host, node, admin, config);
+    let table = host
+        .read_file("/proc/self/mountinfo")
+        .map(|text| parse_mountinfo(&text));
+    let mut groups = BTreeMap::<String, Vec<_>>::new();
+    let mut items = vec![None; sources.len()];
+    for (index, source) in sources.into_iter().enumerate() {
+        match table.as_deref() {
+            Ok(table) => match network_mount(table, &source) {
+                Some(mount) => groups
+                    .entry(mount.into())
+                    .or_default()
+                    .push((index, source)),
+                None => items[index] = Some(probe_source(host, &source)),
+            },
+            // Refuse to touch a destination in-process when its mount cannot be classified.
+            Err(_) => groups.entry("/".into()).or_default().push((index, source)),
+        }
+    }
+    mounts.round(host, groups, &mut items, deadline);
     discovery_error
         .into_iter()
-        .chain(sources.iter().map(|s| probe_source(host, s)))
+        .chain(
+            items
+                .into_iter()
+                .map(|item| item.expect("every source was probed or marked unknown")),
+        )
         .collect()
 }
 
@@ -495,7 +539,7 @@ mod tests {
 
     fn src(mount: bool, every: u64) -> Source {
         Source {
-            origin: "file",
+            origin: Origin::File,
             path: "/mnt/bk".into(),
             mount,
             every_secs: Some(every),
@@ -555,7 +599,10 @@ mod tests {
         let stub = "41 36 0:52 / /mnt/bk rw - autofs systemd-1 rw\n";
         // No destination metadata is available: the probe can reject the stub without it.
         let h = FakeHost::default().file("/proc/self/mountinfo", stub);
-        assert!(network_mount(&h, &source));
+        assert_eq!(
+            network_mount(&parse_mountinfo(stub), &source),
+            Some("/mnt/bk")
+        );
         assert!(probe_source(&h, &source).detail.contains("not mounted"));
 
         for table in [
@@ -563,7 +610,10 @@ mod tests {
             format!("{}{stub}", mounted()),
         ] {
             let h = tree(GIB, 60).file("/proc/self/mountinfo", &table);
-            assert!(network_mount(&h, &source));
+            assert_eq!(
+                network_mount(&parse_mountinfo(&table), &source),
+                Some("/mnt/bk")
+            );
             assert_eq!(probe_source(&h, &source).state, State::Ok);
         }
     }
@@ -726,7 +776,13 @@ mod tests {
     }
 
     fn forge_items(host: &FakeHost) -> Vec<Item> {
-        probe(host, "n1", &[], &FleetConfig::default())
+        probe(
+            host,
+            "n1",
+            &[],
+            &FleetConfig::default(),
+            &mut MountProbes::default(),
+        )
     }
 
     #[test]
@@ -827,7 +883,13 @@ enabled = false
     #[test]
     fn unreadable_forge_state_does_not_hide_other_backup_sources() {
         let h = forge("record").file(FORGE_STATE, "{");
-        let items = probe(&h, "n1", &[src(false, 86400)], &FleetConfig::default());
+        let items = probe(
+            &h,
+            "n1",
+            &[src(false, 86400)],
+            &FleetConfig::default(),
+            &mut MountProbes::default(),
+        );
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].state, State::Unknown);
         assert_eq!(items[1].state, State::Down);
@@ -869,7 +931,7 @@ enabled = false
             .stat("/mnt/bk/.receiving-new", true, 4096, NOW)
             .stat("/mnt/bk/n.done", false, 0, NOW - 60);
         let source = Source {
-            origin: "forge",
+            origin: Origin::Forge,
             ..src(false, 86400)
         };
         let item = probe_source(&h, &source);
@@ -895,7 +957,7 @@ enabled = false
             crate::fleet_config::Context::default(),
         )
         .unwrap();
-        let items = probe(&h, "n1", &[], &config);
+        let items = probe(&h, "n1", &[], &config, &mut MountProbes::default());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].state, State::Ok, "{}", items[0].detail);
         assert_eq!(items[0].values["newest_bytes"], 2 * GIB);
@@ -932,14 +994,78 @@ enabled = false
 
     #[test]
     fn network_mounts_are_named_for_the_child_probe() {
-        let h = tree(GIB, 60);
-        assert!(network_mount(&h, &src(true, 86400)));
-        let mut local = tree(GIB, 60);
-        local.files.insert(
-            "/proc/self/mountinfo".into(),
-            "36 1 8:1 / / rw - ext4 /dev/sda1 rw\n".into(),
+        let table = parse_mountinfo(&mounted());
+        assert_eq!(network_mount(&table, &src(true, 86400)), Some("/mnt/bk"));
+        assert_eq!(network_mount(&table[..1], &src(true, 86400)), None);
+        let nested = Source {
+            path: "/mnt//./bk/nested".into(),
+            ..src(false, 86400)
+        };
+        assert_eq!(network_mount(&table, &nested), Some("/mnt/bk"));
+    }
+
+    #[test]
+    fn a_hung_mount_keeps_its_child_and_turns_red_after_three_rounds() {
+        use std::time::Duration;
+
+        assert_eq!(DEADLINE, Duration::from_secs(20));
+        let mut host = tree(GIB, 60).file(
+            "/proc/self/mountinfo",
+            &format!("{}41 36 0:51 / /mnt/other rw - nfs4 srv:/y rw\n", mounted()),
         );
-        assert!(!network_mount(&local, &src(true, 86400)));
+        host.hung_backup = Some("/mnt/bk".into());
+        let sources = [
+            src(true, 86400),
+            Source {
+                path: "/mnt/bk/nested".into(),
+                ..src(false, 86400)
+            },
+            Source {
+                path: "/mnt/other".into(),
+                ..src(false, 86400)
+            },
+        ];
+        let mut mounts = MountProbes::default();
+        let round = |host: &FakeHost, mounts: &mut MountProbes| {
+            let start = Instant::now();
+            let items = probe_until(
+                host,
+                "n1",
+                &sources,
+                &FleetConfig::default(),
+                mounts,
+                start + Duration::from_millis(100),
+            );
+            assert!(start.elapsed() < Duration::from_secs(2));
+            items
+        };
+        for expected in [State::Unknown, State::Unknown, State::Down] {
+            let items = round(&host, &mut mounts);
+            assert_eq!(items[0].state, expected);
+            assert_eq!(items[1].state, expected);
+            assert_eq!(items[2].state, State::Down);
+            assert!(items[2].detail.contains("missing"));
+            if expected == State::Down {
+                assert_eq!(items[0].detail, "the share does not answer");
+            }
+        }
+        let attempts = host.backup_starts.borrow().clone();
+        assert_eq!(
+            attempts
+                .iter()
+                .filter(|paths| paths[0] == "/mnt/bk")
+                .count(),
+            1
+        );
+        assert_eq!(attempts[0], ["/mnt/bk", "/mnt/bk/nested"]);
+        assert_eq!(host.backup_kills.get(), 1);
+
+        host.reap_backup.set(true);
+        host.hung_backup = None;
+        assert_eq!(round(&host, &mut mounts)[0].state, State::Ok);
+        host.reap_backup.set(false);
+        host.hung_backup = Some("/mnt/bk".into());
+        assert_eq!(round(&host, &mut mounts)[0].state, State::Unknown);
     }
 
     #[test]
@@ -963,7 +1089,7 @@ enabled = false
             ..FleetConfig::default()
         };
         let admin = [Source {
-            origin: "admin",
+            origin: Origin::Admin,
             path: "/srv/b".into(),
             mount: false,
             every_secs: Some(604800),
@@ -992,7 +1118,7 @@ enabled = false
         std::fs::create_dir_all(&base).unwrap();
         let path = base.to_string_lossy().to_string();
         let source = Source {
-            origin: "file",
+            origin: Origin::File,
             path: path.clone(),
             mount: false,
             every_secs: Some(3600),

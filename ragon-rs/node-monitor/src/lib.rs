@@ -5,6 +5,7 @@
 
 pub mod alerts;
 pub mod backup;
+pub mod child_probe;
 pub mod disk;
 pub mod fleet_alerts;
 pub mod fleet_config;
@@ -31,7 +32,7 @@ use host::Host;
 use serde_json::{Value, json};
 
 /// An item's state (§4.1). The order is the order of badness; `Off` and `Unknown` are outside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum State {
     Ok,
     Degraded,
@@ -62,7 +63,7 @@ impl State {
 }
 
 /// Whether an item's `down` may make the node `down` (§4.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Weight {
     /// The model server, memory, and the disk holding the model cache or `~`.
     Node,
@@ -70,7 +71,7 @@ pub enum Weight {
     Item,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub name: String,
     pub state: State,

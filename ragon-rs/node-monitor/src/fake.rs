@@ -1,9 +1,14 @@
 //! A scripted `Host` for the tests: files, commands, HTTP answers and filesystems are tables, and
 //! anything not in a table fails like a missing thing on a real machine.
 
+use crate::Item;
+use crate::backup::{Source, probe_source};
+use crate::child_probe::ProbeChild;
 use crate::host::{BackupEntries, CmdOutput, FsStat, Host, HttpResponse, PathStat};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
+use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Default)]
@@ -28,11 +33,35 @@ pub struct FakeHost {
     pub dirs: HashMap<String, Vec<String>>,
     pub stats: HashMap<String, PathStat>,
     pub stat_errors: HashMap<String, io::ErrorKind>,
+    pub backup_starts: RefCell<Vec<Vec<String>>>,
+    pub hung_backup: Option<String>,
+    pub reap_backup: Rc<Cell<bool>>,
+    pub backup_kills: Rc<Cell<usize>>,
     pub now: u64,
     /// `Some(true)` arms, `Some(false)` is refused, `None` has no PSI.
     pub psi_trigger: Option<bool>,
     /// Every file written, as `(path, text)`.
     pub written: std::cell::RefCell<Vec<(String, String)>>,
+}
+
+struct FakeBackupChild {
+    result: Option<Vec<Item>>,
+    reap: Rc<Cell<bool>>,
+    kills: Rc<Cell<usize>>,
+}
+
+impl ProbeChild for FakeBackupChild {
+    fn try_result(&mut self) -> io::Result<Option<Vec<Item>>> {
+        Ok(self.result.take())
+    }
+
+    fn kill(&mut self) {
+        self.kills.set(self.kills.get() + 1);
+    }
+
+    fn try_reap(&mut self) -> bool {
+        self.reap.get()
+    }
 }
 
 impl FakeHost {
@@ -103,6 +132,25 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
+    fn start_backup_probe(&self, sources: &[Source]) -> io::Result<Box<dyn ProbeChild>> {
+        self.backup_starts
+            .borrow_mut()
+            .push(sources.iter().map(|source| source.path.clone()).collect());
+        let hung = sources
+            .iter()
+            .any(|source| self.hung_backup.as_ref() == Some(&source.path));
+        Ok(Box::new(FakeBackupChild {
+            result: (!hung).then(|| {
+                sources
+                    .iter()
+                    .map(|source| probe_source(self, source))
+                    .collect()
+            }),
+            reap: self.reap_backup.clone(),
+            kills: self.backup_kills.clone(),
+        }))
+    }
+
     fn read_file(&self, path: &str) -> io::Result<String> {
         self.files
             .get(path)
