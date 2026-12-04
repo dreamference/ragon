@@ -14,9 +14,10 @@ import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.accounts.totp import LOCK_S, LOCKED, NOT_ENROLLED, OK, STEP_S, WRONG, Totp
+from dreamference.vllm_server.model_gate_service import ModelGateService
 
 ADMIN_PW = "admin-pass-1"
-BASE = "/ragon/v1/users/me/second-step"
+BASE = "/ragon/v1/second-step"
 # RFC 6238 appendix B: the SHA-1 seed, eight digits.
 RFC_SECRET = base64.b32encode(b"12345678901234567890").decode()
 RFC_VECTORS = [
@@ -203,6 +204,22 @@ def test_only_an_admin_signed_in_with_a_password_has_a_second_step(oauth, store,
                 oauth, token, method, path, {"password": ADMIN_PW, "code": "123456"}
             )
             assert status == 403 and body["error"]["code"] == "second_step_refused"
+
+
+def test_the_model_gate_does_not_forward_the_second_step_routes():
+    # Only a caller on the node (the primary's `ragon web`) reaches them: a phone over the overlay
+    # cannot add an app with a stolen password by asking the gate directly.
+    for path in (BASE, BASE + "/enrol", BASE + "/confirm", BASE + "/check", BASE + "/enrol?x=1"):
+        assert not ModelGateService.is_account_route(path), path
+
+
+def test_a_path_the_gate_forwards_does_not_reach_the_second_step(oauth, admin):
+    for path in (
+        "/ragon/v1/users/../second-step/enrol",
+        "/ragon/v1/users/me/../../second-step/enrol",
+    ):
+        assert ModelGateService.is_account_route(path)
+        assert call(oauth, admin, "POST", path, {"password": ADMIN_PW})[0] == 404, path
 
 
 def test_no_secret_or_code_reaches_an_audit_line(oauth, admin, clock, lines):

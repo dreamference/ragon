@@ -61,6 +61,10 @@ def reserved_lookalike(client_id: str) -> bool:
 
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 ME_PATH: Final[str] = "/ragon/v1/users/me"
+# The second sign-in step's routes sit outside every prefix the model gate forwards
+# (`model_gate_service.py` `ACCOUNT_PREFIXES`), so only a caller on the node reaches them: the
+# primary's `ragon web`, which refuses adding and removing over the overlay (ADMIN_UI RQ-36.2).
+SECOND_STEP_PATH: Final[str] = "/ragon/v1/second-step"
 USERS_PATH: Final[str] = "/ragon/v1/users"
 BINDINGS_PATH: Final[str] = "/ragon/v1/bindings"
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
@@ -296,7 +300,9 @@ class AccountsOauth:
             return self.only(method, DELETE) or self.remove_binding(
                 headers, route[len(BINDINGS_PATH) + 1 :]
             )
-        if route == ME_PATH or route.startswith(ME_PATH + "/"):
+        if route in (ME_PATH, SECOND_STEP_PATH) or route.startswith(
+            (ME_PATH + "/", SECOND_STEP_PATH + "/")
+        ):
             return self.me(method, route, headers, body)
         return self.api_error(404, "unknown_url", f"Unknown path {route}.")
 
@@ -746,17 +752,17 @@ class AccountsOauth:
             },
             ME_PATH + "/password": {POST: lambda: self.change_password(user, headers, body)},
             ME_PATH + "/step-up": {POST: lambda: self.step_up_check(user, sid, headers, body)},
-            ME_PATH + "/second-step": {
+            SECOND_STEP_PATH: {
                 GET: lambda: self.second_step(user, sid, "status", headers, body),
                 DELETE: lambda: self.second_step(user, sid, "remove", headers, body),
             },
-            ME_PATH + "/second-step/enrol": {
+            SECOND_STEP_PATH + "/enrol": {
                 POST: lambda: self.second_step(user, sid, "enrol", headers, body)
             },
-            ME_PATH + "/second-step/confirm": {
+            SECOND_STEP_PATH + "/confirm": {
                 POST: lambda: self.second_step(user, sid, "confirm", headers, body)
             },
-            ME_PATH + "/second-step/check": {
+            SECOND_STEP_PATH + "/check": {
                 POST: lambda: self.second_step(user, sid, "check", headers, body)
             },
             ME_PATH + "/sessions": {
@@ -866,11 +872,12 @@ class AccountsOauth:
     def second_step(
         self, user: dict[str, Any], sid: int | None, name: str, headers: dict[str, str], body: bytes
     ) -> Answer:
-        """`/ragon/v1/users/me/second-step[/enrol|/confirm|/check]`: the authenticator app (RQ-36.1).
+        """`/ragon/v1/second-step[/enrol|/confirm|/check]`: the authenticator app (RQ-36.1).
 
         For an admin signed in with a password only (never an API key). Adding and removing ask
-        for the password again, so a session left open cannot swap the app; `ragon web` refuses
-        both over the overlay. The secret and the recovery codes are shown once and never logged.
+        for the password again, so a session left open cannot swap the app; `ragon web`, the only
+        caller the gate lets through (`SECOND_STEP_PATH`), refuses both over the overlay. The
+        secret and the recovery codes are shown once and never logged.
         """
         if sid is None or user["role"] != ROLE_ADMIN:
             return self.api_error(
