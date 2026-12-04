@@ -866,9 +866,13 @@ class AdminJobs:
         removed = []
         for record in cls.expired(cls.records(), cls.now()):
             directory = cls.job_dir(record["id"])
-            for child in directory.iterdir():
-                child.unlink(missing_ok=True)
-            directory.rmdir()
+            try:
+                for child in directory.iterdir():
+                    child.unlink(missing_ok=True)
+                directory.rmdir()
+            except OSError:
+                # A stray directory or concurrent cleanup can prevent removal.
+                continue
             removed.append(record["id"])
         return removed
 
