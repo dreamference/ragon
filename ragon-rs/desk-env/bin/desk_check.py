@@ -76,9 +76,9 @@ def _office(command, source: Path, mode: str, target: str, output: Path) -> Path
     return converted
 
 
-def _extract(command: Path | None, source: Path) -> str:
+def _extract(command: Path | None, source: Path) -> str | None:
     if command is None:
-        return ""
+        return None
     # The extractor may exceed its character target for the first page. Only read the excerpt.
     try:
         with tempfile.TemporaryFile() as output:
@@ -92,18 +92,18 @@ def _extract(command: Path | None, source: Path) -> str:
             ).returncode
             if status == 0:
                 if output.tell() > EXTRACT_JSON_LIMIT:
-                    return ""
+                    return None
                 output.seek(0)
                 units = []
                 for unit in json.load(output)["pages"]:
                     location = f"page {unit['page']}" if unit["page"] else unit.get("location")
-                    if not location:
-                        return ""
+                    if not location or not isinstance(unit["text"], str):
+                        return None
                     units.append(f"--- {location} ---\n{unit['text']}")
                 return "\n".join(units)[:TEXT_LIMIT]
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         pass
-    return ""
+    return None
 
 
 def _publish(source: Path, rendered: Path) -> list[Path]:
@@ -213,9 +213,12 @@ def check(args: list[str], *, root: Path, worker_command, docs_command: Path | N
             first = f"Opened {source.name}, but the visual or recalculation check failed."
             findings.append(str(error))
         extracted = _extract(docs_command, text_source)
-        if not extracted:
+        if extracted is None:
             facts.append(
                 "Text extracted with the desk library because ragon-docs output was unavailable."
             )
-        _report(first, facts, findings, extracted or inspected["text"], images)
+            excerpt = inspected["text"]
+        else:
+            excerpt = extracted
+        _report(first, facts, findings, excerpt, images)
         return int(bool(findings))

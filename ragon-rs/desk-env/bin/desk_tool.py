@@ -153,6 +153,26 @@ def native_command(*names: str) -> Path | None:
     return None
 
 
+def docs_command() -> Path | None:
+    """Resolve ragon-docs from RAGON_DOCS_BIN or the install directory, never PATH."""
+    if "RAGON_DOCS_BIN" in os.environ:
+        configured = os.environ["RAGON_DOCS_BIN"]
+        candidate = Path(configured) if configured else None
+    else:
+        home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+        name = "ragon-docs.exe" if WINDOWS else "ragon-docs"
+        candidate = (
+            Path(home) / ".local" / "share" / "dreamference" / "ragon" / "bin" / name
+            if home
+            else None
+        )
+    return (
+        candidate
+        if candidate is not None and candidate.is_file() and os.access(candidate, os.X_OK)
+        else None
+    )
+
+
 def office_command() -> Path | None:
     """Resolve the installed office suite for the current host."""
     candidates = [ROOT / "office" / ("soffice.exe" if WINDOWS else "soffice")]
@@ -321,9 +341,7 @@ def main(name: str, args: list[str]) -> int:
     if name == "check":
         from desk_check import check
 
-        return check(
-            args, root=ROOT, worker_command=_worker, docs_command=native_command("ragon-docs")
-        )
+        return check(args, root=ROOT, worker_command=_worker, docs_command=docs_command())
     if name == "_check_office":
         return convert("soffice", args[1:], recalculate=args[0] == "xlsx")
     if name in {"python", "python3"}:

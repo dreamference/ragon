@@ -13,6 +13,7 @@ PREVIEW_LIMIT: Final = 8
 FINDING_LIMIT: Final = 20
 ERRORS: Final = {"#REF!", "#DIV/0!", "#NAME?", "#VALUE!"}
 NUMBER: Final = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?", re.I)
+LEADING_ZERO: Final = re.compile(r"0[0-9]+")
 # Only all-uppercase square brackets count as placeholders. Ordinary bracketed prose is common.
 PLACEHOLDER: Final = re.compile(r"\{\{[^{}]+\}\}|\[[A-Z][A-Z_\d ]*\]|(?i:\bLorem\b)")
 
@@ -86,30 +87,48 @@ def _word(path: Path, result: Inspection) -> None:
                 result.findings.add("An image is linked or missing and was not embedded.")
 
 
-def _heading_level(paragraph, document) -> int | None:
-    from docx.oxml.ns import qn
-    from docx.enum.style import WD_STYLE_TYPE
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun if number == 1 else noun + 's'}."
 
-    properties = paragraph.pPr
+
+def _outline_level(properties) -> int | None:
+    from docx.oxml.ns import qn
+
     if properties is None:
         return None
-    style = document.styles.get_by_id(properties.style, WD_STYLE_TYPE.PARAGRAPH)
-    while properties is not None:
-        outline = properties.find(qn("w:outlineLvl"))
-        if outline is not None:
-            value = int(outline.get(qn("w:val"), "9"))
-            return value + 1 if 0 <= value < 9 else None
-        if style is None:
+    outline = properties.find(qn("w:outlineLvl"))
+    if outline is None:
+        return None
+    value = int(outline.get(qn("w:val"), "9"))
+    return value + 1 if 0 <= value < 9 else None
+
+
+def _heading_level(paragraph, document) -> int | None:
+    from docx.enum.style import WD_STYLE_TYPE
+
+    if paragraph.pPr is None:
+        return None
+    if (direct := _outline_level(paragraph.pPr)) is not None:
+        return direct
+    seen: set[object] = set()
+    style = document.styles.get_by_id(paragraph.pPr.style, WD_STYLE_TYPE.PARAGRAPH)
+    while style is not None:
+        key = style.style_id or id(style.element)
+        if key in seen:
             break
-        properties, style = style.element.pPr, style.base_style
+        seen.add(key)
+        if (level := _outline_level(style.element.pPr)) is not None:
+            return level
+        style = style.base_style
     return None
 
 
 def _formula_syntax(formula: str) -> bool:
     from openpyxl.formula.tokenizer import Token, Tokenizer, TokenizerError
 
+    expression = formula if formula.startswith("=") else f"={formula}"
     try:
-        tokens = [token for token in Tokenizer(formula).items if token.type != Token.WSPACE]
+        tokens = [token for token in Tokenizer(expression).items if token.type != Token.WSPACE]
     except (TokenizerError, IndexError):
         return False
     operators = {Token.OP_IN, Token.OP_PRE}
@@ -132,6 +151,26 @@ def _formula_syntax(formula: str) -> bool:
     return depth == 0
 
 
+def _is_header_row(row_index: int, row) -> bool:
+    if row_index != 1:
+        return False
+    populated = [cell for cell in row if cell.value is not None]
+    return (
+        len(populated) >= 2
+        and all(cell.data_type == "s" and bool(cell.font and cell.font.bold) for cell in populated)
+        and any(not NUMBER.fullmatch(str(cell.value).strip()) for cell in populated)
+    )
+
+
+def _numeric_text(cell, value: object, *, header_row: bool) -> bool:
+    if header_row or not isinstance(value, str):
+        return False
+    if (cell.number_format or "").strip() == "@":
+        return False
+    stripped = value.strip()
+    return bool(NUMBER.fullmatch(stripped)) and not bool(LEADING_ZERO.fullmatch(stripped))
+
+
 def _sheet(path: Path, result: Inspection, *, recalculated: bool) -> None:
     from openpyxl import load_workbook
 
@@ -139,12 +178,13 @@ def _sheet(path: Path, result: Inspection, *, recalculated: bool) -> None:
         load_workbook(path, read_only=True, data_only=recalculated, keep_links=False)
     ) as book:
         if not recalculated:
-            result.facts.append(f"Sheets: {len(book.sheetnames)}.")
+            result.facts.append(_count(len(book.sheetnames), "sheet"))
         for sheet in book.worksheets:
             result.append_text(f"--- sheet {sheet.title} ---\n")
             # Some producers declare an inexact used range. Read rows from the sheet XML.
             sheet.reset_dimensions()
-            for row in sheet.iter_rows():
+            for row_index, row in enumerate(sheet.iter_rows(), 1):
+                header_row = not recalculated and _is_header_row(row_index, row)
                 values = []
                 for cell in row:
                     value = cell.value
@@ -158,11 +198,17 @@ def _sheet(path: Path, result: Inspection, *, recalculated: bool) -> None:
                         continue
                     if cell.data_type == "f":
                         formula = value if isinstance(value, str) else getattr(value, "text", None)
+                        if (
+                            not isinstance(value, str)
+                            and getattr(value, "ref", "") is None
+                            and formula == "="
+                        ):
+                            continue
                         if formula is not None and not _formula_syntax(formula):
                             result.findings.add(
                                 f"{sheet.title}!{cell.coordinate} has invalid formula syntax."
                             )
-                    elif isinstance(value, str) and NUMBER.fullmatch(value.strip()):
+                    elif _numeric_text(cell, value, header_row=header_row):
                         result.findings.add(
                             f"{sheet.title}!{cell.coordinate} stores a number as text."
                         )
@@ -170,15 +216,27 @@ def _sheet(path: Path, result: Inspection, *, recalculated: bool) -> None:
                     result.append_text(" | ".join(values) + "\n")
 
 
+def _has_slide_title(slide, slide_height: int) -> bool:
+    title = slide.shapes.title
+    if title is not None and title.text.strip():
+        return True
+    return any(
+        (title is None or not shape.is_placeholder)
+        and shape.has_text_frame
+        and shape.text.strip()
+        and (shape.top or 0) <= slide_height // 2
+        for shape in slide.shapes
+    )
+
+
 def _slides(path: Path, result: Inspection) -> None:
     from pptx import Presentation
 
     deck = Presentation(path)
-    result.facts.append(f"Slides: {len(deck.slides)}.")
+    result.facts.append(_count(len(deck.slides), "slide"))
     for number, slide in enumerate(deck.slides, 1):
         result.append_text(f"--- slide {number} ---\n")
-        title = slide.shapes.title
-        if title is None or not title.text.strip():
+        if not _has_slide_title(slide, deck.slide_height):
             result.findings.add(f"Slide {number} has no title.")
         for shape in slide.shapes:
             if shape.has_text_frame:
@@ -188,12 +246,32 @@ def _slides(path: Path, result: Inspection) -> None:
                 result.findings.add(f"Slide {number} has an empty placeholder ({shape.name}).")
 
 
+def _field_attr(field, key: str):
+    seen: set[int] = set()
+    current = field
+    while isinstance(current, dict) and id(current) not in seen:
+        seen.add(id(current))
+        if key in current:
+            return current[key]
+        parent = current.get("/Parent")
+        current = parent.get_object() if hasattr(parent, "get_object") else parent
+    return None
+
+
+def _is_field_container(field) -> bool:
+    for kid in field.get("/Kids") or ():
+        resolved = kid.get_object() if hasattr(kid, "get_object") else kid
+        if isinstance(resolved, dict) and ("/T" in resolved or "/TM" in resolved):
+            return True
+    return False
+
+
 def _pdf(path: Path, result: Inspection) -> None:
     from pypdf import PdfReader
 
     with path.open("rb") as stream:
         reader = PdfReader(stream)
-        result.facts.append(f"Pages: {len(reader.pages)}.")
+        result.facts.append(_count(len(reader.pages), "page"))
         has_text = False
         for number, page in enumerate(reader.pages, 1):
             # Once there is a text layer and the excerpt is full, avoid parsing further page streams.
@@ -204,13 +282,18 @@ def _pdf(path: Path, result: Inspection) -> None:
             result.append_text(f"--- page {number} ---\n{text}\n")
         result.facts.append("Text layer: present." if has_text else "Text layer: absent.")
         for name, field in (reader.get_fields() or {}).items():
-            value = field.get("/V")
-            if field.get("/FT") in {"/Tx", "/Ch", "/Btn", "/Sig"} and (
-                value is None or value == "/Off" or isinstance(value, str) and not value.strip()
-            ):
-                # Push buttons are controls without a value to fill in.
-                if field.get("/FT") != "/Btn" or not int(field.get("/Ff", 0)) & (1 << 16):
-                    result.findings.add(f"Form field {name!r} is empty.")
+            if _is_field_container(field):
+                continue
+            field_type = _field_attr(field, "/FT")
+            flags = int(_field_attr(field, "/Ff") or 0)
+            if flags & 1 or field_type not in {"/Tx", "/Ch", "/Btn", "/Sig"}:
+                continue
+            # Push buttons have no value, and an unticked checkbox is a valid state.
+            if field_type == "/Btn" and (flags & (1 << 16) or not flags & (1 << 15)):
+                continue
+            value = _field_attr(field, "/V")
+            if value is None or value == "/Off" or isinstance(value, str) and not value.strip():
+                result.findings.add(f"Form field {name!r} is empty.")
 
 
 def _inspect(source: Path, mode: str, result: Inspection) -> None:
@@ -263,8 +346,9 @@ def _preview(source: Path, pdf: Path, output: Path, mode: str, result: Inspectio
             if slide._element.get("show") != "0"
         ]
     with closing(pdfium.PdfDocument(pdf)) as document:
+        document.init_forms()
         if mode == "docx":
-            result.facts.append(f"Pages: {len(document)}.")
+            result.facts.append(_count(len(document), "page"))
         if mode == "pptx" and len(slides) != len(document):
             result.findings.add(
                 "The rendered page count differs from the number of visible slides."
@@ -290,6 +374,9 @@ def _preview(source: Path, pdf: Path, output: Path, mode: str, result: Inspectio
                     slide_number, slide = slides[index]
                     _slide_overflow(page, slide, deck, slide_number, result)
                 if index < PREVIEW_LIMIT:
+                    media = page.get_mediabox(fallback_ok=False)
+                    # PDFium clips to inherited media, but its getter only sees the leaf.
+                    page.set_cropbox(*(media or (-1e20, -1e20, 1e20, 1e20)))
                     with closing(page.render(scale=80 / 72, draw_annots=True)) as bitmap:
                         bitmap.to_pil().save(output / f"page-{number}.png")
 
