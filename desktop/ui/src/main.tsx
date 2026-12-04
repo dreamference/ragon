@@ -16,10 +16,11 @@ document.documentElement.dataset.host = host();
 startTheme(browserThemeHost(host() === "electron" ? "electron" : "web", STORAGE_KEY));
 
 const root = document.getElementById("root");
+const adminPreview = import.meta.env.DEV && new URLSearchParams(location.search).has("admin-preview");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      {location.hash === "#pet" ? <PetView /> : location.hash === "#quick" ? <QuickView /> : <App />}
+      {location.hash === "#pet" ? <PetView /> : location.hash === "#quick" ? <QuickView /> : <App adminPreview={adminPreview} />}
     </StrictMode>,
   );
 }

@@ -126,7 +126,8 @@ import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
 import { ActivitySidebar, AvatarMenu, ModeSwitch as AskWorkSwitch, SearchPalette, SidebarFoot, SpaceRail, TipButton, type Space } from "./SidebarParts";
 import { AdminShell, ModeSwitch } from "./admin/AdminShell";
-import { canAdmin, mockPrimary, webSession, type Session } from "./admin/transport";
+import { connectAdmin, webAdminMessage } from "./admin/production";
+import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
@@ -200,7 +201,7 @@ const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 /** The notice a new thread without a folder gets; it goes once a folder is named. */
 const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
-export function App() {
+export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [state, dispatch] = useReducer(reduce, initialState);
   const client = useMemo(() => new RpcClient(bridge.bridgeTransport), []);
   const [servedModel, setServedModel] = useState<string | null>(null);
@@ -265,7 +266,19 @@ export function App() {
   const adminSession = HOST === "web" ? webAccount : account;
   const allowed = !POPOUT && canAdmin(adminSession);
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
-  const adminTransport = useMemo(() => mockPrimary(), [principal]);
+  const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
+  const [connectedAdmin, setConnectedAdmin] = useState<{ principal: string; transport: AdminTransport | null }>();
+  const adminTransport = previewTransport ?? (connectedAdmin?.principal === principal ? connectedAdmin?.transport : undefined);
+  const adminAccounts = adminSession?.accounts;
+  useEffect(() => {
+    if (!adminOpen || !principal || adminPreview) return;
+    let active = true;
+    setConnectedAdmin(undefined);
+    void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
+      .then(transport => { if (active) setConnectedAdmin({ principal, transport }); })
+      .catch(() => { if (active) setConnectedAdmin({ principal, transport: null }); });
+    return () => { active = false; };
+  }, [adminOpen, principal, adminAccounts, adminPreview]);
   useEffect(() => setAdminOpen(false), [principal]);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
@@ -2980,8 +2993,13 @@ export function App() {
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
   }, []);
   if (adminOpen && allowed) {
-    return <AdminShell key={principal} session={adminSession} transport={adminTransport}
-      modes={<ModeSwitch view="admin" admin select={selectMode} />} />;
+    const modes = <ModeSwitch view="admin" admin select={selectMode} />;
+    if (!adminTransport) {
+      return <main className="admin-shell"><aside>{modes}</aside><section>
+        <p role="status">{adminTransport === null ? "Admin could not connect to the primary." : "Connecting to Admin…"}</p>
+      </section></main>;
+    }
+    return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} />;
   }
 
   if (state.server !== "ready" && !lost) {

@@ -61,7 +61,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     </aside>
     <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
-      <p className="admin-preview">{en.preview}</p>
+      {transport.preview && <p className="admin-preview">{en.preview}</p>}
       <AdminPage key={JSON.stringify([area, node.id])} {...{ area, node, session, transport }} openJob={setJobId} />
     </main>
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>

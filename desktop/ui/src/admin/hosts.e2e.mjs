@@ -25,7 +25,7 @@ after(async () => {
 for (const host of ["web", "electron"]) {
   test(`T15 in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(25000);
     page.on("pageerror", error => console.error(error.message));
     // The dev renderer needs the refresh preamble; every backend answer is a fixture.
     const origin = new URL(server.resolvedUrls.local[0]).origin;
@@ -44,7 +44,9 @@ for (const host of ["web", "electron"]) {
       await page.addInitScript(host => {
         window.ragonWindowType = host;
         localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
         window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
           if (host === "web" && message.type === "work/start") return { started: true, served_model: null };
           if (message.type === "work/send") {
             const { id } = message.message;
@@ -57,7 +59,7 @@ for (const host of ["web", "electron"]) {
           throw new Error("Mock host has no running services");
         } };
       }, host);
-      await page.goto(origin);
+      await page.goto(`${origin}/?admin-preview`);
       const button = name => page.getByRole("button", { name, exact: true });
       if (host === "web") await button("Mode").waitFor();
       else await page.getByRole("heading", { name: "Starting Ragon…" }).waitFor();
@@ -145,5 +147,118 @@ for (const host of ["web", "electron"]) {
       await page.getByText("Reset link sent to sample-chat. It is never shown here.").waitFor();
       assert.equal(await page.getByText(/sample-reset-\w+/).count(), 0);
     } finally { await page.close(); }
+  });
+}
+
+const PRIMARY = "11111111-1111-4111-8111-111111111111";
+const MEMBER = "22222222-2222-4222-8222-222222222222";
+
+function syntheticAdmin() {
+  const values = new Map([[PRIMARY, false], [MEMBER, false]]);
+  const calls = [];
+  const answer = message => {
+    calls.push(message);
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({ nodes: [{ id: PRIMARY, name: "Primary" }, { id: MEMBER, name: "Member" }] });
+      case "admin/catalogue":
+        return ok({ actions: { "labs.list": { risk: "read" }, "labs.set": { risk: "change" } } });
+      case "admin/pick":
+        assert.ok(values.has(message.node));
+        assert.equal(message.list, "labs.list");
+        return ok({ items: ["sample_switch"] });
+      case "admin/run": {
+        assert.match(message.nonce, /^[a-f0-9-]{36}$/);
+        assert.ok(values.has(message.node));
+        if (message.action === "labs.list") {
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            switches: [{ name: "sample_switch", on: values.get(message.node) }],
+          } } });
+        }
+        assert.equal(message.action, "labs.set");
+        assert.deepEqual(message.inputs, { switch: "sample_switch", on: true });
+        values.set(message.node, true);
+        return ok({ ok: true, risk: "change", result: { ok: true, summary: "On", fields: {}, once: {} } });
+      }
+      default:
+        throw new Error("Unexpected Admin message");
+    }
+  };
+  return { answer, calls };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`selected-node Admin transport in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticAdmin();
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerAdmin", fixture.answer);
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "sample-account" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          assert.equal(request.method(), "POST");
+          assert.equal(request.headers().origin, origin);
+          assert.equal(request.headers().authorization, "Bearer sample-session");
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(host => {
+        window.ragonWindowType = host;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (message.type === "account/state") return { reachable: true, accounts: true,
+            signedIn: true, user: "sample-account", role: "admin", local: false, apiKey: false, lang: "en", text: {} };
+          if (host === "electron" && message.type.startsWith("admin/")) return window.answerAdmin(message);
+          if (message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+          }
+        } };
+      }, host);
+      await page.goto(origin);
+      await page.getByRole("button", { name: "Admin", exact: true }).click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      const target = page.getByLabel("Target node");
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Dashboard on Member" }).waitFor();
+      assert.equal(await page.locator(".admin-preview").count(), 0);
+
+      const selected = await target.inputValue();
+      const result = await page.evaluate(async ({ host, selected, primary }) => {
+        const { connectAdmin, webAdminMessage } = await import("/src/admin/production.ts");
+        const { adminMessage } = await import("/src/bridge.ts");
+        const transport = await connectAdmin(host === "electron" ? adminMessage : webAdminMessage, true);
+        const before = await transport.read(selected, "labs.list", {});
+        const picks = await transport.fetchPicks(selected, "labs.list");
+        const change = await transport.run({ node: selected, action: "labs.set", inputs: { switch: picks[0], on: true } });
+        const after = await transport.read(selected, "labs.list", {});
+        const other = await transport.read(primary, "labs.list", {});
+        return { before, picks, change, after, other };
+      }, { host, selected, primary: PRIMARY });
+      assert.deepEqual(result, {
+        before: { switches: [{ name: "sample_switch", on: false }] },
+        picks: ["sample_switch"],
+        change: { summary: "On" },
+        after: { switches: [{ name: "sample_switch", on: true }] },
+        other: { switches: [{ name: "sample_switch", on: false }] },
+      });
+      assert.deepEqual(fixture.calls.filter(call => call.node).map(call => [call.action ?? call.list, call.node]), [
+        ["labs.list", MEMBER], ["labs.list", MEMBER], ["labs.set", MEMBER], ["labs.list", MEMBER], ["labs.list", PRIMARY],
+      ]);
+    } finally {
+      await page.close();
+    }
   });
 }

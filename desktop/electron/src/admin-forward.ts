@@ -126,8 +126,8 @@ export const pinnedHttps: AdminTransport = (request) =>
 type Lists = Record<string, readonly string[]>;
 
 export class AdminForwarder {
-  /** The pick lists the primary last answered, by list id: a `pick:<list>` input is vetted against them. */
-  private lists: Record<string, Lists> = {};
+  private session: AdminTarget | null = null;
+  private readonly lists = new Map<string, Lists>();
 
   constructor(
     private readonly target: () => Promise<AdminTarget | null>,
@@ -137,9 +137,16 @@ export class AdminForwarder {
 
   /** Checks `message` against the catalogue, then forwards it. Refusals throw {@link AdminRefusal} before anything is sent. */
   async forward(message: unknown): Promise<AdminAnswer> {
+    const target = await this.target();
+    if (!this.sameSession(target)) {
+      this.lists.clear();
+      this.session = target;
+    }
     let vetted;
     try {
-      vetted = vetAdminMessage(message, this.listsFor(await this.target()));
+      const node = typeof message === "object" && message !== null && "node" in message ? message.node : null;
+      const lists = typeof node === "string" ? this.lists.get(node) : undefined;
+      vetted = vetAdminMessage(message, lists);
     } catch (error) {
       if (error instanceof AdminRefusal) throw new AdminRefusal(`${ADMIN_TEXT["admin.refused"]} (${error.message})`);
       throw error;
@@ -147,7 +154,6 @@ export class AdminForwarder {
     const type = String(vetted.type);
     const route = ROUTES[type];
     if (!route) throw new AdminRefusal(ADMIN_TEXT["admin.refused"]);
-    const target = await this.target();
     if (!target) throw new Error(ADMIN_TEXT["admin.notConnected"]);
     if (!/^https:\/\//i.test(target.url)) throw new Error(ADMIN_TEXT["admin.plainHttp"]);
     const ca = await this.caOf(target.nodeId);
@@ -179,17 +185,22 @@ export class AdminForwarder {
         throw new Error(ADMIN_TEXT["admin.notJson"]);
       }
     }
-    if (type === "admin/pick" && reply.status === 200) this.remember(target.nodeId, String(fields.list), parsed);
+    if (type === "admin/pick" && reply.status === 200 && this.sameSession(target)) {
+      this.remember(String(fields.node), String(fields.list), parsed);
+    }
     return { status: reply.status, body: parsed };
   }
 
-  /** The lists the primary of this node answered: another node's lists never vet this node's picks. */
-  private listsFor(target: AdminTarget | null): Lists {
-    return (target && this.lists[target.nodeId]) || {};
+  private sameSession(target: AdminTarget | null): boolean {
+    return target?.nodeId === this.session?.nodeId && target?.url === this.session?.url && target?.token === this.session?.token;
   }
 
   private remember(nodeId: string, list: string, answer: unknown): void {
-    const items = Array.isArray(answer) ? answer : (answer as { items?: unknown; values?: unknown } | null)?.items ?? (answer as { values?: unknown } | null)?.values;
-    if (Array.isArray(items)) this.lists = { ...this.lists, [nodeId]: { ...this.lists[nodeId], [list]: items.map((item) => (typeof item === "string" ? item : String((item as { id?: unknown })?.id ?? ""))).filter(Boolean) } };
+    const fields = answer as { items?: unknown; values?: unknown } | null;
+    const items = Array.isArray(answer) ? answer : fields?.items ?? fields?.values;
+    if (Array.isArray(items)) {
+      const ids = items.map(item => typeof item === "string" ? item : (item as { id?: unknown } | null)?.id);
+      this.lists.set(nodeId, { ...this.lists.get(nodeId), [list]: ids.filter((id): id is string => typeof id === "string" && id.length > 0) });
+    }
   }
 }

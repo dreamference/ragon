@@ -51,12 +51,14 @@ export interface AdminTransport {
   primary: string;
   catalogue(node: string): Action[];
   picks(node: string, list: string): string[];
+  fetchPicks?(node: string, list: string): Promise<string[]>;
+  preview?: boolean;
   stepUp(request: Request, proof: string): Promise<string>;
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
   cancel(id: string): void;
   /** Read-only catalogue calls (class 1, no step-up): `audit.search` and `audit.export` answer with audit lines. */
-  read(node: string, action: "audit.search" | "audit.export", args: Record<string, string>): Promise<unknown>;
+  read(node: string, action: string, args: Record<string, string>): Promise<unknown>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -122,7 +124,7 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
     return [node.id, { quietHours: span ? { ...span } : null, telemetryUnavailable: initial?.telemetryUnavailable === true }];
   }));
   return {
-    nodes, primary: nodes[0].id,
+    nodes, primary: nodes[0].id, preview: true,
     catalogue: node => node === nodes[0].id ? actions :
       actions.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false })),
     picks: (_node, list) => list === "node.list" ? nodes.map(item => item.id) :

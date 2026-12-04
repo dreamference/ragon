@@ -194,6 +194,9 @@ function send<T>(message: object): Promise<T> {
   return bridge.sendMessageFromView(message) as Promise<T>;
 }
 
+export const adminMessage = (message: { type: string }) =>
+  send<{ status: number; body: unknown }>(message);
+
 export const bridgeTransport: Transport = {
   send: (message: object) => send<void>({ type: "work/send", message }),
 };

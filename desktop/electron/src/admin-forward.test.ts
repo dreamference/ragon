@@ -131,15 +131,22 @@ describe("the session and the trust root", () => {
     expect(seen).toEqual([]);
   });
 
-  it("vets a pick against the lists of its own node only", async () => {
-    const other = "323e4567-e89b-42d3-a456-426614174222";
+  it("vets picks against the selected node within the current session", async () => {
+    const member = "323e4567-e89b-42d3-a456-426614174222";
     let current: AdminTarget = TARGET;
-    const forwarder = new AdminForwarder(async () => current, async () => ({ status: 200, body: '{"items":["a"]}' }), async () => CA);
-    await forwarder.forward({ type: "admin/pick", node: NODE, list: "models" });
-    current = { ...TARGET, nodeId: other };
-    expect((forwarder as unknown as { listsFor: (t: AdminTarget) => Record<string, unknown> }).listsFor(current)).toEqual({});
-    current = TARGET;
-    expect(Object.keys((forwarder as unknown as { listsFor: (t: AdminTarget) => Record<string, unknown> }).listsFor(current))).toEqual(["models"]);
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(async () => current, async request => {
+      seen.push(request);
+      return { status: 200, body: '{"items":["a"]}' };
+    }, async () => CA);
+    await forwarder.forward({ type: "admin/pick", node: member, list: "labs.list" });
+    const run = { type: "admin/run", node: member, action: "labs.set", inputs: { switch: "b", on: true }, nonce: NONCE };
+    await expect(forwarder.forward(run)).rejects.toThrow();
+    await forwarder.forward({ ...run, node: NODE });
+    expect(new URL(seen[0].url).searchParams.get("node")).toBe(member);
+    current = { ...TARGET, token: "replacement.sample.session" };
+    await forwarder.forward(run);
+    expect(seen).toHaveLength(3);
   });
 });
 
