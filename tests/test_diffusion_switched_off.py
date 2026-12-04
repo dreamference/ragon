@@ -1,14 +1,10 @@
-"""Diffusion is switched off (DIFFUSION_ENABLED).
-
-Diffusion is switched off (DIFFUSION_ENABLED): never started, never downloaded,
-never shown. The sidecar's code stays and is still tested in tests/test_diffusion_server.py; the
-last test here turns the switch on and checks that everything comes back.
-"""
+"""Diffusion is neither started, downloaded nor shown until Labs enables it."""
 
 import pytest
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
-from dreamference.hardware import model_matrix_registry
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import DIFFUSION_SIDECAR, LabsRegistry
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
     DEFAULT_MODEL_ALIAS,
@@ -64,9 +60,13 @@ def test_the_diffusion_model_is_never_downloaded(monkeypatch, capsys):
     assert exit_info.value.code == 1 and fetched.count(DEFAULT_DIFFUSION_MODEL_ALIAS) == 0
 
 
-def test_server_start_removes_a_leftover_sidecar_quietly_and_starts_none(monkeypatch, capsys):
+def test_server_start_honours_the_labs_switch_and_removes_the_sidecar_on_rollback(
+    monkeypatch, tmp_path, capsys
+):
     from dreamference.cli import dreamference_cli_controller as controller
 
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
     removed, started = [], []
 
     class Monitor:
@@ -96,6 +96,17 @@ def test_server_start_removes_a_leftover_sidecar_quietly_and_starts_none(monkeyp
     assert removed == [8001] and started == []
     assert "diffusion" not in capsys.readouterr().out.lower()
 
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path)
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli(["server", "start", "--diffusion-port", "8013"])
+    assert removed == [8001]
+    assert len(started) == 1 and started[0]["port"] == 8013
+
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, False, path)
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli(["server", "start", "--diffusion-port", "8013"])
+    assert removed == [8001, 8013] and len(started) == 1
+
 
 def test_server_stop_says_nothing_about_diffusion(monkeypatch, capsys):
     removed = []
@@ -110,8 +121,10 @@ def test_server_stop_says_nothing_about_diffusion(monkeypatch, capsys):
     assert "diffusion" not in capsys.readouterr().out.lower()
 
 
-def test_the_switch_brings_it_all_back(monkeypatch, capsys):
-    monkeypatch.setattr(model_matrix_registry, "DIFFUSION_ENABLED", True)
+def test_the_switch_brings_it_all_back(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
+    LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path)
     assert ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS)
     with pytest.raises(SystemExit):
         DreamferenceCLIController.run_cli(["server", "start", "--help"])
