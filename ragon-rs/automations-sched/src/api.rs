@@ -432,7 +432,10 @@ impl Api {
                 continue;
             }
             let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
-            if automation.sidecar.is_night() || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine) {
+            if automation.sidecar.is_night()
+                || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine)
+                || record.machine.as_deref().is_some_and(|machine| machine != self.machine)
+            {
                 continue;
             }
             let wanted = match automation.sidecar.effective_notify() {

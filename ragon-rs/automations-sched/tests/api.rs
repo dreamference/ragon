@@ -202,6 +202,18 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     assert_eq!(call(&rig, "POST", "/api/automations", &[], night_auto).status, 201);
     rig.store.save_run(&finished("run-night", "night-shift", NOW + 500, true)).unwrap();
 
+    let mut foreign_auto = standalone("foreign-check");
+    foreign_auto["sidecar"] = json!({ "node": "box-b" });
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], foreign_auto).status, 201);
+    let mut foreign_node_run = finished("run-foreign-node", "foreign-check", NOW + 600, true);
+    foreign_node_run.ended_at_ms = Some(NOW + 15_000);
+    rig.store.save_run(&foreign_node_run).unwrap();
+
+    let mut foreign_machine_run = finished("run-foreign-machine", "audit-deps", NOW + 700, true);
+    foreign_machine_run.machine = Some("box-b".to_string());
+    foreign_machine_run.ended_at_ms = Some(NOW + 20_000);
+    rig.store.save_run(&foreign_machine_run).unwrap();
+
     // Scheduled earlier, ended later: reports follow completion stamp order, not scheduled order.
     let mut slow = finished("run-slow", "audit-deps", NOW, true);
     slow.ended_at_ms = Some(NOW + 9_000);
@@ -215,8 +227,9 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
 
     let res = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     assert_eq!(res.status, 200);
+    assert_eq!(res.body["latest"], NOW + 9_000, "foreign-node and foreign-machine runs do not advance latest");
     let items = res.body["reports"].as_array().unwrap();
-    assert_eq!(items.len(), 2, "night kind uses /api/night/reports, not /api/automations/reports");
+    assert_eq!(items.len(), 2, "night kind and foreign runs are excluded from /api/automations/reports");
     assert_eq!(items[0]["run_id"], "run-fast");
     assert_eq!(items[1]["run_id"], "run-slow");
 
