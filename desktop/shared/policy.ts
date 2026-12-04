@@ -56,6 +56,8 @@ export interface PromptSource {
    * when it cannot tell, no network and no extra roots.
    */
   workspaceSandbox?(threadId: string): WorkspaceSandbox;
+  /** Whether `in_app_local_automation` is enabled by requirements (`[features] in_app_local_automation = false` turns it off). */
+  automationsEnabled?(): boolean;
 }
 
 /** What a `workspaceWrite` sandbox policy holds beside its type (the app-server's `SandboxPolicy`). */
@@ -117,6 +119,7 @@ export interface Policy {
   promptThreadConfig: ReadonlyMap<string, Readonly<JsonObject>>;
   /** The `thread/start` field naming the window's own tools (the terminal's output, the preview's console); the policy writes their definitions as `dynamicTools`. */
   windowToolsField: string;
+  bridgeWindowTools: ReadonlySet<string>;
   windowTools: ReadonlyMap<string, unknown>;
   /** The desktop window's account messages to its main process (`desktopAccount`), each with the fields it carries and their kinds. */
   desktopAccount: ReadonlyMap<string, ReadonlyMap<string, AccountField>>;
@@ -170,6 +173,30 @@ function reasons(value: JsonObject, key: string): Map<string, string> {
   }));
 }
 
+function validWindowToolSpec(name: string, spec: unknown): boolean {
+  if (!isObject(spec)) return false;
+  if (spec.type === "namespace") {
+    if (typeof spec.name !== "string" || spec.name.length === 0 || !Array.isArray(spec.tools) || spec.tools.length !== 1) return false;
+    const inner = spec.tools[0];
+    return isObject(inner) && inner.type === "function" && inner.name === name;
+  }
+  if (spec.type === undefined || spec.type === "function") return spec.name === name;
+  return false;
+}
+
+function appendDynamicTool(tools: unknown[], spec: unknown): void {
+  if (isObject(spec) && spec.type === "namespace" && typeof spec.name === "string" && Array.isArray(spec.tools)) {
+    const existing = tools.find((entry): entry is JsonObject => isObject(entry) && entry.type === "namespace" && entry.name === spec.name && Array.isArray(entry.tools));
+    if (existing) {
+      existing.tools = [...(existing.tools as unknown[]), ...spec.tools];
+      return;
+    }
+    tools.push({ ...spec, tools: [...spec.tools] });
+    return;
+  }
+  tools.push(spec);
+}
+
 /** Parses a policy file's contents, with the checks the Rust crate makes. */
 export function parsePolicy(value: unknown): Policy {
   if (!isObject(value)) throw new Error("policy.json: not an object");
@@ -203,12 +230,16 @@ export function parsePolicy(value: unknown): Policy {
       }),
     ),
     windowToolsField: string(value, "windowToolsField"),
+    bridgeWindowTools: new Set(strings(value, "bridgeWindowTools")),
     windowTools: new Map(Object.entries(isObject(value.windowTools) ? value.windowTools : (() => { throw new Error("policy.json: `windowTools` must be an object"); })()) as [string, unknown][]),
     desktopAccount: accountMessages(value.desktopAccount),
     adminActions: adminCatalogue(value.adminActions),
   };
   for (const [name, spec] of policy.windowTools) {
-    if (!isObject(spec) || spec.name !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
+    if (!validWindowToolSpec(name, spec)) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
+  }
+  if (![...policy.bridgeWindowTools].every((name) => policy.windowTools.has(name))) {
+    throw new Error("policy.json: every bridge window tool must also be a window tool");
   }
   if (![...policy.scratchPrompts].every((name) => policy.namedPrompts.has(name))) {
     throw new Error("policy.json: every scratch prompt must also be a named prompt");
@@ -724,11 +755,19 @@ function vetThreadParams(policy: Policy, method: string, original: JsonObject, p
     const names = params[policy.windowToolsField];
     delete params[policy.windowToolsField];
     if (!Array.isArray(names) || !names.every((name) => typeof name === "string")) throw new Error(`\`${policy.windowToolsField}\` must list tool names`);
-    const tools = (names as string[]).map((name) => {
+    const seen = new Set<string>();
+    const tools: unknown[] = [];
+    for (const name of names as string[]) {
       const spec = policy.windowTools.get(name);
       if (spec === undefined) throw new Error(`no window tool named "${name}"`);
-      return spec;
-    });
+      if (prompts.isBridge() && !policy.bridgeWindowTools.has(name)) {
+        throw new Error(`a phone bridge does not offer the window tool "${name}"`);
+      }
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (name === "automation_update" && prompts.automationsEnabled?.() === false) continue;
+      appendDynamicTool(tools, spec);
+    }
     if (tools.length) params.dynamicTools = tools;
   }
   // At `on` the thread starts without plugins, whatever the page asked (`config` is dropped).

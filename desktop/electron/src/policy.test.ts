@@ -23,6 +23,7 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  automations?: "on" | "off";
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -67,6 +68,7 @@ describe("the policy", () => {
     let repoThreads = new Map<string, string>();
     let repoFullAccess = new Set<string>();
     let bridge = false;
+    let automationsOn = true;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
@@ -79,10 +81,13 @@ describe("the policy", () => {
       isBridge: () => bridge,
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
+      automationsEnabled: () => automationsOn,
     };
     for (const testCase of vectors.cases) {
       expect(["off", "on"], testCase.name).toContain(testCase.airgapped ?? "off");
+      expect(["on", "off"], testCase.name).toContain(testCase.automations ?? "on");
       on = testCase.airgapped === "on";
+      automationsOn = (testCase.automations ?? "on") === "on";
       repoCheckouts = new Map(Object.entries(testCase.repoCheckouts ?? {}));
       repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
       repoFullAccess = new Set(testCase.repoFullAccess ?? []);
@@ -213,6 +218,8 @@ describe("the policy", () => {
     expect(() => parsePolicy({ ...file, promptThreadConfig: { ask: null } })).toThrow();
     expect(() => parsePolicy({ ...file, windowTools: null })).toThrow();
     expect(() => parsePolicy({ ...file, windowTools: { bad: {} } })).toThrow();
+    expect(() => parsePolicy({ ...file, windowTools: { automation_update: { type: "namespace", name: "codex_app", tools: [{ type: "function", name: "other" }] } } })).toThrow();
+    expect(() => parsePolicy({ ...file, bridgeWindowTools: ["not_a_window_tool"] })).toThrow();
     expect(() => parsePolicy({ ...file, repoPrompts: ["unnamed"] })).toThrow();
     expect(() => parsePolicy({ ...file, repoPrompts: ["ask"] })).toThrow();
     expect(() => parsePolicy({ ...file, airgappedRefusedRequests: [...file.airgappedRefusedRequests, "not/allowed"] })).toThrow(/must be allowed at off/);
