@@ -189,6 +189,7 @@ def binaries(
     corrupt=None,
     signed=True,
     target=TARGET,
+    node_fit=False,
 ):
     """Release assets for `names`.
 
@@ -201,6 +202,9 @@ def binaries(
         sums.append(f"{hashlib.sha256(archive).hexdigest()}  {name}-{target}.gz")
         assets[f"{name}-{target}.gz"] = archive + (b"tampered" if name == corrupt else b"")
     assets[f"ragon-{target}.sha256sums"] = ("\n".join(sums) + "\n").encode()
+    if node_fit:
+        assets["fit.sh"] = b"""echo '{"schema":1,"tier":"full","chip":"Fixture","disk_short_gb":0}'
+"""
     return sign(assets) if signed else assets
 
 
@@ -451,8 +455,8 @@ def run_install(
 
 
 def node_release(**kwargs):
-    """A release a node installs from: the binaries and a wheel, signed."""
-    assets = binaries(signed=False, **kwargs)
+    """A signed node release with binaries, a passing fit check and a wheel."""
+    assets = binaries(signed=False, node_fit=True, **kwargs)
     assets["dreamference-9.9.9-py3-none-any.whl"] = b"a wheel"
     return sign(assets)
 
@@ -711,15 +715,15 @@ def test_an_unknown_argument_is_refused_before_anything_is_downloaded(tmp_path, 
 
 def test_role_both_is_the_node(tmp_path, release_server):
     # A node is a client of itself too, so `both` is taken as the node.
-    server = release_server(binaries(target="aarch64-apple-darwin"))
+    server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "both", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1 and "macOS" in result.stderr
-    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
 
 
 def test_the_machine_decides_the_role(tmp_path, release_server):
     # A GB10 gets the node (which then needs the release's wheel); anything else, the client.
-    server = release_server(binaries())
+    server = release_server(binaries(node_fit=True))
     assert "role: client" in run_install(tmp_path, server).stdout
     on_gb10 = run_install(tmp_path, server, gpu="NVIDIA GB10")
     assert "role: node" in on_gb10.stdout and "not a GB10" not in on_gb10.stdout
@@ -740,7 +744,7 @@ def test_the_machine_decides_the_role(tmp_path, release_server):
 def test_a_gb10_without_a_driver_is_still_found_by_its_pci_id(tmp_path, release_server):
     # Every GB10 machine (DGX Spark, Acer, ASUS, Dell, Gigabyte, HP, Lenovo, MSI) has the same GPU,
     # 10de:2e12; on a fresh Ubuntu install there is no nvidia-smi to ask yet.
-    server = release_server(binaries())
+    server = release_server(binaries(node_fit=True))
     gb10 = [("0x10de", "0x22ce"), ("0x10de", "0x2e12")]
     assert "role: node" in run_install(tmp_path, server, nvidia_smi=False, pci=gb10).stdout
     # A driver that answers for another GPU is overruled by the bus only for the GB10's id.
@@ -787,11 +791,11 @@ def test_a_laptop_that_is_not_a_gb10_gets_the_client_built_for_it(
 def test_a_mac_is_never_installed_as_a_node(tmp_path, release_server):
     # The node is a GB10's model server, its Docker containers and host settings: nothing a Mac can
     # run. Refused before any install payload is downloaded.
-    server = release_server(binaries(target="aarch64-apple-darwin"))
+    server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
     assert "macOS" in result.stderr and "client" in result.stderr
-    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
 
 
 @pytest.mark.parametrize(
@@ -1056,7 +1060,7 @@ def test_no_terminal_and_a_sudo_that_wants_a_password_stops_before_anything(
     assert result.returncode == 1
     assert "no terminal" in result.stderr and "bash install.sh" in result.stderr
     # Only the fit preflight reads release metadata. No install payload was downloaded.
-    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
     assert not (tmp_path / ".local/share/dreamference").exists()
 
 
@@ -1072,7 +1076,7 @@ def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, releas
     assert result.returncode == 1
     assert "sudo did not accept the password; nothing was changed." in result.stderr
     assert (
-        server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+        server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
         and logged(tmp_path, "sudo.log") == ""
     )
 
@@ -1454,7 +1458,7 @@ def test_the_docker_group_note_names_sg_only_when_the_model_used_it(tmp_path, re
 
 def test_the_node_role_needs_the_wheel(tmp_path, release_server):
     # The binaries are placed first; a release with no wheel then stops the node half by name.
-    result = run_install(tmp_path, release_server(binaries()), "--role", "node")
+    result = run_install(tmp_path, release_server(binaries(node_fit=True)), "--role", "node")
     assert result.returncode == 1
     assert "no Python wheel" in result.stderr
     assert "not a GB10" in result.stdout
@@ -2187,7 +2191,7 @@ def test_a_logged_in_ghs_token_is_asked_for_only_for_another_repository(tmp_path
 
 
 def test_a_wheel_that_does_not_match_the_release_sums_is_not_installed(tmp_path, release_server):
-    assets = binaries(signed=False)
+    assets = binaries(signed=False, node_fit=True)
     wheel = "dreamference-9.9.9-py3-none-any.whl"
     assets[wheel] = b"not the wheel that was built"
     sign(assets, listed={wheel: hashlib.sha256(b"the wheel that was built").hexdigest()})
@@ -2197,13 +2201,11 @@ def test_a_wheel_that_does_not_match_the_release_sums_is_not_installed(tmp_path,
     assert not (tmp_path / ".local/share/dreamference/venv").exists()
 
 
-def test_a_wheel_from_a_release_with_no_sums_is_installed_with_that_said(tmp_path, release_server):
-    # A release with no release-wide SHA256SUMS: the missing check is said, never skipped silently.
-    assets = binaries(signed=False)
-    assets["dreamference-9.9.9-py3-none-any.whl"] = b"a wheel"
+def test_a_node_install_from_before_release_signing_is_refused(tmp_path, release_server):
+    server = release_server(binaries(signed=False, node_fit=True), tag="v0.8.1")
     result = run_install(
         tmp_path,
-        release_server(assets, tag="v0.8.1"),
+        server,
         "--role",
         "node",
         "--version",
@@ -2212,11 +2214,10 @@ def test_a_wheel_from_a_release_with_no_sums_is_installed_with_that_said(tmp_pat
         "--no-host-setup",
         "--no-model",
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (
-        "Release v0.8.1 has no SHA256SUMS, so dreamference-9.9.9-py3-none-any.whl is installed without "
-        "a checksum check."
-    ) in result.stdout
+    assert result.returncode == 1
+    assert "release v0.8.1 has no signed fit.sh" in result.stderr
+    assert server.requested_assets() == []
+    assert nothing_installed(tmp_path)
 
 
 # -- signed releases (specs/DREAMFERENCE_RELEASE_SIGNING.md) ----------------------------------------
@@ -2956,3 +2957,22 @@ def test_a_release_without_fit_sh_is_installed_and_says_the_fit_was_not_checked(
     result = run_install(tmp_path, server)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "fit: not checked" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "gpu"),
+    [(("--role", "node"), "Some Other GPU"), ((), "NVIDIA GB10")],
+    ids=["explicit-node", "default-node"],
+)
+def test_a_release_without_signed_fit_sh_refuses_node_install(tmp_path, release_server, args, gpu):
+    server = release_server(binaries())
+    result = run_install(tmp_path, server, *args, gpu=gpu, env_extra={"FAKE_SUDO": "password"})
+    assert result.returncode == 1
+    assert "fit: not checked" in result.stdout.splitlines()[0]
+    assert "cannot install a Ragon node" in result.stderr
+    assert "has no signed fit.sh" in result.stderr
+    assert "--role client" in result.stderr
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+    assert logged(tmp_path, "sudo.log") == ""
+    assert logged(tmp_path, "apt.log") == ""
+    assert nothing_installed(tmp_path)
