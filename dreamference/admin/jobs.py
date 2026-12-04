@@ -1248,7 +1248,8 @@ class AdminJobs:
             List[Dict[str, Any]]: The entries, to be changed in place.
         """
         path = cls.index_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        path.parent.chmod(PRIVATE_DIR_MODE)
         lock = cls.private_open(
             path.with_name(f".{INDEX_FILE}.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND
         )
