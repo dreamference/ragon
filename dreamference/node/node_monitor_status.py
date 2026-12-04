@@ -6,11 +6,13 @@ second `ragon-admin` call costs >1 s and ~65 MiB beside a serving model, while a
 stays well under §11.2's 1 s and 100 MiB bounds):
 1. Checks the optional per-node additions argument strictly against §9's rules (`backup` and
    `mount` lists in URL-safe base64 JSON; absolute paths with no `..` and no control characters,
-   fixed duration and size forms, unknown keys refused, single-node consistency and UUID match).
+   fixed duration and size forms, unknown keys refused, single-node consistency and verified local
+   canonical UUID match).
 2. Writes the call timestamp on this node's own clock to
-   `~/.local/share/dreamference/monitor/node/watched-by` — the operation's single write (§13).
-3. Reads and prints `~/.local/share/dreamference/monitor/node/status.json` (refusing symlinks,
-   non-regular files, oversized files and malformed JSON).
+   `~/.local/share/dreamference/monitor/node/watched-by` — the operation's single write (§13),
+   anchored on open `O_DIRECTORY | O_NOFOLLOW` directory descriptors.
+3. Reads and prints `~/.local/share/dreamference/monitor/node/status.json` from the verified state
+   directory descriptor (refusing symlinks, non-regular files, oversized files and malformed JSON).
 
 Handing the checked per-node list into `ragon-node-monitor`'s fleet round belongs to rows FM-07b
 and FM-12.
@@ -23,7 +25,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -38,6 +39,8 @@ MONITOR_SUBPATH: Final[tuple[str, ...]] = (
     "monitor",
     "node",
 )
+NODE_ID_DIR_SUBPATH: Final[tuple[str, ...]] = (".config", "dreamference")
+NODE_ID_FILE: Final[str] = "node-id"
 STATUS_FILE: Final[str] = "status.json"
 WATCHED_BY_FILE: Final[str] = "watched-by"
 WATCHED_BY_MODE: Final[int] = 0o600
@@ -50,16 +53,21 @@ REFUSED_EXIT: Final[int] = 2
 MAX_STATUS_BYTES: Final[int] = 1 << 20
 MAX_STATUS_CONTAINERS: Final[int] = 4096
 MAX_ARGUMENT_BYTES: Final[int] = 64 * 1024
+MAX_NODE_ID_BYTES: Final[int] = 256
 MAX_CONTAINERS: Final[int] = 512
 MAX_ENTRIES: Final[int] = 256
 MAX_PATH_LENGTH: Final[int] = 4096
 MAX_NODE_LENGTH: Final[int] = 128
 BASE64_QUANTUM: Final[int] = 4
 INVALID_BASE64_REMAINDER: Final[int] = 1
+TEMP_FILE_ATTEMPTS: Final[int] = 16
+TEMP_NONCE_BYTES: Final[int] = 8
+POSIX_NOT_NT: Final[str] = "nt"
 
 SLASH: Final[str] = "/"
 PARENT_SEGMENT: Final[str] = ".."
 EQUALS: Final[str] = "="
+QUOTE_CHAR: Final[str] = '"'
 BACKUP_KEY: Final[str] = "backup"
 MOUNT_KEY: Final[str] = "mount"
 NODE_KEY: Final[str] = "node"
@@ -71,10 +79,24 @@ ENCODED_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]+={0,2}")
 DURATION_PATTERN: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{0,11}[smhd]")
 SIZE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{0,6}[KMGT]")
 CONTROL_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CANONICAL_UUID_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+)
+STRUCTURAL_JSON_TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'"(?:\\.|[^"\\])*(?:"|\\?\Z)|[\{\[]',
+    re.DOTALL,
+)
 
 ALLOWED_TOP_KEYS: Final[frozenset[str]] = frozenset({BACKUP_KEY, MOUNT_KEY})
 BACKUP_ITEM_KEYS: Final[frozenset[str]] = frozenset({NODE_KEY, PATH_KEY, MOUNT_KEY, EVERY_KEY})
 MOUNT_ITEM_KEYS: Final[frozenset[str]] = frozenset({NODE_KEY, PATH_KEY, MIN_FREE_KEY})
+
+SUPPORTS_DIR_FD: Final[bool] = (
+    os.name != POSIX_NOT_NT
+    and hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and {os.open, os.mkdir, os.replace, os.unlink, os.stat} <= os.supports_dir_fd
+)
 
 PerNodeEntry = dict[str, str | bool]
 PerNodeAdditions = dict[str, list[PerNodeEntry]]
@@ -95,12 +117,15 @@ def _no_constants(token: str) -> object:
     raise ValueError(f"unsupported JSON constant `{token}`")
 
 
-def _uuid_string(value: str) -> str | None:
-    """Return the canonical UUID string when `value` parses as a UUID, else None."""
+def _canonical_uuid(value: str) -> str | None:
+    """Return `value` when it is a canonical lowercase hyphenated UUID, else None."""
+    if not CANONICAL_UUID_PATTERN.fullmatch(value):
+        return None
     try:
-        return str(uuid.UUID(value))
+        canonical = str(uuid.UUID(value))
     except ValueError:
         return None
+    return canonical if canonical == value else None
 
 
 class NodeMonitorStatus:
@@ -162,7 +187,7 @@ class NodeMonitorStatus:
 
         Args:
             encoded: One URL-safe base64 JSON argument from `SSH_ORIGINAL_COMMAND`.
-            local_node_id: This node's UUID (`NodeIdentity.read()`), when present.
+            local_node_id: This node's verified canonical UUID (`NodeIdentity.read()`), when present.
 
         Returns:
             PerNodeAdditions: Normalized `{"backup": [...], "mount": [...]}` lists.
@@ -199,27 +224,16 @@ class NodeMonitorStatus:
             OSError: If a path component is a symlink or the file cannot be written.
         """
         base = home if home is not None else Path.home()
-        cls._reject_symlink_ancestors(base)
-        folder = cls.state_dir(base)
-        folder.mkdir(mode=STATE_DIR_MODE, parents=True, exist_ok=True)
-        if folder.is_symlink() or not folder.is_dir():
-            raise OSError("monitor state folder is not a plain directory")
-        target = folder / WATCHED_BY_FILE
-        if target.is_symlink() or (target.exists() and not target.is_file()):
-            raise OSError("watched-by is not a plain file")
+        target = cls.watched_by_path(base)
         timestamp = int(time.time() if now is None else now)
-        fd, temp_name = tempfile.mkstemp(dir=folder, prefix=".watched-by-")
-        temp_path = Path(temp_name)
+        payload = f"{timestamp}\n".encode("ascii")
+        if not SUPPORTS_DIR_FD:
+            return cls._write_watched_by_fallback(base, target, payload)
+        dir_fd = cls._open_subpath_dir(base, MONITOR_SUBPATH, create=True)
         try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(fd, WATCHED_BY_MODE)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(f"{timestamp}\n")
-            temp_path.replace(target)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                temp_path.unlink()
-            raise
+            cls._replace_watched_by_in_dir(dir_fd, payload)
+        finally:
+            os.close(dir_fd)
         return target
 
     @classmethod
@@ -237,36 +251,8 @@ class NodeMonitorStatus:
             ValueError: If `status.json` is not a valid UTF-8 JSON object.
         """
         base = home if home is not None else Path.home()
-        cls._reject_symlink_ancestors(base)
-        path = cls.status_path(base)
-        if path.is_symlink():
-            raise OSError("status.json is a symlink")
-        flags = (
-            os.O_RDONLY
-            | getattr(os, "O_NONBLOCK", 0)
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_BINARY", 0)
-        )
-        fd = os.open(path, flags)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                raise OSError("status.json is not a regular file")
-            if info.st_size > MAX_STATUS_BYTES:
-                raise OSError("status.json exceeds the size cap")
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = os.read(fd, MAX_STATUS_BYTES + 1 - total)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-                if total > MAX_STATUS_BYTES:
-                    raise OSError("status.json exceeds the size cap")
-        finally:
-            os.close(fd)
-        raw = b"".join(chunks)
+        fd = cls._open_regular_in_subpath(base, MONITOR_SUBPATH, STATUS_FILE)
+        raw = cls._read_bounded_regular_file(fd, MAX_STATUS_BYTES, STATUS_FILE)
         cls._load_json_object(raw, MAX_STATUS_CONTAINERS)
         return raw.decode("utf-8").rstrip("\r\n")
 
@@ -295,7 +281,7 @@ class NodeMonitorStatus:
             return REFUSED_EXIT
         base = home if home is not None else Path.home()
         if arguments:
-            local_id = cls._node_id(base)
+            local_id = cls._node_id(home)
             try:
                 cls.check_argument(arguments[0], local_node_id=local_id)
             except ValueError as error:
@@ -317,23 +303,213 @@ class NodeMonitorStatus:
         return OK_EXIT
 
     @classmethod
-    def _node_id(cls, home: Path) -> str | None:
-        """Read `<home>/.config/dreamference/node-id` when valid."""
-        if home == Path.home():
-            return NodeIdentity.read()
+    def _node_id(cls, home: Path | None) -> str | None:
+        """Read `<home>/.config/dreamference/node-id` as a canonical UUID when valid."""
+        if home is None or home == Path.home():
+            try:
+                local_id = NodeIdentity.read()
+            except (OSError, ValueError):
+                return None
+            return _canonical_uuid(local_id) if local_id is not None else None
         try:
-            text = (
-                (home / ".config" / "dreamference" / "node-id").read_text(encoding="utf-8").strip()
-            )
-        except OSError:
+            fd = cls._open_regular_in_subpath(home, NODE_ID_DIR_SUBPATH, NODE_ID_FILE)
+            raw = cls._read_bounded_regular_file(fd, MAX_NODE_ID_BYTES, NODE_ID_FILE)
+            text = raw.decode("utf-8").strip()
+            return str(uuid.UUID(text))
+        except (OSError, ValueError):
             return None
-        return _uuid_string(text)
 
     @classmethod
-    def _reject_symlink_ancestors(cls, home: Path) -> None:
-        """Refuse if any segment of `.local/share/dreamference/monitor/node` is a symlink."""
-        current = home
-        for part in MONITOR_SUBPATH:
+    def _dir_open_flags(cls) -> int:
+        """Return POSIX `open` flags for traversing directories without following symlinks."""
+        return (
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+
+    @classmethod
+    def _file_read_flags(cls) -> int:
+        """Return `open` flags for reading a leaf file without following symlinks or blocking."""
+        return (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+
+    @classmethod
+    def _step_subpath_dir(cls, parent_fd: int, part: str, *, create: bool) -> int:
+        """Open (creating when `create` is True) child directory `part` relative to `parent_fd`."""
+        flags = cls._dir_open_flags()
+        try:
+            child_fd = os.open(part, flags, dir_fd=parent_fd)
+        except FileNotFoundError:
+            if not create:
+                raise
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, mode=STATE_DIR_MODE, dir_fd=parent_fd)
+            child_fd = os.open(part, flags, dir_fd=parent_fd)
+        try:
+            if not stat.S_ISDIR(os.fstat(child_fd).st_mode):
+                raise OSError(f"refusing non-directory `{part}` in monitor path")
+        except BaseException:
+            os.close(child_fd)
+            raise
+        return child_fd
+
+    @classmethod
+    def _open_subpath_dir(
+        cls,
+        base: Path,
+        subpath: tuple[str, ...],
+        *,
+        create: bool,
+    ) -> int:
+        """Open `base / subpath` step by step via directory descriptors without following symlinks."""
+        current_fd = os.open(base, cls._dir_open_flags())
+        try:
+            if not stat.S_ISDIR(os.fstat(current_fd).st_mode):
+                raise OSError("monitor base path is not a plain directory")
+            for part in subpath:
+                next_fd = cls._step_subpath_dir(current_fd, part, create=create)
+                os.close(current_fd)
+                current_fd = next_fd
+        except BaseException:
+            os.close(current_fd)
+            raise
+        return current_fd
+
+    @classmethod
+    def _open_regular_in_subpath(
+        cls,
+        base: Path,
+        subpath: tuple[str, ...],
+        filename: str,
+    ) -> int:
+        """Open `filename` under `base / subpath` without following symlinks."""
+        flags = cls._file_read_flags()
+        if SUPPORTS_DIR_FD:
+            dir_fd = cls._open_subpath_dir(base, subpath, create=False)
+            try:
+                return os.open(filename, flags, dir_fd=dir_fd)
+            finally:
+                os.close(dir_fd)
+        cls._reject_symlink_subpath(base, subpath)
+        path = base.joinpath(*subpath, filename)
+        if path.is_symlink():
+            raise OSError(f"{filename} is a symlink")
+        return os.open(path, flags)
+
+    @classmethod
+    def _read_bounded_regular_file(cls, fd: int, max_bytes: int, label: str) -> bytes:
+        """Read at most `max_bytes` from `fd` after verifying it refers to a regular file."""
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError(f"{label} is not a regular file")
+            if info.st_size > max_bytes:
+                raise OSError(f"{label} exceeds the size cap")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(fd, max_bytes + 1 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > max_bytes:
+                    raise OSError(f"{label} exceeds the size cap")
+        finally:
+            os.close(fd)
+        return b"".join(chunks)
+
+    @classmethod
+    def _create_temp_file_in_dir(cls, dir_fd: int) -> tuple[int, str]:
+        """Create an exclusive mode-0600 temporary file inside `dir_fd`."""
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        for _ in range(TEMP_FILE_ATTEMPTS):
+            candidate = f".watched-by-{os.urandom(TEMP_NONCE_BYTES).hex()}"
+            try:
+                fd = os.open(candidate, flags, WATCHED_BY_MODE, dir_fd=dir_fd)
+            except FileExistsError:
+                continue
+            return fd, candidate
+        raise OSError("could not allocate temporary watched-by file")
+
+    @classmethod
+    def _write_all_and_close(cls, fd: int, payload: bytes) -> None:
+        """Set mode `0o600`, write `payload` completely to `fd`, and close `fd`."""
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, WATCHED_BY_MODE)
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
+
+    @classmethod
+    def _replace_watched_by_in_dir(cls, dir_fd: int, payload: bytes) -> None:
+        """Write `payload` to a temporary file in `dir_fd` and atomically replace `watched-by`."""
+        try:
+            existing = os.stat(WATCHED_BY_FILE, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and not stat.S_ISREG(existing.st_mode):
+            raise OSError("watched-by is not a plain file")
+        fd, temp_name = cls._create_temp_file_in_dir(dir_fd)
+        try:
+            cls._write_all_and_close(fd, payload)
+            os.replace(temp_name, WATCHED_BY_FILE, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name, dir_fd=dir_fd)
+            raise
+
+    @classmethod
+    def _write_watched_by_fallback(cls, base: Path, target: Path, payload: bytes) -> Path:
+        """Fallback pathname write on platforms without `dir_fd` support."""
+        cls._reject_symlink_subpath(base, MONITOR_SUBPATH)
+        folder = target.parent
+        folder.mkdir(mode=STATE_DIR_MODE, parents=True, exist_ok=True)
+        if folder.is_symlink() or not folder.is_dir():
+            raise OSError("monitor state folder is not a plain directory")
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise OSError("watched-by is not a plain file")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        for _ in range(TEMP_FILE_ATTEMPTS):
+            temp_path = folder / f".watched-by-{os.urandom(TEMP_NONCE_BYTES).hex()}"
+            try:
+                fd = os.open(temp_path, flags, WATCHED_BY_MODE)
+            except FileExistsError:
+                continue
+            try:
+                cls._write_all_and_close(fd, payload)
+                temp_path.replace(target)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    temp_path.unlink()
+                raise
+            return target
+        raise OSError("could not allocate temporary watched-by file")
+
+    @classmethod
+    def _reject_symlink_subpath(cls, base: Path, subpath: tuple[str, ...]) -> None:
+        """Refuse if `base` or any segment of `subpath` is a symlink."""
+        if base.is_symlink():
+            raise OSError(f"refusing symlink `{base.name}` in monitor path")
+        current = base
+        for part in subpath:
             current = current / part
             if current.is_symlink():
                 raise OSError(f"refusing symlink `{current.name}` in monitor path")
@@ -356,18 +532,32 @@ class NodeMonitorStatus:
         return raw
 
     @classmethod
+    def _count_json_containers(cls, text: str, max_containers: int) -> int:
+        """Count structural `{` and `[` tokens outside JSON string literals."""
+        count = 0
+        for match in STRUCTURAL_JSON_TOKEN_PATTERN.finditer(text):
+            if match.group(0)[0] != QUOTE_CHAR:
+                count += 1
+                if count > max_containers:
+                    return count
+        return count
+
+    @classmethod
     def _load_json_object(cls, raw: bytes, max_containers: int) -> dict[str, object]:
         """Decode UTF-8 bytes as a bounded JSON object without duplicate keys or NaN/Infinity."""
-        if raw.count(b"{") + raw.count(b"[") > max_containers:
-            raise ValueError("JSON exceeds container limit")
         try:
             text = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(f"invalid JSON: {error}") from error
+        if cls._count_json_containers(text, max_containers) > max_containers:
+            raise ValueError("JSON exceeds container limit")
+        try:
             parsed = json.loads(
                 text,
                 object_pairs_hook=_unique_object,
                 parse_constant=_no_constants,
             )
-        except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        except (ValueError, RecursionError) as error:
             raise ValueError(f"invalid JSON: {error}") from error
         if not isinstance(parsed, dict):
             raise ValueError("expected a JSON object")
@@ -398,18 +588,23 @@ class NodeMonitorStatus:
         seen_nodes: set[str],
         local_node_id: str | None,
     ) -> str:
-        """Validate an optional `node` field for single-node consistency and UUID identity."""
+        """Validate an explicit `node` field as this node's verified canonical UUID."""
         if not isinstance(value, str) or not value or len(value) > MAX_NODE_LENGTH:
             raise ValueError("`node`: must not be empty")
         if CONTROL_PATTERN.search(value) or SLASH in value or value != value.strip():
-            raise ValueError("`node`: invalid node name")
-        parsed_uuid = _uuid_string(value)
-        if local_node_id is not None and parsed_uuid is not None and parsed_uuid != local_node_id:
+            raise ValueError("`node`: invalid node identifier")
+        parsed_uuid = _canonical_uuid(value)
+        if parsed_uuid is None:
+            raise ValueError("`node`: must be a canonical UUID")
+        verified_local = _canonical_uuid(local_node_id) if local_node_id is not None else None
+        if verified_local is None:
+            raise ValueError("`node`: local node identity unavailable")
+        if parsed_uuid != verified_local:
             raise ValueError("`node`: wrong node")
-        seen_nodes.add(value)
+        seen_nodes.add(parsed_uuid)
         if len(seen_nodes) > 1:
             raise ValueError("per-node list names more than one node")
-        return value
+        return parsed_uuid
 
     @classmethod
     def _check_backup(

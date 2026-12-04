@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ SAMPLE_STATUS = {
     ],
 }
 OTHER_UUID = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b099"
+SECOND_UUID = "9d4b2f10-31c8-4e2a-8b11-5f20a9c3d401"
 FIXTURES = Path(__file__).resolve().parent.parent / "ragon-rs/node-monitor/tests/fixtures/fleet"
 WORKTREE_ROOT = Path(__file__).resolve().parent.parent
 
@@ -33,6 +35,13 @@ def _write_status(home: Path | None = None, payload: dict | str = SAMPLE_STATUS)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     text = payload if isinstance(payload, str) else json.dumps(payload)
     path.write_text(text + "\n", encoding="utf-8")
+    return path
+
+
+def _write_node_id(home: Path, text: str) -> Path:
+    path = home / ".config" / "dreamference" / "node-id"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -67,10 +76,11 @@ def test_monitor_status_prints_status_json_and_writes_only_watched_by(capsys):
 
 def test_monitor_status_accepts_padded_and_unpadded_per_node_additions(capsys):
     _write_status()
+    own_id = NodeIdentity.ensure()
     additions = {
         "backup": [
             {
-                "node": "node-b",
+                "node": own_id,
                 "path": "/mnt/backup/node-b",
                 "mount": True,
                 "every": "1h",
@@ -78,7 +88,7 @@ def test_monitor_status_accepts_padded_and_unpadded_per_node_additions(capsys):
         ],
         "mount": [
             {
-                "node": "node-b",
+                "node": own_id,
                 "path": "/mnt/models",
                 "min_free": "50G",
             }
@@ -86,8 +96,11 @@ def test_monitor_status_accepts_padded_and_unpadded_per_node_additions(capsys):
     }
     padded = NodeMonitorStatus.encode_argument(additions)
     unpadded = padded.rstrip("=")
+    omitted_node = NodeMonitorStatus.encode_argument(
+        {"mount": [{"path": "/mnt/models", "min_free": "50G"}]}
+    )
 
-    for token in (padded, unpadded, NodeMonitorStatus.encode_argument({})):
+    for token in (padded, unpadded, omitted_node, NodeMonitorStatus.encode_argument({})):
         assert NodeServe.serve(f"monitor-status {token}") == 0
         out = capsys.readouterr()
         assert out.err == ""
@@ -96,12 +109,25 @@ def test_monitor_status_accepts_padded_and_unpadded_per_node_additions(capsys):
 
 def test_shell_characters_in_paths_stay_data_and_run_no_command(monkeypatch, capsys):
     _write_status()
+    own_id = NodeIdentity.ensure()
     fixture_text = (FIXTURES / "good/shell_chars.toml").read_text(encoding="utf-8")
     parsed, errors = FleetConfig.check_text(fixture_text, ["node-a"])
     assert errors == [] and parsed is not None
 
-    per_node = {"backup": parsed["backup"], "mount": parsed["mount"]}
-    encoded = NodeMonitorStatus.encode_argument(per_node)
+    # Unresolved paired node names from fleet.toml are refused on the wire before any write.
+    unresolved = NodeMonitorStatus.encode_argument(
+        {"backup": parsed["backup"], "mount": parsed["mount"]}
+    )
+    assert NodeServe.serve(f"monitor-status {unresolved}") == 2
+    assert not NodeMonitorStatus.watched_by_path().exists()
+    capsys.readouterr()
+
+    # Primary resolves paired node names to canonical UUIDs before calling monitor-status.
+    resolved_mounts = [{**entry, "node": own_id} for entry in parsed["mount"]]
+    resolved_backups = [{**entry, "node": own_id} for entry in parsed["backup"]]
+    encoded = NodeMonitorStatus.encode_argument(
+        {"backup": resolved_backups, "mount": resolved_mounts}
+    )
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("monitor-status attempted to run a command")
@@ -167,8 +193,8 @@ def test_non_canonical_or_oversized_or_non_utf8_base64_is_refused(capsys):
         b'{"mount": {}}',
         b'{"backup": ["not-an-object"]}',
         b'{"mount": [1]}',
-        b'{"backup": [{"node": "node-b"}]}',  # missing path
-        b'{"mount": [{"node": "node-b"}]}',  # missing path
+        b'{"backup": [{"node": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b099"}]}',  # missing path
+        b'{"mount": [{"node": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b099"}]}',  # missing path
         b'{"backup": [{"path": ""}]}',
         b'{"backup": [{"path": "relative/path"}]}',
         b'{"backup": [{"path": "/mnt/../etc"}]}',
@@ -192,11 +218,18 @@ def test_non_canonical_or_oversized_or_non_utf8_base64_is_refused(capsys):
         b'{"backup": [{"node": "", "path": "/mnt/b"}]}',
         b'{"backup": [{"node": "bad/name", "path": "/mnt/b"}]}',
         b'{"backup": [{"node": " space", "path": "/mnt/b"}]}',
-        b'{"backup": [{"node": "node-a", "path": "/a"}, {"node": "node-b", "path": "/b"}]}',
+        b'{"backup": [{"node": "node-b", "path": "/mnt/b"}]}',
+        (
+            b'{"backup": ['
+            b'{"node": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b099", "path": "/a"}, '
+            b'{"node": "9d4b2f10-31c8-4e2a-8b11-5f20a9c3d401", "path": "/b"}'
+            b"]}"
+        ),
     ],
 )
 def test_every_section_9_refusal_case_is_rejected_by_the_forced_command(raw_json, capsys):
     _write_status()
+    _write_node_id(Path.home(), OTHER_UUID + "\n")
     token = base64.urlsafe_b64encode(raw_json).decode("ascii")
     assert NodeServe.serve(f"monitor-status {token}") == 2, raw_json
     out = capsys.readouterr()
@@ -217,6 +250,53 @@ def test_entry_and_container_caps_are_enforced():
         NodeMonitorStatus.check_argument(encoded)
 
 
+def test_long_paths_and_status_strings_with_braces_brackets_and_escapes_pass_container_cap(capsys):
+    own_id = NodeIdentity.ensure()
+    # 567-char mount path with 560 '{'/'[' chars (> MAX_CONTAINERS=512) and >550-char backup path.
+    mount_path = "/mnt/s/" + "[{" * 280
+    backup_path = "/mnt/backups/" + r"dir\"{[snap]}\\" * 38 + "/latest"
+    assert len(mount_path) == 567
+    assert len(backup_path) > 550
+    assert mount_path.count("[") + mount_path.count("{") > status_module.MAX_CONTAINERS
+
+    status_with_braces = {
+        **SAMPLE_STATUS,
+        "items": [
+            {
+                "name": "mount:/mnt/shares",
+                "state": "ok",
+                "detail": 'ok "' + "{[healthy]}\\" * 2200 + '"',
+            }
+        ],
+    }
+    _write_status(payload=status_with_braces)
+
+    encoded = NodeMonitorStatus.encode_argument(
+        {
+            "backup": [{"node": own_id, "path": backup_path, "mount": True, "every": "6h"}],
+            "mount": [{"node": own_id, "path": mount_path, "min_free": "100G"}],
+        }
+    )
+    checked = NodeMonitorStatus.check_argument(encoded, local_node_id=own_id)
+    assert checked["mount"][0]["path"] == mount_path
+    assert checked["backup"][0]["path"] == backup_path
+
+    assert NodeServe.serve(f"monitor-status {encoded}") == 0
+    out = capsys.readouterr()
+    assert out.err == ""
+    assert json.loads(out.out) == status_with_braces
+
+    # Structural containers after an escaped trailing backslash ("\\") still count against the cap.
+    after_escaped_backslash = (
+        b'{"mount":[{"path":"/mnt/x\\\\"}],"backup":['
+        + b",".join([b"{}"] * status_module.MAX_CONTAINERS)
+        + b"]}"
+    )
+    bad_encoded = base64.urlsafe_b64encode(after_escaped_backslash).decode("ascii")
+    with pytest.raises(ValueError, match="container limit"):
+        NodeMonitorStatus.check_argument(bad_encoded, local_node_id=own_id)
+
+
 def test_node_uuid_in_argument_must_match_this_nodes_identity(capsys):
     _write_status()
     own_id = NodeIdentity.ensure()
@@ -232,6 +312,82 @@ def test_node_uuid_in_argument_must_match_this_nodes_identity(capsys):
     assert NodeServe.serve(f"monitor-status {good}") == 0
     assert json.loads(capsys.readouterr().out) == SAMPLE_STATUS
     assert NodeMonitorStatus.watched_by_path().is_file()
+
+
+def test_missing_or_malformed_local_node_id_refuses_uuid_targeted_input_without_writing(
+    tmp_path, capsys
+):
+    _write_status()
+    targeted_mount = NodeMonitorStatus.encode_argument(
+        {"mount": [{"node": OTHER_UUID, "path": "/mnt/models"}]}
+    )
+    targeted_backup = NodeMonitorStatus.encode_argument(
+        {"backup": [{"node": OTHER_UUID, "path": "/mnt/backup", "every": "1h"}]}
+    )
+
+    # Missing local node-id file (NodeIdentity.read() is None).
+    NodeIdentity.path().unlink(missing_ok=True)
+    assert NodeIdentity.read() is None
+    for token in (targeted_mount, targeted_backup):
+        assert NodeServe.serve(f"monitor-status {token}") == 2
+        out = capsys.readouterr()
+        assert out.out == "" and "invalid monitor-status argument" in out.err
+        assert not NodeMonitorStatus.watched_by_path().exists()
+
+    # Malformed local node-id contents (NodeIdentity.read() returns None).
+    for bad_local in ("", "\n", "not-a-uuid\n", "node-b\n", "12345\n"):
+        _write_node_id(Path.home(), bad_local)
+        assert NodeIdentity.read() is None
+        assert NodeServe.serve(f"monitor-status {targeted_mount}") == 2
+        out = capsys.readouterr()
+        assert out.out == "" and "local node identity unavailable" in out.err
+        assert not NodeMonitorStatus.watched_by_path().exists()
+
+    # Explicit peer home override also fails closed when node-id is missing or malformed.
+    peer_home = tmp_path / "peer-no-id"
+    peer_home.mkdir()
+    _write_status(peer_home)
+    assert NodeMonitorStatus.serve([targeted_mount], home=peer_home, now=123) == 2
+    capsys.readouterr()
+    assert not NodeMonitorStatus.watched_by_path(peer_home).exists()
+
+    _write_node_id(peer_home, "corrupt-uuid\n")
+    assert NodeMonitorStatus.serve([targeted_mount], home=peer_home, now=123) == 2
+    capsys.readouterr()
+    assert not NodeMonitorStatus.watched_by_path(peer_home).exists()
+
+
+def test_non_uuid_and_non_canonical_node_fields_are_refused_without_writing(capsys):
+    _write_status()
+    own_id = NodeIdentity.ensure()
+
+    invalid_wire_nodes = [
+        "node-a",
+        "node-b",
+        "node-primary",
+        own_id.upper(),
+        f"{{{own_id}}}",
+        f"urn:uuid:{own_id}",
+        own_id.replace("-", ""),
+    ]
+    for candidate in invalid_wire_nodes:
+        token = NodeMonitorStatus.encode_argument(
+            {"mount": [{"node": candidate, "path": "/mnt/models"}]}
+        )
+        assert NodeServe.serve(f"monitor-status {token}") == 2, candidate
+        out = capsys.readouterr()
+        assert out.out == "" and "canonical UUID" in out.err
+        assert not NodeMonitorStatus.watched_by_path().exists()
+
+    mixed = NodeMonitorStatus.encode_argument(
+        {
+            "backup": [{"node": own_id, "path": "/mnt/a"}],
+            "mount": [{"node": SECOND_UUID, "path": "/mnt/b"}],
+        }
+    )
+    assert NodeServe.serve(f"monitor-status {mixed}") == 2
+    capsys.readouterr()
+    assert not NodeMonitorStatus.watched_by_path().exists()
 
 
 def test_missing_or_corrupt_status_json_records_watched_by_and_exits_one(capsys):
@@ -297,12 +453,103 @@ def test_symlinks_in_monitor_state_are_refused(tmp_path, capsys):
     capsys.readouterr()
 
 
+@pytest.mark.skipif(
+    not status_module.SUPPORTS_DIR_FD,
+    reason="Descriptor-anchored traversal requires POSIX dir_fd support",
+)
+def test_concurrent_ancestor_swap_cannot_redirect_watched_by_write(tmp_path, monkeypatch, capsys):
+    outside = tmp_path / "outside"
+    outside_node = outside / "node"
+    outside_node.mkdir(parents=True)
+    (outside_node / "watched-by").write_text("keep\n", encoding="utf-8")
+    real_open = os.open
+
+    # 1. Ancestor swapped right after state dir_fd is opened, before watched-by temp create/replace.
+    home_write = tmp_path / "home-write-swap"
+    _write_status(home_write)
+    monitor_dir = home_write / ".local/share/dreamference/monitor"
+    displaced_write = home_write / ".local/share/dreamference/monitor-displaced"
+    swapped = {"done": False}
+
+    def swap_before_temp_open(path, flags, mode=0o777, *, dir_fd=None):
+        if not swapped["done"] and isinstance(path, str) and path.startswith(".watched-by-"):
+            swapped["done"] = True
+            monitor_dir.rename(displaced_write)
+            monitor_dir.symlink_to(outside)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", swap_before_temp_open)
+    NodeMonitorStatus.write_watched_by(home_write, now=555)
+    assert swapped["done"] is True
+    assert (displaced_write / "node/watched-by").read_text(encoding="utf-8") == "555\n"
+    assert (outside_node / "watched-by").read_text(encoding="utf-8") == "keep\n"
+    assert set(outside_node.iterdir()) == {outside_node / "watched-by"}
+
+    # 2. Ancestor swapped mid-traversal during write_watched_by is refused by O_NOFOLLOW.
+    home_mid_write = tmp_path / "home-mid-write"
+    _write_status(home_mid_write)
+    mid_monitor = home_mid_write / ".local/share/dreamference/monitor"
+    mid_displaced = home_mid_write / ".local/share/dreamference/monitor-orig"
+    mid_swapped = {"done": False}
+
+    def swap_mid_traversal(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        if not mid_swapped["done"] and path == "dreamference" and mid_monitor.exists():
+            mid_swapped["done"] = True
+            mid_monitor.rename(mid_displaced)
+            mid_monitor.symlink_to(outside)
+        return fd
+
+    monkeypatch.setattr(os, "open", swap_mid_traversal)
+    assert NodeMonitorStatus.serve([], home=home_mid_write, now=666) == 1
+    assert mid_swapped["done"] is True
+    assert capsys.readouterr().out == ""
+    assert (outside_node / "watched-by").read_text(encoding="utf-8") == "keep\n"
+
+
+@pytest.mark.skipif(
+    not status_module.SUPPORTS_DIR_FD,
+    reason="Descriptor-anchored traversal requires POSIX dir_fd support",
+)
+def test_concurrent_ancestor_swap_cannot_redirect_status_json_read(tmp_path, monkeypatch):
+    outside = tmp_path / "outside"
+    outside_node = outside / "node"
+    outside_node.mkdir(parents=True)
+    (outside_node / "status.json").write_text('{"secret": true}\n', encoding="utf-8")
+    real_open = os.open
+
+    # 1. Ancestor swapped right after state dir_fd is opened, before status.json open.
+    home_read = tmp_path / "home-read-swap"
+    _write_status(home_read)
+    read_monitor = home_read / ".local/share/dreamference/monitor"
+    displaced_read = home_read / ".local/share/dreamference/monitor-displaced"
+    read_swapped = {"done": False}
+
+    def swap_before_status_open(path, flags, mode=0o777, *, dir_fd=None):
+        if not read_swapped["done"] and path == status_module.STATUS_FILE:
+            read_swapped["done"] = True
+            read_monitor.rename(displaced_read)
+            read_monitor.symlink_to(outside)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", swap_before_status_open)
+    loaded = json.loads(NodeMonitorStatus.read_status_json(home_read))
+    assert read_swapped["done"] is True
+    assert loaded == SAMPLE_STATUS
+
+    # 2. Subsequent read_status_json encountering the swapped symlink ancestor fails closed.
+    monkeypatch.setattr(os, "open", real_open)
+    with pytest.raises(OSError):
+        NodeMonitorStatus.read_status_json(home_read)
+
+
 def test_real_cli_serve_job_over_temporary_home_runs_end_to_end(tmp_path):
     peer_home = tmp_path / "peer"
     peer_home.mkdir()
     _write_status(peer_home)
+    peer_id = str(uuid.uuid4())
     encoded = NodeMonitorStatus.encode_argument(
-        {"mount": [{"node": "node-b", "path": "/mnt/models", "min_free": "50G"}]}
+        {"mount": [{"node": peer_id, "path": "/mnt/models", "min_free": "50G"}]}
     )
     env = {
         **os.environ,
@@ -310,12 +557,30 @@ def test_real_cli_serve_job_over_temporary_home_runs_end_to_end(tmp_path):
         "PYTHONPATH": str(WORKTREE_ROOT),
         "SSH_ORIGINAL_COMMAND": f"monitor-status {encoded}",
     }
+    cmd = [
+        sys.executable,
+        "-c",
+        "from dreamference.cli import main; main(['node', 'serve-job', '--key', '0123456789abcdef'])",
+    ]
+
+    # Without node-id in peer_home, UUID-targeted request exits 2 without writing watched-by.
+    refused = subprocess.run(
+        cmd,
+        cwd=peer_home,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert refused.returncode == 2, refused.stderr
+    assert refused.stdout == ""
+    assert not NodeMonitorStatus.watched_by_path(peer_home).exists()
+
+    # With matching node-id in peer_home, request succeeds and records watched-by.
+    _write_node_id(peer_home, peer_id + "\n")
     done = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from dreamference.cli import main; main(['node', 'serve-job', '--key', '0123456789abcdef'])",
-        ],
+        cmd,
         cwd=peer_home,
         env=env,
         capture_output=True,
