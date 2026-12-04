@@ -603,3 +603,41 @@ def test_the_helper_s_key_pattern_for_grep_is_the_one_python_checks_with():
 
     for line in (TICKET_KEY, "ecdsa-sha2-nistp256 AAAAB3Nz=", "ssh-rsa AAAA", "x y"):
         assert bool(re.fullmatch(SSH_PUBLIC_KEY_ERE, line)) == bool(SSH_PUBLIC_KEY.fullmatch(line))
+
+
+# Admin row R2-F1: status survives a malformed pinned key and an unreadable ancestor folder.
+
+
+def test_status_reports_unsafe_when_an_ancestor_folder_cannot_be_read(
+    install_root, monkeypatch, capsys
+):
+    helper = install_root["sbin"] / "ragon-node-root"
+    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.chmod(0o755)
+
+    def refuse(cls, directory):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(HostRootHelper, "_trusted_directory", classmethod(refuse))
+    state = HostRootHelper.status()
+    assert state["installed"] is True and state["safe"] is False and state["current"] is False
+    assert _cli(["status"], monkeypatch, euid=1000) in (0, 1)
+    assert "Traceback" not in capsys.readouterr().out
+    assert _cli(["status", "--json"], monkeypatch, euid=1000) in (0, 1)
+    assert '"safe": false' in capsys.readouterr().out
+
+
+def test_status_json_survives_a_pinned_key_of_invalid_length(install_root, monkeypatch, capsys):
+    helper = install_root["sbin"] / "ragon-node-root"
+    bad = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"
+    monkeypatch.setattr(
+        HostRootHelper,
+        "installed_pins",
+        classmethod(lambda cls, text: {"ticket_key": bad, "release_keys": bad}),
+    )
+    helper.write_text(HostRootHelper.render(None, PROFILE))
+    helper.chmod(0o755)
+    state = HostRootHelper.status()
+    assert state["pins"]["ticket_key"] == "unreadable"
+    assert _cli(["status", "--json"], monkeypatch, euid=1000) in (0, 1)
+    assert "unreadable" in capsys.readouterr().out
