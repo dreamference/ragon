@@ -169,6 +169,35 @@ SGLANG_STREAM_PHASE_PATCH: Final[dict[str, Any]] = {
     "substitutions": [[_SGLANG_STREAM_PHASE_HOLD, _SGLANG_STREAM_PHASE_STREAM]],
 }
 
+# The Responses endpoint estimates the completion budget before image tokens are expanded.
+# With no explicit cap, let the scheduler derive the budget from the expanded prompt.
+_SGLANG_RESPONSES_SAMPLING_END: Final[str] = (
+    "                        tool_call_constraint=(\n"
+    "                            processed_messages.tool_call_constraint\n"
+    "                            if processed_messages\n"
+    "                            else None\n"
+    "                        ),\n"
+    "                    )\n"
+)
+SGLANG_IMAGE_BUDGET_PATCH: Final[dict[str, Any]] = {
+    "path": SGLANG_SERVING_RESPONSES,
+    "sha256": SGLANG_SERVING_RESPONSES_SHA256,
+    "image": QWEN38_SGLANG_IMAGE,
+    "substitutions": [
+        [
+            _SGLANG_RESPONSES_SAMPLING_END
+            + "                    if processed_messages is not None:\n",
+            _SGLANG_RESPONSES_SAMPLING_END + "                    if (\n"
+            "                        request.max_output_tokens is None\n"
+            "                        and processed_messages\n"
+            "                        and processed_messages.image_data\n"
+            "                    ):\n"
+            '                        sampling_params["max_new_tokens"] = None\n'
+            "                    if processed_messages is not None:\n",
+        ],
+    ],
+}
+
 # Model files Dreamference hosts itself, as assets of one release of github.com/dreamference/ragon (a
 # pre-release tagged `models-<date>`, never the latest: `releases/latest` stays the newest Ragon), each
 # pinned by SHA-256. The download (ReleaseAssetDownloader) writes them into the Hugging Face hub cache as a
@@ -236,7 +265,11 @@ QWEN38_SGLANG_RECIPE: Final[dict[str, Any]] = {
     "engine": "sglang",
     "docker_image": QWEN38_SGLANG_IMAGE,
     # Patches of the image's own Python, mounted over it on every launch (SGLangRuntimePatcher).
-    "runtime_patches": [SGLANG_PHASE_MERGE_PATCH, SGLANG_STREAM_PHASE_PATCH],
+    "runtime_patches": [
+        SGLANG_PHASE_MERGE_PATCH,
+        SGLANG_STREAM_PHASE_PATCH,
+        SGLANG_IMAGE_BUDGET_PATCH,
+    ],
     "revision": "52d1adc5f38aa5ebf099c29ed7025ba34cfbb854",
     "max_model_len": 262144,
     # SGLang's --mem-fraction-static: weights plus KV pool. What lies outside it (CUDA
