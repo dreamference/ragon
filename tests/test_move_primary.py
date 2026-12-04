@@ -28,6 +28,15 @@ from dreamference.node.move_primary import MovePrimary
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_settings import NodeSettings
 
+
+@pytest.fixture(autouse=True)
+def _no_wired_steps_leak(monkeypatch):
+    """`wire_here` registers into a class attribute; each test starts with none registered."""
+    from dreamference.node.move_primary import MovePrimary
+
+    monkeypatch.setattr(MovePrimary, "WIRED", {})
+
+
 OLD, NEW, MEMBER, OTHER = "node-old", "node-new", "node-member", "node-other"
 GROUP = (OLD, NEW, MEMBER, OTHER)
 
@@ -627,3 +636,261 @@ def test_a_wired_step_runs_and_is_reported_by_check(tmp_path, monkeypatch):
     assert mp.BRIDGES_STOP in steps
     assert mp.BRIDGES_START not in steps
     assert mp.RELAY not in steps
+
+
+# ----- row A30-F1: the concrete wire, the relay and the bridges
+
+
+class OverTheHop:
+    """The real `MovePrimary.Wire`, with SSH replaced by each node's real hop in its own home.
+
+    Every call is the member's real `NodeAdminHop.serve` reading the envelope's bytes, and every
+    accepted step is the runner's real `admin-exec` (`AdminRunner.main`) in that home.
+    """
+
+    def __init__(self, group: FakeGroup, monkeypatch: pytest.MonkeyPatch):
+        """Replaces the pairing, the SSH call and the runner child; the rest is real."""
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_pairing import NodePairing
+
+        self.group = group
+        self.calls: list[str] = []
+        monkeypatch.setattr(MovePrimary, "WIRED", {})
+        monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: Path.home().name))
+        records = [{"node": node, "name": node, "user": "admin"} for node in GROUP]
+        monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: records))
+        monkeypatch.setattr(
+            NodePairing,
+            "ssh_command",
+            classmethod(lambda cls, record, request: ["ssh", record["node"], request]),
+        )
+        monkeypatch.setattr(NodeAdminHop, "hop_run", classmethod(lambda cls, e: self.child(e)))
+        monkeypatch.setattr(MovePrimary, "call", staticmethod(self.call))
+        for home in group.homes.values():
+            (home / "helper").unlink(missing_ok=True)
+
+    @staticmethod
+    def child(envelope: dict) -> dict:
+        """The member's `ragon-admin admin-exec`, in this process."""
+        import io
+
+        from dreamference.admin.runner import AdminRunner
+
+        request = {"action": envelope["action"], "inputs": envelope.get("inputs", {})}
+        out = io.StringIO()
+        AdminRunner.main(io.StringIO(json.dumps(request)), out)
+        return json.loads(out.getvalue())
+
+    def call(self, command: list[str], data: bytes, timeout: float) -> bytes:
+        """One SSH call: the node's own hop reads the bytes in the node's home."""
+        import io
+
+        assert command[2] == "admin-action" and timeout > 0
+        self.calls.append(command[1])
+        out = io.StringIO()
+        stream = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
+        with at(self.group.homes[command[1]]), contextlib.redirect_stdout(out):
+            assert NodeAdminHop.serve("admin-action", [], stream) == 0
+        return out.getvalue().encode("utf-8")
+
+
+def pinned(group: FakeGroup, node: str) -> str:
+    """The primary key a node pins."""
+    return (group.homes[node] / ".config/dreamference/primary-jwt.pub.pem").read_text()
+
+
+def test_a_move_over_the_real_hop_relays_through_the_new_primary(group, monkeypatch):
+    hop = OverTheHop(group, monkeypatch)
+    wire = MovePrimary.Wire(OLD, {"id": "admin-1", "username": "admin"})
+    with at(group.homes[OLD]):
+        answer = MovePrimary.run({"primaryId": NEW}, wire, list(GROUP), OLD)
+    assert answer["ok"], answer
+    assert answer["primary"] == NEW
+    for node in (OLD, MEMBER, OTHER):
+        assert pinned(group, node) == group.public(NEW)
+    assert read_users(group.homes[NEW]) == [("admin", "admin")]
+    # A member that follows the new primary was reached only through the relay (two calls).
+    relayed = [node for node in hop.calls if node == NEW]
+    assert len(relayed) > len(set(GROUP))
+    with at(group.homes[OLD]):
+        refused = wire.run(MEMBER, mp.CHECK, {})
+    assert refused["refused"] == "bad_signature"
+
+
+def test_the_wire_carries_a_node_step_of_about_86_mib(group, monkeypatch):
+    OverTheHop(group, monkeypatch)
+    big = "A" * (mp.MAX_STEP_BYTES - 64 * 1024)
+    with at(group.homes[OLD]):
+        answer = MovePrimary.Wire(OLD).run(MEMBER, mp.CHECK, {"jwtKey": big})
+    assert answer["ok"] is True and answer["keyMatches"] is False
+
+
+def test_the_wire_hands_back_the_hops_refusal_with_its_key(group, monkeypatch):
+    OverTheHop(group, monkeypatch)
+    (group.homes[NEW] / ".config/dreamference/primary-jwt.pub.pem").unlink()
+    wire = MovePrimary.Wire(OLD)
+    with at(group.homes[OLD]):
+        answer = wire.run(NEW, mp.CHECK, {})
+        assert answer["refused"] == mp.SEALED_REFUSAL and answer["ok"] is False
+        assert MovePrimary.sealed({"transport": wire, "target": NEW}) is True
+
+
+def test_the_wire_raises_for_an_unpaired_node_and_a_lost_answer(group, monkeypatch):
+    OverTheHop(group, monkeypatch)
+    wire = MovePrimary.Wire(OLD)
+    with at(group.homes[OLD]), pytest.raises(LookupError):
+        wire.run("node-stranger", mp.CHECK, {})
+    monkeypatch.setattr(MovePrimary, "call", staticmethod(lambda *_a: b"not json\n"))
+    with at(group.homes[OLD]), pytest.raises(ConnectionError):
+        wire.run(MEMBER, mp.CHECK, {})
+    monkeypatch.setattr(MovePrimary, "call", staticmethod(lambda *_a: b'{"ok": "yes"}\n'))
+    with at(group.homes[OLD]), pytest.raises(ConnectionError):
+        wire.run(MEMBER, mp.CHECK, {})
+
+
+def test_the_call_caps_the_answer_and_raises_on_failure_or_timeout(monkeypatch):
+    import sys
+
+    echo = 'import sys; d = sys.stdin.buffer.read(); print(\'{"ok": true, "n": %d}\' % len(d))'
+    data = b"x" * (3 * 1024 * 1024)
+    answer = MovePrimary.call([sys.executable, "-c", echo], data, 30)
+    assert json.loads(answer) == {"ok": True, "n": len(data)}
+    with pytest.raises(ConnectionError):
+        MovePrimary.call([sys.executable, "-c", "import sys; sys.exit(255)"], data, 30)
+    with pytest.raises(ConnectionError):
+        MovePrimary.call([sys.executable, "-c", "import time; time.sleep(30)"], b"", 0.5)
+    monkeypatch.setattr(mp, "MAX_STEP_BYTES", 16)
+    with pytest.raises(ConnectionError):
+        MovePrimary.call([sys.executable, "-c", "print('x' * 100)"], b"", 30)
+
+
+def test_the_relay_signs_only_a_node_step_while_its_move_is_open(group, monkeypatch):
+    move = "ab" * 8
+    good = {"move": move, "node": MEMBER, "action": mp.CHECK, "inputs": {}}
+    monkeypatch.setattr(MovePrimary, "WIRED", {})  # the group's fakes out, the real relay in
+    MovePrimary.wire_here()
+    with at(group.homes[NEW]):
+        from dreamference.node.node_identity import NodeIdentity
+
+        NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
+        NodeIdentity.path().write_text("00000000-0000-4000-8000-000000000001\n")
+        assert MovePrimary.node_step(mp.RELAY, good)["summary"] == mp.TEXT["relay_closed"]
+        (Path.home() / mp.STATE_DIR / move).mkdir(parents=True)
+        assert MovePrimary.node_step(mp.RELAY, good)["summary"] == mp.TEXT["relay_closed"]
+        NodeSettings.set_self_primary()
+        answer = MovePrimary.node_step(mp.RELAY, good)
+        assert answer["ok"] is True
+        envelope = answer["envelope"]
+        assert (envelope["action"], envelope["inputs"]) == (mp.CHECK, {})
+        assert MovePrimary.node_step(mp.RELAY, {**good, "action": mp.RELAY})["ok"] is False
+        assert MovePrimary.node_step(mp.RELAY, {**good, "action": "server.stop"})["ok"] is False
+        own = "00000000-0000-4000-8000-000000000001"
+        assert MovePrimary.node_step(mp.RELAY, {**good, "node": own})["ok"] is False
+        assert MovePrimary.node_step(mp.RELAY, {**good, "extra": 1})["ok"] is False
+        assert MovePrimary.node_step(mp.RELAY, {**good, "move": "../x"})["ok"] is False
+        large = {**good, "inputs": {"x": "A" * (1024 * 1024)}}
+        assert MovePrimary.node_step(mp.RELAY, large)["ok"] is False
+
+
+def test_the_relay_and_the_bridges_are_registered_in_a_fresh_admin_exec(tmp_path):
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    request = json.dumps({"action": mp.CHECK, "inputs": {}})
+    script = "import sys; from dreamference.admin.runner import AdminRunner; AdminRunner.main()"
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        input=request,
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=root,
+        env={**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(root)},
+        timeout=120,
+    )
+    answer = json.loads(done.stdout.strip().splitlines()[-1])
+    assert answer["ok"] is True
+    assert set(mp.NOT_HERE) <= set(answer["steps"])
+
+
+class Units:
+    """`systemctl --user` for the bridges: which units run, and one that fails to change."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, active: set[str], broken: str = ""):
+        """Replaces the seam; `broken` is a unit whose start and stop fail."""
+        self.active = set(active)
+        self.broken = broken
+        self.calls: list[tuple[str, ...]] = []
+        monkeypatch.setattr(MovePrimary, "systemctl", classmethod(lambda cls, *a: self.run(*a)))
+
+    def run(self, *arguments: str) -> bool:
+        """One call: `is-active --quiet <unit>`, `stop <unit>` or `start <unit>`."""
+        self.calls.append(arguments)
+        unit = arguments[-1]
+        if arguments[0] == "is-active":
+            return unit in self.active
+        if unit == self.broken:
+            return False
+        (self.active.discard if arguments[0] == "stop" else self.active.add)(unit)
+        return True
+
+
+def set_up_bridges(*names: str) -> None:
+    """Writes the user units of the named bridges in this home."""
+    for name in names:
+        unit = MovePrimary.unit_path(mp.BRIDGE_UNITS[name])
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("[Unit]\n")
+
+
+def test_the_bridges_stop_under_the_move_and_start_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    MovePrimary.wire_here()
+    chat, matrix = mp.BRIDGE_UNITS["chat"], mp.BRIDGE_UNITS["matrix"]
+    units = Units(monkeypatch, {chat, matrix})
+    set_up_bridges("chat", "matrix")
+    move = {"move": "cd" * 8}
+    assert MovePrimary.node_step(mp.BRIDGES_STOP, move)["ok"] is False  # no copies: no move
+    (tmp_path / mp.STATE_DIR / move["move"]).mkdir(parents=True)
+    check = MovePrimary.node_step(mp.CHECK, {})
+    assert check["bridgesRunning"] == ["chat", "matrix"] == check["bridgesSetUp"]
+    assert MovePrimary.node_step(mp.BRIDGES_STOP, move) == {
+        "ok": True,
+        "bridges": ["chat", "matrix"],
+    }
+    assert units.active == set()
+    assert not any(call[0] == "disable" for call in units.calls)
+    assert MovePrimary.node_step(mp.BRIDGES_START, move)["ok"] is True
+    assert units.active == {chat, matrix}
+
+
+def test_a_bridge_not_set_up_is_not_started_and_a_failure_puts_the_others_back(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    MovePrimary.wire_here()
+    chat, matrix = mp.BRIDGE_UNITS["chat"], mp.BRIDGE_UNITS["matrix"]
+    units = Units(monkeypatch, set(), broken=matrix)
+    set_up_bridges("chat")
+    assert MovePrimary.node_step(mp.BRIDGES_START, {"bridges": ["matrix"]})["ok"] is False
+    assert units.active == set()
+    set_up_bridges("matrix")
+    answer = MovePrimary.node_step(mp.BRIDGES_START, {"bridges": ["chat", "matrix"]})
+    assert answer["ok"] is False and units.active == set()
+    assert ("stop", chat) in units.calls
+    signal = MovePrimary.node_step(mp.BRIDGES_STOP, {"bridges": ["signal"]})
+    assert signal == {"ok": False, "summary": mp.TEXT["bad_input"]}
+
+
+def test_a_running_bridge_the_new_primary_has_not_set_up_stops_the_move_at_check():
+    move = {"own": OLD, "target": NEW}
+    MovePrimary.check_bridges(move, {OLD: {"bridgesRunning": []}, NEW: {}})
+    MovePrimary.check_bridges(
+        move, {OLD: {"bridgesRunning": ["chat"]}, NEW: {"bridgesSetUp": ["chat", "matrix"]}}
+    )
+    with pytest.raises(MovePrimary.StepError) as refused:
+        MovePrimary.check_bridges(
+            move, {OLD: {"bridgesRunning": ["chat", "matrix"]}, NEW: {"bridgesSetUp": ["chat"]}}
+        )
+    assert refused.value.node == NEW and "matrix" in refused.value.reason

@@ -33,12 +33,16 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import json
 import os
 import re
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import tempfile
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO, Any, ClassVar, Final
@@ -78,9 +82,13 @@ NODE_STEPS: Final[tuple[str, ...]] = (
     SEAL,
     RELAY,
 )
-# Carried by the hop but run by code outside this module: stopping and starting the messenger
-# bridges, and the new primary signing an envelope to a member (the web crate's hop).
+# Steps a node runs only once the process answering the hop registered them (`wire_here`, called
+# by the runner's `admin-exec` child and by the move's own node): stopping and starting the
+# messenger bridges, and the new primary signing an envelope for a member (the relay).
 NOT_HERE: Final[tuple[str, ...]] = (BRIDGES_STOP, BRIDGES_START, RELAY)
+# What the relay signs: any node step but the relay itself, and only while its move is open.
+RELAYED: Final[tuple[str, ...]] = tuple(step for step in NODE_STEPS if step != RELAY)
+RELAY_KEYS: Final[frozenset[str]] = frozenset({"move", "node", "action", "inputs"})
 
 STEPS: Final[tuple[str, ...]] = (
     "check",
@@ -155,6 +163,17 @@ NEEDS: Final[dict[str, tuple[str, ...]]] = {
 }
 # The hop's refusal that proves a seal took: the node holds no primary key any more.
 SEALED_REFUSAL: Final[str] = "no_primary_key"
+# The messenger bridges a move carries, each a user unit the old primary stops and the new one
+# starts where it is set up. Signal is a system unit whose linked device stays on the node it was
+# linked on, so a move leaves it running there.
+BRIDGE_UNITS: Final[dict[str, str]] = {
+    "chat": "ragon-chat.service",
+    "matrix": "ragon-matrix-proxy.socket",
+}
+BRIDGES_FILE: Final[str] = "bridges.json"
+SYSTEMCTL_TIMEOUT_S: Final[int] = 60
+# One call over the pairing: long enough for the accounts database at a slow link.
+HOP_TIMEOUT_S: Final[int] = 600
 
 TEXT: Final[dict[str, str]] = {
     "no_target": "Choose the node that becomes the primary.",
@@ -180,6 +199,13 @@ TEXT: Final[dict[str, str]] = {
     "reconnect": "Open Admin mode on {new} to continue.",
     "no_ticket_key": "{node} has a root helper but this primary has no ticket key to move.",
     "not_wired": "This node cannot run {step} yet.",
+    "not_paired": "{node} is not paired with this primary; run ragon-admin node add {node} here.",
+    "relay_closed": "This node relays a step only while it takes the primary role in a move.",
+    "bridges_not_set_up": (
+        "{bridges} runs on {old} but is not set up on {node}; set it up there first, or stop it."
+    ),
+    "bridge_failed": "The {bridge} bridge did not {verb}.",
+    "bridge_absent": "{bridges} is not set up on this node.",
     "unknown": "Unknown move step.",
     "bad_input": "A move step got an input it does not take.",
     "missing": "This node holds no copy for this move.",
@@ -205,6 +231,78 @@ class MovePrimary:
             self.reason = reason
             self.answered = answered
 
+    class Wire:
+        """The primary's `FleetTransport` for a move: its own node runs here, the others over SSH.
+
+        A member is reached through the pairing the primary holds (`NodePairing`), with one
+        envelope signed by this node's JWT key on standard input (`serve-job admin-action`), up to
+        MAX_STEP_BYTES each way. The member's answer comes back unchanged, a refusal with its
+        `refused` key included; a call with no answer raises, so the move tells a refusal (nothing
+        changed) from a lost answer (something may have). A relay is two calls: the new primary
+        signs the step, and this node carries the signed envelope over its own pairing.
+
+        The change lock of every node of the group is taken by `ragon web` when it starts the
+        `node.primary` job and bound to the job until it ends (the lock bridge), so `lock` has
+        nothing more to take.
+        """
+
+        def __init__(
+            self,
+            own: str,
+            admin: Mapping[str, Any] | None = None,
+            timeout: float = HOP_TIMEOUT_S,
+        ) -> None:
+            """Keeps this node's id, the admin the envelopes name and the time one call may take."""
+            self.own = own
+            self.admin = {
+                "id": str((admin or {}).get("id", "")),
+                "username": str((admin or {}).get("username", "")),
+            }
+            self.timeout = timeout
+
+        def lock(self, node: str, action: str) -> contextlib.AbstractContextManager[None]:
+            """Nothing to take: `ragon web` holds the node's change lock for the job."""
+            del node, action
+            return contextlib.nullcontext()
+
+        def run(self, node: str, action: str, inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+            """Runs one node step on `node` and answers what the node answered.
+
+            Raises:
+                LookupError: The node is not paired or not on the network.
+                ConnectionError: The call ended with no answer.
+            """
+            if node == self.own:
+                MovePrimary.wire_here()
+                return MovePrimary.node_step(action, dict(inputs))
+            answer = self.carry(node, MovePrimary.envelope(node, action, inputs, self.admin))
+            if action != RELAY or not answer.get("ok"):
+                return answer
+            signed = answer.get("envelope")
+            if not isinstance(signed, dict):
+                raise ConnectionError(node)
+            return self.carry(str(inputs["node"]), signed)
+
+        def carry(self, node: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
+            """Sends one signed envelope to `node` over the pairing; the node's answer."""
+            from dreamference.node.node_admin_hop import ADMIN_ACTION
+            from dreamference.node.node_pairing import NodePairing
+
+            record = next((one for one in NodePairing.paired() if one["node"] == node), None)
+            if record is None:
+                raise LookupError(TEXT["not_paired"].format(node=node))
+            command = NodePairing.ssh_command(record, ADMIN_ACTION)
+            # ASCII only: the member refuses an envelope past 1 MiB with any other character.
+            data = json.dumps(envelope).encode("ascii")
+            out = MovePrimary.call(command, data, self.timeout)
+            try:
+                answer = json.loads(out.decode("utf-8").strip().splitlines()[-1])
+            except (ValueError, IndexError) as error:
+                raise ConnectionError(node) from error
+            if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
+                raise ConnectionError(node)
+            return answer
+
     # Node steps of NOT_HERE that another module runs, registered there with `wire`; `check`
     # reports them, so the move refuses before its first change on a node that lacks one.
     WIRED: ClassVar[dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]]] = {}
@@ -215,6 +313,95 @@ class MovePrimary:
         if step not in NOT_HERE:
             raise ValueError(step)
         cls.WIRED[step] = handler
+
+    @classmethod
+    def wire_here(cls) -> None:
+        """Registers this node's runners of the bridges and the relay; one already wired stays.
+
+        Called by the process that answers a node step (the runner's `admin-exec` child, the
+        move's own node), so `check` lists them on every node that can run them.
+        """
+        cls.WIRED.setdefault(BRIDGES_STOP, cls.node_bridges_stop)
+        cls.WIRED.setdefault(BRIDGES_START, cls.node_bridges_start)
+        cls.WIRED.setdefault(RELAY, cls.node_relay)
+
+    @classmethod
+    def envelope(
+        cls, node: str, action: str, inputs: Mapping[str, Any], admin: Mapping[str, str]
+    ) -> dict[str, Any]:
+        """One admin envelope for `node`, signed with this node's JWT key (ADMIN_UI §4.5).
+
+        Raises:
+            FileNotFoundError: This node has no JWT key (it is no primary).
+        """
+        from dreamference.accounts.accounts_jwt import AccountsJwt
+        from dreamference.node.node_admin_hop import (
+            ENVELOPE_ISSUER,
+            ENVELOPE_LIFETIME_S,
+            NodeAdminHop,
+        )
+
+        key = cls.paths()["signingKey"]
+        if not key.is_file():  # AccountsJwt would make one
+            raise FileNotFoundError(key.name)
+        now = int(time.time())
+        claims = {
+            "iss": ENVELOPE_ISSUER,
+            "sub": str(admin.get("id", "")),
+            "node": node,
+            "act": action,
+            "ih": NodeAdminHop.hop_hash(action, dict(inputs)),
+            "th": "",
+            "nonce": secrets.token_hex(16),
+            "iat": now,
+            "exp": now + ENVELOPE_LIFETIME_S,
+        }
+        return {
+            "token": AccountsJwt(key, issuer="").sign(claims),
+            "action": action,
+            "inputs": dict(inputs),
+            "admin": dict(admin),
+            "ticket": "",
+        }
+
+    @staticmethod
+    def call(command: list[str], data: bytes, timeout: float) -> bytes:
+        """Runs one call over the pairing: `data` in, the answer out, at most MAX_STEP_BYTES.
+
+        Raises:
+            ConnectionError: The call failed, ran past `timeout` or answered too much.
+        """
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
+        stdin, stdout = process.stdin, process.stdout
+        if stdin is None or stdout is None:
+            process.kill()
+            raise ConnectionError(command[-1])
+
+        def feed() -> None:
+            with contextlib.suppress(OSError):
+                stdin.write(data)
+            with contextlib.suppress(OSError):
+                stdin.close()
+
+        timer = threading.Timer(timeout, process.kill)
+        writer = threading.Thread(target=feed, daemon=True)
+        timer.start()
+        writer.start()
+        out = b""
+        try:
+            out = stdout.read(MAX_STEP_BYTES + 2)
+        finally:
+            if len(out) > MAX_STEP_BYTES + 1:  # an answer too long is not read to its end
+                process.kill()
+            timer.cancel()
+            stdout.close()
+            process.wait()
+            writer.join(timeout=5)
+        if process.returncode != 0 or len(out) > MAX_STEP_BYTES + 1:
+            raise ConnectionError(command[-1])
+        return out
 
     @staticmethod
     def read_request(source: IO[str], limit: int) -> tuple[str | None, int]:
@@ -453,7 +640,7 @@ class MovePrimary:
             if move["via"][node] == move["own"]:
                 answer = dict(transport.run(node, step, body))
             else:
-                relay = {"node": node, "action": step, "inputs": body}
+                relay = {"move": move["id"], "node": node, "action": step, "inputs": body}
                 answer = dict(transport.run(move["via"][node], RELAY, relay))
         except Exception as error:
             raise cls.StepError(node, type(error).__name__) from error
@@ -568,8 +755,10 @@ class MovePrimary:
         The old primary needs its `admin-ticket` key when any node has a root helper: without it
         no helper can be moved, so the move is refused here rather than after every change.
         """
+        checked: dict[str, Answer] = {}
         for node in [move["own"], move["target"], *move["members"]]:
             answer = cls.ask(move, node, CHECK, {"primaryId": move["own"]})
+            checked[node] = answer
             if node == move["own"] and not answer.get("primary"):
                 raise cls.StepError(node, TEXT["not_primary"])
             if node != move["own"] and answer.get("follows") != move["own"]:
@@ -583,6 +772,20 @@ class MovePrimary:
         helpers = move.get("helpers", [])
         if helpers and not move.get("helper_key"):
             raise cls.StepError(move["own"], TEXT["no_ticket_key"].format(node=helpers[0]))
+        cls.check_bridges(move, checked)
+
+    @classmethod
+    def check_bridges(cls, move: dict[str, Any], checked: Mapping[str, Mapping[str, Any]]) -> None:
+        """Refuses a move whose new primary has a running bridge of the old one not set up."""
+        own, target = move["own"], move["target"]
+        running = checked[own].get("bridgesRunning") or []
+        set_up = checked[target].get("bridgesSetUp") or []
+        absent = [name for name in running if name not in set_up]
+        if absent:
+            reason = TEXT["bridges_not_set_up"].format(
+                bridges=", ".join(absent), old=own, node=target
+            )
+            raise cls.StepError(target, reason)
 
     @classmethod
     def check_steps(cls, move: dict[str, Any], node: str, answer: Mapping[str, Any]) -> None:
@@ -778,16 +981,15 @@ class MovePrimary:
             TICKET: cls.node_ticket,
             TICKET_KEY: cls.node_ticket_key,
         }
-        if action in NOT_HERE:
-            wired = cls.WIRED.get(action)
-            if wired is None:
-                return {"ok": False, "summary": TEXT["not_wired"].format(step=action)}
-            return dict(wired(inputs))
         handler = handlers.get(action)
+        if action in NOT_HERE:
+            handler = cls.WIRED.get(action)
+            if handler is None:
+                return {"ok": False, "summary": TEXT["not_wired"].format(step=action)}
         if handler is None:
             return {"ok": False, "summary": TEXT["unknown"]}
         try:
-            return handler(inputs)
+            return dict(handler(inputs))
         except (ValueError, KeyError, TypeError, sqlite3.DatabaseError):
             return {"ok": False, "summary": TEXT["bad_input"]}
 
@@ -1017,7 +1219,135 @@ class MovePrimary:
             if primary and public.exists()
             else "",
             "jwtKey": cls.jwt_public(paths["signingKey"]) if primary else "",
+            "bridgesRunning": cls.bridges_running(),
+            "bridgesSetUp": cls.bridges_set_up(),
         }
+
+    @classmethod
+    def node_relay(cls, inputs: Mapping[str, Any]) -> Answer:
+        """Signs one node step for a member with this node's key, while it takes the role.
+
+        The old primary asks this (with an envelope it signed) for a member that follows this
+        node already, and carries the answer's envelope over its own pairing. Only a node step
+        other than the relay, only for another node, and only while this node holds the move's
+        copies (from `snapshot` to `seal`) and is the primary.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_settings import NodeSettings
+
+        if set(inputs) != RELAY_KEYS or not isinstance(inputs["inputs"], dict):
+            return {"ok": False, "summary": TEXT["bad_input"]}
+        node, action = inputs["node"], inputs["action"]
+        if action not in RELAYED:
+            return {"ok": False, "summary": TEXT["unknown"]}
+        if not isinstance(node, str) or not NODE_ID.fullmatch(node) or node == NodeIdentity.read():
+            return {"ok": False, "summary": TEXT["bad_input"]}
+        if len(json.dumps(inputs["inputs"])) > SMALL_REQUEST_BYTES:
+            return {"ok": False, "summary": TEXT["bad_input"]}
+        signing_key = cls.paths()["signingKey"]
+        opened = cls.copy_dir(inputs).is_dir()
+        if not (opened and NodeSettings.auth_primary() and signing_key.is_file()):
+            return {"ok": False, "summary": TEXT["relay_closed"]}
+        admin = {"id": f"move-primary:{inputs['move']}", "username": ""}
+        return {"ok": True, "envelope": cls.envelope(node, action, inputs["inputs"], admin)}
+
+    @classmethod
+    def unit_path(cls, unit: str) -> Path:
+        """Where a bridge's user unit is written when it is set up."""
+        return Path.home() / ".config" / "systemd" / "user" / unit
+
+    @classmethod
+    def systemctl(cls, *arguments: str) -> bool:
+        """Runs `systemctl --user` with the arguments; whether it succeeded (the tests' seam)."""
+        try:
+            done = subprocess.run(
+                ["systemctl", "--user", *arguments],
+                capture_output=True,
+                check=False,
+                timeout=SYSTEMCTL_TIMEOUT_S,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return done.returncode == 0
+
+    @classmethod
+    def bridges_set_up(cls) -> list[str]:
+        """The bridges of BRIDGE_UNITS set up on this node (their unit is written)."""
+        return [name for name, unit in BRIDGE_UNITS.items() if cls.unit_path(unit).is_file()]
+
+    @classmethod
+    def bridges_running(cls) -> list[str]:
+        """The bridges of BRIDGE_UNITS that run on this node now."""
+        return [
+            name
+            for name in cls.bridges_set_up()
+            if cls.systemctl("is-active", "--quiet", BRIDGE_UNITS[name])
+        ]
+
+    @classmethod
+    def bridge_names(cls, inputs: Mapping[str, Any]) -> list[str]:
+        """The `bridges` input: a list of names of BRIDGE_UNITS.
+
+        Raises:
+            ValueError: Another input or another name.
+        """
+        names = inputs["bridges"]
+        if set(inputs) != {"bridges"} or not isinstance(names, list):
+            raise ValueError("bridges")
+        if any(name not in BRIDGE_UNITS for name in names):
+            raise ValueError("bridges")
+        return list(dict.fromkeys(names))
+
+    @classmethod
+    def switch(cls, names: Sequence[str], verb: str, back: str) -> str | None:
+        """Runs `verb` on each bridge; on a failure runs `back` on the done ones and names it."""
+        done: list[str] = []
+        for name in names:
+            if not cls.systemctl(verb, BRIDGE_UNITS[name]):
+                for undone in reversed(done):
+                    cls.systemctl(back, BRIDGE_UNITS[undone])
+                return TEXT["bridge_failed"].format(bridge=name, verb=verb)
+            done.append(name)
+        return None
+
+    @classmethod
+    def node_bridges_stop(cls, inputs: Mapping[str, Any]) -> Answer:
+        """Stops the running bridges, kept under the move id (`{move}`), or the listed ones.
+
+        `{move}` is the old primary's step: what it stops is written to the move's folder first,
+        so `bridges-start {move}` starts exactly that again even after a lost answer. `{bridges}`
+        undoes the new primary's start. A bridge is stopped, never disabled: a roll back or the
+        next start brings it back.
+        """
+        if set(inputs) == {"move"}:
+            folder = cls.copy_dir(inputs)
+            if not folder.is_dir():
+                return {"ok": False, "summary": TEXT["missing"]}
+            names = cls.bridges_running()
+            cls.write(folder / BRIDGES_FILE, json.dumps(names).encode("ascii"), PRIVATE_MODE)
+        else:
+            names = cls.bridge_names(inputs)
+        failed = cls.switch(names, "stop", "start")
+        if failed:
+            return {"ok": False, "summary": failed}
+        return {"ok": True, "bridges": names}
+
+    @classmethod
+    def node_bridges_start(cls, inputs: Mapping[str, Any]) -> Answer:
+        """Starts the bridges a `bridges-stop {move}` kept, or the listed ones set up here."""
+        if set(inputs) == {"move"}:
+            kept = cls.copy_dir(inputs) / BRIDGES_FILE
+            names = json.loads(kept.read_text(encoding="ascii")) if kept.is_file() else []
+            names = cls.bridge_names({"bridges": names})
+        else:
+            names = cls.bridge_names(inputs)
+        absent = [name for name in names if name not in cls.bridges_set_up()]
+        if absent:
+            return {"ok": False, "summary": TEXT["bridge_absent"].format(bridges=", ".join(absent))}
+        failed = cls.switch(names, "start", "stop")
+        if failed:
+            return {"ok": False, "summary": failed}
+        return {"ok": True, "bridges": names}
 
     @staticmethod
     def jwt_public(path: Path) -> str:

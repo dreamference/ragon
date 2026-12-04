@@ -65,6 +65,9 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
 
 @pytest.fixture(autouse=True)
 def member(tmp_path, monkeypatch):
+    from dreamference.node.move_primary import MovePrimary
+
+    monkeypatch.setattr(MovePrimary, "WIRED", {})  # the runner registers into it; none leaks
     pub = KEY.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
@@ -227,8 +230,8 @@ def test_a_signed_node_step_reaches_move_primary_through_the_runner(member, monk
     monkeypatch.setattr(MovePrimary, "helper_installed", staticmethod(lambda: False))
     answer = _answer(_envelope("move-primary.check", {"jwtKey": ""}))
     assert answer["ok"] is True and answer["keyMatches"] is False
-    # The relay and the bridges are not wired yet: check says so, and the move refuses on it.
-    assert not set(NOT_HERE) & set(answer["steps"])
+    # The runner's process registers the relay and the bridges, so check lists them.
+    assert set(NOT_HERE) <= set(answer["steps"])
     assert "move-primary.snapshot" in answer["steps"]
 
 
