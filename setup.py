@@ -57,7 +57,7 @@ setup(
         # test compares ruff's findings with a baseline that only the pinned version recorded.
         # pytest-xdist runs the suite on many cores (`-n auto`, docs/dev/testing.md).
         # Desk quality-set checkers (tests/desk/, specs/DREAMFERENCE_RAGON_DESK_WORK.md §9.2)
-        # inspect Word, Excel, PowerPoint and PDF outputs in CI.
+        # and desk-env tests inspect and render Word, Excel, PowerPoint and PDF outputs in CI.
         "dev": [
             "ruff==0.16.10",
             "mypy==2.4.0",
@@ -66,6 +66,8 @@ setup(
             "openpyxl>=3.1.5",
             "python-pptx>=1.0.2",
             "pypdf>=7.2.0",
+            "pypdfium2==5.15.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
+            "reportlab==5.1.2",
         ],
         # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
         "sdk": ["openai>=2.0"],
@@ -78,4 +80,3 @@ setup(
         ],
     },
 )
-
