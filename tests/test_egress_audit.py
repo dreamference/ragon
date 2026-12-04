@@ -2466,7 +2466,11 @@ def test_secondary_node_counts_any_bridge_as_a_failure_and_allows_no_bridge_host
     monkeypatch.setattr(
         NodeBrowser,
         "browse",
-        classmethod(lambda cls, timeout=6: [{"node": pin, "name": "primary-box"}]),
+        classmethod(
+            lambda cls, timeout=6: [
+                {"node": pin, "name": "legacy-instance", "display-name": "Test Primary"}
+            ]
+        ),
     )
     assert EgressAudit.declared_exceptions() == []
     assert EgressAudit.discord_hosts() == ()
@@ -2477,13 +2481,13 @@ def test_secondary_node_counts_any_bridge_as_a_failure_and_allows_no_bridge_host
     assert verdict.status == FAIL
     assert verdict.problems == [
         "Phone bridge ragon-signal.service is on, but this node is a secondary; "
-        "phone bridges run only on the primary primary-box.",
+        "phone bridges run only on the primary Test Primary.",
         "Phone bridge ragon-signal@work.service is on, but this node is a secondary; "
-        "phone bridges run only on the primary primary-box.",
+        "phone bridges run only on the primary Test Primary.",
         "Phone bridge ragon-chat.service is on, but this node is a secondary; "
-        "phone bridges run only on the primary primary-box.",
+        "phone bridges run only on the primary Test Primary.",
         "Phone bridge ragon-matrix-proxy.socket is on, but this node is a secondary; "
-        "phone bridges run only on the primary primary-box.",
+        "phone bridges run only on the primary Test Primary.",
     ]
 
     # Unreachable primary (browse empty) falls back to short id and is not a finding when bridges are off.
@@ -2510,10 +2514,11 @@ def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_inst
 ):
     """Alternate Signal instance enablement (`/run`, `.requires`, `systemctl`) and unscoped IDE trace."""
     from dreamference.audit.ide_editor_session import IdeEditorSession
-    from dreamference.node import NodeSettings
+    from dreamference.node import NodeBrowser, NodeSettings
 
     pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
     NodeSettings.set_pinned_primary(pin)
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
     req_dir = tmp_path / "run-systemd" / "multi-user.target.requires"
     req_dir.mkdir(parents=True)
     (req_dir / "ragon-signal@runtime.service").write_text("")
@@ -2556,6 +2561,11 @@ def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_inst
         IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
     )
     monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run("", replied=True))
+    monkeypatch.setattr(
+        EgressAudit,
+        "judge",
+        classmethod(lambda cls, *_a, **_kw: pytest.fail("unscoped trace cannot be judged")),
+    )
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 1
     out = capsys.readouterr().out
     assert "Egress audit: fail" in out
