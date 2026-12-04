@@ -258,6 +258,7 @@
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-monitor/                          @dreamference/nodes
+/ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes
