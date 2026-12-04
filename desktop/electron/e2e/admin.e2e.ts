@@ -19,6 +19,7 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterAll(closeLeftovers);
 
 const NODE = "223e4567-e89b-42d3-a456-426614174111";
+const MEMBER = "323e4567-e89b-42d3-a456-426614174222";
 const NONCE = "123e4567-e89b-42d3-a456-426614174000";
 
 const USER = "fixture-admin";
@@ -74,6 +75,7 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(dir, "k.pem"), "-out", path.join(dir, "c.pem"), "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], { stdio: "ignore" });
   const cert = fs.readFileSync(path.join(dir, "c.pem"), "utf8");
   const seen: Seen[] = [];
+  const switches = new Map([[NODE, false], [MEMBER, false]]);
   const server = https.createServer({ key: fs.readFileSync(path.join(dir, "k.pem")), cert }, (request, response) => {
     seen.push({ method: request.method ?? "", url: request.url ?? "", authorization: request.headers.authorization, origin: request.headers.origin, host: request.headers.host });
     response.setHeader("content-type", "application/json");
@@ -82,7 +84,30 @@ async function primary(): Promise<{ url: string; cert: string; seen: Seen[]; clo
       request.on("end", () => response.end(JSON.stringify({ access_token: TOKEN })));
       return;
     }
-    response.end(JSON.stringify({ nodes: [{ id: NODE, name: "primary", lock: null }] }));
+    if (request.headers.authorization !== `Bearer ${TOKEN}` || request.headers.origin !== "app://-") {
+      response.writeHead(403).end();
+      return;
+    }
+    const route = new URL(request.url!, "https://primary.example");
+    if (request.method === "GET" && route.pathname === "/api/admin/nodes") {
+      response.end(JSON.stringify({ primary: NODE, nodes: [{ id: NODE, name: "primary" }, { id: MEMBER, name: "member" }] }));
+    } else if (request.method === "GET" && route.pathname === "/api/admin/pick" &&
+               route.searchParams.get("node") === MEMBER && route.searchParams.get("list") === "labs.list") {
+      response.end(JSON.stringify({ items: ["diffusion_sidecar"] }));
+    } else if (request.method === "POST" && route.pathname === "/api/admin/run") {
+      let body = "";
+      request.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+        const { action, node, inputs } = JSON.parse(body);
+        if (!switches.has(node)) return response.writeHead(404).end();
+        if (action === "labs.list") {
+          const item = { name: "diffusion_sidecar", on: switches.get(node), effect: "Sample effect.", rollback: "Sample rollback." };
+          response.end(JSON.stringify({ ok: true, risk: "read", result: { ok: true, fields: { switches: [item] } } }));
+        } else if (action === "labs.set" && inputs.switch === "diffusion_sidecar" && typeof inputs.on === "boolean") {
+          switches.set(node, inputs.on);
+          response.end(JSON.stringify({ ok: true, risk: "change", result: { ok: true, summary: "Changed" } }));
+        } else response.writeHead(400).end();
+      });
+    } else response.writeHead(404).end();
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -150,6 +175,27 @@ test("Admin messages are checked in the main process and forwarded over HTTPS un
     await sendFromPage(page, { type: "node/use", choice: "spark-2" });
     expect(await sendFromPage(page, { type: "admin/nodes" })).toHaveProperty("error");
     expect(stand.seen.map((request) => request.url)).toEqual(["/api/admin/nodes", "/api/auth/login"]);
+  } finally {
+    await session.close();
+    stand.close();
+  }
+});
+
+test("the signed-in AdminSession reads and changes Labs on the selected member", async () => {
+  const stand = await primary();
+  const session = await open({ waitForThreads: false, prepare: home => prepareSignIn(home, stand.url, stand.cert) });
+  try {
+    const send = (message: unknown) => sendFromPage(session.page, message);
+    expect(await send(SESSION)).toMatchObject({ ok: { ok: true } });
+    expect(await send({ type: "admin/nodes" })).toMatchObject({ ok: { body: { primary: NODE, nodes: [{ id: NODE }, { id: MEMBER }] } } });
+    const run = (node: string, action: string, inputs: object) =>
+      send({ type: "admin/run", node, action, inputs, nonce: crypto.randomUUID() });
+    const listed = (on: boolean) => ({ ok: { status: 200, body: { result: { fields: { switches: [{ name: "diffusion_sidecar", on }] } } } } });
+    expect(await run(MEMBER, "labs.list", {})).toMatchObject(listed(false));
+    expect(await send({ type: "admin/pick", node: MEMBER, list: "labs.list" })).toMatchObject({ ok: { status: 200, body: { items: ["diffusion_sidecar"] } } });
+    expect(await run(MEMBER, "labs.set", { switch: "diffusion_sidecar", on: true })).toMatchObject({ ok: { status: 200, body: { ok: true } } });
+    expect(await run(NODE, "labs.list", {})).toMatchObject(listed(false));
+    expect(await run(MEMBER, "labs.list", {})).toMatchObject(listed(true));
   } finally {
     await session.close();
     stand.close();

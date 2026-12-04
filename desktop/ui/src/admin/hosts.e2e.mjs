@@ -161,7 +161,7 @@ function syntheticAdmin() {
     const ok = body => ({ status: 200, body });
     switch (message.type) {
       case "admin/nodes":
-        return ok({ nodes: [{ id: PRIMARY, name: "Primary" }, { id: MEMBER, name: "Member" }] });
+        return ok({ primary: PRIMARY, nodes: [{ id: MEMBER, name: "Member" }, { id: PRIMARY, name: "Primary" }] });
       case "admin/catalogue":
         return ok({ actions: { "labs.list": { risk: "read" }, "labs.set": { risk: "change" } } });
       case "admin/pick":
@@ -173,7 +173,7 @@ function syntheticAdmin() {
         assert.ok(values.has(message.node));
         if (message.action === "labs.list") {
           return ok({ ok: true, risk: "read", result: { ok: true, fields: {
-            switches: [{ name: "sample_switch", on: values.get(message.node) }],
+            switches: [{ name: "sample_switch", on: values.get(message.node), effect: "Sample effect.", rollback: "Sample rollback." }],
           } } });
         }
         assert.equal(message.action, "labs.set");
@@ -235,28 +235,27 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Dashboard on Member" }).waitFor();
       assert.equal(await page.locator(".admin-preview").count(), 0);
 
-      const selected = await target.inputValue();
-      const result = await page.evaluate(async ({ host, selected, primary }) => {
-        const { connectAdmin, webAdminMessage } = await import("/src/admin/production.ts");
-        const { adminMessage } = await import("/src/bridge.ts");
-        const transport = await connectAdmin(host === "electron" ? adminMessage : webAdminMessage, true);
-        const before = await transport.read(selected, "labs.list", {});
-        const picks = await transport.fetchPicks(selected, "labs.list");
-        const change = await transport.run({ node: selected, action: "labs.set", inputs: { switch: picks[0], on: true } });
-        const after = await transport.read(selected, "labs.list", {});
-        const other = await transport.read(primary, "labs.list", {});
-        return { before, picks, change, after, other };
-      }, { host, selected, primary: PRIMARY });
-      assert.deepEqual(result, {
-        before: { switches: [{ name: "sample_switch", on: false }] },
-        picks: ["sample_switch"],
-        change: { summary: "On" },
-        after: { switches: [{ name: "sample_switch", on: true }] },
-        other: { switches: [{ name: "sample_switch", on: false }] },
-      });
-      assert.deepEqual(fixture.calls.filter(call => call.node).map(call => [call.action ?? call.list, call.node]), [
-        ["labs.list", MEMBER], ["labs.list", MEMBER], ["labs.set", MEMBER], ["labs.list", MEMBER], ["labs.list", PRIMARY],
-      ]);
+      const menu = page.getByRole("navigation", { name: "Areas" });
+      await menu.getByRole("button", { name: "Labs", exact: true }).click();
+      const toggle = page.getByRole("checkbox", { name: /sample_switch/ });
+      await page.getByRole("heading", { name: "Labs on Member" }).waitFor();
+      await toggle.waitFor();
+      assert.equal(await toggle.isChecked(), false);
+      await toggle.click();
+      await page.getByRole("status").filter({ hasText: /^On$/ }).waitFor();
+      await target.selectOption(PRIMARY);
+      await page.getByRole("heading", { name: "Labs on Primary" }).waitFor();
+      await toggle.waitFor();
+      assert.equal(await toggle.isChecked(), false);
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Labs on Member" }).waitFor();
+      await toggle.waitFor();
+      assert.equal(await toggle.isChecked(), true);
+      const addressed = fixture.calls.filter(call => call.node);
+      assert.equal(addressed.find(call => call.type === "admin/pick").node, MEMBER);
+      assert.deepEqual(addressed.filter(call => call.action === "labs.set").map(call => call.node), [MEMBER]);
+      assert.ok(addressed.some(call => call.action === "labs.list" && call.node === PRIMARY));
+      assert.ok(addressed.filter(call => call.action === "labs.list" && call.node === MEMBER).length >= 2);
     } finally {
       await page.close();
     }

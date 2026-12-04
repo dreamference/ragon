@@ -1,9 +1,5 @@
-// No credential reaches a renderer, and the app keeps none: Ask and Work both run in the app
-// window on its own app-server over stdio (the account dialog's password goes straight into that
-// server's request, docs/dev/desktop.md "Accounts"). Checked in the sources that go into the
-// preload and the app window's page, and in the
-// built bundles when they exist (`npm run package` or `make` first; the release workflow runs
-// this file again after `make`).
+// AdminSession obtains the web grant in main after app-server sign-in. Check the preload
+// and renderer sources and the packaged bundles for credentials and login code.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -57,7 +53,8 @@ describe("credentials stay in the main process", () => {
   it("are not in the built bundles, the main process's included", { skip: !fs.existsSync(PRELOAD_BUNDLE) }, () => {
     const bundles = [PRELOAD_BUNDLE, MAIN_BUNDLE, ...filesUnder(RENDERER_BUNDLE)];
     expect(bundles.length).toBeGreaterThan(2);
-    expect(offenders(bundles)).toEqual([]);
+    // Only main may contain the pinned Admin web login endpoint. All other markers remain forbidden.
+    expect(offenders(bundles)).toEqual([`${path.relative(ROOT, MAIN_BUNDLE)}: /api/auth/login`]);
     // The check reads the right bundle: the main process does carry the app-server's command line.
     const main = fs.readFileSync(MAIN_BUNDLE, "utf8");
     expect(main).toContain("features.code_mode_host=true");
