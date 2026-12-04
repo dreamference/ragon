@@ -11,6 +11,15 @@ from dreamference.admin import catalogue
 from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
+
+@pytest.fixture(autouse=True)
+def _no_wired_steps_leak(monkeypatch):
+    """`wire_here` registers into a class attribute; each test starts with none registered."""
+    from dreamference.node.move_primary import MovePrimary
+
+    monkeypatch.setattr(MovePrimary, "WIRED", {})
+
+
 # (action, inputs, the equal argument list the parser is given in the test)
 EXAMPLES = [
     ("status", {}, ["status"]),

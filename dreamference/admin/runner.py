@@ -161,6 +161,8 @@ class AdminRunner:
 
         if action not in NODE_STEPS:
             return None
+        # This process answers the step, so it registers the bridges and the relay it can run.
+        MovePrimary.wire_here()
         return lambda inputs: MovePrimary.node_step(action, inputs)
 
     @classmethod
