@@ -4,7 +4,7 @@ export const areas = {
   accounts: "Accounts", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  settings: "Settings", audit: "Audit",
+  settings: "Settings", labs: "Labs", audit: "Audit",
 };
 export type Area = keyof typeof areas;
 export const en = {

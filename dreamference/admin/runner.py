@@ -28,6 +28,8 @@ from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import LabsRegistry
 
 # English source of every sentence the page shows; the keys are what A3's table will take over.
 TEXT: Final[dict[str, str]] = {
@@ -119,6 +121,8 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).
 ARGV_SECRETS: Final[frozenset[tuple[str, str]]] = frozenset({("server.start", "apiKey")})
+LABS_LIST: Final[str] = "labs.list"
+LABS_SET: Final[str] = "labs.set"
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -140,7 +144,22 @@ class AdminRunner:
         """The result function of an action that has one of its own."""
         if action == DASHBOARD:
             return cls.dashboard_summary
-        return cls.HANDLERS.get(action)
+        return cls.HANDLERS.get(action) or {LABS_LIST: cls.labs_list, LABS_SET: cls.labs_set}.get(
+            action
+        )
+
+    @classmethod
+    def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`labs.list`: each experimental switch, its state, what it does and how to go back."""
+        return {"fields": LabsRegistry.list_switches(ConfigPathResolver.user_path())}
+
+    @classmethod
+    def labs_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`labs.set`: persists one switch under `[labs]`; a refused value writes nothing and fails."""
+        summary = LabsRegistry.set_switch(
+            str(inputs.get("switch", "")), inputs.get("on"), ConfigPathResolver.user_path()
+        )
+        return {"fields": {}, "summary": summary}
 
     # ---- the result side -------------------------------------------------------------------
 

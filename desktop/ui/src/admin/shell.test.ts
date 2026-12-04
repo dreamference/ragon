@@ -32,7 +32,7 @@ describe("T15 shared renderer", () => {
           expect(html).toContain(action.label);
           expect(html).toContain("Show command");
         }
-        if (!entries.length && area !== "jobs" && area !== "audit") expect(html).toContain("This node offers no actions in this area.");
+        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "labs") expect(html).toContain("This node offers no actions in this area.");
       }
     }
   });

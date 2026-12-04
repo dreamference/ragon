@@ -410,3 +410,56 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
         "matrix.add-user",
     }
     assert printed_secrets <= SECRET_OUTPUT
+
+
+LISTS = {"labs.list": ["diffusion_sidecar"]}
+
+
+def test_t15_labs_are_all_off_by_default_and_say_effect_and_rollback(monkeypatch, tmp_path):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    monkeypatch.setattr(
+        ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
+    )
+    out = run(monkeypatch, "labs.list", {}, platform="linux")
+    switches = out["fields"]["switches"]
+    assert out["ok"] and switches
+    assert all(s["on"] is False and s["effect"] and s["rollback"] for s in switches)
+    assert "diffusion_sidecar" in {s["name"] for s in switches}
+
+
+def test_t15_labs_set_persists_and_labs_list_reads_it_back(monkeypatch, tmp_path):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
+    out = run(
+        monkeypatch,
+        "labs.set",
+        {"switch": "diffusion_sidecar", "on": True},
+        platform="linux",
+        lists=LISTS,
+    )
+    assert out["ok"]
+    listed = run(monkeypatch, "labs.list", {}, platform="linux")["fields"]["switches"]
+    assert [s["on"] for s in listed if s["name"] == "diffusion_sidecar"] == [True]
+    run(
+        monkeypatch,
+        "labs.set",
+        {"switch": "diffusion_sidecar", "on": False},
+        platform="linux",
+        lists=LISTS,
+    )
+    listed = run(monkeypatch, "labs.list", {}, platform="linux")["fields"]["switches"]
+    assert not any(s["on"] for s in listed)
+
+
+def test_t15_labs_set_refuses_an_unknown_switch_and_writes_nothing(monkeypatch, tmp_path):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
+    out = run(
+        monkeypatch, "labs.set", {"switch": "nope", "on": True}, platform="linux", lists=LISTS
+    )
+    assert not out["ok"] and not path.exists()

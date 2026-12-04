@@ -14,6 +14,7 @@ from dreamference.config.dreamference_config import (
     DEFAULT_VLLM_HOST,
     DreamferenceConfig,
 )
+from dreamference.config.labs_registry import LabsRegistry
 from dreamference.config.proxy_bypass import ProxyBypass
 from dreamference.config.unit_log_directives import UnitLogDirectives
 
@@ -28,6 +29,7 @@ __all__ = [
     "ConfigFileStorageManager",
     "ConfigPathResolver",
     "DreamferenceConfig",
+    "LabsRegistry",
     "ProxyBypass",
     "UnitLogDirectives",
 ]
