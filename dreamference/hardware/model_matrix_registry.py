@@ -534,12 +534,9 @@ QWEN38_RAGON_IMAGE: Final[str] = (
     "ghcr.io/dreamference/ragon-serve@sha256:f4391e2e189b24574e71a93db07bcefe1e96d9cce9f65adb00db8d933dc57dff"
 )
 
-# The same recipe's image on strix-halo-linux: a separate repository (ragon-serve-hip), never a
-# multi-arch tag that mixes CUDA and HIP. Not built yet: the all-zero digest is the placeholder
-# amdlinux-engine-image replaces with `scripts/pin_ragon_serve_image.py --platform strix-halo-linux`;
-# `image_for_platform` refuses to start on it.
+# HIP build for the Strix Halo's gfx1151 GPU, pinned by its GHCR manifest digest.
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve-hip@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    "ghcr.io/dreamference/ragon-serve-hip@sha256:e16ef8e9f5a8ed195df25edd4b1db8fed09807306e779d075b0b06de78dc535e"
 )
 UNPINNED_DIGEST: Final[str] = "sha256:" + "0" * 64
 

@@ -5,6 +5,7 @@
 #
 #   scripts/build_ragon_serve_image.sh COMMIT [BINARY]
 #   scripts/build_ragon_serve_image.sh --check-image IMAGE     (the anonymity check alone, on any image)
+#   scripts/build_ragon_serve_image.sh --platform hip COMMIT [BINARY]   (AMD Strix Halo on Linux, below)
 #
 # COMMIT is the full ragon-engine commit. Without BINARY, the Release binary is built from a `git
 # archive` of ENGINE_REPO at COMMIT with this recipe (cmake Release with Ninja, `ninja
@@ -67,13 +68,40 @@
 # starts with `--vision on` by default and then needs libpng16-16t64, libwebp7 and libjpeg-turbo8
 # in the image (libnvjpeg optional), or it does not start. Add them to docker/ragon-serve/Dockerfile's
 # apt list with that engine, and check the image's ldd output again.
+#
+# --platform hip: ragon-serve-hip's image (docker/ragon-serve-hip/Dockerfile, linux/amd64) for AMD
+# Strix Halo (gfx1151) on Linux. An optional HIP BINARY must be in the complete build directory
+# beside ragon-run, the test executables and CTestTestfile.cmake. Build on x86-64 Ubuntu 24.04 with the engine's apt
+# dependencies and a TheRock dist directory (ROCM, required; the engine's HIP Linux recipe,
+# scripts/hip_linux_compile_check.sh in ragon-engine). The engine is built from a `git archive` of
+# ENGINE_REPO at COMMIT under WORK (neutral, as above) with TheRock's clang for gfx1151, both WORK's
+# source and ROCM mapped away (-ffile-prefix-map to /build and /opt/rocm) and no RUNPATH; the image
+# finds TheRock's libraries through LD_LIBRARY_PATH=/opt/rocm/lib. The TheRock libraries staged are the
+# binary's `ldd` closure under ROCM, copied in TheRock's layout (their RUNPATHs are $ORIGIN-relative), plus ROCr's dlopened AQLprofile,
+# with libdrm_amdgpu's amdgpu.ids and the licence files of HIP, ROCr, Comgr, rocprofiler-register,
+# rocm-core and TheRock's NOTICES.txt. The HIP build has no proxygen, glog or grammar library, so
+# none is staged or required. A file under /opt/rocm that is byte-for-byte ROCM's own is third-party
+# content for the anonymity check (TheRock's build paths). Two builds of one COMMIT at the same WORK
+# give the same ragon-serve bytes (its sha256 is the image's ai.dreamference.ragon-serve.sha256
+# label); at two WORK paths they differ in the HIP compilation-unit ids (__hip_cuid_*), which clang
+# hashes from each source file's path, so reproduce a build at its WORK.
 set -euo pipefail
 ENGINE_REPO=${ENGINE_REPO:-$HOME/ragon-engine}
 DEPS=${DEPS:-/opt/ragon-deps}
-IMAGE=${IMAGE:-ghcr.io/dreamference/ragon-serve}
 DENYLIST=${DENYLIST:-$HOME/.config/dreamference/anonymity-denylist.txt}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-CUDA_BASE=$(sed -n 's/^ARG CUDA_BASE=//p' "$HERE/docker/ragon-serve/Dockerfile")
+PLATFORM=cuda
+if [ "${1:-}" = "--platform" ]; then
+    PLATFORM=${2:?usage: build_ragon_serve_image.sh --platform cuda|hip ...}
+    shift 2
+fi
+case "$PLATFORM" in
+    cuda) DOCKERDIR=$HERE/docker/ragon-serve; BASE_ARG=CUDA_BASE; IMAGE=${IMAGE:-ghcr.io/dreamference/ragon-serve} ;;
+    hip) DOCKERDIR=$HERE/docker/ragon-serve-hip; BASE_ARG=UBUNTU_BASE; IMAGE=${IMAGE:-ghcr.io/dreamference/ragon-serve-hip} ;;
+    *) echo "--platform is cuda or hip" >&2; exit 2 ;;
+esac
+BASE=$(sed -n "s/^ARG $BASE_ARG=//p" "$DOCKERDIR/Dockerfile")
+ROCM=${ROCM:-}
 
 # The anonymity check: every file of IMAGE's filesystem and its configuration, `strings -a`, against
 # the patterns above. Returns non-zero on a hit outside third-party content. SCAN is a scratch
@@ -99,7 +127,7 @@ check_image() {
         chmod -R u+rX "$2" 2>/dev/null || true
     }
     export_fs "$image" "$scan/image"
-    export_fs "$CUDA_BASE" "$scan/base"
+    export_fs "$BASE" "$scan/base"
     # md5sums of the distribution packages installed in the image (path without its leading /).
     cat "$scan"/image/var/lib/dpkg/info/*.md5sums 2>/dev/null | awk '{print $2" "$1}' | sort -u > "$scan/dpkg.md5" || true
     files=$(cd "$scan/image" && find . -type f | sed 's|^\./||' | sort)
@@ -109,6 +137,9 @@ check_image() {
         [ "$n" -gt 0 ] || continue
         if [ -f "$scan/base/$f" ] && cmp -s "$scan/image/$f" "$scan/base/$f"; then
             echo "  third-party (base image): /$f ($n)" >&2; third=$((third + 1)); continue
+        fi
+        if [ -n "$ROCM" ] && [[ "$f" == opt/rocm/* ]] && cmp -s "$scan/image/$f" "$ROCM/${f#opt/rocm/}"; then
+            echo "  third-party (TheRock file, identical to ROCM's): /$f ($n)" >&2; third=$((third + 1)); continue
         fi
         if grep -q -F -x "$f $(md5sum < "$scan/image/$f" | cut -d' ' -f1)" "$scan/dpkg.md5"; then
             echo "  third-party (package file, md5 verified): /$f ($n)" >&2; third=$((third + 1)); continue
@@ -143,6 +174,80 @@ for d in "$WORK" "$DEPS"; do
 done
 mkdir -p "$WORK/context"
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$WORK/build.log" >&2; }
+
+if [ "$PLATFORM" = hip ]; then
+    [ -n "$ROCM" ] && [ -x "$ROCM/llvm/bin/clang++" ] || { log "ROCM must name a TheRock dist directory"; exit 1; }
+    ROCM=$(cd "$ROCM" && pwd)
+    export LD_LIBRARY_PATH=$ROCM/lib
+    if [ -z "$BINARY" ]; then
+        if [ ! -d "$WORK/src" ]; then
+            git -C "$ENGINE_REPO" fetch -q origin || true
+            mkdir -p "$WORK/src"
+            git -C "$ENGINE_REPO" archive "$COMMIT" | tar -x -C "$WORK/src"
+            echo "$COMMIT" > "$WORK/src/.engine-commit"
+        fi
+        [ "$(cat "$WORK/src/.engine-commit")" = "$COMMIT" ] || { log "$WORK/src is not $COMMIT"; exit 1; }
+        MAPS="-ffile-prefix-map=$WORK/src=/build -ffile-prefix-map=$ROCM=/opt/rocm"
+        log "configure $COMMIT (HIP, gfx1151, TheRock $(cat "$ROCM/.info/version" 2>/dev/null || echo unknown))"
+        PATH=$ROCM/bin:$PATH cmake -S "$WORK/src" -B "$WORK/src/build" -G Ninja -DRAGON_BACKEND=hip -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_HIP_COMPILER="$ROCM/llvm/bin/clang++" -DCMAKE_CXX_COMPILER="$ROCM/llvm/bin/clang++" \
+            -DCMAKE_C_COMPILER="$ROCM/llvm/bin/clang" -DCMAKE_PREFIX_PATH="$ROCM" \
+            -DCMAKE_HIP_ARCHITECTURES=gfx1151 -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DCMAKE_SKIP_RPATH=ON \
+            -DCMAKE_C_FLAGS="$MAPS" -DCMAKE_CXX_FLAGS="$MAPS" -DCMAKE_HIP_FLAGS="$MAPS"
+        log "build"
+        PATH=$ROCM/bin:$PATH nice -n 19 ninja -C "$WORK/src/build"
+        BINARY=$WORK/src/build/ragon-serve
+    fi
+    ! readelf -d "$BINARY" | grep -q -E 'RPATH|RUNPATH' || { log "$BINARY has a RUNPATH: build it with -DCMAKE_SKIP_RPATH=ON"; exit 1; }
+    rm -rf "$WORK/context"; mkdir -p "$WORK/context/rocm" "$WORK/context/licenses"
+    build=$(cd "$(dirname "$BINARY")" && pwd)
+    cp "$BINARY" "$WORK/context/ragon-serve"
+    cp "$build/ragon-run" "$WORK/context/"
+    mkdir -p "$WORK/context/build"
+    cp "$build"/ragon-*-tests "$WORK/context/build/"
+    # CTest records absolute paths. Relocate the manifest with the test executables.
+    sed "s|$build|/opt/ragon/build|g" "$build/CTestTestfile.cmake" > "$WORK/context/build/CTestTestfile.cmake"
+    mkdir -p "$WORK/context/rocm/lib"
+    cp -L "$ROCM/lib/libhsa-amd-aqlprofile64.so" "$WORK/context/rocm/lib/"
+    # TheRock's part of the binary's closure, each file under its soname in TheRock's layout.
+    if ldd "$BINARY" | grep -q "not found"; then ldd "$BINARY" | grep "not found" >&2; log "a library is missing on this machine"; exit 1; fi
+    ldd "$BINARY" | awk -v r="$ROCM/" 'index($3, r) == 1 {print $3}' | while IFS= read -r lib; do
+        mkdir -p "$WORK/context/rocm/$(dirname "${lib#"$ROCM"/}")"
+        cp -L "$lib" "$WORK/context/rocm/${lib#"$ROCM"/}"
+    done
+    mkdir -p "$WORK/context/rocm/lib/rocm_sysdeps/share/libdrm"
+    cp "$ROCM/lib/rocm_sysdeps/share/libdrm/amdgpu.ids" "$WORK/context/rocm/lib/rocm_sysdeps/share/libdrm/"
+    for c in hip rocr hsa-amd-aqlprofile amd_comgr rocprofiler-register rocm-core; do
+        mkdir -p "$WORK/context/licenses/$c"
+        cp "$ROCM"/share/doc/"$c"/LICENSE* "$WORK/context/licenses/$c/"
+    done
+    cp "$ROCM/share/doc/NOTICES.txt" "$WORK/context/licenses/NOTICES.txt"
+    cp "$DOCKERDIR/THIRD_PARTY_LICENSES.md" "$WORK/context/licenses/"
+    # Every staged TheRock file is named, with its licence, in THIRD_PARTY_LICENSES.md.
+    unlisted=$(cd "$WORK/context/rocm/lib" && find . -type f | sed 's|^\./||' | while IFS= read -r f; do
+        grep -q -F "| $f |" "$DOCKERDIR/THIRD_PARTY_LICENSES.md" || echo "$f"; done)
+    [ -z "$unlisted" ] || { log "not in THIRD_PARTY_LICENSES.md (add it with its licence): $unlisted"; exit 1; }
+    SHA=$(sha256sum "$WORK/context/ragon-serve" | cut -d' ' -f1)
+    cp "$DOCKERDIR/Dockerfile" "$WORK/context/Dockerfile"
+    TAG="$IMAGE:${COMMIT:0:12}"
+    log "image $TAG from ragon-serve $SHA ($(find "$WORK/context/rocm" -name '*.so*' | wc -l) TheRock libraries)"
+    nice -n 19 docker build --pull=false --platform linux/amd64 \
+        --build-arg ENGINE_COMMIT="$COMMIT" --build-arg BINARY_SHA256="$SHA" \
+        --build-arg CREATED="$(date -u +%FT%TZ)" -t "$TAG" "$WORK/context"
+    # Every library resolves in the image, and the binary prints its usage (exit 2 without --model)
+    # without a GPU device.
+    if docker run --rm --entrypoint sh "$TAG" -c 'ldd /usr/local/bin/ragon-serve | grep -q "not found"'; then
+        docker run --rm --entrypoint ldd "$TAG" /usr/local/bin/ragon-serve | grep "not found" >&2
+        log "a library is missing in the image"; exit 1
+    fi
+    usage=$(docker run --rm "$TAG" ragon-serve 2>&1 || true)
+    [[ "$usage" == "usage: ragon-serve"* ]] || { log "ragon-serve does not run in the image: $usage"; exit 1; }
+    log "anonymity check"
+    check_image "$TAG" "$WORK/scan" || { log "the image carries an identifier of the build machine: not publishable"; exit 1; }
+    log "built $TAG (ragon-serve $SHA, commit $COMMIT)"
+    echo "$TAG"
+    exit 0
+fi
 
 if [ -z "$BINARY" ]; then
     if [ ! -d "$WORK/src" ]; then
@@ -187,7 +292,7 @@ neutral_rpath() {  # file [first entry]
 neutral_rpath "$WORK/context/ragon-serve" '$ORIGIN/../lib/ragon-serve'
 neutral_rpath "$WORK/context/libglog.so.1"
 SHA=$(sha256sum "$WORK/context/ragon-serve" | cut -d' ' -f1)
-cp "$HERE/docker/ragon-serve/Dockerfile" "$WORK/context/Dockerfile"
+cp "$DOCKERDIR/Dockerfile" "$WORK/context/Dockerfile"
 TAG="$IMAGE:${COMMIT:0:12}"
 log "image $TAG from ragon-serve $SHA"
 nice -n 19 docker build --pull=false \

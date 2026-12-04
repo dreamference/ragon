@@ -23,23 +23,7 @@ DEFAULT_PLATFORM: Final[str] = PLATFORM_GB10
 PLATFORM_ENV: Final[str] = "DREAMFERENCE_PLATFORM"
 
 GB10_GPU_ARGS: Final[tuple[str, ...]] = ("--gpus", "all")
-# The AMD container prefix (AMD nodes spec §7). `--ipc=host` is also in the launch's own argument
-# list on both platforms; the duplicate is harmless to docker and keeps this prefix whole.
-STRIX_HALO_GPU_ARGS: Final[tuple[str, ...]] = (
-    "--device",
-    "/dev/kfd",
-    "--device",
-    "/dev/dri",
-    "--group-add",
-    "video",
-    "--group-add",
-    "render",
-    "--security-opt",
-    "seccomp=unconfined",
-    "--ipc=host",
-    "--ulimit",
-    "memlock=-1",
-)
+DEVICE_ROOT: Final[Path] = Path("/dev")
 
 # Hardware identity of a Strix Halo (Ryzen AI Max): its GPU on the PCI bus and the compute driver's
 # topology naming gfx1151 (gfx_target_version 11.5.1 as 110501). Never a vendor string.
@@ -67,15 +51,16 @@ STRIX_ENTRY_MIN_RAM_GB: Final[float] = 16.0
 TIER_FULL: Final[str] = "full"
 TIER_ENTRY: Final[str] = "entry"
 
-# The paged-10 session fit, in GB, from the carve-out: weights, drafter and workspace (measured
-# about 24 GB), a fixed part per session and the engine's reserve; the rest is the KV page pool.
-# KV is 4.8 GB per 65,536 tokens (73.2 KB a token), linear in context.
-STRIX_WEIGHTS_WORKSPACE_GB: Final[float] = 24.0
-STRIX_SESSION_FIXED_GB: Final[float] = 0.5
-STRIX_RESERVE_GB: Final[float] = 4.0
-STRIX_KV_GB_PER_TOKEN: Final[float] = 4.8 / 65536
+# On a 64 GiB carve-out the engine saw 64.0 GB available, used 29.8 GB for weights
+# and scratch, and kept a 4 GiB prefix store and a 16 GiB reserve. Round costs up.
+STRIX_CARVE_OUT_MARGIN_GB: Final[float] = 4.8
+STRIX_WEIGHTS_WORKSPACE_GB: Final[float] = 30.0
+STRIX_SESSION_FIXED_GB: Final[float] = 0.6
+STRIX_STORE_RESERVE_BYTES: Final[int] = 20 * 2**30
+# One 64-token BF16 page costs 4 MiB plus 54 KiB overhead. Page zero is reserved.
+STRIX_PAGE_BYTES: Final[int] = 4 * 2**20
+STRIX_PAGE_OVERHEAD_BYTES: Final[int] = 54 * 2**10
 STRIX_MIN_CONTEXT: Final[int] = 32768
-# A pool of 64-position pages (`--kv-pool-mb` is in MiB).
 KV_PAGE_TOKENS: Final[int] = 64
 
 
@@ -200,6 +185,18 @@ def current_platform() -> str:
     return DEFAULT_PLATFORM
 
 
+def _strix_device_groups() -> list[str]:
+    """Docker needs host device GIDs when the image's group database differs."""
+    try:
+        gids = [str((DEVICE_ROOT / "kfd").stat().st_gid)]
+    except OSError:
+        return ["video", "render"]
+    for node in sorted((DEVICE_ROOT / "dri").glob("renderD*")):
+        with contextlib.suppress(OSError):
+            gids.append(str(node.stat().st_gid))
+    return list(dict.fromkeys(gids))
+
+
 def gpu_docker_args(platform: str | None = None) -> list[str]:
     """The `docker run` arguments that give a container the GPU, for a platform.
 
@@ -211,7 +208,18 @@ def gpu_docker_args(platform: str | None = None) -> list[str]:
     """
     platform = platform or current_platform()
     if platform == PLATFORM_STRIX_HALO_LINUX:
-        return list(STRIX_HALO_GPU_ARGS)
+        return [
+            "--device",
+            "/dev/kfd",
+            "--device",
+            "/dev/dri",
+            *(arg for gid in _strix_device_groups() for arg in ("--group-add", gid)),
+            "--security-opt",
+            "seccomp=unconfined",
+            "--ipc=host",
+            "--ulimit",
+            "memlock=-1",
+        ]
     return list(GB10_GPU_ARGS)
 
 
@@ -374,26 +382,18 @@ def strix_paged_plan(
         tuple[int, int, int]: (sessions, pool MiB, context); sessions 0 when not even a
             STRIX_MIN_CONTEXT session fits.
     """
-    recipe_pool_gb = recipe_pool_mb * 2**20 / 1e9
-    per_session = recipe_pool_gb / STRIX_KV_GB_PER_TOKEN / max(recipe_sessions, 1)
+    available = int((vram_gb - STRIX_CARVE_OUT_MARGIN_GB - STRIX_WEIGHTS_WORKSPACE_GB) * 1e9)
+    available -= STRIX_STORE_RESERVE_BYTES + STRIX_PAGE_BYTES
+    recipe_pages = recipe_pool_mb * 2**20 // STRIX_PAGE_BYTES
     for sessions in range(max(recipe_sessions, 1), 0, -1):
-        room = (
-            vram_gb
-            - STRIX_WEIGHTS_WORKSPACE_GB
-            - STRIX_RESERVE_GB
-            - STRIX_SESSION_FIXED_GB * sessions
-        )
-        pool_gb = min(room, recipe_pool_gb)
-        tokens = pool_gb / STRIX_KV_GB_PER_TOKEN
-        if tokens >= STRIX_MIN_CONTEXT and (
-            sessions == 1 or tokens >= sessions * per_session * 0.999
-        ):
-            pool_mb = int(pool_gb * 1e9 / 2**20)
-            return (
-                sessions,
-                pool_mb,
-                min(recipe_context, int(tokens) // KV_PAGE_TOKENS * KV_PAGE_TOKENS),
-            )
+        room = available - int(STRIX_SESSION_FIXED_GB * 1e9 * sessions)
+        pages = min(recipe_pages, room // (STRIX_PAGE_BYTES + STRIX_PAGE_OVERHEAD_BYTES))
+        if sessions > 1 and pages * recipe_sessions < sessions * recipe_pages:
+            continue
+        # The engine needs two growth pages beside one conversation in a shared pool.
+        context = min(recipe_context, (pages - (2 if sessions > 1 else 0)) * KV_PAGE_TOKENS)
+        if context >= STRIX_MIN_CONTEXT:
+            return sessions, pages * STRIX_PAGE_BYTES // 2**20, context
     return 0, 0, 0
 
 

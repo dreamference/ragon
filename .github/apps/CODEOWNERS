@@ -142,6 +142,7 @@
 /scripts/build_ragon_serve_image.sh              @dreamference/models
 /scripts/pin_ragon_serve_image.py                 @dreamference/models
 /docker/ragon-serve/                             @dreamference/models
+/docker/ragon-serve-hip/                         @dreamference/models
 /scripts/decode_speed.py                        @dreamference/models
 /scripts/loop_guard_corpus.py                   @dreamference/models
 /ragon-rs/src/vision.rs                          @dreamference/models
