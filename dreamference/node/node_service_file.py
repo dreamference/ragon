@@ -109,20 +109,26 @@ class NodeServiceFile:
         ]
         lines += [f"    <txt-record>{escape(record)}</txt-record>" for record in records]
         lines.append("  </service>")
-        if forge is not None:
-            role, forge_port = forge
-            if role not in FORGE_ROLES:
-                raise ValueError(f"not a forge role: {role!r}")
-            lines += [
-                "  <service>",
-                f"    <type>{FORGE_SERVICE_TYPE}</type>",
-                f"    <port>{int(forge_port)}</port>",
-                f"    <txt-record>{escape(f'node={node_id}')}</txt-record>",
-                f"    <txt-record>{escape(f'role={role}')}</txt-record>",
-                "  </service>",
-            ]
+        lines += cls._forge_lines(node_id, forge)
         lines += ["</service-group>", ""]
         return "\n".join(lines)
+
+    @classmethod
+    def _forge_lines(cls, node_id: str, forge: tuple[str, int] | None) -> list[str]:
+        """Renders the optional `_ragon-forge._tcp` service block."""
+        if forge is None:
+            return []
+        role, forge_port = forge
+        if role not in FORGE_ROLES:
+            raise ValueError(f"not a forge role: {role!r}")
+        return [
+            "  <service>",
+            f"    <type>{FORGE_SERVICE_TYPE}</type>",
+            f"    <port>{int(forge_port)}</port>",
+            f"    <txt-record>{escape(f'node={node_id}')}</txt-record>",
+            f"    <txt-record>{escape(f'role={role}')}</txt-record>",
+            "  </service>",
+        ]
 
     @classmethod
     def parse(cls, text: str) -> dict[str, str] | None:
