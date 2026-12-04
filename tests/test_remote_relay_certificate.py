@@ -428,7 +428,8 @@ def test_a_staging_relay_certificate_changes_nothing_on_the_box(monkeypatch):
 def test_a_setup_rerun_keeps_the_relay_and_certificate_records(monkeypatch):
     _set_up(public_certificate=True, relay_name=RELAY, relay_pushed="fp-1")
     overlay = "ragon-x.netbird.selfhosted"
-    monkeypatch.setattr(RemoteAccess, "node_label", classmethod(lambda cls, *a, **k: overlay))
+    management = [{"name": overlay.split(".")[0], "dns_label": overlay}]
+    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, *a: management))
     monkeypatch.setattr(RemoteAccess, "_advertise", classmethod(lambda cls, name: None))
     run = {
         "dns_name": BOX, "overlay_name": overlay, "token": "t", "node_id": "x", "scope": "example.org",

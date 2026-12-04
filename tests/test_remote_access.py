@@ -60,7 +60,8 @@ def _done(argv, out="", code=0, err=""):
 # -- settings ---------------------------------------------------------------------------------------
 
 
-REAL_NODE_LABEL = RemoteAccess.node_label
+REAL_PEER_INVENTORY = RemoteAccess._poll_peer_inventory
+REAL_NODE_ENROL = RemoteNodePeer.enrol
 
 
 def test_names_are_derived_from_the_node_id_and_the_box_name_never_an_address():
@@ -947,8 +948,8 @@ def seams(monkeypatch):
     )
     monkeypatch.setattr(
         RemoteAccess,
-        "node_label",
-        classmethod(lambda cls, d, t, name, seconds=30: f"{name}.netbird.selfhosted"),
+        "_poll_peer_inventory",
+        classmethod(lambda cls, d, t, name, *args: (f"{name}.netbird.selfhosted", False)),
     )
     return log
 
@@ -990,12 +991,9 @@ def test_setup_does_everything_in_order_and_records_names_only(seams):
     )
 
 
-@pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
-def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monkeypatch):
-    import socket
-    import ssl
-
-    from dreamference.node.node_identity import NodeIdentity
+@contextlib.contextmanager
+def _running_node_gate():
+    """Stage the current enrolment and verify each new connection with the original CA."""
     from dreamference.vllm_server.model_gate import GATE_DIR
     from dreamference.vllm_server.model_gate_tls import (
         CA_CERT,
@@ -1005,9 +1003,6 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
     )
     from tests.test_model_gate_tls import run_gate, stop_gate
 
-    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
-    NodeIdentity.path().write_text(NODE_ID)
-    name = _label(prefix).rstrip(".")
     folder = ModelGateTls.ensure()
     root = (folder / CA_CERT).read_text()
     assert ModelGateTls.stage(folder, GATE_DIR)
@@ -1015,6 +1010,7 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
     trust = ssl.create_default_context(cadata=root)
 
     def served(host):
+        trust.check_hostname = host is not None
         with (
             socket.create_connection((LOOPBACK_ADDRESSES[0], gate["port"]), timeout=5) as conn,
             trust.wrap_socket(conn, server_hostname=host) as tls,
@@ -1022,6 +1018,21 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
             return tls.getpeercert()
 
     try:
+        yield served, folder
+    finally:
+        stop_gate(gate)
+
+
+@pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
+def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monkeypatch):
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.model_gate_tls import CA_CERT
+
+    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
+    NodeIdentity.path().write_text(NODE_ID)
+    name = _label(prefix).rstrip(".")
+    with _running_node_gate() as (served, folder):
+        root = (folder / CA_CERT).read_text()
         original = served("localhost")
         if prefix != NODE_PEER_PREFIXES[0]:
             RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
@@ -1033,9 +1044,7 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
         assert ("DNS", other) not in renewed["subjectAltName"]
         assert (folder / CA_CERT).read_text() == root
         # A client without SNI still sees the renewed leaf under the same trust root.
-        trust.check_hostname = False
         assert served(None)["serialNumber"] == renewed["serialNumber"]
-        trust.check_hostname = True
         for owner, method in (
             (RemoteBox, "remove"),
             (RemoteTunnel, "remove"),
@@ -1047,49 +1056,147 @@ def test_setup_reissues_the_leaf_served_by_the_running_gate(seams, prefix, monke
             monkeypatch.setattr(owner, method, lambda *args, **kwargs: True)
         assert RemoteAccess.remove(purge=True, yes=True) == 0
         assert ("DNS", name) not in served("localhost")["subjectAltName"]
-    finally:
-        stop_gate(gate)
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "duplicate", "suffix"])
-def test_failed_management_check_retries_the_enrolled_legacy_peer(monkeypatch, seams, failure):
+@pytest.fixture
+def ready_inventory(monkeypatch, seams):
+    """Run the real management inventory check with a zero discovery timeout."""
+    monkeypatch.setattr(
+        RemoteAccess,
+        "_poll_peer_inventory",
+        classmethod(lambda cls, d, t, n, *args: REAL_PEER_INVENTORY(d, t, n, seconds=0)),
+    )
+    return seams
+
+
+@pytest.mark.parametrize(
+    "failure", ["unavailable", "malformed", "duplicate", "occupied", "suffix", "wrong-domain"]
+)
+def test_failed_management_check_retries_the_enrolled_legacy_peer(
+    monkeypatch, ready_inventory, failure
+):
     from dreamference.node.node_identity import NodeIdentity
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
     NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
     NodeIdentity.path().write_text(NODE_ID)
     name = _label(NODE_PEER_PREFIXES[1]).rstrip(".")
-    RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
+    confirmed = {"dns_name": BOX, "overlay_name": name, "node_peer": True}
+    RemoteSettings.write(confirmed)
     peer = {"name": name.split(".")[0], "dns_label": name}
-    peers = {
-        "unavailable": [],
-        "duplicate": [peer, peer],
-        "suffix": [{**peer, "dns_label": name.replace(".", "-1.", 1)}],
+    reply = {
+        "unavailable": (503, []),
+        "malformed": (200, [peer, {"name": "laptop"}]),
+        "duplicate": (200, [peer, peer]),
+        "occupied": (200, [{**peer, "name": "other"}]),
+        "suffix": (200, [{**peer, "dns_label": name.replace(".", "-1.", 1)}]),
+        "wrong-domain": (200, [{**peer, "dns_label": peer["name"] + ".other.test"}]),
     }[failure]
-    monkeypatch.setattr(
-        RemoteControlPlane,
-        "peers",
-        classmethod(lambda cls, d, t: peers if peers or failure != "unavailable" else None),
-    )
-    # Exercise the production management response parser without its discovery wait.
-    monkeypatch.setattr(
-        RemoteAccess,
-        "node_label",
-        classmethod(lambda cls, d, t, n: REAL_NODE_LABEL(d, t, n, seconds=0)),
-    )
+    monkeypatch.setattr(RemoteControlPlane, "_request", classmethod(lambda cls, *a, **k: reply))
     assert RemoteAccess.setup(BOX, yes=True) == 1
+    mismatch = failure in {"suffix", "wrong-domain"}
+    if not mismatch:
+        assert RemoteSettings.read() == confirmed
+        assert not any(step[0] == "advertise" for step in ready_inventory)
     assert RemoteSettings.read()["overlay_name"] == name
-    assert (name in ModelGateTls.names()) == (failure != "suffix")
+    assert (name in ModelGateTls.names()) == (not mismatch)
     assert RemoteAccess.setup(BOX, yes=True, box_only=True) == 0
     assert RemoteSettings.read()["overlay_name"] == name
-    peers[:] = [peer]
+    assert bool(RemoteSettings.read().get("peer_check_pending")) == mismatch
+    reply = (200, [peer])
     assert RemoteAccess.setup(BOX, yes=True) == 0
     assert name in ModelGateTls.names()
-    assert not any(entry[0] == "join" for entry in seams)
+    assert not any(step[0] in {"key", "join"} for step in ready_inventory)
+
+
+@pytest.fixture
+def installed_node_peer(monkeypatch, ready_inventory):
+    """Build the real join script for an installed client and the test node identity."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    NodeIdentity.path().parent.mkdir(parents=True, exist_ok=True)
+    NodeIdentity.path().write_text(NODE_ID)
+    monkeypatch.setattr(RemoteNodePeer, "enrol", REAL_NODE_ENROL)
+    monkeypatch.setattr(RemoteNodePeer, "installed", classmethod(lambda cls: True))
+    return ready_inventory
 
 
 @pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
-def test_setup_recovers_a_missing_peer_with_its_enrolled_label(monkeypatch, seams, prefix):
+@pytest.mark.parametrize("outcome", ["join-failed", "absent", "unavailable", "suffix"])
+def test_failed_recovery_withdraws_and_then_restores_the_served_name(
+    monkeypatch, installed_node_peer, prefix, outcome
+):
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, CA_KEY
+
+    name = _label(prefix).rstrip(".")
+    hostname = name.split(".", 1)[0]
+    RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
+    client = {"name": "laptop", "dns_label": "laptop.netbird.selfhosted"}
+    exact = {"name": hostname, "dns_label": name}
+    suffix = {**exact, "dns_label": name.replace(".", "-1.", 1)}
+    reply = (200, [client])
+
+    def inventory(cls, dns_name, method, path, **kwargs):
+        assert (dns_name, method, path) == (BOX, "GET", "/api/peers")
+        installed_node_peer.append(("inventory",))
+        return reply
+
+    def join(cls, script, purpose, yes):
+        nonlocal reply
+        up = next(line for line in script.read_text().splitlines() if line.startswith("netbird up"))
+        assert up.endswith(f" --hostname {hostname}")
+        installed_node_peer.append(("join", hostname))
+        if installed_node_peer.count(("join", hostname)) > 1:
+            reply = (200, [client, exact])
+            return True
+        if outcome == "suffix":
+            reply = (200, [client, suffix])
+        elif outcome == "unavailable":
+            reply = (503, [])
+        return outcome != "join-failed"
+
+    monkeypatch.setattr(RemoteControlPlane, "_request", classmethod(inventory))
+    monkeypatch.setattr(RemoteNodePeer, "_run_root", classmethod(join))
+    with _running_node_gate() as (served, folder):
+        roots = {f: (folder / f).read_bytes() for f in (CA_CERT, CA_KEY)}
+        assert ("DNS", name) in served(name)["subjectAltName"]
+        assert RemoteAccess.setup(BOX, yes=True) == 1
+        record = RemoteSettings.read()
+        assert record["overlay_name"] == name
+        assert record["peer_check_pending"] and not record.get("node_peer")
+        actions = [step[0] for step in installed_node_peer]
+        assert actions[actions.index("inventory") :] == [
+            "inventory",
+            "key",
+            "join",
+            *([] if outcome == "join-failed" else ["inventory"]),
+            "advertise",
+        ]
+        assert installed_node_peer[-1] == ("advertise", None)
+        assert ("DNS", name) not in served("localhost")["subjectAltName"]
+        assert all((folder / f).read_bytes() == data for f, data in roots.items())
+
+        # A pending suffix or a still-absent peer retries; an exact inventory only confirms.
+        if outcome in {"join-failed", "unavailable"}:
+            reply = (200, [client, exact])
+        assert RemoteAccess.setup(BOX, yes=True) == 0
+        assert installed_node_peer.count(("join", hostname)) == (
+            2 if outcome in {"suffix", "absent"} else 1
+        )
+        assert RemoteSettings.read()["node_peer"] and not RemoteSettings.read().get(
+            "peer_check_pending"
+        )
+        assert RemoteSettings.read()["overlay_name"] == name
+        assert installed_node_peer[-1] == ("advertise", name)
+        assert ("DNS", name) in served(name)["subjectAltName"]
+        assert all((folder / f).read_bytes() == data for f, data in roots.items())
+        assert reply == (200, [client, exact])
+
+
+@pytest.mark.parametrize("prefix", NODE_PEER_PREFIXES)
+def test_setup_recovers_a_missing_peer_with_its_enrolled_label(
+    monkeypatch, ready_inventory, prefix
+):
     name = _label(prefix).rstrip(".")
     label = name.split(".")[0]
     RemoteSettings.write({"dns_name": BOX, "overlay_name": name, "node_peer": True})
@@ -1103,11 +1210,6 @@ def test_setup_recovers_a_missing_peer_with_its_enrolled_label(monkeypatch, seam
 
     monkeypatch.setattr(RemoteNodePeer, "enrol", classmethod(enrol))
     monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: peers))
-    monkeypatch.setattr(
-        RemoteAccess,
-        "node_label",
-        classmethod(lambda cls, d, t, n: REAL_NODE_LABEL(d, t, n, seconds=0)),
-    )
     assert RemoteAccess.setup(BOX, yes=True) == 0
     assert used_names == [label]
     assert RemoteSettings.read()["overlay_name"] == name
@@ -1133,8 +1235,8 @@ def test_setup_refuses_to_replace_an_existing_gate_root(seams, damage):
 def test_setup_fails_loudly_when_management_renamed_the_node(seams, monkeypatch, capsys):
     monkeypatch.setattr(
         RemoteAccess,
-        "node_label",
-        classmethod(lambda cls, d, t, name, seconds=30: f"{name}-1.netbird.selfhosted"),
+        "_poll_peer_inventory",
+        classmethod(lambda cls, d, t, name: (f"{name}-1.netbird.selfhosted", False)),
     )
     assert RemoteAccess.setup(BOX, yes=True) == 1
     assert "not ragon-" in capsys.readouterr().out
@@ -1163,6 +1265,36 @@ def test_remote_access_node_label_waits_until_the_peer_appears(monkeypatch):
         == f"ragon-{NODE_ID}.netbird.selfhosted"
     )
     assert sleeps == [2]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        None,
+        {"name": "other", "dns_label": "other..example"},
+        {"name": "other", "dns_label": "NODE.example"},
+        {"name": "node", "dns_label": "node-1.example"},
+    ],
+)
+def test_a_unique_assignment_requires_a_consistent_inventory(monkeypatch, extra):
+    exact = {"name": "NODE", "dns_label": "NODE.Example."}
+    peers = [exact]
+    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: peers))
+    assert RemoteAccess._poll_peer_inventory(BOX, "tok", "node", seconds=0) == (
+        "node.example",
+        False,
+    )
+    peers.append(extra)
+    assert RemoteAccess._poll_peer_inventory(BOX, "tok", "node", seconds=0) == (None, False)
+
+
+def test_an_unavailable_final_inventory_does_not_confirm_absence(monkeypatch):
+    answers = iter([[], None])
+    clock = iter([0, 0, 1])
+    monkeypatch.setattr(RemoteControlPlane, "peers", classmethod(lambda cls, d, t: next(answers)))
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    assert RemoteAccess._poll_peer_inventory(BOX, "tok", "node", seconds=1) == (None, False)
 
 
 def test_a_renewal_leaves_one_node_token(monkeypatch):
