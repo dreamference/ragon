@@ -1,6 +1,8 @@
-//! Browser use for `ragon` (specs/DREAMFERENCE_RAGON_BROWSER_USE.md): a stdio MCP server.
-//! This is the skeleton: it lists the tools of §4.2 with their annotations and answers every
-//! call with a not-implemented error. Later rows fill in the browser behind each tool.
+//! Browser use for `ragon` (specs/DREAMFERENCE_RAGON_BROWSER_USE.md).
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod clean;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod devtools;
 pub mod mcp;
 pub mod tools;
