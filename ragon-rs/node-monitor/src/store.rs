@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 /// The database path relative to the node user's home.
 pub const DB_PATH: &str = ".local/share/dreamference/monitor/node/monitor.sqlite";
@@ -254,6 +255,7 @@ impl Store {
         }
         let mut conn =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        conn.busy_timeout(Duration::from_millis(250)).map_err(err)?;
         let tx = conn.transaction().map_err(err)?;
         let has_outbox: bool = tx
             .query_row(
@@ -809,6 +811,25 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| row.get(0))
             .unwrap();
         assert_eq!(schema_count, 1);
+    }
+
+    #[test]
+    fn notice_poll_waits_briefly_for_a_locked_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("CREATE TABLE fixture (id INTEGER); BEGIN EXCLUSIVE;")
+            .unwrap();
+
+        let start = std::time::Instant::now();
+        let Err(error) = Store::read_recipient_notices(&db, 0, "7") else {
+            panic!("an exclusive database lock must block the poll");
+        };
+        let elapsed = start.elapsed();
+        assert!(error.to_string().contains("database is locked"), "{error}");
+        assert!(elapsed >= Duration::from_millis(100), "returned after {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(3), "returned after {elapsed:?}");
     }
 
     fn item(name: &str, state: State) -> Item {
