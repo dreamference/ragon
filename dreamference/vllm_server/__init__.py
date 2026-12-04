@@ -8,6 +8,7 @@ from dreamference.vllm_server.diffusion_server_manager import (
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.network_retry_forever import NetworkRetryForever
 from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
 from dreamference.vllm_server.tool_call_canary import ToolCallCanary
 from dreamference.vllm_server.vllm_launch_options import VLLMLaunchOptions
@@ -30,6 +31,7 @@ __all__ = [
     "HostSafetySetup",
     "ModelGate",
     "ModelGateService",
+    "NetworkRetryForever",
     "SandboxPrerequisite",
     "ToolCallCanary",
     "VLLMLaunchOptions",

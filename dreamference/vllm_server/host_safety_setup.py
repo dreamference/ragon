@@ -4,6 +4,8 @@ It also checks, and fixes, one thing `check_host_safety()` does not look at, bec
 agent's prerequisite and not the model's: whether bubblewrap can create a sandbox from an ordinary
 login. `SandboxPrerequisite` asks about the same fix on every `ragon-admin` run. And one that is the
 node's: Wi-Fi power saving, which loses the multicast mDNS clients find a node by (`WifiPowerSave`).
+And its sibling: NetworkManager's retry limit and stuck reconnects, which strand a node off the LAN
+after a router outage (`NetworkRetryForever`).
 
 `check_host_safety()` refuses to load a model on a machine without sysstat, an armed OOM handler,
 64 GB of swap and two raised sysctls, and until recently it only printed the `sudo` lines: a
@@ -117,6 +119,7 @@ class HostSafetySetup:
             cls._container_step(),
             cls._sandbox_step(),
             cls._wifi_step(),
+            cls._network_retry_step(),
         ):
             if step is not None:
                 found.append(step)
@@ -596,6 +599,17 @@ class HostSafetySetup:
         from dreamference.vllm_server.wifi_power_save import WifiPowerSave
 
         return WifiPowerSave.step()
+
+    @classmethod
+    def _network_retry_step(cls) -> dict[str, Any] | None:
+        """NetworkManager's retry limit: after four failed tries it blocks the connection.
+
+        A router outage then leaves the node off the LAN until a reboot. Without NetworkManager
+        (systemd-networkd with wpa_supplicant retries forever by itself): nothing.
+        """
+        from dreamference.vllm_server.network_retry_forever import NetworkRetryForever
+
+        return NetworkRetryForever.step()
 
     # -- readings --------------------------------------------------------------------------------
 

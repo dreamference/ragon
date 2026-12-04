@@ -47,8 +47,8 @@ LINGER_DIR: Final[str] = "/var/lib/systemd/linger"
 AVAHI_SERVICES_DIR: Final[str] = "/etc/avahi/services"
 
 # The words a prepare command may never contain: the things provisioning promises not to touch.
-# The two Wi-Fi power-saving commands are the one exception, matched whole
-# (`WifiPowerSave.is_fix_command`); every other nmcli command is refused.
+# The two Wi-Fi power-saving commands and the three retry-forever ones are the exceptions, matched
+# whole (`WifiPowerSave.is_fix_command`, `NetworkRetryForever.is_fix_command`); every other nmcli command is refused.
 FORBIDDEN: Final[tuple] = (
     "sshd",
     "ssh.service",
@@ -290,9 +290,10 @@ class NodePrepare:
             bool: False for anything that would touch sshd, the network beyond that Wi-Fi setting,
             the firewall, accounts or APT sources.
         """
+        from dreamference.vllm_server.network_retry_forever import NetworkRetryForever
         from dreamference.vllm_server.wifi_power_save import WifiPowerSave
 
-        if WifiPowerSave.is_fix_command(command):
+        if WifiPowerSave.is_fix_command(command) or NetworkRetryForever.is_fix_command(command):
             return True
         if command and Path(str(command[0])).name in ("nmcli", "iw"):
             return False

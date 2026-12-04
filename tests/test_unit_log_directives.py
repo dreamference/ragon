@@ -137,6 +137,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "accounts/accounts_service",
             "vllm_server/model_gate",
             "vllm_server/host_root_helper",
+            "vllm_server/network_retry_forever",
         )
     }
     assert found <= known | python_known, found - known - python_known
@@ -146,3 +147,9 @@ def test_the_root_helpers_bridge_unit_carries_the_log_directives():
     from dreamference.vllm_server.host_root_helper import BRIDGE_UNIT_TEXT
 
     _check("ragon-signal@.service (host root helper)", BRIDGE_UNIT_TEXT)
+
+
+def test_the_network_watchdog_unit_carries_the_log_directives():
+    from dreamference.vllm_server.network_retry_forever import SERVICE_TEXT
+
+    _check("ragon-net-watchdog.service", SERVICE_TEXT)

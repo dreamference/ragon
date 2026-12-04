@@ -196,6 +196,10 @@ def _no_wifi_reading(monkeypatch):
     from dreamference.vllm_server import WifiPowerSave
 
     monkeypatch.setattr(WifiPowerSave, "_read", classmethod(lambda cls, argv: None))
+    # Likewise NetworkManager's retry limit (vllm_server/network_retry_forever.py).
+    from dreamference.vllm_server import NetworkRetryForever
+
+    monkeypatch.setattr(NetworkRetryForever, "_read", classmethod(lambda cls, argv: None))
 
 
 @pytest.fixture(autouse=True)
