@@ -46,6 +46,11 @@ class Desk:
     def host_tool(self, name: str, source: str) -> None:
         _executable(self.native / name, f"#!{sys.executable}\n" + textwrap.dedent(source))
 
+    def installed_tool(self, name: str, source: str) -> Path:
+        target = Path(self.env["HOME"]) / ".local/share/dreamference/ragon/bin" / name
+        _executable(target, f"#!{sys.executable}\n" + textwrap.dedent(source))
+        return target
+
 
 def _executable(path: Path, contents: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -766,7 +771,8 @@ def _check(desk: Desk, file: Path):
 
 
 def test_desk_check_rejects_an_unreadable_file_before_calling_other_tools(desk):
-    pytest.importorskip("docx")
+    import docx  # noqa: F401
+
     bad = desk.root.parent / "broken.docx"
     bad.write_text("invalid", encoding="utf-8")
     desk.host_tool("soffice", "raise AssertionError('conversion ran on a file that cannot open')")
@@ -777,11 +783,23 @@ def test_desk_check_rejects_an_unreadable_file_before_calling_other_tools(desk):
 
 
 def test_desk_check_word_text_only_checks_headings_placeholders_and_images(desk):
-    docx = pytest.importorskip("docx")
-    ox = pytest.importorskip("docx.oxml")
+    import docx
+    from docx import oxml as ox
+    from docx.enum.style import WD_STYLE_TYPE
+
     word = docx.Document()
     word.add_heading("Heading", 1)
-    word.add_heading("Skipped level", 3)
+    # Derived paragraph style with pPr == None must still inherit outlineLvl from Heading 3.
+    derived = word.styles.add_style("DerivedHeading", WD_STYLE_TYPE.PARAGRAPH)
+    derived.base_style = word.styles["Heading 3"]
+    assert derived.element.pPr is None
+    word.add_paragraph("Skipped via derived style", style=derived)
+    # Cyclic w:basedOn chain must terminate cleanly instead of looping until supervisor timeout.
+    cycle_a = word.styles.add_style("CycleA", WD_STYLE_TYPE.PARAGRAPH)
+    cycle_b = word.styles.add_style("CycleB", WD_STYLE_TYPE.PARAGRAPH)
+    cycle_a.base_style = cycle_b
+    cycle_b.base_style = cycle_a
+    word.add_paragraph("Body in cyclic style", style=cycle_a)
     word.add_paragraph("Hello {{recipient}} and [NAME]. See [reference].")
     word.add_paragraph()._p.append(
         ox.parse_xml('<a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>')
@@ -791,7 +809,7 @@ def test_desk_check_word_text_only_checks_headings_placeholders_and_images(desk)
     result = _check(desk, path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[0] == "Looked at as text only: LibreOffice is not installed"
-    assert "Heading level 3 follows level 1" in result.stdout
+    assert "Heading level 3 follows level 1 in paragraph 2." in result.stdout
     assert "Placeholder '{{recipient}}'" in result.stdout
     assert "Placeholder '[NAME]'" in result.stdout
     assert "Placeholder '[reference]'" not in result.stdout
@@ -822,14 +840,18 @@ def _office_output(desk, **outputs):
 
 
 def test_desk_check_recalculation_reads_saved_formula_errors_and_printed_overflow(desk):
-    openpyxl = pytest.importorskip("openpyxl")
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
-    pytest.importorskip("pypdfium2")
+    import openpyxl
+    import pypdfium2  # noqa: F401
+    from reportlab.pdfgen import canvas
+
     path = desk.root.parent / "budget.xlsx"
     book = openpyxl.Workbook()
     book.active["A1"] = "=1/0"
     book.active["A2"] = "1200"
     book.active["A3"] = "=SUM(1+)"
+    book.active["A4"] = "00123"
+    book.active["A5"] = "9876"
+    book.active["A5"].number_format = "@"
     book.save(path)
     before = path.read_bytes()
     updated = desk.root.parent / "recalculated.xlsx"
@@ -843,9 +865,12 @@ def test_desk_check_recalculation_reads_saved_formula_errors_and_printed_overflo
     result = _check(desk, path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[0] == "Opened budget.xlsx."
+    assert "1 sheet." in result.stdout
     assert "Formulas recalculated with LibreOffice." in result.stdout
     assert "Sheet!A1 shows #DIV/0!" in result.stdout
     assert "Sheet!A2 stores a number as text." in result.stdout
+    assert "Sheet!A4 stores a number as text." not in result.stdout
+    assert "Sheet!A5 stores a number as text." not in result.stdout
     assert "Sheet!A3 has invalid formula syntax." in result.stdout
     assert "Printed page 1 shows ###" in result.stdout
     assert "conversion chatter" not in result.stdout
@@ -853,9 +878,10 @@ def test_desk_check_recalculation_reads_saved_formula_errors_and_printed_overflo
 
 
 def test_desk_check_slides_uses_rendered_text_and_checks_placeholders(desk):
-    pptx = pytest.importorskip("pptx")
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
-    pytest.importorskip("pypdfium2")
+    import pptx
+    import pypdfium2  # noqa: F401
+    from reportlab.pdfgen import canvas
+
     deck = pptx.Presentation()
     clean_slide = deck.slides.add_slide(deck.slide_layouts[6])
     box = clean_slide.shapes.add_textbox(254000, 254000, 2540000, 508000)
@@ -863,6 +889,9 @@ def test_desk_check_slides_uses_rendered_text_and_checks_placeholders(desk):
     overflow = clean_slide.shapes.add_textbox(254000, 1016000, 508000, 508000)
     overflow.text = "Text runs outside"
     deck.slides.add_slide(deck.slide_layouts[0])
+    untitled = deck.slides.add_slide(deck.slide_layouts[6])
+    footer = untitled.shapes.add_textbox(254000, 5000000, 2540000, 400000)
+    footer.text = "Footer only"
     path = desk.root.parent / "slides.pptx"
     deck.save(path)
     rendered = desk.root.parent / "rendered.pdf"
@@ -871,28 +900,34 @@ def test_desk_check_slides_uses_rendered_text_and_checks_placeholders(desk):
     pdf.drawString(25, 456, "Text runs outside")
     pdf.showPage()
     pdf.showPage()
+    pdf.drawString(25, 125, "Footer only")
+    pdf.showPage()
     pdf.save()
     _office_output(desk, pdf=str(rendered))
     result = _check(desk, path)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "Slides: 2." in result.stdout
+    assert "3 slides." in result.stdout
+    assert "Slide 1 has no title" not in result.stdout
     assert "Slide 2 has an empty placeholder" in result.stdout
     assert "Slide 2 has no title" in result.stdout
+    assert "Slide 3 has no title" in result.stdout
     assert f"text in {overflow.name!r} is clipped or extends beyond its box" in result.stdout
-    assert f"text in {box.name!r}" not in result.stdout
+    assert f"Slide 1: text in {box.name!r}" not in result.stdout
 
 
 def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
-    pytest.importorskip("pypdf")
-    pytest.importorskip("pypdfium2")
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    import pypdf  # noqa: F401
+    import pypdfium2  # noqa: F401
+    from reportlab.pdfgen import canvas
+
     path = desk.root.parent / "nine pages.pdf"
     pdf = canvas.Canvas(str(path), pagesize=(144, 72))
     for page in range(9):
         pdf.drawString(12, 24, f"Page {page + 1}")
         pdf.showPage()
     pdf.save()
-    desk.host_tool(
+    desk.host_tool("ragon-docs", "raise AssertionError('PATH ragon-docs must never be called')")
+    desk.installed_tool(
         "ragon-docs",
         """
         import json, sys
@@ -903,7 +938,7 @@ def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
     )
     result = _check(desk, path)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Pages: 9." in result.stdout
+    assert "9 pages." in result.stdout
     assert "Text layer: present." in result.stdout
     excerpt = result.stdout.split("Text excerpt\n", 1)[1].split("\n\n", 1)[0]
     assert excerpt.startswith("--- page 1 ---\n")
@@ -916,24 +951,92 @@ def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
 
 
 def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
-    pytest.importorskip("pypdf")
-    pytest.importorskip("pypdfium2")
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
-    path = desk.root.parent / "form.pdf"
-    pdf = canvas.Canvas(str(path))
-    pdf.acroForm.textfield(name="recipient", x=10, y=10, width=80, height=20, value="")
+    import pypdf
+    import pypdfium2  # noqa: F401
+    from PIL import Image, ImageChops
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+        TextStringObject,
+    )
+    from reportlab.pdfgen import canvas
+
+    blank_path = desk.root.parent / "form_blank.pdf"
+    pdf = canvas.Canvas(str(blank_path), pagesize=(200, 120), cropBox=(0, 0, 180, 100))
+    pdf.acroForm.textfield(name="recipient", x=10, y=10, width=120, height=24, value="")
+    pdf.acroForm.checkbox(name="optional_opt_in", x=10, y=45, size=16, checked=False)
+    pdf.acroForm.textfield(
+        name="readonly_code", x=10, y=70, width=80, height=20, value="", fieldFlags="readOnly"
+    )
     pdf.showPage()
     pdf.save()
+    # Add a non-terminal /Kids container field and verify empty `"pages": []` from ragon-docs.
+    writer = pypdf.PdfWriter(clone_from=blank_path)
+    child_ref = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/T"): TextStringObject("sub"),
+                NameObject("/FT"): NameObject("/Tx"),
+                NameObject("/V"): TextStringObject("present"),
+            }
+        )
+    )
+    parent_ref = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/T"): TextStringObject("group"),
+                NameObject("/FT"): NameObject("/Tx"),
+                NameObject("/Kids"): ArrayObject([child_ref]),
+                NameObject("/Ff"): NumberObject(0),
+            }
+        )
+    )
+    child_ref.get_object()[NameObject("/Parent")] = parent_ref
+    writer._root_object["/AcroForm"]["/Fields"].append(parent_ref)
+    path = desk.root.parent / "form.pdf"
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+    custom_docs = desk.root.parent / "custom-ragon-docs"
+    _executable(
+        custom_docs,
+        f"#!{sys.executable}\nimport json\nprint(json.dumps({{'pages': []}}))\n",
+    )
+    desk.env["RAGON_DOCS_BIN"] = str(custom_docs)
     result = _check(desk, path)
     assert result.returncode == 1, result.stdout + result.stderr
+    assert "1 page." in result.stdout
     assert "Form field 'recipient' is empty." in result.stdout
+    assert "optional_opt_in" not in result.stdout
+    assert "readonly_code" not in result.stdout
+    assert "group" not in result.stdout
     assert "Text layer: absent." in result.stdout
+    assert "ragon-docs output was unavailable" not in result.stdout
+    blank_img = sorted((desk.root.parent / "tmp/check/form.pdf").glob("run-*/page-1.png"))[-1]
+    # Inherited/full MediaBox (200x120 pt at 80 dpi -> 223x134 px) rather than CropBox (180x100 pt).
+    assert _image_info(blank_img)[0] == (223, 134)
+
+    filled_writer = pypdf.PdfWriter(clone_from=path)
+    filled_writer.update_page_form_field_values(filled_writer.pages[0], {"recipient": "Acme Corp"})
+    filled_path = desk.root.parent / "form_filled.pdf"
+    with filled_path.open("wb") as handle:
+        filled_writer.write(handle)
+    filled_result = _check(desk, filled_path)
+    assert filled_result.returncode == 0, filled_result.stdout + filled_result.stderr
+    filled_img = sorted((desk.root.parent / "tmp/check/form_filled.pdf").glob("run-*/page-1.png"))[
+        -1
+    ]
+    with Image.open(blank_img) as img_a, Image.open(filled_img) as img_b:
+        assert ImageChops.difference(img_a, img_b).getbbox() is not None
 
 
 def test_desk_check_word_converted_pages_include_empty_pages(desk):
-    docx = pytest.importorskip("docx")
-    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
-    pytest.importorskip("pypdfium2")
+    import docx
+    import pypdfium2  # noqa: F401
+    from reportlab.pdfgen import canvas
+
     path = desk.root.parent / "report.docx"
     document = docx.Document()
     document.add_paragraph("This is an office report.")
@@ -947,19 +1050,32 @@ def test_desk_check_word_converted_pages_include_empty_pages(desk):
     _office_output(desk, pdf=str(rendered))
     result = _check(desk, path)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "Pages: 2." in result.stdout
+    assert "2 pages." in result.stdout
     assert "Page 2 is empty." in result.stdout
     assert "--- page 1 ---\nThis is an office report." in result.stdout
 
 
 def test_desk_check_spreadsheet_without_office_uses_syntax_and_sheet_markers(desk):
-    openpyxl = pytest.importorskip("openpyxl")
+    import openpyxl
+    from openpyxl.worksheet.formula import ArrayFormula
+
+    sys.path.insert(0, str(BIN))
+    try:
+        import desk_check_formats
+
+        assert desk_check_formats._formula_syntax("SUM(1,2)") is True
+        assert desk_check_formats._formula_syntax("SUM(1+)") is False
+    finally:
+        sys.path.remove(str(BIN))
+
     path = desk.root.parent / "office-free.xlsx"
     book = openpyxl.Workbook()
     book.active["A1"] = "=SUM(1,2)"
-    book.create_sheet("Forecast")["A1"] = "=SUM(1+)"
+    forecast = book.create_sheet("Forecast")
+    forecast["A1"] = "=SUM(1+)"
+    forecast["A2"] = ArrayFormula("A2:A3", "SUM(1+)")
     book.save(path)
-    desk.host_tool(
+    desk.installed_tool(
         "ragon-docs",
         """
         import json
@@ -972,8 +1088,16 @@ def test_desk_check_spreadsheet_without_office_uses_syntax_and_sheet_markers(des
     result = _check(desk, path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stdout.splitlines()[0] == "Looked at as text only: LibreOffice is not installed"
+    assert "2 sheets." in result.stdout
     assert "Formula syntax checked." in result.stdout
     assert "Forecast!A1 has invalid formula syntax." in result.stdout
+    assert "Forecast!A2 has invalid formula syntax." in result.stdout
     assert "Sheet!A1 has invalid formula syntax." not in result.stdout
     assert "--- sheet Sheet, rows 1-1 ---\nfirst sheet" in result.stdout
     assert "--- sheet Forecast, rows 1-1 ---\nsecond sheet" in result.stdout
+
+    products = (
+        Path(__file__).resolve().parent / "desk/sheet/10_csv_to_typed_xlsx/reference/products.xlsx"
+    )
+    ref_result = _check(desk, products)
+    assert ref_result.returncode == 0, ref_result.stdout + ref_result.stderr
