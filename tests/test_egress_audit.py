@@ -2416,3 +2416,89 @@ def test_a_worker_thread_exec_in_the_real_strace_format_is_parsed():
     records = IdeEditorSession.exec_records(trace)
     assert [(r[2], r[3]) for r in records] == [("400", "/usr/bin/python3")]
     assert records[0][0] == 0 and records[0][1] == 2
+
+
+def test_secondary_node_counts_any_bridge_as_a_failure_and_allows_no_bridge_hosts(
+    monkeypatch, tmp_path
+):
+    """T13 (BRIDGES_ON_PRIMARY §8): secondary fails on bridges and bridge hosts; primary unchanged."""
+    from dreamference.audit.egress_audit import DISCORD_HOSTS
+    from dreamference.node import NodeBrowser, NodeSettings
+
+    files = {
+        "telegram.json": {"token": "t"},
+        "discord.json": {"token": "d"},
+        "matrix-admin.json": {"push": False},
+    }
+    _chat_files(monkeypatch, tmp_path, files)
+    wants = tmp_path / "systemd" / "multi-user.target.wants"
+    wants.mkdir(parents=True)
+    (wants / "ragon-signal@work.service").write_text("")
+    all_units = {
+        "ragon-signal.service",
+        "ragon-signal@work.service",
+        "ragon-chat.service",
+        "ragon-matrix-proxy.socket",
+    }
+    _fake_units(monkeypatch, all_units)
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", str(tmp_path / "systemd"))
+
+    # Single and primary produce byte-identical declared exceptions and allow DISCORD_HOSTS.
+    single_exceptions = EgressAudit.declared_exceptions()
+    assert len(single_exceptions) == 5
+    NodeSettings.set_self_primary()
+    assert EgressAudit.declared_exceptions() == single_exceptions
+    assert EgressAudit.discord_hosts() == DISCORD_HOSTS
+    clean_trace = EgressTrace()
+    clean_trace.processes = {"ragon": 1}
+    assert (
+        EgressAudit.judge(
+            clean_trace, {}, replied=True, bridge_hosts=EgressAudit.discord_hosts()
+        ).status
+        == PASS
+    )
+
+    # Secondary: declared_exceptions lists no bridges, discord_hosts is empty, and each enabled
+    # bridge unit is a failure naming the primary (browse name when found, short id otherwise).
+    pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
+    NodeSettings.set_pinned_primary(pin)
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(lambda cls, timeout=6: [{"node": pin, "name": "primary-box"}]),
+    )
+    assert EgressAudit.declared_exceptions() == []
+    assert EgressAudit.discord_hosts() == ()
+
+    verdict = EgressAudit.judge(
+        clean_trace, {}, replied=True, bridge_hosts=EgressAudit.discord_hosts()
+    )
+    assert verdict.status == FAIL
+    assert verdict.problems == [
+        "Phone bridge ragon-signal.service is on, but this node is a secondary; "
+        "phone bridges run only on the primary primary-box.",
+        "Phone bridge ragon-signal@work.service is on, but this node is a secondary; "
+        "phone bridges run only on the primary primary-box.",
+        "Phone bridge ragon-chat.service is on, but this node is a secondary; "
+        "phone bridges run only on the primary primary-box.",
+        "Phone bridge ragon-matrix-proxy.socket is on, but this node is a secondary; "
+        "phone bridges run only on the primary primary-box.",
+    ]
+
+    # Unreachable primary (browse empty) falls back to short id and is not a finding when bridges are off.
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
+    _fake_units(monkeypatch, {"ragon-chat.service"})
+    short_verdict = EgressAudit.judge(clean_trace, {}, replied=True)
+    assert short_verdict.status == FAIL
+    assert short_verdict.problems == [
+        "Phone bridge ragon-chat.service is on, but this node is a secondary; "
+        "phone bridges run only on the primary node-7c1e0c7a."
+    ]
+
+    _fake_units(monkeypatch, set())
+    assert EgressAudit.judge(clean_trace, {}, replied=True).status == PASS
+    for host in (*DISCORD_HOSTS, "api.telegram.org", "chat.signal.org"):
+        dns_verdict = EgressAudit.judge(
+            _dns_trace(host), {}, replied=True, bridge_hosts=EgressAudit.discord_hosts()
+        )
+        assert dns_verdict.status == FAIL and host in dns_verdict.problems[0]
