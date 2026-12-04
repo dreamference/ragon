@@ -17,6 +17,7 @@ page reads; a member's record is read through `admin-job status`.
 """
 
 import codecs
+import heapq
 import json
 import os
 import re
@@ -863,62 +864,29 @@ class AdminJobs:
         return holdback
 
     @staticmethod
-    def _mark_disjoint_needle(raw: str, needle: str, occupied: bytearray, cut: int) -> int:
-        """Marks non-overlapping `needle` spans in `occupied` and shifts `cut` before any straddle."""
-        step = len(needle)
+    def _match_spans(raw: str, needle: str) -> Iterator[tuple[int, int]]:
+        """Yields every complete occurrence in order, including self-overlaps."""
         pos = raw.find(needle)
         while pos >= 0:
-            end = pos + step
-            if any(occupied[pos:end]):
-                pos = raw.find(needle, pos + 1)
-                continue
-            occupied[pos:end] = b"\x01" * step
-            if pos < cut < end:
-                cut = pos
-            pos = raw.find(needle, end)
-        return cut
+            yield pos, pos + len(needle)
+            pos = raw.find(needle, pos + 1)
 
     @classmethod
-    def _disjoint_cut(
+    def _pending_secret_span(
         cls, raw: str, cut: int, compiled: Sequence[tuple[str, Sequence[int]]]
-    ) -> int:
-        """Aligns `cut` before any greedy longest-first match in `raw` that straddles `cut`."""
-        occupied = bytearray(len(raw))
-        for needle, _ in compiled:
-            cut = cls._mark_disjoint_needle(raw, needle, occupied, cut)
-        return cut
-
-    @staticmethod
-    def _earliest_straddle(
-        window: str, start: int, cut: int, compiled: Sequence[tuple[str, Sequence[int]]]
-    ) -> int:
-        """Returns the earliest match start `< cut` in `window` whose end exceeds `cut`."""
-        shift_to = cut
-        for needle, _ in compiled:
-            pos = window.find(needle)
-            while pos >= 0:
-                abs_start = start + pos
-                if abs_start < cut < abs_start + len(needle) and abs_start < shift_to:
-                    shift_to = abs_start
-                pos = window.find(needle, pos + 1)
-        return shift_to
-
-    @classmethod
-    def _safe_multi_secret_cut(
-        cls, raw: str, hold: int, compiled: Sequence[tuple[str, Sequence[int]]]
-    ) -> int:
-        """Finds a cut point `<= len(raw) - hold` that does not split any complete secret in `raw`."""
-        max_len = len(compiled[0][0])
-        cut = len(raw) - hold
-        floor = max(0, cut - 2 * (max_len - 1))
-        while cut > floor:
-            start = max(0, cut - (max_len - 1))
-            window = raw[start : min(len(raw), cut + (max_len - 1))]
-            shift_to = cls._earliest_straddle(window, start, cut, compiled)
-            if shift_to == cut:
-                return cut
-            cut = shift_to
-        return cut if floor == 0 else cls._disjoint_cut(raw, len(raw) - hold, compiled)
+    ) -> tuple[int, int]:
+        """Finds the connected run of complete, overlapping matches crossing the pending suffix."""
+        spans = heapq.merge(*(cls._match_spans(raw, needle) for needle, _ in compiled))
+        start = end = 0
+        for left, right in spans:
+            if left >= end:
+                if left >= cut:
+                    break
+                start = left
+            end = max(end, right)
+        if start < cut < end:
+            return start, end
+        return cut, cut
 
     @classmethod
     def _advance_scrubbed(
@@ -947,8 +915,14 @@ class AdminJobs:
         hold = cls._partial_secret_suffix(raw, compiled)
         if hold == 0:
             return scrubbed + cls.scrub(raw, hidden), ""
-        cut = cls._safe_multi_secret_cut(raw, hold, compiled)
-        return scrubbed + cls.scrub(raw[:cut], hidden), raw[cut:]
+        cut = len(raw) - hold
+        start, end = cls._pending_secret_span(raw, cut, compiled)
+        scrubbed += cls.scrub(raw[:start], hidden)
+        if cut - start > 2 * (len(compiled[0][0]) - 1):
+            # Every character in this connected run belongs to a confirmed match.
+            # Consume it as one replacement so a later read cannot change the split.
+            return scrubbed + SECRET_PLACEHOLDER, raw[end:]
+        return scrubbed, raw[start:]
 
     @staticmethod
     def _take_scrubbed_lines(

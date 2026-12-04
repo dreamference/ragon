@@ -754,6 +754,32 @@ def test_runner_scrubs_secrets_straddling_line_cap_and_read_boundaries(
     assert SECRET not in every_text(Path.home())
 
 
+def test_live_log_replaces_a_long_overlap_at_the_line_cap(manager, monkeypatch):
+    hidden = {"first": "ABC", "second": "BCA", "third": "CAB"}
+    record = start(inputs=hidden, secret_fields=tuple(hidden))
+    job_id = record["id"]
+    prefix = b"." * (jobs_module.UNIT_LINE_MAX_BYTES - len(b"<secret>"))
+    reads = [prefix[offset : offset + 4096] for offset in range(0, len(prefix), 4096)]
+    reads.append(b"ABC" * 8)
+
+    def chunks():
+        yield from reads
+        live, _ = AdminJobs.read_log(job_id)
+        assert live == prefix.decode() + "<secret>\n"
+        yield b"A"
+        yield b"BC next: BC"
+        yield b"A done"
+        yield b""
+
+    stream = chunks()
+    monkeypatch.setattr(AdminJobs, "_read_pipe_chunk", staticmethod(lambda fd: next(stream)))
+    reader, writer = os.pipe()
+    os.close(writer)  # Make the descriptor readable while the fixture supplies the chunks.
+    AdminJobs._drain_unit_output([reader], job_id, hidden)
+    text, _ = AdminJobs.read_log(job_id)
+    assert text == prefix.decode() + "<secret>\n<secret> next: <secret> done\n"
+
+
 def test_runner_scrubs_utf8_and_overlapping_secrets_across_chunk_splits(manager):
     utf8_secret = f"{SECRET}-\U0001f511-\u00e9"
     short_secret = "12ABCD_short_secret"
