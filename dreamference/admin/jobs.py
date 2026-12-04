@@ -93,6 +93,7 @@ SECRET_NAME: Final[re.Pattern[str]] = re.compile(
 # Every user-facing line of the job store, in one place for the translation table (row A3).
 TEXT: Final[dict[str, str]] = {
     "start_failed": "could not start the job's unit: {reason}",
+    "stop_failed": "could not stop the job's unit (exit code {code})",
     "interrupted": "the job's unit ended without a result: the node restarted, or the job passed "
     "its time limit or its memory cap",
     "no_cancel": "{action} must not stop half-way and has no cancel",
@@ -1112,7 +1113,7 @@ class AdminJobs:
 
     @classmethod
     def cancel(cls, job_id: str, by: Mapping[str, str]) -> dict[str, Any]:
-        """Marks an open job cancelled, then stops its unit.
+        """Marks an open job cancelled and logs any failed stop request.
 
         Args:
             job_id: The job's id.
@@ -1146,7 +1147,9 @@ class AdminJobs:
         if refused:
             raise ValueError(refused[0])
         cls.forget_secrets(job_id)
-        cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)])
+        stopped = cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)])
+        if stopped.returncode != 0:
+            cls._append_log(job_id, [TEXT["stop_failed"].format(code=stopped.returncode)])
         return record
 
     @staticmethod
