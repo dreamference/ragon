@@ -117,6 +117,24 @@ updated_at = 1764000000000
         .replace("status = \"ACTIVE\"", "status = \"PAUSED\"")
         .replace("updated_at = 1764000000000", "updated_at = 1764000120000");
     assert_eq!(out, expected);
+
+    // Direct mutation of pub fields on AutomationFile also reconciles into to_toml_string / save_file
+    // while preserving comments, order, and unknown keys.
+    file.status = AutomationStatus::Active;
+    file.prompt = "Check nightly + canary jobs.".to_owned();
+    file.updated_at = 1_764_000_180_000;
+    let direct_out = file.to_toml_string().expect("render direct field mutation");
+    let direct_expected = fixture
+        .replace(
+            "name = \"Morning triage\" # inline comment on name",
+            "name = \"Updated triage\" # inline comment on name",
+        )
+        .replace(
+            "prompt = \"Check failing nightly jobs.\"",
+            "prompt = \"Check nightly + canary jobs.\"",
+        )
+        .replace("updated_at = 1764000000000", "updated_at = 1764000180000");
+    assert_eq!(direct_out, direct_expected);
 }
 
 #[test]
@@ -256,6 +274,12 @@ fn rrule_parsing_validation_and_due_times() {
     assert!(parse_rrule("FREQ=DAILY;INTERVAL=0").is_err());
     assert!(parse_rrule("FREQ=DAILY;COUNT=2;UNTIL=20270101T000000Z").is_err());
     assert!(parse_rrule("FREQ=WEEKLY;BYDAY=1MO").is_err());
+    assert!(parse_rrule("FREQ=WEEKLY;BYMONTHDAY=15").is_err());
+    // Non-ASCII invalid RRULE and timezone strings must return Err and never panic (§1.3 row 45, §6.1).
+    assert!(parse_rrule("FREQ=WEEKLY;BYDAY=月").is_err());
+    assert!(parse_rrule("FREQ=WEEKLY;BYDAY=LÜN").is_err());
+    assert!(next_due_time("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "+12—0", 0, 0, None).is_err());
+    assert!(next_due_time("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "Mars/Olympus", 0, 0, None).is_err());
 
     // Daily 09:00 UTC occurrences.
     let anchor = Utc
@@ -290,7 +314,25 @@ fn rrule_parsing_validation_and_due_times() {
         ]
     );
 
-    // Minutely INTERVAL=1 raised to 5-minute floor for heartbeats (§6.1, Q5).
+    // Minutely INTERVAL=15 for heartbeats and INTERVAL=1 raised to 5-minute floor (§6.1, Q5).
+    let hb15 = next_occurrences(
+        "FREQ=MINUTELY;INTERVAL=15",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("minutely 15");
+    assert_eq!(
+        hb15,
+        vec![
+            anchor + 15 * 60_000,
+            anchor + 30 * 60_000,
+            anchor + 45 * 60_000
+        ]
+    );
+
     let hb_times = next_occurrences(
         "RRULE:FREQ=MINUTELY;INTERVAL=1",
         "UTC",
@@ -302,6 +344,220 @@ fn rrule_parsing_validation_and_due_times() {
     .expect("minutely with floor");
     assert_eq!(hb_times[0] - anchor, 5 * 60_000);
     assert_eq!(hb_times[1] - anchor, 10 * 60_000);
+
+    // 5-minute floor also applies to non-MINUTELY sub-5m rules like FREQ=HOURLY;BYMINUTE=0,1,2,3,4,5.
+    let hb_hourly_sub5 = next_occurrences(
+        "FREQ=HOURLY;BYMINUTE=0,1,2,3,4,5",
+        "UTC",
+        anchor,
+        anchor,
+        2,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("hourly sub-5m with floor");
+    assert_eq!(hb_hourly_sub5[0] - anchor, 5 * 60_000);
+    assert_eq!(hb_hourly_sub5[1] - anchor, 60 * 60_000);
+
+    // Non-zero BYSECOND rounds occurrences to the minute (:00) (§6.1).
+    let anchor_with_sec = Utc
+        .with_ymd_and_hms(2026, 12, 1, 8, 0, 45)
+        .single()
+        .expect("ts with sec")
+        .timestamp_millis();
+    let rounded_due = next_due_time(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=30",
+        "UTC",
+        anchor_with_sec,
+        anchor_with_sec,
+        None,
+    )
+    .expect("rounded bysecond due");
+    assert_eq!(
+        rounded_due,
+        Some(
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("rounded to 09:00:00")
+                .timestamp_millis()
+        )
+    );
+
+    // Weekly MO,WE,FR due times (§6.1): 2026-12-01 is Tuesday -> Wed Dec 2, Fri Dec 4, Mon Dec 7.
+    let weekly_mwf = next_occurrences(
+        "FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=10;BYMINUTE=30",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("weekly MO,WE,FR");
+    assert_eq!(
+        weekly_mwf,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 2, 10, 30, 0)
+                .single()
+                .expect("wed")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 12, 4, 10, 30, 0)
+                .single()
+                .expect("fri")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 12, 7, 10, 30, 0)
+                .single()
+                .expect("mon")
+                .timestamp_millis(),
+        ]
+    );
+
+    // Docs' monthly 1st example and BYMONTHDAY=-1 (§6.1).
+    let monthly_first = next_occurrences(
+        "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("monthly 1st");
+    assert_eq!(
+        monthly_first,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("dec 1")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 1, 1, 9, 0, 0)
+                .single()
+                .expect("jan 1")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 2, 1, 9, 0, 0)
+                .single()
+                .expect("feb 1")
+                .timestamp_millis(),
+        ]
+    );
+
+    let monthly_last = next_occurrences(
+        "FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("monthly -1");
+    assert_eq!(
+        monthly_last,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 31, 9, 0, 0)
+                .single()
+                .expect("dec 31")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 1, 31, 9, 0, 0)
+                .single()
+                .expect("jan 31")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 2, 28, 9, 0, 0)
+                .single()
+                .expect("feb 28")
+                .timestamp_millis(),
+        ]
+    );
+
+    // RFC 5545 §3.3.10 WKST=MO vs WKST=SU on biweekly TU,SU starting Tue 1997-08-05 09:00 UTC.
+    let wkst_anchor = Utc
+        .with_ymd_and_hms(1997, 8, 5, 9, 0, 0)
+        .single()
+        .expect("1997-08-05")
+        .timestamp_millis();
+    let parsed_su =
+        parse_rrule("FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU").expect("parse wkst=su");
+    assert_eq!(parsed_su.wkst, RruleWeekday::Su);
+    let wkst_mo = next_occurrences(
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO",
+        "UTC",
+        wkst_anchor,
+        wkst_anchor - 1,
+        4,
+        None,
+    )
+    .expect("wkst=mo");
+    assert_eq!(
+        wkst_mo,
+        vec![
+            Utc.with_ymd_and_hms(1997, 8, 5, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 10, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 19, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 24, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+        ]
+    );
+    let wkst_su = next_occurrences(
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU",
+        "UTC",
+        wkst_anchor,
+        wkst_anchor - 1,
+        4,
+        None,
+    )
+    .expect("wkst=su");
+    assert_eq!(
+        wkst_su,
+        vec![
+            Utc.with_ymd_and_hms(1997, 8, 5, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 17, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 19, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 31, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+        ]
+    );
+
+    // RFC 5545 YEARLY with BYDAY=20MO (20th Monday of the year, no BYMONTH).
+    let y1997 = Utc
+        .with_ymd_and_hms(1997, 1, 1, 9, 0, 0)
+        .single()
+        .expect("1997-01-01")
+        .timestamp_millis();
+    let monday_20th = next_due_time(
+        "FREQ=YEARLY;BYDAY=20MO;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        y1997,
+        y1997,
+        None,
+    )
+    .expect("yearly 20MO");
+    assert_eq!(
+        monday_20th,
+        Some(
+            Utc.with_ymd_and_hms(1997, 5, 19, 9, 0, 0)
+                .single()
+                .expect("1997-05-19")
+                .timestamp_millis()
+        )
+    );
 
     // Night Shift monthly D=31 via BYMONTHDAY=28,29,30,31;BYSETPOS=-1 hits Feb 28 (2027) and Feb 29 (2028) (§4.8, §6.1).
     let jan_anchor = Utc
@@ -411,6 +667,31 @@ fn rrule_parsing_validation_and_due_times() {
         )
     );
 
+    // Spring-forward deduplication: BYHOUR=2,3;BYMINUTE=30 on 2026-03-08 maps both civil 02:30 and
+    // 03:30 to 07:30 UTC; must emit 07:30 UTC once and not double-count COUNT=2.
+    let spring_dedup = next_occurrences(
+        "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=30;COUNT=2",
+        "America/New_York",
+        spring_anchor,
+        spring_anchor,
+        5,
+        None,
+    )
+    .expect("spring forward dedup");
+    assert_eq!(
+        spring_dedup,
+        vec![
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 30, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 3, 9, 6, 30, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+        ]
+    );
+
     // 2. Fall back in America/New_York (2026-11-01: 01:00..02:00 repeats):
     //    a 01:30 rule fires once on 2026-11-01 (01:30 EDT == 05:30 UTC), then next on 2026-11-02 (01:30 EST == 06:30 UTC).
     let fall_anchor = Utc
@@ -510,12 +791,12 @@ fn sidecar_defaults_invalid_files_import_runs_and_trash() {
     assert_eq!(parsed_sc, night_sc);
     assert!(parsed_sc.is_night());
 
-    // Invalid file on disk is surfaced with validation_error and is_active() == false (§1.3 row 45, §3.1).
+    // Invalid file on disk (including non-ASCII BYDAY) is surfaced with validation_error and never crashes (§1.3 row 45, §3.1).
     let broken_dir = store.automation_dir("broken-mon-000001");
     fs::create_dir_all(&broken_dir).expect("mkdir broken");
     fs::write(
         broken_dir.join("automation.toml"),
-        "version = 1\nid = \"broken-mon-000001\"\nkind = \"cron\"\nname = \"Bad day\"\nprompt = \"hi\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=WEEKLY;BYDAY=MON\"\ncwds = [\"/x\"]\ncreated_at = 1000\nupdated_at = 1000\n",
+        "version = 1\nid = \"broken-mon-000001\"\nkind = \"cron\"\nname = \"Bad day\"\nprompt = \"hi\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=WEEKLY;BYDAY=月\"\ncwds = [\"/x\"]\ncreated_at = 1000\nupdated_at = 1000\n",
     )
     .expect("write broken");
     let listed = store.list().expect("list with invalid entry");
@@ -524,7 +805,8 @@ fn sidecar_defaults_invalid_files_import_runs_and_trash() {
     assert!(!listed[0].is_active());
     assert!(listed[0].validation_error.is_some());
 
-    // Import from ~/.codex/automations copies as PAUSED, leaves original untouched, and is idempotent (§6.3, Q3).
+    // Import from ~/.codex/automations copies as PAUSED, leaves original untouched, is idempotent,
+    // and an invalid upstream file (e.g. BYDAY=MON) does not abort importing valid siblings (§6.3, Q3, §1.3 row 45).
     let upstream_home = tmp.path().join("codex-home");
     let up_auto_dir = upstream_home.join("automations").join("imported-000001");
     fs::create_dir_all(&up_auto_dir).expect("mkdir upstream");
@@ -532,10 +814,21 @@ fn sidecar_defaults_invalid_files_import_runs_and_trash() {
     fs::write(up_auto_dir.join("automation.toml"), orig_toml).expect("write upstream toml");
     fs::write(up_auto_dir.join("memory.md"), "prior note\n").expect("write upstream memory");
 
+    let up_bad_dir = upstream_home.join("automations").join("imported-bad-mon");
+    fs::create_dir_all(&up_bad_dir).expect("mkdir upstream bad");
+    fs::write(
+        up_bad_dir.join("automation.toml"),
+        "version = 1\nid = \"imported-bad-mon\"\nkind = \"cron\"\nname = \"Broken upstream\"\nprompt = \"hi\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=WEEKLY;BYDAY=MON\"\ncwds = [\"/x\"]\ncreated_at = 2000\nupdated_at = 2000\n",
+    )
+    .expect("write upstream bad toml");
+
     let first_import = store
         .import_from_upstream(&upstream_home, 3_000)
         .expect("first import");
-    assert_eq!(first_import, vec!["imported-000001".to_owned()]);
+    assert_eq!(
+        first_import,
+        vec!["imported-000001".to_owned(), "imported-bad-mon".to_owned(),]
+    );
     assert_eq!(
         fs::read_to_string(up_auto_dir.join("automation.toml")).expect("orig intact"),
         orig_toml
@@ -543,6 +836,13 @@ fn sidecar_defaults_invalid_files_import_runs_and_trash() {
     let imported_entry = store.load("imported-000001").expect("load imported");
     assert_eq!(
         imported_entry.file.expect("imported file").status,
+        AutomationStatus::Paused
+    );
+    let imported_bad = store.load("imported-bad-mon").expect("load imported bad");
+    assert!(!imported_bad.is_valid());
+    assert!(!imported_bad.is_active());
+    assert_eq!(
+        imported_bad.file.expect("lenient parsed bad").status,
         AutomationStatus::Paused
     );
     assert_eq!(

@@ -531,6 +531,7 @@ pub struct ParsedRrule {
     pub interval: u32,
     pub count: Option<u32>,
     pub until_ms: Option<i64>,
+    pub wkst: RruleWeekday,
     pub by_second: Vec<u8>,
     pub by_minute: Vec<u8>,
     pub by_hour: Vec<u8>,

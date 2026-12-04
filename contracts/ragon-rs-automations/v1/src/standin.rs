@@ -582,10 +582,95 @@ fn render_fresh_doc(file: &AutomationFile) -> Result<String> {
 
 pub(crate) fn file_to_toml_string(file: &AutomationFile) -> Result<String> {
     touch_marker();
-    match &file.raw_toml {
-        Some(s) => Ok(s.clone()),
-        None => render_fresh_doc(file),
+    let Some(base) = &file.raw_toml else {
+        return render_fresh_doc(file);
+    };
+    let mut doc: DocumentMut = match base.parse() {
+        Ok(d) => d,
+        Err(_) => return render_fresh_doc(file),
+    };
+    let Ok(orig) = file_parse(base, false) else {
+        return render_fresh_doc(file);
+    };
+
+    if file.version != orig.version {
+        set_value_preserving_decor(
+            &mut doc,
+            "version",
+            TomlEditValue::from(i64::from(file.version)),
+        );
     }
+    if file.id != orig.id {
+        set_value_preserving_decor(&mut doc, "id", TomlEditValue::from(file.id.as_str()));
+    }
+    if file.kind != orig.kind {
+        set_value_preserving_decor(&mut doc, "kind", TomlEditValue::from(file.kind.as_str()));
+    }
+    if file.name != orig.name {
+        set_value_preserving_decor(&mut doc, "name", TomlEditValue::from(file.name.as_str()));
+    }
+    if file.prompt != orig.prompt {
+        set_value_preserving_decor(
+            &mut doc,
+            "prompt",
+            TomlEditValue::from(file.prompt.as_str()),
+        );
+    }
+    if file.status != orig.status {
+        set_value_preserving_decor(
+            &mut doc,
+            "status",
+            TomlEditValue::from(file.status.as_str()),
+        );
+    }
+    if file.rrule != orig.rrule {
+        set_value_preserving_decor(&mut doc, "rrule", TomlEditValue::from(file.rrule.as_str()));
+    }
+    if file.cwds != orig.cwds {
+        let mut arr = Array::new();
+        for c in &file.cwds {
+            arr.push(c.as_str());
+        }
+        set_value_preserving_decor(&mut doc, "cwds", TomlEditValue::Array(arr));
+    }
+    if file.model != orig.model {
+        set_or_remove_str(&mut doc, "model", file.model.as_deref());
+    }
+    if file.reasoning_effort != orig.reasoning_effort {
+        set_or_remove_str(
+            &mut doc,
+            "reasoning_effort",
+            file.reasoning_effort.as_deref(),
+        );
+    }
+    if file.target_thread_id != orig.target_thread_id {
+        set_or_remove_str(
+            &mut doc,
+            "target_thread_id",
+            file.target_thread_id.as_deref(),
+        );
+    }
+    if file.destination != orig.destination {
+        set_or_remove_str(&mut doc, "destination", file.destination.as_deref());
+    }
+    if file.created_at != orig.created_at {
+        set_value_preserving_decor(&mut doc, "created_at", TomlEditValue::from(file.created_at));
+    }
+    if file.updated_at != orig.updated_at {
+        set_value_preserving_decor(&mut doc, "updated_at", TomlEditValue::from(file.updated_at));
+    }
+    for k in orig.extra.keys() {
+        if !KNOWN_FILE_KEYS.contains(&k.as_str()) && !file.extra.contains_key(k) {
+            doc.remove(k);
+        }
+    }
+    for (k, v) in &file.extra {
+        if !KNOWN_FILE_KEYS.contains(&k.as_str()) && orig.extra.get(k) != Some(v) {
+            let item = toml_value_to_edit_item(v)?;
+            set_item_preserving_decor(&mut doc, k, item);
+        }
+    }
+    Ok(doc.to_string())
 }
 
 pub(crate) fn sidecar_parse(raw: &str) -> Result<Sidecar> {
@@ -646,6 +731,7 @@ pub(crate) fn parse_rrule(rrule: &str) -> Result<ParsedRrule> {
     let mut interval: u32 = 1;
     let mut count: Option<u32> = None;
     let mut until_ms: Option<i64> = None;
+    let mut wkst = RruleWeekday::Mo;
     let mut by_second = Vec::new();
     let mut by_minute = Vec::new();
     let mut by_hour = Vec::new();
@@ -823,6 +909,7 @@ pub(crate) fn parse_rrule(rrule: &str) -> Result<ParsedRrule> {
                         "WKST '{val}' must not carry an ordinal"
                     )));
                 }
+                wkst = b.weekday;
             }
             other => {
                 return Err(AutomationError::InvalidRrule(format!(
@@ -849,12 +936,18 @@ pub(crate) fn parse_rrule(rrule: &str) -> Result<ParsedRrule> {
             "BYDAY numeric ordinals are only valid with FREQ=MONTHLY or FREQ=YEARLY".to_owned(),
         ));
     }
+    if freq == RruleFreq::Weekly && !by_month_day.is_empty() {
+        return Err(AutomationError::InvalidRrule(
+            "BYMONTHDAY is not valid with FREQ=WEEKLY".to_owned(),
+        ));
+    }
 
     Ok(ParsedRrule {
         freq,
         interval,
         count,
         until_ms,
+        wkst,
         by_second,
         by_minute,
         by_hour,
@@ -868,12 +961,13 @@ pub(crate) fn parse_rrule(rrule: &str) -> Result<ParsedRrule> {
 }
 
 fn parse_byday_token(tok: &str) -> Result<ByDayRule> {
-    let up = tok.trim().to_ascii_uppercase();
-    if up.len() < 2 {
+    let trimmed = tok.trim();
+    if trimmed.len() < 2 || !trimmed.is_ascii() {
         return Err(AutomationError::InvalidRrule(format!(
             "invalid BYDAY value '{tok}': expected MO, TU, WE, TH, FR, SA, or SU"
         )));
     }
+    let up = trimmed.to_ascii_uppercase();
     let split_at = up.len() - 2;
     let (ord_part, wd_part) = up.split_at(split_at);
     let weekday = match wd_part {
@@ -926,10 +1020,10 @@ fn parse_until_utc(val: &str) -> Result<i64> {
 
 fn resolve_timezone(tz: &str) -> Result<JiffTimeZone> {
     let trimmed = tz.trim();
-    if trimmed.is_empty() {
-        return Err(AutomationError::InvalidRrule(
-            "empty timezone string".to_owned(),
-        ));
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return Err(AutomationError::InvalidRrule(format!(
+            "invalid timezone '{tz}'"
+        )));
     }
     if matches!(trimmed, "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT" | "Z") {
         return Ok(JiffTimeZone::UTC);
@@ -1080,9 +1174,23 @@ fn generate_occurrences(
 
     let mut results = Vec::new();
     let mut emitted_total: u32 = 0;
+    let mut last_seen_ms: Option<i64> = None;
+    let mut last_occurrence_ms: Option<i64> = None;
+    let floor_ms: Option<i64> = min_interval_minutes.map(|m| i64::from(m.max(1)) * 60_000);
+    let can_skip_ahead =
+        rule.count.is_none() && min_interval_minutes.is_none() && after_ms > anchor_ms;
 
     let mut accept = |candidate_ms: i64| -> ControlFlow {
         if candidate_ms < anchor_ms {
+            return ControlFlow::Continue;
+        }
+        if last_seen_ms.is_some_and(|prev| candidate_ms <= prev) {
+            return ControlFlow::Continue;
+        }
+        last_seen_ms = Some(candidate_ms);
+        if let (Some(min_gap), Some(prev_occ)) = (floor_ms, last_occurrence_ms)
+            && candidate_ms - prev_occ < min_gap
+        {
             return ControlFlow::Continue;
         }
         if let Some(until) = rule.until_ms
@@ -1090,6 +1198,7 @@ fn generate_occurrences(
         {
             return ControlFlow::Stop;
         }
+        last_occurrence_ms = Some(candidate_ms);
         emitted_total = emitted_total.saturating_add(1);
         if let Some(max_count) = rule.count
             && emitted_total > max_count
@@ -1117,27 +1226,67 @@ fn generate_occurrences(
 
     match rule.freq {
         RruleFreq::Minutely => {
-            let eff_interval = match min_interval_minutes {
-                Some(floor) => rule.interval.max(floor.max(1)),
-                None => rule.interval,
-            };
-            let step_ms = i64::from(eff_interval) * 60_000;
-            let base_ms = if rule.rounded_bysecond || !rule.by_second.is_empty() {
-                anchor_ms.div_euclid(60_000) * 60_000
-            } else {
-                anchor_ms
-            };
-            let mut cur = if rule.count.is_none() && after_ms > base_ms {
-                let jumps = (after_ms - base_ms).div_euclid(step_ms);
-                base_ms + jumps * step_ms
-            } else {
-                base_ms
-            };
-            for _ in 0..200_000 {
-                if accept(cur) == ControlFlow::Stop {
-                    break;
+            let has_by_filters = !rule.by_minute.is_empty()
+                || !rule.by_hour.is_empty()
+                || !rule.by_day.is_empty()
+                || !rule.by_month_day.is_empty()
+                || !rule.by_month.is_empty()
+                || !rule.by_set_pos.is_empty();
+            if !has_by_filters {
+                let eff_interval = match min_interval_minutes {
+                    Some(floor) => rule.interval.max(floor.max(1)),
+                    None => rule.interval,
+                };
+                let step_ms = i64::from(eff_interval) * 60_000;
+                let base_ms = if rule.rounded_bysecond || !rule.by_second.is_empty() {
+                    anchor_ms.div_euclid(60_000) * 60_000
+                } else {
+                    anchor_ms
+                };
+                let mut cur = if rule.count.is_none() && after_ms > base_ms {
+                    let jumps = (after_ms - base_ms).div_euclid(step_ms);
+                    base_ms + jumps * step_ms
+                } else {
+                    base_ms
+                };
+                for _ in 0..200_000 {
+                    if accept(cur) == ControlFlow::Stop {
+                        break;
+                    }
+                    cur = cur.saturating_add(step_ms);
                 }
-                cur = cur.saturating_add(step_ms);
+            } else {
+                let step_mins = i64::from(rule.interval);
+                let base_min = anchor_naive
+                    .date()
+                    .and_hms_opt(
+                        anchor_naive.hour(),
+                        anchor_naive.minute(),
+                        u32::from(default_second),
+                    )
+                    .unwrap_or(anchor_naive);
+                let start_idx: i64 = if can_skip_ahead {
+                    let diff_m = (after_ms - anchor_ms).div_euclid(60_000);
+                    (diff_m.div_euclid(step_mins)).saturating_sub(120).max(0)
+                } else {
+                    0
+                };
+                for idx in (start_idx..).take(500_000) {
+                    let slot = base_min + Duration::minutes(idx * step_mins);
+                    let h_u8 = u8::try_from(slot.hour()).unwrap_or(0);
+                    let m_u8 = u8::try_from(slot.minute()).unwrap_or(0);
+                    if matches_filters(slot.date(), rule)
+                        && (rule.by_hour.is_empty() || rule.by_hour.contains(&h_u8))
+                        && (rule.by_minute.is_empty() || rule.by_minute.contains(&m_u8))
+                        && let Some(ts) = local_to_millis(zone, slot)
+                    {
+                        for picked in apply_set_pos(&[ts], &rule.by_set_pos) {
+                            if accept(picked) == ControlFlow::Stop {
+                                return Ok(results);
+                            }
+                        }
+                    }
+                }
             }
         }
         RruleFreq::Hourly => {
@@ -1146,7 +1295,7 @@ fn generate_occurrences(
                 .date()
                 .and_hms_opt(anchor_naive.hour(), 0, 0)
                 .unwrap_or(anchor_naive);
-            let start_idx: i64 = if rule.count.is_none() && after_ms > anchor_ms {
+            let start_idx: i64 = if can_skip_ahead {
                 let diff_h = (after_ms - anchor_ms).div_euclid(3_600_000);
                 (diff_h.div_euclid(step_hours)).saturating_sub(2).max(0)
             } else {
@@ -1158,14 +1307,21 @@ fn generate_occurrences(
                 if matches_filters(slot_date.date(), rule)
                     && (rule.by_hour.is_empty() || rule.by_hour.contains(&h_u8))
                 {
+                    let mut candidates = Vec::new();
                     for &m in &minutes {
                         if let Some(dt) = slot_date.date().and_hms_opt(
                             slot_date.hour(),
                             u32::from(m),
                             u32::from(default_second),
                         ) && let Some(ts) = local_to_millis(zone, dt)
-                            && accept(ts) == ControlFlow::Stop
                         {
+                            candidates.push(ts);
+                        }
+                    }
+                    candidates.sort_unstable();
+                    candidates.dedup();
+                    for ts in apply_set_pos(&candidates, &rule.by_set_pos) {
+                        if accept(ts) == ControlFlow::Stop {
                             return Ok(results);
                         }
                     }
@@ -1175,7 +1331,7 @@ fn generate_occurrences(
         RruleFreq::Daily => {
             let step_days = i64::from(rule.interval);
             let base_date = anchor_naive.date();
-            let start_idx: i64 = if rule.count.is_none() && after_ms > anchor_ms {
+            let start_idx: i64 = if can_skip_ahead {
                 let diff_d = (after_ms - anchor_ms).div_euclid(86_400_000);
                 (diff_d.div_euclid(step_days)).saturating_sub(2).max(0)
             } else {
@@ -1184,6 +1340,7 @@ fn generate_occurrences(
             for idx in (start_idx..).take(100_000) {
                 let date = base_date + Duration::days(idx * step_days);
                 if matches_filters(date, rule) {
+                    let mut candidates = Vec::new();
                     for &h in &hours {
                         for &m in &minutes {
                             if let Some(t) = NaiveTime::from_hms_opt(
@@ -1191,10 +1348,16 @@ fn generate_occurrences(
                                 u32::from(m),
                                 u32::from(default_second),
                             ) && let Some(ts) = local_to_millis(zone, date.and_time(t))
-                                && accept(ts) == ControlFlow::Stop
                             {
-                                return Ok(results);
+                                candidates.push(ts);
                             }
+                        }
+                    }
+                    candidates.sort_unstable();
+                    candidates.dedup();
+                    for ts in apply_set_pos(&candidates, &rule.by_set_pos) {
+                        if accept(ts) == ControlFlow::Stop {
+                            return Ok(results);
                         }
                     }
                 }
@@ -1209,20 +1372,22 @@ fn generate_occurrences(
                     .map(|d| to_chrono_weekday(d.weekday))
                     .collect()
             };
-            let days_from_mon = i64::from(anchor_naive.weekday().num_days_from_monday());
-            let week_monday = anchor_naive.date() - Duration::days(days_from_mon);
+            let wkst_mon_offset = to_chrono_weekday(rule.wkst).num_days_from_monday();
+            let anchor_mon_offset = anchor_naive.weekday().num_days_from_monday();
+            let days_from_wkst = i64::from((anchor_mon_offset + 7 - wkst_mon_offset) % 7);
+            let week_start = anchor_naive.date() - Duration::days(days_from_wkst);
             let step_weeks = i64::from(rule.interval);
-            let start_idx: i64 = if rule.count.is_none() && after_ms > anchor_ms {
+            let start_idx: i64 = if can_skip_ahead {
                 let diff_w = (after_ms - anchor_ms).div_euclid(7 * 86_400_000);
                 (diff_w.div_euclid(step_weeks)).saturating_sub(2).max(0)
             } else {
                 0
             };
             for idx in (start_idx..).take(50_000) {
-                let mon = week_monday + Duration::days(idx * step_weeks * 7);
+                let w_start = week_start + Duration::days(idx * step_weeks * 7);
                 let mut candidates = Vec::new();
                 for offset_d in 0..7_i64 {
-                    let d = mon + Duration::days(offset_d);
+                    let d = w_start + Duration::days(offset_d);
                     if target_days.contains(&d.weekday())
                         && (rule.by_month.is_empty()
                             || rule
@@ -1243,6 +1408,8 @@ fn generate_occurrences(
                         }
                     }
                 }
+                candidates.sort_unstable();
+                candidates.dedup();
                 for ts in apply_set_pos(&candidates, &rule.by_set_pos) {
                     if accept(ts) == ControlFlow::Stop {
                         return Ok(results);
@@ -1277,6 +1444,8 @@ fn generate_occurrences(
                             }
                         }
                     }
+                    candidates.sort_unstable();
+                    candidates.dedup();
                     for ts in apply_set_pos(&candidates, &rule.by_set_pos) {
                         if accept(ts) == ControlFlow::Stop {
                             return Ok(results);
@@ -1288,31 +1457,26 @@ fn generate_occurrences(
         RruleFreq::Yearly => {
             let base_year = anchor_naive.year();
             let step_years = i32::try_from(rule.interval).unwrap_or(1);
-            let months: Vec<u8> = if rule.by_month.is_empty() {
-                vec![u8::try_from(anchor_naive.month()).unwrap_or(1)]
-            } else {
-                rule.by_month.clone()
-            };
             for idx in 0..5_000_i32 {
                 let year = base_year.saturating_add(idx.saturating_mul(step_years));
+                let dates = yearly_dates(year, anchor_naive.month(), anchor_naive.day(), rule);
                 let mut candidates = Vec::new();
-                for &mo in &months {
-                    let dates = monthly_dates(year, u32::from(mo), anchor_naive.day(), rule);
-                    for d in dates {
-                        for &h in &hours {
-                            for &m in &minutes {
-                                if let Some(t) = NaiveTime::from_hms_opt(
-                                    u32::from(h),
-                                    u32::from(m),
-                                    u32::from(default_second),
-                                ) && let Some(ts) = local_to_millis(zone, d.and_time(t))
-                                {
-                                    candidates.push(ts);
-                                }
+                for d in dates {
+                    for &h in &hours {
+                        for &m in &minutes {
+                            if let Some(t) = NaiveTime::from_hms_opt(
+                                u32::from(h),
+                                u32::from(m),
+                                u32::from(default_second),
+                            ) && let Some(ts) = local_to_millis(zone, d.and_time(t))
+                            {
+                                candidates.push(ts);
                             }
                         }
                     }
                 }
+                candidates.sort_unstable();
+                candidates.dedup();
                 for ts in apply_set_pos(&candidates, &rule.by_set_pos) {
                     if accept(ts) == ControlFlow::Stop {
                         return Ok(results);
@@ -1452,6 +1616,68 @@ fn monthly_dates(year: i32, month: u32, default_day: u32, rule: &ParsedRrule) ->
         dates.push(nd);
     }
     dates
+}
+
+fn yearly_dates(
+    year: i32,
+    default_month: u32,
+    default_day: u32,
+    rule: &ParsedRrule,
+) -> Vec<NaiveDate> {
+    if !rule.by_month.is_empty() {
+        let mut dates = Vec::new();
+        for &mo in &rule.by_month {
+            dates.extend(monthly_dates(year, u32::from(mo), default_day, rule));
+        }
+        dates.sort_unstable();
+        dates.dedup();
+        return dates;
+    }
+    if !rule.by_month_day.is_empty() {
+        return monthly_dates(year, default_month, default_day, rule);
+    }
+    if !rule.by_day.is_empty() {
+        let Some(jan1) = NaiveDate::from_ymd_opt(year, 1, 1) else {
+            return Vec::new();
+        };
+        let days_in_year: u32 = if days_in_month(year, 2) == 29 {
+            366
+        } else {
+            365
+        };
+        let mut dates = Vec::new();
+        for b in &rule.by_day {
+            let matching: Vec<NaiveDate> = (0..days_in_year)
+                .map(|off| jan1 + Duration::days(i64::from(off)))
+                .filter(|d| d.weekday() == to_chrono_weekday(b.weekday))
+                .collect();
+            match b.ordinal {
+                None => dates.extend(matching),
+                Some(ord) if ord > 0 => {
+                    if let Ok(idx) = usize::try_from(ord - 1)
+                        && let Some(&picked) = matching.get(idx)
+                    {
+                        dates.push(picked);
+                    }
+                }
+                Some(ord) => {
+                    let rev = usize::try_from(-ord).unwrap_or(0);
+                    if rev >= 1
+                        && rev <= matching.len()
+                        && let Some(&picked) = matching.get(matching.len() - rev)
+                    {
+                        dates.push(picked);
+                    }
+                }
+            }
+        }
+        dates.sort_unstable();
+        dates.dedup();
+        return dates;
+    }
+    NaiveDate::from_ymd_opt(year, default_month, default_day)
+        .into_iter()
+        .collect()
 }
 
 fn apply_set_pos(candidates: &[i64], by_set_pos: &[i16]) -> Vec<i64> {
@@ -1827,13 +2053,16 @@ pub(crate) fn store_import_from_upstream(
             continue;
         }
         let raw = fs::read_to_string(&src_toml)?;
-        let mut file = AutomationFile::parse_lenient(&raw)?;
-        let patch = AutomationPatch {
-            status: Some(AutomationStatus::Paused),
-            ..AutomationPatch::default()
+        let Ok(mut doc) = raw.parse::<DocumentMut>() else {
+            continue;
         };
-        file.apply_patch(&patch, now_ms)?;
-        let rendered = file.to_toml_string()?;
+        set_value_preserving_decor(
+            &mut doc,
+            "status",
+            TomlEditValue::from(AutomationStatus::Paused.as_str()),
+        );
+        set_value_preserving_decor(&mut doc, "updated_at", TomlEditValue::from(now_ms));
+        let rendered = doc.to_string();
         atomic_write(&dst_toml, rendered.as_bytes())?;
 
         let src_mem = src_root.join(&id).join("memory.md");
