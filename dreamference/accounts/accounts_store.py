@@ -35,6 +35,7 @@ ROLE_ADMIN: Final[str] = "admin"
 ROLE_USER: Final[str] = "user"
 USERNAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MAX_PASSWORD_LENGTH: Final[int] = 256
+MAX_ADMIN_KEY_LIFE: Final[int] = 90 * 86400
 KEY_PREFIX: Final[str] = "sk-ragon-"
 SERVICE_PREFIX: Final[str] = "ragon-node-"
 AUDIT_TAG: Final[str] = "ragon-accounts-audit"
@@ -62,6 +63,29 @@ CREATE TABLE IF NOT EXISTS keys (
     created REAL NOT NULL, last_use REAL, revoked REAL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS keys_name ON keys(user_id, key_name) WHERE revoked IS NULL;
+CREATE TABLE IF NOT EXISTS admin_key_expiry (
+    key_hash TEXT PRIMARY KEY, expires REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS revoke_admin_keys_on_role_loss
+AFTER UPDATE OF role, removed ON users
+WHEN OLD.role = 'admin' AND OLD.removed IS NULL AND (NEW.role <> 'admin' OR NEW.removed IS NOT NULL)
+BEGIN
+    UPDATE keys SET revoked = CAST(strftime('%s', 'now') AS REAL)
+        WHERE user_id = OLD.user_id AND revoked IS NULL
+        AND key_hash IN (SELECT key_hash FROM admin_key_expiry);
+END;
+CREATE TRIGGER IF NOT EXISTS delete_admin_key_expiry
+AFTER DELETE ON keys
+BEGIN
+    DELETE FROM admin_key_expiry WHERE key_hash = OLD.key_hash;
+END;
+CREATE TRIGGER IF NOT EXISTS free_expired_admin_key_name
+BEFORE INSERT ON keys
+BEGIN
+    UPDATE keys SET revoked = NEW.created
+        WHERE user_id = NEW.user_id AND key_name = NEW.key_name AND revoked IS NULL
+        AND key_hash IN (SELECT key_hash FROM admin_key_expiry WHERE expires <= NEW.created);
+END;
 CREATE TABLE IF NOT EXISTS device_codes (
     code_hash TEXT PRIMARY KEY, user_code TEXT NOT NULL, client_id TEXT NOT NULL,
     expires REAL NOT NULL, approved_user_id TEXT, consumed INTEGER NOT NULL DEFAULT 0
@@ -471,7 +495,8 @@ class AccountsStore:
         """Lists the user's live API keys: name, creation and last use (never the hash)."""
         rows = self.db.execute(
             "SELECT key_name AS name, created, last_use FROM keys"
-            " WHERE user_id = ? AND revoked IS NULL ORDER BY created",
+            " WHERE user_id = ? AND revoked IS NULL"
+            " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry) ORDER BY created",
             (user_id,),
         ).fetchall()
         return [dict(row) for row in rows]
@@ -515,19 +540,66 @@ class AccountsStore:
             AccountsError: When the user already has a live key of that name.
         """
         row = self._row(name)
-        if self.db.execute(
-            "SELECT 1 FROM keys WHERE user_id = ? AND key_name = ? AND revoked IS NULL",
-            (row["user_id"], key_name),
-        ).fetchone():
-            raise AccountsError(f"{row['username']} already has a key named {key_name}.")
-        key = KEY_PREFIX + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-        self.db.execute(
-            "INSERT INTO keys (key_hash, user_id, key_name, created) VALUES (?, ?, ?, ?)",
-            (self._hash(key), row["user_id"], key_name, time.time()),
-        )
-        self.db.commit()
+        with self.db:
+            key = self._insert_key(row, key_name, time.time())
         self.audit("key", row["username"], client, "ok")
         return key
+
+    def _insert_key(self, user: sqlite3.Row, name: str, now: float) -> str:
+        key = KEY_PREFIX + base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+        cursor = self.db.execute(
+            "INSERT OR IGNORE INTO keys (key_hash, user_id, key_name, created) VALUES (?, ?, ?, ?)",
+            (self._hash(key), user["user_id"], name, now),
+        )
+        if cursor.rowcount == 0:
+            raise AccountsError(f"{user['username']} already has a key named {name}.")
+        return key
+
+    def mint_admin_key(self, user_id: str, session_id: int, name: str, life: int) -> str:
+        """Mints an admin-only key and records its expiry in the same transaction.
+
+        Raises:
+            AccountsError: When the caller lost their admin session or the name is taken.
+        """
+        if not 0 < life <= MAX_ADMIN_KEY_LIFE:
+            raise AccountsError("An admin key expires in at most 90 days.")
+        with self.db:
+            # Serialize against CLI role changes and removal, including the session check.
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT * FROM users WHERE user_id = ? AND role = ? AND service = 0"
+                " AND removed IS NULL",
+                (user_id, ROLE_ADMIN),
+            ).fetchone()
+            if row is None or not self.session_alive(session_id, user_id):
+                raise AccountsError("An active admin session is required.")
+            now = time.time()
+            key = self._insert_key(row, name, now)
+            self.db.execute(
+                "INSERT INTO admin_key_expiry (key_hash, expires) VALUES (?, ?)",
+                (self._hash(key), now + life),
+            )
+        self.audit("key", row["username"], "admin-api", "ok")
+        return key
+
+    def admin_key_hashes(self, user_id: str) -> list[str]:
+        """Returns the hashes of the user's live scoped keys for Admin rule reconciliation."""
+        rows = self.db.execute(
+            "SELECT k.key_hash FROM keys k JOIN admin_key_expiry a USING (key_hash)"
+            " WHERE k.user_id = ? AND k.revoked IS NULL AND a.expires > ?",
+            (user_id, time.time()),
+        )
+        return [row["key_hash"] for row in rows]
+
+    def revoke_admin_key(self, user_id: str, key_hash: str) -> bool:
+        """Revokes the exact scoped key, leaving ordinary and replacement keys alone."""
+        with self.db:
+            cursor = self.db.execute(
+                "UPDATE keys SET revoked = ? WHERE user_id = ? AND key_hash = ? AND revoked IS NULL"
+                " AND key_hash IN (SELECT key_hash FROM admin_key_expiry)",
+                (time.time(), user_id, key_hash),
+            )
+        return cursor.rowcount > 0
 
     def revoke_key(self, name: str, key_name: str, client: str = "admin") -> None:
         """Revokes the user's key of that name.
@@ -545,16 +617,19 @@ class AccountsStore:
             raise AccountsError(f"{row['username']} has no key named {key_name}.")
         self.audit("revoke", row["username"], client, "ok")
 
-    def verify_key(self, key: str) -> dict[str, Any] | None:
+    def verify_key(self, key: str, *, allow_admin: bool = False) -> dict[str, Any] | None:
         """Returns the key's user when the key is live and its user exists, else None.
 
         The user carries `key_name`, the key's own name, so a caller can tell a bridge's
-        binding key (`bridge-…`, §14.1) from a person's own key.
+        binding key (`bridge-…`, §14.1) from a person's own key. Only Admin identity checks
+        opt into scoped keys.
         """
         row = self.db.execute(
-            "SELECT u.*, k.key_name AS key_name FROM keys k JOIN users u ON u.user_id = k.user_id"
-            " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL",
-            (self._hash(key),),
+            "SELECT u.*, k.key_name, a.expires AS admin_expiry FROM keys k"
+            " JOIN users u USING (user_id) LEFT JOIN admin_key_expiry a USING (key_hash)"
+            " WHERE k.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
+            " AND (a.expires IS NULL OR (? AND a.expires > ? AND u.role = ? AND u.service = 0))",
+            (self._hash(key), allow_admin, time.time(), ROLE_ADMIN),
         ).fetchone()
         if row is None:
             return None
@@ -562,7 +637,11 @@ class AccountsStore:
             "UPDATE keys SET last_use = ? WHERE key_hash = ?", (time.time(), self._hash(key))
         )
         self.db.commit()
-        return {**self._public(row), "key_name": row["key_name"]}
+        return {
+            **self._public(row),
+            "key_name": row["key_name"],
+            "admin_key": row["admin_expiry"] is not None,
+        }
 
     def ensure_service_account(self, node_id: str) -> dict[str, Any]:
         """Creates the node's service account `ragon-node-<8 hex>` if missing.
@@ -683,7 +762,7 @@ class AccountsStore:
         return result
 
     def export_json(self) -> str:
-        """Exports users, roles, password hashes and key hashes as JSON; never tokens."""
+        """Exports users and ordinary key hashes; scoped keys stay with the primary."""
         users = []
         for row in self.db.execute("SELECT * FROM users WHERE removed IS NULL ORDER BY created"):
             entry = self._public(row)
@@ -691,7 +770,9 @@ class AccountsStore:
             entry["keys"] = [
                 {"key_hash": k["key_hash"], "key_name": k["key_name"], "created": k["created"]}
                 for k in self.db.execute(
-                    "SELECT * FROM keys WHERE user_id = ? AND revoked IS NULL", (row["user_id"],)
+                    "SELECT * FROM keys WHERE user_id = ? AND revoked IS NULL"
+                    " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)",
+                    (row["user_id"],),
                 )
             ]
             users.append(entry)

@@ -31,6 +31,7 @@ from dreamference.accounts.accounts_step_up import (
 )
 from dreamference.accounts.accounts_store import (
     KEY_PREFIX,
+    MAX_ADMIN_KEY_LIFE,
     ROLE_ADMIN,
     AccountsStore,
 )
@@ -49,6 +50,9 @@ def reserved_lookalike(client_id: str) -> bool:
 
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 ME_PATH: Final[str] = "/ragon/v1/users/me"
+# The web and model-gate account proxies do not forward these loopback routes.
+ADMIN_IDENTITY_PATH: Final[str] = "/internal/admin/identity"
+ADMIN_KEYS_PATH: Final[str] = "/internal/admin/keys"
 USERS_PATH: Final[str] = "/ragon/v1/users"
 BINDINGS_PATH: Final[str] = "/ragon/v1/bindings"
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
@@ -77,6 +81,8 @@ LOCAL_MARK: Final[str] = "1"
 MAX_DAYS: Final[int] = 366
 NODE_ID: Final[re.Pattern[str]] = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 SESSION_PATH: Final[re.Pattern[str]] = re.compile(r"^/ragon/v1/users/me/sessions/(\d+)$")
+ADMIN_KEY_NAME: Final[re.Pattern[str]] = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+KEY_HASH: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 KEY_PATH: Final[re.Pattern[str]] = re.compile(r"^/ragon/v1/users/me/keys/([^/]+)$")
 # A self-minted key's name: the characters `/apikey` sends (slash.rs `name_ok`), no escaping.
 KEY_NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -156,6 +162,8 @@ class AccountsOauth:
             "/api/accounts/deviceauth/token": ((POST,), self.codex_poll),
             "/oauth/device/code": ((POST,), self.standard_code),
             USERS_PATH: ((POST,), self.create),
+            ADMIN_IDENTITY_PATH: ((GET,), lambda headers, _body: self.admin_identity(headers)),
+            ADMIN_KEYS_PATH: ((GET, POST, DELETE), self.admin_keys),
             SETUP_PATH: ((GET,), lambda headers, _b: (200, {}, self.setup(headers))),
             NODES_PATH: ((POST,), self.register_node),
             FORGEJO_CLIENTS_PATH: ((POST,), self.register_forgejo),
@@ -528,13 +536,15 @@ class AccountsOauth:
         key = headers.get("api-key", "").strip()
         return key or None
 
-    def caller(self, headers: dict[str, str]) -> tuple[dict[str, Any], int | None] | None:
+    def caller(
+        self, headers: dict[str, str], *, allow_admin_key: bool = False
+    ) -> tuple[dict[str, Any], int | None] | None:
         """The signed-in user and their session id (None for an API key), or None."""
         credential = self.credential(headers)
         if credential is None:
             return None
         if credential.startswith(KEY_PREFIX):
-            user = self.store.verify_key(credential)
+            user = self.store.verify_key(credential, allow_admin=allow_admin_key)
             return None if user is None else (user, None)
         claims = self.signer.verify(credential)
         if claims is None:
@@ -747,6 +757,64 @@ class AccountsOauth:
             return self.api_error(404, "unknown_url", f"Unknown path {route}.")
         action = methods.get(method)
         return action() if action else (self.only(method, *methods) or self.unauthorized())
+
+    def admin_identity(self, headers: dict[str, str]) -> Answer:
+        """Resolves a live Admin caller, including a scoped key."""
+        found = self.caller(headers, allow_admin_key=True)
+        if found is None:
+            return self.unauthorized()
+        user, _ = found
+        return (
+            200,
+            {},
+            {
+                **self.profile(user),
+                "service": user["service"],
+                "admin_key": user.get("admin_key", False),
+            },
+        )
+
+    def admin_keys(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Manages the signed-in admin's scoped credentials on behalf of the primary."""
+        found = self.caller(headers)
+        if found is None:
+            return self.unauthorized()
+        user, sid = found
+        if sid is None or user["service"] or user["role"] != ROLE_ADMIN:
+            return self.api_error(403, "forbidden", "An active admin session is required.")
+        if headers[":method"] == GET:
+            return 200, {}, {"hashes": self.store.admin_key_hashes(user["user_id"])}
+        fields = self.parse_body(headers, body) or {}
+        if headers[":method"] == DELETE:
+            return self.revoke_admin_key(user, fields.get("hash"))
+        return self.mint_admin_key(user["user_id"], sid, fields)
+
+    def revoke_admin_key(self, user: dict[str, Any], key_hash: object) -> Answer:
+        """Revokes only the scoped credential identified by this hash and caller."""
+        if not isinstance(key_hash, str) or not KEY_HASH.fullmatch(key_hash):
+            return self.api_error(400, "invalid_request", "Expected an admin key hash.")
+        if not self.store.revoke_admin_key(user["user_id"], key_hash):
+            return self.api_error(404, "key_not_found", "No such admin key.")
+        self.store.audit("revoke", user["username"], "admin-api", "ok")
+        return 200, {}, {"revoked": 1}
+
+    def mint_admin_key(self, user_id: str, sid: int, fields: dict[str, Any]) -> Answer:
+        """Mints a scoped credential for this session and returns the value once."""
+        name, life = fields.get("name"), fields.get("life")
+        if (
+            not isinstance(name, str)
+            or not ADMIN_KEY_NAME.fullmatch(name)
+            or type(life) is not int
+            or not 0 < life <= MAX_ADMIN_KEY_LIFE
+        ):
+            return self.api_error(
+                400, "invalid_request", "Expected a name and a valid key lifetime."
+            )
+        try:
+            key = self.store.mint_admin_key(user_id, sid, name, life)
+        except AccountsError as error:
+            return self.api_error(409, "admin_key_refused", str(error))
+        return 200, {"Cache-Control": "no-store"}, {"key": key}
 
     def mint_own_key(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/users/me/keys` (`/apikey new [name]`): a key of the caller's, shown once.
