@@ -24,15 +24,25 @@ use crate::jobs::{self, NodePolicy, Store};
 use crate::json::{self, Value};
 
 const USAGE: &str = "usage: server job <submit|list|status|logs|fetched|cancel|exec|runner|prune> \
-[--jobs-dir D] [--offset N] [--follow] [--once] [--sandbox none|unelevated] [--ragon P] \
-[--permission-profile N] [<id>]";
+[--jobs-dir D] [--offset N] [--follow] [--once] [--sandbox none|unelevated|seatbelt] [--ragon P] \
+[--permission-profile N] [--xcode-select P] [--socket P] [--job-uid UID] [<id>]";
 
-/// The node's jobs folder: `%ProgramData%\Ragon\jobs` on Windows (the service's, readable by the
-/// account that submits), `$CODEX_HOME/jobs` or `~/.ragon/jobs` elsewhere (the Linux node's).
+/// The Mac node's jobs folder (specs/DREAMFERENCE_MAC_NODE.md §4.5).
+pub const MAC_JOBS_DIR: &str = "/Library/Application Support/Ragon/jobs";
+pub const JOBS_DIR_ENV: &str = "RAGON_JOBS_DIR";
+
+/// The node's jobs folder: `%ProgramData%\Ragon\jobs` on Windows, `/Library/Application Support/Ragon/jobs`
+/// on macOS (unless `RAGON_JOBS_DIR` overrides it), `$CODEX_HOME/jobs` or `~/.ragon/jobs` elsewhere.
 pub fn default_jobs_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os(JOBS_DIR_ENV).filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     if cfg!(windows) {
         let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
         return base.join("Ragon").join("jobs");
+    }
+    if cfg!(target_os = "macos") {
+        return PathBuf::from(MAC_JOBS_DIR);
     }
     if let Some(home) = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home).join("jobs");
@@ -42,12 +52,15 @@ pub fn default_jobs_dir() -> PathBuf {
 }
 
 /// The default sandbox of `exec`: the unelevated `ragon sandbox` when this program is the
-/// launcher on Windows; none otherwise (the drill binary; Unix nodes use the Python node).
+/// launcher on Windows, Seatbelt when it is the launcher on macOS, none otherwise (the drill
+/// binary; Linux nodes use the Python node).
 pub fn default_sandbox() -> Sandbox {
     let exe = std::env::current_exe().unwrap_or_default();
     let is_launcher = exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("ragon"));
     if cfg!(windows) && is_launcher {
         Sandbox::Unelevated { ragon: exe, profile: DEFAULT_PERMISSION_PROFILE.into() }
+    } else if cfg!(target_os = "macos") && is_launcher {
+        Sandbox::Seatbelt
     } else {
         Sandbox::None
     }
@@ -62,6 +75,9 @@ struct JobOptions {
     sandbox: Option<String>,
     ragon: Option<PathBuf>,
     profile: Option<String>,
+    xcode_select: Option<PathBuf>,
+    socket: Option<PathBuf>,
+    job_uid: Option<u32>,
     id: Option<String>,
 }
 
@@ -78,6 +94,9 @@ fn parse(args: &[String]) -> Result<JobOptions, String> {
             "--sandbox" => opts.sandbox = Some(value("--sandbox")?),
             "--ragon" => opts.ragon = Some(PathBuf::from(value("--ragon")?)),
             "--permission-profile" => opts.profile = Some(value("--permission-profile")?),
+            "--xcode-select" => opts.xcode_select = Some(PathBuf::from(value("--xcode-select")?)),
+            "--socket" => opts.socket = Some(PathBuf::from(value("--socket")?)),
+            "--job-uid" => opts.job_uid = Some(value("--job-uid")?.parse().map_err(|_| "--job-uid needs a number".to_string())?),
             "-h" | "--help" => return Err(USAGE.to_string()),
             other if other.starts_with('-') => return Err(format!("unknown option {other:?}\n{USAGE}")),
             other if opts.id.is_none() => opts.id = Some(other.to_string()),
@@ -91,6 +110,7 @@ fn sandbox_of(opts: &JobOptions) -> Result<Sandbox, String> {
     match opts.sandbox.as_deref() {
         None => Ok(default_sandbox()),
         Some("none") => Ok(Sandbox::None),
+        Some("seatbelt") => Ok(Sandbox::Seatbelt),
         Some("unelevated") => {
             let ragon = match &opts.ragon {
                 Some(path) => path.clone(),
@@ -98,7 +118,7 @@ fn sandbox_of(opts: &JobOptions) -> Result<Sandbox, String> {
             };
             Ok(Sandbox::Unelevated { ragon, profile: opts.profile.clone().unwrap_or_else(|| DEFAULT_PERMISSION_PROFILE.into()) })
         }
-        Some(other) => Err(format!("unknown sandbox {other:?} (none or unelevated)")),
+        Some(other) => Err(format!("unknown sandbox {other:?} (none, unelevated or seatbelt)")),
     }
 }
 
@@ -123,7 +143,7 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     match verb.as_str() {
-        "submit" => submit(&store),
+        "submit" => submit(&store, opts.xcode_select),
         "list" => {
             let mut records = store.records();
             records.sort_by(|a, b| {
@@ -181,7 +201,7 @@ fn done(result: Result<bool, String>, id: &str, otherwise: &str) -> i32 {
     }
 }
 
-fn submit(store: &Store) -> i32 {
+fn submit(store: &Store, xcode_select: Option<PathBuf>) -> i32 {
     let mut text = String::new();
     if let Err(e) = std::io::stdin().read_to_string(&mut text) {
         eprintln!("cannot read the request: {e}");
@@ -194,7 +214,11 @@ fn submit(store: &Store) -> i32 {
             return 2;
         }
     };
-    match store.submit(&request, &NodePolicy::default(), &job_exec::now()) {
+    let mut policy = NodePolicy::default();
+    if xcode_select.is_some() {
+        policy.xcode_select = xcode_select;
+    }
+    match store.submit(&request, &policy, &job_exec::now()) {
         Ok(record) => {
             print!("{}", record.to_json_pretty());
             0
@@ -259,7 +283,7 @@ fn runner(store: Store, opts: &JobOptions) -> i32 {
             return 1;
         }
     };
-    let mut runner = Runner::new(store, ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
+    let mut runner = Runner::new(store.clone(), ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
     if opts.once {
         runner.start();
         loop {
@@ -270,8 +294,60 @@ fn runner(store: Store, opts: &JobOptions) -> i32 {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-    runner.run(&AtomicBool::new(false));
-    0
+    let stop = AtomicBool::new(false);
+    #[cfg(unix)]
+    {
+        run_with_socket(&mut runner, store, opts.socket.clone(), opts.job_uid, opts.xcode_select.clone(), &stop)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (&opts.socket, opts.job_uid, &opts.xcode_select);
+        runner.run(&stop);
+        0
+    }
+}
+
+#[cfg(unix)]
+fn run_with_socket(
+    runner: &mut Runner<ProcessSpawner>,
+    store: Store,
+    explicit_socket: Option<PathBuf>,
+    job_uid: Option<u32>,
+    xcode_select: Option<PathBuf>,
+    stop: &AtomicBool,
+) -> i32 {
+    use crate::job_socket::{MAX_SOCKET_PATH_LEN, SOCKET_NAME, SocketServer};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let socket = explicit_socket.clone().unwrap_or_else(|| store.root.join(SOCKET_NAME));
+    if explicit_socket.is_none() && socket.as_os_str().len() > MAX_SOCKET_PATH_LEN {
+        runner.run(stop);
+        return 0;
+    }
+    let mut server = SocketServer::new(store);
+    server.job_uid = job_uid;
+    if xcode_select.is_some() {
+        server.xcode_select = xcode_select;
+    }
+    let server = Arc::new(server);
+    let wake = Arc::clone(&server.wake);
+    let sock_stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let server_ref = Arc::clone(&server);
+        let sock_path = socket.clone();
+        let sock_stop_ref = &sock_stop;
+        let listener = scope.spawn(move || server_ref.serve(&sock_path, sock_stop_ref));
+        runner.run_with_wake(stop, &wake);
+        sock_stop.store(true, Ordering::SeqCst);
+        if let Err(e) = listener.join().unwrap_or(Ok(()))
+            && explicit_socket.is_some()
+        {
+            eprintln!("job socket {}: {e}", socket.display());
+            return 1;
+        }
+        0
+    })
 }
 
 /// Starts the runner as a thread of the supervisor; it stops with `stop`.
@@ -287,7 +363,13 @@ pub fn spawn_runner_thread<'scope>(
     let exe = std::env::current_exe().ok()?;
     let sandbox = default_sandbox();
     Some(scope.spawn(move || {
-        let mut runner = Runner::new(Store::new(jobs_dir), ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
+        let store = Store::new(jobs_dir);
+        let mut runner = Runner::new(store.clone(), ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
+        #[cfg(unix)]
+        {
+            let _ = run_with_socket(&mut runner, store, None, None, None, stop);
+        }
+        #[cfg(not(unix))]
         runner.run(stop);
     }))
 }
@@ -369,13 +451,18 @@ fn serve_list(store: &Store) -> i32 {
         key(a).cmp(&key(b))
     });
     for record in records {
-        let mut listed: Vec<(String, Value)> =
-            LISTED.iter().map(|key| (key.to_string(), record.get(key).cloned().unwrap_or(Value::Null))).collect();
-        let after = prune_after(&record).map(Value::str).unwrap_or(Value::Null);
-        listed.push(("prune_after".into(), after));
-        println!("{}", Value::Object(listed).to_json());
+        println!("{}", list_entry(&record).to_json());
     }
     0
+}
+
+/// One record projected to the keys `job-list` prints (`LISTED` + `prune_after`).
+pub fn list_entry(record: &Value) -> Value {
+    let mut listed: Vec<(String, Value)> =
+        LISTED.iter().map(|key| (key.to_string(), record.get(key).cloned().unwrap_or(Value::Null))).collect();
+    let after = prune_after(record).map(Value::str).unwrap_or(Value::Null);
+    listed.push(("prune_after".into(), after));
+    Value::Object(listed)
 }
 
 /// When a finished job may be pruned (`fetched` + a day, `finished` + 14 days); None while it runs.
@@ -393,7 +480,7 @@ pub fn prune_after(record: &Value) -> Option<String> {
 }
 
 /// Decodes URL-safe base64, padded or not (Python's `urlsafe_b64encode`).
-fn base64_url_decode(text: &str) -> Result<Vec<u8>, String> {
+pub fn base64_url_decode(text: &str) -> Result<Vec<u8>, String> {
     let digits = text.trim_end_matches('=').as_bytes();
     let mut out = Vec::with_capacity(digits.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
