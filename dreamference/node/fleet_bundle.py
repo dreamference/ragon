@@ -42,6 +42,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
 # The default `--from`: this machine's own build (or, on a release install, its release).
 SOURCE_THIS: Final[str] = "this"
 RELEASE_PREFIX: Final[str] = "release="
+FIT_SCRIPT: Final[str] = "fit.sh"
 
 RELEASE_REPO: Final[str] = os.environ.get("RAGON_RELEASE_REPO", "dreamference/ragon")
 
@@ -119,13 +120,28 @@ class FleetBundle:
                 if (binaries / name).is_file()
             ]
         )
+        checkout = Path(REPO_ROOT)
+        fit_source = checkout / "scripts" / "fit" / FIT_SCRIPT
+        if not fit_source.is_file():
+            _say("❌ Could not build the checkout bundle: scripts/fit/fit.sh is missing.")
+            return None
+        fit = fit_source.read_bytes()
+        fit_digest = hashlib.sha256(fit).hexdigest()
         bundle = Path(BUNDLE_ROOT) / f"bundle-this-{digest[:12]}"
         if (
             (bundle / f"ragon-{target}.sha256sums").is_file()
             and any(bundle.glob("dreamference-*.whl"))
             and (bundle / "install.sh").is_file()
+            and (bundle / FIT_SCRIPT).is_file()
+            and cls._sha256(bundle / FIT_SCRIPT) == fit_digest
         ):
             return bundle
+        installer = (checkout / "install.sh").read_text()
+        pin = '\nCHECKOUT_FIT_SHA256=""\n'
+        if pin not in installer:
+            _say("❌ Could not build the checkout bundle: install.sh has no fit checksum field.")
+            return None
+        installer = installer.replace(pin, f'\nCHECKOUT_FIT_SHA256="{fit_digest}"\n', 1)
         staging = bundle.with_name(bundle.name + ".partial")
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
@@ -141,7 +157,8 @@ class FleetBundle:
                 shutil.copyfileobj(raw, packed)
             sums.append(f"{cls._sha256(asset)}  {asset.name}")
         (staging / f"ragon-{target}.sha256sums").write_text("\n".join(sums) + "\n")
-        shutil.copy2(Path(REPO_ROOT) / "install.sh", staging / "install.sh")
+        (staging / "install.sh").write_text(installer)
+        (staging / FIT_SCRIPT).write_bytes(fit)
         wheel = subprocess.run(
             [
                 sys.executable,
@@ -200,9 +217,10 @@ class FleetBundle:
         tag = f"v{version.lstrip('v')}" if version else cls.latest_tag()
         bundle = Path(BUNDLE_ROOT) / f"bundle-{tag}"
         target = cls.target()
-        if (bundle / f"ragon-{target}.sha256sums").is_file():
+        if cls._release_cached(bundle, target):
             return tag
         bundle.mkdir(parents=True, exist_ok=True)
+        (bundle / "VERSION").unlink(missing_ok=True)
         command = [
             "gh",
             "release",
@@ -225,12 +243,37 @@ class FleetBundle:
             "dreamference-*.whl",
             "-p",
             "install.sh",
+            "-p",
+            FIT_SCRIPT,
         ]
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0:
             raise OSError(f"Could not download the release: {result.stderr.strip()[-300:]}")
         (bundle / "VERSION").write_text(f"{tag}\n")
         return tag
+
+    @classmethod
+    def _release_cached(cls, bundle: Path, target: str) -> bool:
+        """Check that the bundle has the assets needed by the offline installer."""
+        required = (
+            "VERSION",
+            "install.sh",
+            "SHA256SUMS",
+            "SHA256SUMS.sig",
+            f"ragon-{target}.sha256sums",
+            *(f"{name}-{target}.gz" for name in REQUIRED_BINARIES),
+        )
+        if not all((bundle / name).is_file() for name in required) or not any(
+            bundle.glob("dreamference-*.whl")
+        ):
+            return False
+        # Older signed releases did not list fit.sh. The installer verifies the signature.
+        for line in (bundle / "SHA256SUMS").read_text().splitlines():
+            digest, _, name = line.partition(" ")
+            if name.strip().removeprefix("*") == FIT_SCRIPT:
+                fit = bundle / FIT_SCRIPT
+                return fit.is_file() and cls._sha256(fit) == digest
+        return True
 
     @classmethod
     def latest_tag(cls) -> str:
@@ -335,9 +378,18 @@ class FleetBundle:
             head = SafeGit.run(["rev-parse", "HEAD"], REPO_ROOT).stdout.strip()
             dirty = SafeGit.run(["status", "--porcelain", "dreamference"], REPO_ROOT).stdout
             # The status names a changed file the same way after every further edit: its diff
-            # is what changes. install.sh goes into the bundle too.
+            # is what changes. Both scripts go into the bundle too.
             dirty += SafeGit.run(
-                ["diff", "HEAD", "--binary", "--", "dreamference", "install.sh"], REPO_ROOT
+                [
+                    "diff",
+                    "HEAD",
+                    "--binary",
+                    "--",
+                    "dreamference",
+                    "install.sh",
+                    "scripts/fit/fit.sh",
+                ],
+                REPO_ROOT,
             ).stdout
             digest.update(f"{head}:{hashlib.sha256(dirty.encode()).hexdigest()}".encode())
         except OSError:
