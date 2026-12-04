@@ -115,10 +115,135 @@ fn copy_and_normalize_tree(src_dir: &Path, dst_dir: &Path, is_root: bool) {
     }
 }
 
+#[derive(Default)]
+struct LexState {
+    brace_depth: usize,
+    block_comment_depth: usize,
+    in_string: bool,
+    raw_string_hashes: Option<usize>,
+}
+
+impl LexState {
+    fn at_top_level_code(&self) -> bool {
+        self.brace_depth == 0
+            && self.block_comment_depth == 0
+            && !self.in_string
+            && self.raw_string_hashes.is_none()
+    }
+
+    fn advance_line(&mut self, line: &str) {
+        let bytes = line.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+
+        while i < len {
+            if self.block_comment_depth > 0 {
+                if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    self.block_comment_depth += 1;
+                    i += 2;
+                } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    self.block_comment_depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+
+            if let Some(hashes) = self.raw_string_hashes {
+                if bytes[i] == b'"' && i + 1 + hashes <= len {
+                    let closing = bytes[i + 1..i + 1 + hashes].iter().all(|&b| b == b'#');
+                    if closing {
+                        self.raw_string_hashes = None;
+                        i += 1 + hashes;
+                        continue;
+                    }
+                }
+                i += 1;
+                continue;
+            }
+
+            if self.in_string {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                } else if bytes[i] == b'"' {
+                    self.in_string = false;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                break;
+            }
+            if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                self.block_comment_depth = 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'r'
+                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+            {
+                let mut h = 0;
+                while i + 1 + h < len && bytes[i + 1 + h] == b'#' {
+                    h += 1;
+                }
+                if i + 1 + h < len && bytes[i + 1 + h] == b'"' {
+                    self.raw_string_hashes = Some(h);
+                    i += 2 + h;
+                    continue;
+                }
+            }
+            if bytes[i] == b'"' {
+                self.in_string = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                if let Some(after_char) = skip_char_literal(&line[i..]) {
+                    i += after_char;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'{' {
+                self.brace_depth = self.brace_depth.saturating_add(1);
+            } else if bytes[i] == b'}' {
+                self.brace_depth = self.brace_depth.saturating_sub(1);
+            }
+            i += 1;
+        }
+    }
+}
+
+fn skip_char_literal(rest: &str) -> Option<usize> {
+    let mut chars = rest.char_indices();
+    let (0, '\'') = chars.next()? else {
+        return None;
+    };
+    let (_, second) = chars.next()?;
+    if second == '\\' {
+        for (idx, ch) in chars {
+            if ch == '\'' {
+                return Some(idx + 1);
+            }
+        }
+        None
+    } else if second != '\'' {
+        let (idx, third) = chars.next()?;
+        if third == '\'' { Some(idx + 1) } else { None }
+    } else {
+        None
+    }
+}
+
 fn rewrite_root_source(source: &str, staged_src: &Path) -> String {
     let mut out = String::with_capacity(source.len() + 256);
     let mut has_explicit_path_attr = false;
-    let mut brace_depth: usize = 0;
+    let mut lex = LexState::default();
     let mut inner_attr_brackets: usize = 0;
     let mut in_inner_block_doc = false;
 
@@ -143,7 +268,7 @@ fn rewrite_root_source(source: &str, staged_src: &Path) -> String {
             continue;
         }
 
-        if brace_depth == 0 && trimmed.starts_with("/*!") {
+        if lex.at_top_level_code() && trimmed.starts_with("/*!") {
             out.push_str("// ");
             out.push_str(line);
             out.push('\n');
@@ -153,14 +278,14 @@ fn rewrite_root_source(source: &str, staged_src: &Path) -> String {
             continue;
         }
 
-        if brace_depth == 0 && trimmed.starts_with("//!") {
+        if lex.at_top_level_code() && trimmed.starts_with("//!") {
             out.push_str("// ");
             out.push_str(line);
             out.push('\n');
             continue;
         }
 
-        if brace_depth == 0 && trimmed.starts_with("#![") {
+        if lex.at_top_level_code() && trimmed.starts_with("#![") {
             out.push_str("// ");
             out.push_str(line);
             out.push('\n');
@@ -168,7 +293,7 @@ fn rewrite_root_source(source: &str, staged_src: &Path) -> String {
             continue;
         }
 
-        if brace_depth == 0 && trimmed.starts_with("#[") && trimmed.contains("path") {
+        if lex.at_top_level_code() && trimmed.starts_with("#[") && trimmed.contains("path") {
             if let Some(rewritten_attr) = rewrite_explicit_path_attr(line, staged_src) {
                 out.push_str(&rewritten_attr);
                 out.push('\n');
@@ -177,10 +302,11 @@ fn rewrite_root_source(source: &str, staged_src: &Path) -> String {
                 out.push('\n');
             }
             has_explicit_path_attr = true;
+            lex.advance_line(line);
             continue;
         }
 
-        if brace_depth == 0
+        if lex.at_top_level_code()
             && !has_explicit_path_attr
             && let Some(mod_name) = parse_file_mod_decl(trimmed)
         {
@@ -195,17 +321,15 @@ fn rewrite_root_source(source: &str, staged_src: &Path) -> String {
             out.push_str(&format!("#[path = \"{escaped}\"]\n"));
         }
 
-        if !trimmed.starts_with("#[") && !trimmed.starts_with("//") && !trimmed.is_empty() {
+        if lex.at_top_level_code()
+            && !trimmed.starts_with("#[")
+            && !trimmed.starts_with("//")
+            && !trimmed.is_empty()
+        {
             has_explicit_path_attr = false;
         }
 
-        for ch in trimmed.chars() {
-            if ch == '{' {
-                brace_depth = brace_depth.saturating_add(1);
-            } else if ch == '}' {
-                brace_depth = brace_depth.saturating_sub(1);
-            }
-        }
+        lex.advance_line(line);
 
         out.push_str(line);
         out.push('\n');

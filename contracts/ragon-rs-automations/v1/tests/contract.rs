@@ -281,6 +281,92 @@ fn rrule_parsing_validation_and_due_times() {
     assert!(next_due_time("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "+12—0", 0, 0, None).is_err());
     assert!(next_due_time("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "Mars/Olympus", 0, 0, None).is_err());
 
+    // Extreme INTERVAL, impossible dates (Feb 30), and wide anchor/after deltas must never panic or wrap.
+    assert_eq!(
+        next_due_time("FREQ=DAILY;INTERVAL=200000000", "UTC", 0, 0, None)
+            .expect("extreme daily interval"),
+        None
+    );
+    assert_eq!(
+        next_occurrences("FREQ=DAILY;INTERVAL=2000000", "UTC", 0, 0, 5, None)
+            .expect("daily past year 9999"),
+        vec![172_800_000_000_000]
+    );
+    assert_eq!(
+        next_due_time(
+            "FREQ=DAILY;INTERVAL=1000;BYMONTH=2;BYMONTHDAY=30",
+            "UTC",
+            0,
+            0,
+            None
+        )
+        .expect("impossible feb 30"),
+        None
+    );
+    assert_eq!(
+        next_due_time("FREQ=MONTHLY;INTERVAL=3000000000", "UTC", 0, 0, None)
+            .expect("monthly interval > i32::MAX"),
+        None
+    );
+    assert_eq!(
+        next_due_time("FREQ=YEARLY;INTERVAL=3000000000", "UTC", 0, 0, None)
+            .expect("yearly interval > i32::MAX"),
+        None
+    );
+    assert_eq!(
+        next_due_time(
+            "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+            "UTC",
+            -1_000_000,
+            i64::MAX,
+            None
+        )
+        .expect("wide after - anchor"),
+        None
+    );
+
+    // Multi-year anchor in the past on MINUTELY with BY* filter + heartbeat floor still finds next occurrence,
+    // and multi-week due_between window (>10,000 occurrences) retains recent occurrences up to up_to_ms.
+    let two_years_ago = Utc
+        .with_ymd_and_hms(2024, 1, 1, 9, 0, 0)
+        .single()
+        .expect("2024")
+        .timestamp_millis();
+    let now_2026 = Utc
+        .with_ymd_and_hms(2026, 12, 1, 8, 59, 0)
+        .single()
+        .expect("2026")
+        .timestamp_millis();
+    let min_byhour_due = next_due_time(
+        "FREQ=MINUTELY;INTERVAL=1;BYHOUR=9",
+        "UTC",
+        two_years_ago,
+        now_2026,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("minutely byhour after 2y");
+    assert_eq!(
+        min_byhour_due,
+        Some(
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("09:00")
+                .timestamp_millis()
+        )
+    );
+    let ten_days_ms = 10 * 24 * 60 * 60_000_i64; // 14,400 1-minute ticks (> 10,000)
+    let long_window = due_between(
+        "FREQ=MINUTELY;INTERVAL=1",
+        "UTC",
+        now_2026,
+        now_2026,
+        now_2026 + ten_days_ms,
+        None,
+    )
+    .expect("10d minutely due_between");
+    assert_eq!(long_window.len(), 14_400);
+    assert_eq!(long_window.last().copied(), Some(now_2026 + ten_days_ms));
+
     // Daily 09:00 UTC occurrences.
     let anchor = Utc
         .with_ymd_and_hms(2026, 12, 1, 8, 0, 0)

@@ -1102,6 +1102,10 @@ pub(crate) fn next_occurrences(
     )
 }
 
+const MAX_CIVIL_YEAR: i32 = 9_999;
+const MAX_TIMESTAMP_MS: i64 = 253_402_300_799_999; // 9999-12-31T23:59:59.999Z
+const DUE_BETWEEN_MAX_RESULTS: usize = 1_000_000;
+
 pub(crate) fn due_between(
     rrule: &str,
     tz: &str,
@@ -1122,7 +1126,7 @@ pub(crate) fn due_between(
         anchor_ms,
         after_ms,
         Some(up_to_ms),
-        10_000,
+        DUE_BETWEEN_MAX_RESULTS,
         min_interval_minutes,
     )
 }
@@ -1177,8 +1181,7 @@ fn generate_occurrences(
     let mut last_seen_ms: Option<i64> = None;
     let mut last_occurrence_ms: Option<i64> = None;
     let floor_ms: Option<i64> = min_interval_minutes.map(|m| i64::from(m.max(1)) * 60_000);
-    let can_skip_ahead =
-        rule.count.is_none() && min_interval_minutes.is_none() && after_ms > anchor_ms;
+    let skip_target_ms = after_ms.saturating_sub(floor_ms.unwrap_or(0));
 
     let mut accept = |candidate_ms: i64| -> ControlFlow {
         if candidate_ms < anchor_ms {
@@ -1189,7 +1192,7 @@ fn generate_occurrences(
         }
         last_seen_ms = Some(candidate_ms);
         if let (Some(min_gap), Some(prev_occ)) = (floor_ms, last_occurrence_ms)
-            && candidate_ms - prev_occ < min_gap
+            && candidate_ms.saturating_sub(prev_occ) < min_gap
         {
             return ControlFlow::Continue;
         }
@@ -1244,16 +1247,20 @@ fn generate_occurrences(
                     anchor_ms
                 };
                 let mut cur = if rule.count.is_none() && after_ms > base_ms {
-                    let jumps = (after_ms - base_ms).div_euclid(step_ms);
-                    base_ms + jumps * step_ms
+                    let jumps = after_ms.saturating_sub(base_ms).div_euclid(step_ms);
+                    base_ms.saturating_add(jumps.saturating_mul(step_ms))
                 } else {
                     base_ms
                 };
-                for _ in 0..200_000 {
-                    if accept(cur) == ControlFlow::Stop {
+                let max_iters = limit.saturating_add(32).min(2_000_000);
+                for _ in 0..max_iters {
+                    if cur > MAX_TIMESTAMP_MS || accept(cur) == ControlFlow::Stop {
                         break;
                     }
-                    cur = cur.saturating_add(step_ms);
+                    let Some(next_cur) = cur.checked_add(step_ms) else {
+                        break;
+                    };
+                    cur = next_cur;
                 }
             } else {
                 let step_mins = i64::from(rule.interval);
@@ -1265,24 +1272,62 @@ fn generate_occurrences(
                         u32::from(default_second),
                     )
                     .unwrap_or(anchor_naive);
-                let start_idx: i64 = if can_skip_ahead {
-                    let diff_m = (after_ms - anchor_ms).div_euclid(60_000);
-                    (diff_m.div_euclid(step_mins)).saturating_sub(120).max(0)
+                let base_date = base_min.date();
+                let step_at_least_floor =
+                    floor_ms.is_none_or(|fl| step_mins.saturating_mul(60_000) >= fl);
+                let start_day_idx: i64 =
+                    if rule.count.is_none() && step_at_least_floor && skip_target_ms > anchor_ms {
+                        skip_target_ms
+                            .saturating_sub(anchor_ms)
+                            .div_euclid(86_400_000)
+                            .saturating_sub(2)
+                            .max(0)
+                    } else {
+                        0
+                    };
+                let all_hours: Vec<u8> = if rule.by_hour.is_empty() {
+                    (0..=23).collect()
                 } else {
-                    0
+                    rule.by_hour.clone()
                 };
-                for idx in (start_idx..).take(500_000) {
-                    let slot = base_min + Duration::minutes(idx * step_mins);
-                    let h_u8 = u8::try_from(slot.hour()).unwrap_or(0);
-                    let m_u8 = u8::try_from(slot.minute()).unwrap_or(0);
-                    if matches_filters(slot.date(), rule)
-                        && (rule.by_hour.is_empty() || rule.by_hour.contains(&h_u8))
-                        && (rule.by_minute.is_empty() || rule.by_minute.contains(&m_u8))
-                        && let Some(ts) = local_to_millis(zone, slot)
-                    {
-                        for picked in apply_set_pos(&[ts], &rule.by_set_pos) {
-                            if accept(picked) == ControlFlow::Stop {
-                                return Ok(results);
+                let all_minutes: Vec<u8> = if rule.by_minute.is_empty() {
+                    (0..=59).collect()
+                } else {
+                    rule.by_minute.clone()
+                };
+                for day_idx in (start_day_idx..).take(3_000_000) {
+                    let Some(day_delta) = Duration::try_days(day_idx) else {
+                        break;
+                    };
+                    let Some(date) = base_date.checked_add_signed(day_delta) else {
+                        break;
+                    };
+                    if date.year() > MAX_CIVIL_YEAR {
+                        break;
+                    }
+                    if !matches_filters(date, rule) {
+                        continue;
+                    }
+                    for &h in &all_hours {
+                        for &m in &all_minutes {
+                            let Some(t) = NaiveTime::from_hms_opt(
+                                u32::from(h),
+                                u32::from(m),
+                                u32::from(default_second),
+                            ) else {
+                                continue;
+                            };
+                            let slot = date.and_time(t);
+                            let diff_mins = slot.signed_duration_since(base_min).num_minutes();
+                            if diff_mins < 0 || diff_mins.rem_euclid(step_mins) != 0 {
+                                continue;
+                            }
+                            if let Some(ts) = local_to_millis(zone, slot) {
+                                for picked in apply_set_pos(&[ts], &rule.by_set_pos) {
+                                    if accept(picked) == ControlFlow::Stop {
+                                        return Ok(results);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1295,14 +1340,30 @@ fn generate_occurrences(
                 .date()
                 .and_hms_opt(anchor_naive.hour(), 0, 0)
                 .unwrap_or(anchor_naive);
-            let start_idx: i64 = if can_skip_ahead {
-                let diff_h = (after_ms - anchor_ms).div_euclid(3_600_000);
-                (diff_h.div_euclid(step_hours)).saturating_sub(2).max(0)
-            } else {
-                0
-            };
-            for idx in (start_idx..).take(200_000) {
-                let slot_date = base_hour + Duration::hours(idx * step_hours);
+            let step_at_least_floor =
+                floor_ms.is_none_or(|fl| step_hours.saturating_mul(3_600_000) >= fl);
+            let start_idx: i64 =
+                if rule.count.is_none() && step_at_least_floor && skip_target_ms > anchor_ms {
+                    let diff_h = skip_target_ms
+                        .saturating_sub(anchor_ms)
+                        .div_euclid(3_600_000);
+                    (diff_h.div_euclid(step_hours)).saturating_sub(2).max(0)
+                } else {
+                    0
+                };
+            for idx in (start_idx..).take(2_000_000) {
+                let Some(total_h) = idx.checked_mul(step_hours) else {
+                    break;
+                };
+                let Some(delta) = Duration::try_hours(total_h) else {
+                    break;
+                };
+                let Some(slot_date) = base_hour.checked_add_signed(delta) else {
+                    break;
+                };
+                if slot_date.year() > MAX_CIVIL_YEAR {
+                    break;
+                }
                 let h_u8 = u8::try_from(slot_date.hour()).unwrap_or(0);
                 if matches_filters(slot_date.date(), rule)
                     && (rule.by_hour.is_empty() || rule.by_hour.contains(&h_u8))
@@ -1331,14 +1392,30 @@ fn generate_occurrences(
         RruleFreq::Daily => {
             let step_days = i64::from(rule.interval);
             let base_date = anchor_naive.date();
-            let start_idx: i64 = if can_skip_ahead {
-                let diff_d = (after_ms - anchor_ms).div_euclid(86_400_000);
-                (diff_d.div_euclid(step_days)).saturating_sub(2).max(0)
-            } else {
-                0
-            };
-            for idx in (start_idx..).take(100_000) {
-                let date = base_date + Duration::days(idx * step_days);
+            let step_at_least_floor =
+                floor_ms.is_none_or(|fl| step_days.saturating_mul(86_400_000) >= fl);
+            let start_idx: i64 =
+                if rule.count.is_none() && step_at_least_floor && skip_target_ms > anchor_ms {
+                    let diff_d = skip_target_ms
+                        .saturating_sub(anchor_ms)
+                        .div_euclid(86_400_000);
+                    (diff_d.div_euclid(step_days)).saturating_sub(2).max(0)
+                } else {
+                    0
+                };
+            for idx in (start_idx..).take(3_000_000) {
+                let Some(total_d) = idx.checked_mul(step_days) else {
+                    break;
+                };
+                let Some(delta) = Duration::try_days(total_d) else {
+                    break;
+                };
+                let Some(date) = base_date.checked_add_signed(delta) else {
+                    break;
+                };
+                if date.year() > MAX_CIVIL_YEAR {
+                    break;
+                }
                 if matches_filters(date, rule) {
                     let mut candidates = Vec::new();
                     for &h in &hours {
@@ -1375,19 +1452,49 @@ fn generate_occurrences(
             let wkst_mon_offset = to_chrono_weekday(rule.wkst).num_days_from_monday();
             let anchor_mon_offset = anchor_naive.weekday().num_days_from_monday();
             let days_from_wkst = i64::from((anchor_mon_offset + 7 - wkst_mon_offset) % 7);
-            let week_start = anchor_naive.date() - Duration::days(days_from_wkst);
-            let step_weeks = i64::from(rule.interval);
-            let start_idx: i64 = if can_skip_ahead {
-                let diff_w = (after_ms - anchor_ms).div_euclid(7 * 86_400_000);
-                (diff_w.div_euclid(step_weeks)).saturating_sub(2).max(0)
-            } else {
-                0
+            let Some(back_delta) = Duration::try_days(days_from_wkst) else {
+                return Ok(results);
             };
-            for idx in (start_idx..).take(50_000) {
-                let w_start = week_start + Duration::days(idx * step_weeks * 7);
+            let Some(week_start) = anchor_naive.date().checked_sub_signed(back_delta) else {
+                return Ok(results);
+            };
+            let step_weeks = i64::from(rule.interval);
+            let step_at_least_floor =
+                floor_ms.is_none_or(|fl| step_weeks.saturating_mul(7 * 86_400_000) >= fl);
+            let start_idx: i64 =
+                if rule.count.is_none() && step_at_least_floor && skip_target_ms > anchor_ms {
+                    let diff_w = skip_target_ms
+                        .saturating_sub(anchor_ms)
+                        .div_euclid(7 * 86_400_000);
+                    (diff_w.div_euclid(step_weeks)).saturating_sub(2).max(0)
+                } else {
+                    0
+                };
+            for idx in (start_idx..).take(500_000) {
+                let Some(total_d) = idx.checked_mul(step_weeks).and_then(|w| w.checked_mul(7))
+                else {
+                    break;
+                };
+                let Some(delta) = Duration::try_days(total_d) else {
+                    break;
+                };
+                let Some(w_start) = week_start.checked_add_signed(delta) else {
+                    break;
+                };
+                if w_start.year() > MAX_CIVIL_YEAR {
+                    break;
+                }
                 let mut candidates = Vec::new();
                 for offset_d in 0..7_i64 {
-                    let d = w_start + Duration::days(offset_d);
+                    let Some(off_delta) = Duration::try_days(offset_d) else {
+                        break;
+                    };
+                    let Some(d) = w_start.checked_add_signed(off_delta) else {
+                        break;
+                    };
+                    if d.year() > MAX_CIVIL_YEAR {
+                        break;
+                    }
                     if target_days.contains(&d.weekday())
                         && (rule.by_month.is_empty()
                             || rule
@@ -1419,11 +1526,22 @@ fn generate_occurrences(
         }
         RruleFreq::Monthly => {
             let anchor_ym =
-                anchor_naive.year() * 12 + i32::try_from(anchor_naive.month() - 1).unwrap_or(0);
-            let step_months = i32::try_from(rule.interval).unwrap_or(1);
-            for idx in 0..20_000_i32 {
-                let ym = anchor_ym.saturating_add(idx.saturating_mul(step_months));
-                let year = ym.div_euclid(12);
+                i64::from(anchor_naive.year()) * 12 + i64::from(anchor_naive.month() - 1);
+            let step_months = i64::from(rule.interval);
+            for idx in 0..120_000_i64 {
+                let Some(ym) = idx
+                    .checked_mul(step_months)
+                    .and_then(|d| anchor_ym.checked_add(d))
+                else {
+                    break;
+                };
+                let year_i64 = ym.div_euclid(12);
+                if year_i64 > i64::from(MAX_CIVIL_YEAR) {
+                    break;
+                }
+                let Ok(year) = i32::try_from(year_i64) else {
+                    break;
+                };
                 let month = u32::try_from(ym.rem_euclid(12) + 1).unwrap_or(1);
                 if rule.by_month.is_empty()
                     || rule.by_month.contains(&u8::try_from(month).unwrap_or(0))
@@ -1455,10 +1573,21 @@ fn generate_occurrences(
             }
         }
         RruleFreq::Yearly => {
-            let base_year = anchor_naive.year();
-            let step_years = i32::try_from(rule.interval).unwrap_or(1);
-            for idx in 0..5_000_i32 {
-                let year = base_year.saturating_add(idx.saturating_mul(step_years));
+            let base_year = i64::from(anchor_naive.year());
+            let step_years = i64::from(rule.interval);
+            for idx in 0..10_000_i64 {
+                let Some(year_i64) = idx
+                    .checked_mul(step_years)
+                    .and_then(|d| base_year.checked_add(d))
+                else {
+                    break;
+                };
+                if year_i64 > i64::from(MAX_CIVIL_YEAR) {
+                    break;
+                }
+                let Ok(year) = i32::try_from(year_i64) else {
+                    break;
+                };
                 let dates = yearly_dates(year, anchor_naive.month(), anchor_naive.day(), rule);
                 let mut candidates = Vec::new();
                 for d in dates {
