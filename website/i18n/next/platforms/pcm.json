@@ -2,7 +2,7 @@
   "platforms.heading": "Install for your platform",
   "platforms.lead": "Each platform get im own section for di install page, wit di command, wetin go happen next and di first thing to run.",
   "platforms.tile_node": "NVIDIA DGX Spark node wey dey",
-  "platforms.tile_linux": "Client for Linux laptop",
+  "platforms.tile_linux": "Linux node for AMD Ryzen AI Max",
   "platforms.tile_mac": "Client for Mac",
   "platforms.tile_windows": "Client for Windows 11 (preview)",
   "platforms.hardware": "DGX Spark and machines wey fit work with am",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Mac, Windows and Linux machine dem",
+  "platforms.any_note": "Any machine wey get 64 GB or more unified or shared memory.",
+  "platforms.type0": "Mac wey get Apple silicon",
+  "platforms.type1": "Windows PC wey get unified or shared memory",
+  "platforms.type2": "Linux node wey dey AMD Ryzen AI Max, or client for any Linux PC"
 }

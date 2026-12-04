@@ -2,7 +2,7 @@
   "platforms.heading": "మీ ప్లాట్‌ఫారమ్‌పై ఇన్‌స్టాల్ చేయండి",
   "platforms.lead": "ప్రతి ప్లాట్‌ఫామ్‌కు ఇన్‌స్టాల్ పేజీలో ప్రత్యేక విభాగం ఉంది: కమాండ్, తర్వాత ఏమి జరుగుతుంది, మొదట ఏమి నడపాలి.",
   "platforms.tile_node": "NVIDIA DGX Spark నోడ్",
-  "platforms.tile_linux": "Linux ల్యాప్‌టాప్ క్లయింట్",
+  "platforms.tile_linux": "AMD Ryzen AI Max పై Linux నోడ్",
   "platforms.tile_mac": "Mac క్లయింట్",
   "platforms.tile_windows": "Windows 11 క్లయింట్ (ప్రివ్యూ)",
   "platforms.hardware": "DGX Spark మరియు అనుకూల మెషీన్‌లు",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Mac, Windows మరియు Linux యంత్రాలు",
+  "platforms.any_note": "64 GB లేదా అంతకంటే ఎక్కువ యూనిఫైడ్ లేదా షేర్డ్ మెమరీ ఉన్న ఏ యంత్రమైనా.",
+  "platforms.type0": "Apple సిలికాన్ ఉన్న Mac",
+  "platforms.type1": "యూనిఫైడ్ లేదా షేర్డ్ మెమరీ ఉన్న Windows PC",
+  "platforms.type2": "AMD Ryzen AI Max పై Linux నోడ్, లేదా ఏ Linux PC పైనైనా క్లయింట్"
 }

@@ -2,7 +2,7 @@
   "platforms.heading": "Instale na sua plataforma",
   "platforms.lead": "Cada plataforma tem a sua própria seção na página de instalação, com o comando, o que acontece depois e o primeiro comando a executar.",
   "platforms.tile_node": "Nó NVIDIA DGX Spark",
-  "platforms.tile_linux": "Cliente para notebook Linux",
+  "platforms.tile_linux": "Nó Linux em AMD Ryzen AI Max",
   "platforms.tile_mac": "Cliente para Mac",
   "platforms.tile_windows": "Cliente para Windows 11 (prévia)",
   "platforms.hardware": "DGX Spark e máquinas compatíveis",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Máquinas Mac, Windows e Linux",
+  "platforms.any_note": "Qualquer máquina com 64 GB ou mais de memória unificada ou compartilhada.",
+  "platforms.type0": "Mac com chip Apple",
+  "platforms.type1": "PC com Windows e memória unificada ou compartilhada",
+  "platforms.type2": "Nó Linux em AMD Ryzen AI Max, ou cliente em qualquer PC Linux"
 }

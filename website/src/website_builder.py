@@ -737,9 +737,14 @@ class WebsiteBuilder:
                 )
             height = int(mark["render_height_px"])
             width = round(height * mark["width"] / mark["height"])
+            note = (
+                f'<span class="maker-note">{html.escape(mark["note"])}</span>'
+                if mark.get("note")
+                else ""
+            )
             items.append(
                 f'<li class="maker"><img class="maker-logo" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
-                f'width="{width}" height="{height}"></li>'
+                f'width="{width}" height="{height}">{note}</li>'
             )
         return "\n".join(items)
 

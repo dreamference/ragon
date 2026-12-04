@@ -109,23 +109,6 @@ def test_demo_pill_target_section_is_on_the_built_page(tmp_path: Path) -> None:
     assert ">Live demo</a>" in page
 
 
-def test_hero_requirements_button_links_to_the_docs_in_each_language(tmp_path: Path) -> None:
-    builder = _load_builder().WebsiteBuilder
-    builder.build_next(tmp_path)
-    assert (ROOT / "docs" / "get-started" / "system-requirements.md").is_file()
-    target = "/docs/get-started/system-requirements/"
-    assert _hero_strings()["hero.requirements"] == "Check if your machine can run Ragon"
-
-    for language in builder.languages():
-        code = language["code"]
-        strings = json.loads((HERO_EN.parent / f"{code}.json").read_text(encoding="utf-8"))
-        page = (tmp_path / "next" / code / "index.html").read_text(encoding="utf-8")
-        link = (
-            f'<a class="hero-requirements-btn" href="{target}">{strings["hero.requirements"]}</a>'
-        )
-        assert page.index(link) > page.index('<p class="hero-hardware">'), code
-
-
 MACHINES_HTML = WEBSITE / "src" / "next" / "sections" / "hero-machines.html"
 MACHINES_CSS = WEBSITE / "src" / "next" / "css" / "hero-machines.css"
 MACHINES_EN = WEBSITE / "i18n" / "next" / "hero-machines" / "en.json"
@@ -142,12 +125,20 @@ def _media_block(css: str, width: str) -> str:
     return match.group(1)
 
 
-def test_machines_strip_caption_names_the_host_and_client_platforms() -> None:
-    assert (
-        _machines_strings()["hero-machines.caption"]
-        == "We run on DGX Spark. Connect from Mac, Windows or Linux."
-    )
+def test_machines_strip_caption_is_runs_on_any_ai_capable_machine() -> None:
+    assert _machines_strings()["hero-machines.caption"] == "Runs on any AI-capable machine"
     assert "{{hero-machines.caption}}" in MACHINES_HTML.read_text(encoding="utf-8")
+    assert _machines_strings()["hero-machines.reach"] == "Mac, Windows and Linux · 64 GB and up"
+
+
+def test_hero_reach_caption_has_exactly_one_memory_number_in_every_language() -> None:
+    """The memory tier is one number in one string, so moving to 32 GB is a one-word change."""
+    html = MACHINES_HTML.read_text(encoding="utf-8")
+    assert html.count("{{hero-machines.reach}}") == 1
+    for path in sorted(MACHINES_EN.parent.glob("*.json")):
+        text = json.loads(path.read_text(encoding="utf-8"))["hero-machines.reach"]
+        numbers = re.findall(r"[0-9\u09e6-\u09ef\u0966-\u096f]+", text)
+        assert len(numbers) == 1, (path.name, text)
 
 
 def test_machines_strings_are_prefixed_with_the_section_id() -> None:

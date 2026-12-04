@@ -15,7 +15,7 @@
   "compare.ragon.cost": "Babu kuɗi ga kowane token; kuɗin shi ne na'urar da wutarta.",
   "compare.ragon.offline": "Eh, yana aiki gaba ɗaya a kan na'urarka.",
   "compare.ragon.open": "Eh, GNU Affero General Public License v3 ko na baya.",
-  "compare.ragon.platforms": "DGX Spark da na'urori masu dacewa; clients a kan Linux, Mac da Windows 11 (samfoti).",
+  "compare.ragon.platforms": "Na'urorin Mac, Windows da Linux masu ƙwaƙwalwar haɗaka ko ta rabawa ta 64 GB ko fiye, har da DGX Spark da na'urori masu dacewa.",
   "compare.claude.where": "Manhajar tana aiki a cikin gida kuma tana aika bayanai ta hanyar sadarwa zuwa samfurin.",
   "compare.claude.leaves": "Duk prompts da fitowar samfurin, ta TLS; an bayyana ma'aunin amfani da rahotannin kuskure a cikin tushe.",
   "compare.claude.account": "Asusun Pro, Max, Ultra, Team, Enterprise ko Console.",

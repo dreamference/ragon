@@ -15,7 +15,7 @@
   "compare.ragon.cost": "Tanpa biaya per token; biayanya adalah mesin dan dayanya.",
   "compare.ragon.offline": "Ya, berjalan sepenuhnya di mesin Anda.",
   "compare.ragon.open": "Ya, GNU Affero General Public License v3 atau yang lebih baru.",
-  "compare.ragon.platforms": "DGX Spark dan mesin yang kompatibel; klien di Linux, Mac, dan Windows 11 (pratinjau).",
+  "compare.ragon.platforms": "Mesin Mac, Windows, dan Linux dengan memori terpadu atau bersama 64 GB atau lebih, termasuk DGX Spark dan mesin yang kompatibel.",
   "compare.claude.where": "Aplikasi berjalan secara lokal dan mengirim data melalui jaringan ke model.",
   "compare.claude.leaves": "Semua prompt dan keluaran model, melalui TLS; metrik penggunaan dan laporan kesalahan dijelaskan di sumber.",
   "compare.claude.account": "Akun Pro, Max, Ultra, Team, Enterprise, atau Console.",

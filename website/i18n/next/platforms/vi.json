@@ -2,7 +2,7 @@
   "platforms.heading": "Cài đặt trên nền tảng của bạn",
   "platforms.lead": "Mỗi nền tảng có một phần riêng trên trang cài đặt, gồm lệnh, điều xảy ra tiếp theo và lệnh đầu tiên cần chạy.",
   "platforms.tile_node": "Nút NVIDIA DGX Spark",
-  "platforms.tile_linux": "Máy tính xách tay Linux",
+  "platforms.tile_linux": "Nút Linux trên AMD Ryzen AI Max",
   "platforms.tile_mac": "Máy Mac",
   "platforms.tile_windows": "Máy Windows 11 (bản xem trước)",
   "platforms.hardware": "DGX Spark và các máy tương thích",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Máy Mac, Windows và Linux",
+  "platforms.any_note": "Mọi máy có từ 64 GB bộ nhớ hợp nhất hoặc dùng chung trở lên.",
+  "platforms.type0": "Mac dùng chip Apple",
+  "platforms.type1": "PC Windows có bộ nhớ hợp nhất hoặc dùng chung",
+  "platforms.type2": "Nút Linux trên AMD Ryzen AI Max, hoặc máy khách trên mọi PC Linux"
 }

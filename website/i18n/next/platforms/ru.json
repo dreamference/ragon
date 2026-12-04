@@ -2,7 +2,7 @@
   "platforms.heading": "Установка на вашей платформе",
   "platforms.lead": "У каждой платформы есть свой раздел на странице установки: команда, что происходит дальше и что запустить первым.",
   "platforms.tile_node": "Узел NVIDIA DGX Spark",
-  "platforms.tile_linux": "Клиент для ноутбука на Linux",
+  "platforms.tile_linux": "Узел Linux на AMD Ryzen AI Max",
   "platforms.tile_mac": "Клиент для Mac",
   "platforms.tile_windows": "Клиент для Windows 11 (превью)",
   "platforms.hardware": "DGX Spark и совместимые машины",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Компьютеры Mac, Windows и Linux",
+  "platforms.any_note": "Любой компьютер с 64 ГБ или более единой или общей памяти.",
+  "platforms.type0": "Mac с чипом Apple",
+  "platforms.type1": "ПК с Windows и единой или общей памятью",
+  "platforms.type2": "Узел Linux на AMD Ryzen AI Max или клиент на любом ПК с Linux"
 }

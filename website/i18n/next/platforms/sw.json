@@ -2,7 +2,7 @@
   "platforms.heading": "Sakinisha kwenye jukwaa lako",
   "platforms.lead": "Kila jukwaa lina sehemu yake kwenye ukurasa wa usakinishaji, ikiwa na amri, kinachotokea baadaye, na amri ya kwanza ya kuendesha.",
   "platforms.tile_node": "Nodi ya NVIDIA DGX Spark",
-  "platforms.tile_linux": "Mteja wa kompyuta ndogo ya Linux",
+  "platforms.tile_linux": "Nodi ya Linux kwenye AMD Ryzen AI Max",
   "platforms.tile_mac": "Mteja wa Mac",
   "platforms.tile_windows": "Mteja wa Windows 11 (onyesho la awali)",
   "platforms.hardware": "DGX Spark na mashine zinazooana",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Kompyuta za Mac, Windows na Linux",
+  "platforms.any_note": "Kompyuta yoyote yenye kumbukumbu ya pamoja au iliyounganishwa ya GB 64 au zaidi.",
+  "platforms.type0": "Mac yenye chipu ya Apple",
+  "platforms.type1": "Kompyuta ya Windows yenye kumbukumbu ya pamoja au iliyounganishwa",
+  "platforms.type2": "Nodi ya Linux kwenye AMD Ryzen AI Max, au mteja kwenye PC yoyote ya Linux"
 }

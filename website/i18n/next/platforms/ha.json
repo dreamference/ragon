@@ -2,7 +2,7 @@
   "platforms.heading": "Shigar a dandalinka",
   "platforms.lead": "Kowane dandamali yana da sashensa a shafin shigarwa, tare da umarnin, abin da zai faru bayan haka, da umarnin farko da za a gudanar.",
   "platforms.tile_node": "Nodin NVIDIA DGX Spark",
-  "platforms.tile_linux": "Kwamfutar tafi-da-gidanka ta Linux",
+  "platforms.tile_linux": "Nodi na Linux akan AMD Ryzen AI Max",
   "platforms.tile_mac": "Abokin ciniki na Mac",
   "platforms.tile_windows": "Abokin ciniki na Windows 11 (samfoti)",
   "platforms.hardware": "DGX Spark da na'urori masu dacewa",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Na'urorin Mac, Windows da Linux",
+  "platforms.any_note": "Kowace na'ura mai ƙwaƙwalwar haɗaka ko ta rabawa ta 64 GB ko fiye.",
+  "platforms.type0": "Mac mai guntun Apple",
+  "platforms.type1": "Kwamfutar Windows mai ƙwaƙwalwar haɗaka ko ta rabawa",
+  "platforms.type2": "Nodi na Linux akan AMD Ryzen AI Max, ko abokin ciniki akan kowane PC na Linux"
 }

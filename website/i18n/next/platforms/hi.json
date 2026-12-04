@@ -2,7 +2,7 @@
   "platforms.heading": "अपने प्लेटफ़ॉर्म पर इंस्टॉल करें",
   "platforms.lead": "हर प्लेटफ़ॉर्म का इंस्टॉल पेज पर अपना अलग खंड है, जिसमें कमांड, आगे क्या होता है और पहले क्या चलाना है, दिया है।",
   "platforms.tile_node": "NVIDIA DGX Spark नोड",
-  "platforms.tile_linux": "Linux लैपटॉप क्लाइंट",
+  "platforms.tile_linux": "AMD Ryzen AI Max पर Linux नोड",
   "platforms.tile_mac": "Mac क्लाइंट",
   "platforms.tile_windows": "Windows 11 क्लाइंट (प्रिव्यू)",
   "platforms.hardware": "DGX Spark और संगत मशीनें",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Mac, Windows और Linux मशीनें",
+  "platforms.any_note": "64 GB या उससे अधिक यूनिफ़ाइड या साझा मेमोरी वाली कोई भी मशीन।",
+  "platforms.type0": "Apple सिलिकॉन वाला Mac",
+  "platforms.type1": "यूनिफ़ाइड या साझा मेमोरी वाला Windows PC",
+  "platforms.type2": "AMD Ryzen AI Max पर Linux नोड, या किसी भी Linux PC पर क्लाइंट"
 }

@@ -2,7 +2,7 @@
   "platforms.heading": "Instal di platform Anda",
   "platforms.lead": "Setiap platform punya bagian sendiri di halaman instalasi, berisi perintah, apa yang terjadi berikutnya, dan perintah pertama yang dijalankan.",
   "platforms.tile_node": "Node NVIDIA DGX Spark",
-  "platforms.tile_linux": "Klien laptop Linux",
+  "platforms.tile_linux": "Node Linux di AMD Ryzen AI Max",
   "platforms.tile_mac": "Klien Mac",
   "platforms.tile_windows": "Klien Windows 11 (pratinjau)",
   "platforms.hardware": "DGX Spark dan mesin yang kompatibel",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Mesin Mac, Windows, dan Linux",
+  "platforms.any_note": "Mesin apa pun dengan memori terpadu atau bersama 64 GB atau lebih.",
+  "platforms.type0": "Mac dengan chip Apple",
+  "platforms.type1": "PC Windows dengan memori terpadu atau bersama",
+  "platforms.type2": "Node Linux di AMD Ryzen AI Max, atau klien di PC Linux mana pun"
 }

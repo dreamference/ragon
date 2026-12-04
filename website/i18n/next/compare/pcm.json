@@ -15,7 +15,7 @@
   "compare.ragon.cost": "No per-token charge; the cost na the machine and im power.",
   "compare.ragon.offline": "Yes, e dey run all for your machine.",
   "compare.ragon.open": "Yes, GNU Affero General Public License v3 or later.",
-  "compare.ragon.platforms": "DGX Spark and compatible machines; clients wey dey Linux, Mac and Windows 11 (preview).",
+  "compare.ragon.platforms": "Mac, Windows and Linux machines wey get 64 GB or more unified or shared memory, including DGX Spark and machines wey fit work with am.",
   "compare.claude.where": "The app dey run for your machine and e dey send data go the model through network.",
   "compare.claude.leaves": "All prompts and model outputs, through TLS; usage metrics and error reports dey described for the source.",
   "compare.claude.account": "Na Pro, Max, Ultra, Team, Enterprise or Console account you need.",

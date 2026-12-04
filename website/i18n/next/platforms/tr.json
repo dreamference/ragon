@@ -2,7 +2,7 @@
   "platforms.heading": "Platformunuza kurun",
   "platforms.lead": "Her platformun kurulum sayfasında kendi bölümü vardır: komut, sonrasında ne olduğu ve çalıştırılacak ilk komut.",
   "platforms.tile_node": "NVIDIA DGX Spark düğümü",
-  "platforms.tile_linux": "Linux dizüstü istemcisi",
+  "platforms.tile_linux": "AMD Ryzen AI Max üzerinde Linux düğümü",
   "platforms.tile_mac": "Mac istemcisi",
   "platforms.tile_windows": "Windows 11 istemcisi (önizleme)",
   "platforms.hardware": "DGX Spark ve uyumlu makineler",
@@ -14,5 +14,10 @@
   "platforms.node4": "Gigabyte AI TOP ATOM",
   "platforms.node5": "HP ZGX Nano",
   "platforms.node6": "Lenovo ThinkStation PGX",
-  "platforms.node7": "MSI EdgeXpert"
+  "platforms.node7": "MSI EdgeXpert",
+  "platforms.any_heading": "Mac, Windows ve Linux makineleri",
+  "platforms.any_note": "64 GB veya daha fazla birleşik ya da paylaşımlı belleğe sahip her makine.",
+  "platforms.type0": "Apple silikonlu Mac",
+  "platforms.type1": "Birleşik veya paylaşımlı belleğe sahip Windows bilgisayar",
+  "platforms.type2": "AMD Ryzen AI Max üzerinde Linux düğümü veya herhangi bir Linux PC'de istemci"
 }
