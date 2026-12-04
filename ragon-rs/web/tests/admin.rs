@@ -21,6 +21,7 @@ use ragon_web_server::admin::AuditSink;
 use ragon_web_server::admin::Directory;
 use ragon_web_server::admin::Fleet;
 use ragon_web_server::admin::Interface;
+use ragon_web_server::admin::KeyStore;
 use ragon_web_server::admin::Keys;
 use ragon_web_server::admin::NodeInfo;
 use ragon_web_server::admin::RunAnswer;
@@ -450,6 +451,32 @@ async fn an_admin_key_passes_only_for_its_actions() {
     // A key whose admin was demoted stops at once.
     env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "user", "key_name": "ci" }));
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 7)).as_token("tok-key")).await.1, NOT_FOUND);
+}
+
+// T25: the key store.
+
+#[tokio::test]
+async fn t25_a_minted_key_runs_its_set_until_it_expires_and_dies_with_its_admin() {
+    let env = env("t25-store", true, &[]).await;
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    let catalogue = &env.server.policy.admin_actions;
+    let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+    assert!(store.mint(catalogue, "u1", "ci", &set(&["node.user.invite"]), "1d").is_err());
+    store.mint(catalogue, "u1", "ci", &set(&["dashboard.summary", "chat.stop"]), "1h").unwrap();
+    let keys = store.clone();
+    env.server.admin.set_parts(move |parts| parts.keys = keys);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)).as_token("tok-key")).await.0, StatusCode::OK);
+    assert_eq!(last_audit(&env)["key"], "ci");
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "node.user.list", json!({ "sessions": false }), 2)).as_token("tok-key")).await.0, StatusCode::FORBIDDEN);
+    // Risky: at the node or on the LAN, never over the overlay.
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 3)).as_token("tok-key").from("100.101.102.103")).await.0, StatusCode::FORBIDDEN);
+    // Its admin demoted: dead at once, then revoked and expired stay dead.
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "user", "key_name": "ci" }));
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 4)).as_token("tok-key")).await.1, NOT_FOUND);
+    env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci" }));
+    env.server.admin.clock.advance(3601);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 5)).as_token("tok-key")).await.0, StatusCode::FORBIDDEN);
 }
 
 // T6: accounts off.

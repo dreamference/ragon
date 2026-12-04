@@ -21,6 +21,7 @@ mod arrival;
 mod audit;
 pub mod hop;
 pub mod jobs;
+pub mod keys;
 mod lock;
 pub mod placement;
 mod seams;
@@ -54,6 +55,7 @@ pub use audit::AuditFile;
 pub use audit::AuditSink;
 pub use audit::SECRET;
 pub use jobs::JobBoard;
+pub use keys::KeyStore;
 pub use jobs::JobError;
 pub use jobs::NO_CANCEL;
 pub use jobs::LogChunk;
@@ -141,7 +143,7 @@ impl Admin {
                 runner: Arc::new(seams::NoRunner),
                 step_up: Arc::new(crate::auth::StepUps::new(clock.clone())),
                 fleet: Arc::new(LocalNode),
-                keys: Arc::new(seams::NoKeys),
+                keys: Arc::new(KeyStore::new(clock.clone(), KeyStore::default_path())),
                 directory: Arc::new(seams::NoDirectory),
                 audit,
             }),
