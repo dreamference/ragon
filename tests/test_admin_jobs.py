@@ -8,8 +8,10 @@ import importlib
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -593,6 +595,52 @@ def test_the_log_keeps_its_end_under_the_cap(manager):
     assert len(text) <= 1000 and text.endswith("line 000999\n") and text.startswith("line ")
     assert not AdminJobs.cap_log(record["id"], cap=1000)
     assert jobs_module.LOG_CAP_BYTES == 5 * 1024 * 1024
+
+
+def test_capping_preserves_a_concurrent_log_hook_append(manager, monkeypatch):
+    job_id = start()["id"]
+    path = AdminJobs.job_dir(job_id) / jobs_module.LOG_FILE
+    path.write_text("old line\n" * 200 + "recent line\n")
+    writer_ready = Event()
+    lock = jobs_module.FileLock.lock
+    open_path = Path.open
+
+    def observe_contention(handle, wait=True):
+        try:
+            lock(handle, wait=False)
+        except BlockingIOError:
+            writer_ready.set()
+            lock(handle, wait=wait)
+
+    def append_line():
+        try:
+            AdminJobs.log_hook(job_id)("concurrent line")
+        finally:
+            writer_ready.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def open_log(self, *args, **kwargs):
+            handle = open_path(self, *args, **kwargs)
+            if self == path and args == ("r+b",):
+                write = handle.write
+
+                def write_after_append_attempt(data):
+                    # The capper has read the tail. Let the writer reach the lock or finish.
+                    pending.append(pool.submit(append_line))
+                    assert writer_ready.wait(timeout=5)
+                    return write(data)
+
+                monkeypatch.setattr(handle, "write", write_after_append_attempt)
+            return handle
+
+        pending = []
+        monkeypatch.setattr(Path, "open", open_log)
+        monkeypatch.setattr(jobs_module.FileLock, "lock", observe_contention)
+        assert AdminJobs.cap_log(job_id, cap=1000)
+        pending[0].result(timeout=5)
+
+    assert path.read_text().endswith("recent line\nconcurrent line\n")
 
 
 def test_the_log_hook_applies_the_five_megabyte_cap(manager, monkeypatch):
