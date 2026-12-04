@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
+from dreamference.admin.backups import AdminBackups
 from dreamference.admin.catalogue import AdminRefusalError
 
 # English source of every sentence the page shows; the keys are what A3's table will take over.
@@ -50,6 +51,7 @@ TEXT: Final[dict[str, str]] = {
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 DASHBOARD: Final[str] = "dashboard.summary"
+BACKUP_PREFIX: Final[str] = "backup."
 LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
 OP_SHOW: Final[str] = "show"
@@ -133,7 +135,13 @@ class AdminRunner:
 
     # Actions with their own result function, added to the built-in ones; the rest go through
     # the parser's Namespace.
-    HANDLERS: ClassVar[dict[str, Handler]] = {}
+    HANDLERS: ClassVar[dict[str, Handler]] = AdminBackups.runner_handlers()
+
+    @classmethod
+    def _effective_lists(cls, action: str, lists: Mapping[str, Any] | None) -> dict[str, Any]:
+        if action.startswith(BACKUP_PREFIX):
+            return {**AdminBackups().lists(), **dict(lists or {})}
+        return dict(lists or {})
 
     @classmethod
     def handler(cls, action: str) -> Handler | None:
@@ -461,14 +469,15 @@ class AdminRunner:
         section = catalogue.load_catalogue()
         if action not in section["actions"]:
             return cls._refused(cls._text("unknown_action"), refused="unknown_action")
+        effective_lists = cls._effective_lists(action, lists)
         try:
-            catalogue.vet_action_inputs(action, inputs, dict(lists or {}), section)
+            catalogue.vet_action_inputs(action, inputs, effective_lists, section)
         except AdminRefusalError as error:
             return cls._refused(str(error), refused="inputs")
         if request.get("op") == OP_SHOW:
             return cls._show(action, inputs)
         blocked = cls._blocked(action, inputs, section, platform, airgapped)
-        blocked = blocked or cls._unsafe_inputs(action, inputs, dict(lists or {}), section)
+        blocked = blocked or cls._unsafe_inputs(action, inputs, effective_lists, section)
         if blocked is not None:
             return blocked
         return cls._execute(action, inputs, section["actions"][action]["inputs"])
@@ -576,6 +585,8 @@ class AdminRunner:
             sink.flush()
             sink.seek(0)
             text = sink.read()
+        if result.get("ok") is False:
+            ok = False
         hidden = [*secrets, *[str(v) for v in bag.values()]]
         log = cls._clean(text, hidden)
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
