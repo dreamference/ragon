@@ -3953,7 +3953,12 @@ def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(cap
         assert NodeSettings.role() == case["role"], case["name"]
         assert NodeSettings.pinned_primary() == case["primary_id"], case["name"]
         err = capsys.readouterr().err
-        if case["name"] in {"malformed", "invalid_utf8", "unpaired_surrogate"}:
+        if case["name"] in {
+            "malformed",
+            "invalid_utf8",
+            "unpaired_surrogate",
+            "overwritten_value_too_deep",
+        }:
             assert "malformed" in err and "single" in err
         else:
             assert err == "", case["name"]
