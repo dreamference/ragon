@@ -1,6 +1,6 @@
 use ragon_node_monitor::{
-    Config, collect, host::RealHost, metrics, sampler::Sampler, status_json, status_text,
-    store::Store,
+    Config, child_probe, collect, host::RealHost, metrics, sampler::Sampler, status_json,
+    status_text, store::Store,
 };
 use std::path::PathBuf;
 
@@ -12,6 +12,10 @@ const USAGE: &str =
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == child_probe::COMMAND) {
+        std::process::exit(i32::from(child_probe::worker(args).is_err()));
+    }
     std::process::exit(run(std::env::args().skip(1).collect()));
 }
 

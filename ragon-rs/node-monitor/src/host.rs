@@ -1,6 +1,8 @@
 //! The only way the probes reach the machine: a file read, a command, a loopback HTTP GET and
 //! `statvfs`. Tests implement `Host` with recorded bodies (`crate::fake`).
 
+use crate::backup::Source;
+use crate::child_probe::{self, ProbeChild};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -71,6 +73,10 @@ pub trait Host {
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>>;
     /// Stream unsorted backup names, reporting errors that make the listing incomplete.
     fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>>;
+    /// Starts one worker for all backup sources on a network mount.
+    fn start_backup_probe(&self, _sources: &[Source]) -> io::Result<Box<dyn ProbeChild>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// Seconds since the Unix epoch.
     fn now_unix(&self) -> u64;
     /// Whether a kernel PSI trigger can be armed on /proc/pressure/memory (§3.5).
@@ -135,6 +141,10 @@ pub struct RealHost {
 }
 
 impl Host for RealHost {
+    fn start_backup_probe(&self, sources: &[Source]) -> io::Result<Box<dyn ProbeChild>> {
+        child_probe::spawn(self, sources)
+    }
+
     fn read_file(&self, path: &str) -> io::Result<String> {
         std::fs::read_to_string(self.root.join(path.trim_start_matches('/')))
     }
