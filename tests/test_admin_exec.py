@@ -554,7 +554,10 @@ def test_a28_adapter_actions_run_structured_and_scrub_token(monkeypatch):
 
     def fake_install(cls, spec, repo, base, confirm=None, token=None):
         seen_tokens.append(token)
-        assert confirm is None or confirm(None) is True
+        from types import SimpleNamespace
+
+        assert repo == "org/custom-adapter@" + "a" * 40
+        assert confirm is not None and confirm(SimpleNamespace(name="custom"))
         entry = {
             "name": spec or "custom",
             "version": "1.2.0",
@@ -592,6 +595,8 @@ def test_a28_adapter_actions_run_structured_and_scrub_token(monkeypatch):
             "action": "adapter.install",
             "inputs": {
                 "repo": "org/custom-adapter",
+                "commit": "a" * 40,
+                "confirmation": "custom",
                 "thirdParty": True,
                 "hfToken": "hf_TOPSECRET_42",
             },
@@ -634,3 +639,51 @@ def test_a28_adapter_actions_run_structured_and_scrub_token(monkeypatch):
     assert removed["ok"] is True
     assert removed["fields"] == {"removed": "custom"}
     assert withdrawn == ["custom"]
+
+
+def test_a28_inspection_returns_checkpoint_details(monkeypatch, tmp_path):
+    from dreamference.hardware import ModelDownloader, ModelMatrixRegistry
+
+    key = "qwen3.8-27b-nvfp4-dflash2"
+    repo = ModelMatrixRegistry.resolve_hf_repo(key)
+    snapshot = tmp_path / "snapshots" / "revision"
+    snapshot.mkdir(parents=True)
+    (snapshot / "config.json").write_text(
+        '{"architectures":["QwenForCausalLM"],"quantization_config":{"quant_method":"nvfp4"}}'
+    )
+    (snapshot / "weights.safetensors").write_bytes(b"weights")
+    monkeypatch.setattr(ModelDownloader, "get_model_snapshot_dir", lambda key: snapshot)
+    monkeypatch.setattr(
+        DreamferenceCLIController,
+        "_inspect_resolve_model",
+        lambda session, host, configured: (repo, "262144"),
+    )
+    result = AdminRunner.run(
+        {"action": "main-model.inspect", "inputs": {"deep": False}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert result["ok"] is True
+    assert result["fields"] == {
+        "model": repo,
+        "architecture": ["QwenForCausalLM"],
+        "sizeBytes": 7 + (snapshot / "config.json").stat().st_size,
+        "context": "262144",
+        "quantization": {"quant_method": "nvfp4"},
+        "drafter": ModelMatrixRegistry.get_speculative_draft_repo(key),
+    }
+
+
+def test_a28_cache_clear_reports_bytes_freed(monkeypatch, tmp_path):
+    from dreamference.hardware import ModelDownloader
+
+    hub, tensorizer = tmp_path / "hub", tmp_path / "tensorizer"
+    for folder, data in ((hub, b"weights"), (tensorizer, b"tensor")):
+        folder.mkdir()
+        (folder / "blob").write_bytes(data)
+    monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", lambda: hub)
+    monkeypatch.setattr(ModelDownloader, "get_tensorizer_cache_dir", lambda: tensorizer)
+    for action, expected in (("clear.tensorize-cache", 6), ("clear.model-cache", 7)):
+        result = AdminRunner.run({"action": action}, platform="linux", airgapped=False)
+        assert result["ok"] is True
+        assert result["fields"] == {"bytesFreed": expected}

@@ -1493,6 +1493,8 @@
         "action": "adapter.install",
         "inputs": {
           "repo": "owner/adapter",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "confirmation": "adapter",
           "thirdParty": true
         },
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
@@ -1500,6 +1502,21 @@
       "accept": true,
       "risk": "risky",
       "network": true
+    },
+    {
+      "name": "refuse an adapter branch in place of its commit",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "adapter.install",
+        "inputs": {
+          "repo": "owner/adapter",
+          "commit": "main",
+          "thirdParty": false
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
     },
     {
       "name": "install an adapter from a bad repo",

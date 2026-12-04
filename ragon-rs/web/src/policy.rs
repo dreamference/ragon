@@ -767,6 +767,7 @@ admin_pattern!(USERNAME, r"^[A-Za-z0-9._-]{1,32}$");
 admin_pattern!(HASH, r"^[0-9a-f]{64}$");
 admin_pattern!(PHONE, r"^\+[0-9]{6,15}$");
 admin_pattern!(MEMORY, r"^[1-9][0-9]{0,3}G$");
+admin_pattern!(COMMIT, r"^[0-9a-f]{40}$");
 admin_pattern!(SWE_INSTANCE, r"^[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,100}-[0-9]{1,7}$");
 admin_pattern!(ID, r"^[A-Za-z0-9._-]{1,128}$");
 admin_pattern!(DURATION, r"^([1-9][0-9]{0,5})([smhd])$");
@@ -788,6 +789,7 @@ fn admin_pattern_of(kind: &str) -> Option<&'static std::sync::LazyLock<regex::Re
         "nodeId" | "uuid" => &UUID,
         "jobId" => &JOB_ID,
         "hash" => &HASH,
+        "commit" => &COMMIT,
         "phone" => &PHONE,
         "memory" => &MEMORY,
         "sweInstance" => &SWE_INSTANCE,

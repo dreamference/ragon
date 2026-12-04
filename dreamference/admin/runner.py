@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -24,10 +25,15 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
-from typing import Any, ClassVar, Final, TextIO
+from pathlib import Path
+from threading import Event, Thread
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
+
+if TYPE_CHECKING:
+    from dreamference.config import DreamferenceConfig
 
 # English source of every sentence the page shows; the keys are what A3's table will take over.
 TEXT: Final[dict[str, str]] = {
@@ -70,6 +76,24 @@ ADAPTER_LIST: Final[str] = "adapter.list"
 ADAPTER_INSTALL: Final[str] = "adapter.install"
 ADAPTER_REMOVE: Final[str] = "adapter.remove"
 ADAPTER_VERIFY: Final[str] = "adapter.verify"
+MODEL_DOWNLOAD: Final[str] = "model.download"
+MODEL_INSPECT: Final[str] = "main-model.inspect"
+MODEL_SYNC: Final[str] = "node.sync-model"
+MODEL_CACHE_CLEAR: Final[str] = "clear.model-cache"
+TENSORIZE_CACHE_CLEAR: Final[str] = "clear.tensorize-cache"
+MODELS_JOBS: Final = frozenset(
+    {
+        MODEL_DOWNLOAD,
+        MODEL_INSPECT,
+        MODEL_SYNC,
+        MODEL_CACHE_CLEAR,
+        TENSORIZE_CACHE_CLEAR,
+        ADAPTER_INSTALL,
+        ADAPTER_VERIFY,
+    }
+)
+GIT_BLOB_HASH_LENGTH: Final[int] = 40
+_CACHE_CHECKSUM: Final = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 BYTES_STEP: Final[int] = 1000
 HOST_RESERVE_GB: Final[float] = 12.0
 REFUSED_KEY: Final[str] = "refused"
@@ -155,6 +179,10 @@ class AdminRunner:
         "admin_runner_once", default=None
     )
 
+    _progress: ClassVar[contextvars.ContextVar[Callable[..., None] | None]] = (
+        contextvars.ContextVar("admin_runner_progress", default=None)
+    )
+
     # Actions with their own result function, added to the built-in ones; the rest go through
     # the parser's Namespace.
     HANDLERS: ClassVar[dict[str, Handler]] = {}
@@ -165,6 +193,11 @@ class AdminRunner:
         builtin: dict[str, Handler] = {
             DASHBOARD: cls.dashboard_summary,
             MODEL_LIST: cls.model_list,
+            MODEL_DOWNLOAD: cls.model_download,
+            MODEL_INSPECT: cls.main_model_inspect,
+            MODEL_SYNC: cls.model_sync,
+            MODEL_CACHE_CLEAR: cls.model_cache_clear,
+            TENSORIZE_CACHE_CLEAR: cls.tensorize_cache_clear,
             MAIN_MODEL_SET: cls.main_model_set,
             ADAPTER_LIST: cls.adapter_list,
             ADAPTER_INSTALL: cls.adapter_install,
@@ -397,6 +430,12 @@ class AdminRunner:
         if chain is None:
             raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')}")
         last = chain[-1][0]
+        if action == ADAPTER_INSTALL:
+            inputs = dict(inputs)
+            commit = inputs.pop("commit", None)
+            inputs.pop("confirmation", None)  # The CLI prompts for the manifest name.
+            if inputs.get("repo"):
+                inputs["repo"] = f"{inputs['repo']}@{commit or '<commit>'}"
         spec = catalogue.load_catalogue()["actions"][action]["inputs"]
         words = ["ragon-admin", *action.split(".")]
         positional: list[str] = []
@@ -503,6 +542,48 @@ class AdminRunner:
         if blocked is not None:
             return blocked
         return cls._execute(action, inputs, section["actions"][action]["inputs"])
+
+    @classmethod
+    def run_job(cls, job_id: str) -> int:
+        """Executes a queued Models action inside its Admin job unit."""
+        from dreamference.admin.jobs import AdminJobs
+        from dreamference.hardware.adapter_catalog import AdapterCatalog
+        from dreamference.hardware.adapter_store import AdapterStore
+        from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+        from dreamference.node.node_pairing import NodePairing
+
+        record = AdminJobs.read(job_id)
+        if not record:
+            return 1
+        action = record["action"]
+
+        def execute(inputs: dict[str, Any], progress: Callable[..., None], log: Callable) -> dict:
+            lists: dict[str, Any] = {}
+            if action not in MODELS_JOBS:
+                return cls._refused(cls._text("not_wired"), greyed=True)
+            if action == MODEL_SYNC:
+                lists = {
+                    "model.list": [
+                        key
+                        for key in ModelMatrixRegistry.MATRIX
+                        if ModelMatrixRegistry.is_offered(key)
+                    ],
+                    "node.list": [node["name"] for node in NodePairing.paired()],
+                }
+            elif action == ADAPTER_INSTALL and inputs.get("name"):
+                lists["adapter.available"] = [row["name"] for row in AdapterCatalog.available()]
+            elif action == ADAPTER_VERIFY:
+                lists["adapter.list"] = list(AdapterStore.entries())
+            token = cls._progress.set(progress)
+            try:
+                result = cls.run({"action": action, "inputs": inputs}, lists=lists)
+                for line in result.pop("log", []):
+                    log(line)
+                return result
+            finally:
+                cls._progress.reset(token)
+
+        return AdminJobs.execute(job_id, execute)
 
     @classmethod
     def _unsafe_inputs(
@@ -719,16 +800,16 @@ class AdminRunner:
 
     @classmethod
     def _dir_bytes(cls, folder: os.PathLike[str]) -> int:
-        from pathlib import Path
-
         root = Path(folder)
         if not root.exists():
             return 0
-        return sum(
-            item.stat().st_size
-            for item in root.rglob("*")
-            if item.is_file() and not item.is_symlink()
-        )
+        size = 0
+        for item in root.rglob("*"):
+            # A concurrent download can move a partial to its final blob name.
+            with contextlib.suppress(FileNotFoundError):
+                if not item.is_symlink() and item.is_file():
+                    size += item.stat().st_size
+        return size
 
     @classmethod
     def _format_bytes(cls, count: int) -> str:
@@ -741,7 +822,7 @@ class AdminRunner:
         return f"{value:.1f} TB"
 
     @classmethod
-    def _node_config(cls) -> object:
+    def _node_config(cls) -> DreamferenceConfig:
         """Loads this node's user config (`~/.config/dreamference/config.toml`), never CWD's."""
         from dreamference.config import DreamferenceConfig
         from dreamference.config.config_path_resolver import ConfigPathResolver
@@ -791,6 +872,226 @@ class AdminRunner:
                 "configuredModel": config.model,
                 "diffusionEnabled": ModelMatrixRegistry.diffusion_enabled(),
             },
+        }
+
+    @classmethod
+    def model_download(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """Downloads registered models and reports cache growth while the job runs."""
+        from dreamference.hardware import ModelDownloader, ModelMatrixRegistry
+        from dreamference.node.node_model_sync import NodeModelSync
+
+        config = cls._node_config()
+        keys = (
+            [
+                key
+                for key, spec in ModelMatrixRegistry.MATRIX.items()
+                if spec.compatible_gb10 and ModelMatrixRegistry.is_offered(key)
+            ]
+            if inputs.get("all")
+            else [str(inputs.get("model") or config.model)]
+        )
+        if not keys or not all(ModelMatrixRegistry.is_offered(key) for key in keys):
+            return cls._refused("Select a model offered by this node.", refused="inputs")
+        repos = {repo for key in keys for repo in NodeModelSync.repos(key)}
+        if not inputs.get("all") and config.draft_model:
+            repos.add(ModelMatrixRegistry.resolve_hf_repo(config.draft_model))
+        folders = [
+            ModelDownloader.get_hf_cache_dir() / NodeModelSync.folder_name(repo) / "blobs"
+            for repo in repos
+        ]
+
+        try:
+            with cls._track_download_bytes(folders) as report:
+                paths = cls._download_snapshots(
+                    keys,
+                    config,
+                    download_all=bool(inputs.get("all")),
+                    tensorize=inputs.get("tensorize") is True,
+                )
+            fetched = report()
+        except ValueError as error:
+            return {"ok": False, "summary": str(error)}
+        progress = cls._progress.get()
+        if progress:
+            progress(None, "Checking snapshot checksums", bytes_fetched=fetched)
+        for snapshot in paths:
+            problem = cls._snapshot_checksum_problem(snapshot)
+            if problem:
+                return {"ok": False, "summary": problem}
+        path_values = [str(path) for path in paths]
+        return {
+            "summary": "Model download complete.",
+            "fields": {
+                "bytesFetched": fetched,
+                "path": path_values[0] if len(paths) == 1 else path_values,
+                "checksum": "verified",
+            },
+        }
+
+    @classmethod
+    @contextlib.contextmanager
+    def _track_download_bytes(cls, folders: list[Path]) -> Iterator[Callable[[], int]]:
+        def cache_bytes() -> int:
+            return sum(cls._dir_bytes(folder) for folder in folders)
+
+        initial = cache_bytes()
+        progress = cls._progress.get()
+        finished = Event()
+
+        def report() -> int:
+            fetched = max(0, cache_bytes() - initial)
+            if progress:
+                progress(None, f"{fetched} bytes fetched", bytes_fetched=fetched)
+            return fetched
+
+        def monitor() -> None:
+            while not finished.wait(0.5):
+                report()
+
+        observer = Thread(target=monitor) if progress else None
+        if observer:
+            observer.start()
+        try:
+            yield report
+        finally:
+            finished.set()
+            if observer:
+                observer.join()
+
+    @classmethod
+    def _download_snapshots(
+        cls, keys: list[str], config: DreamferenceConfig, *, download_all: bool, tensorize: bool
+    ) -> list[Path]:
+        from dreamference.hardware import ModelDownloader
+
+        download = (
+            ModelDownloader.download_model
+            if download_all
+            else ModelDownloader.download_with_drafter
+        )
+        paths = []
+        for key in keys:
+            if not download(key, hf_token=config.hf_token, auto_tensorize=tensorize):
+                raise ValueError(f"Download failed for {key}.")
+            snapshot = ModelDownloader.get_model_snapshot_dir(key)
+            if snapshot is None or not ModelDownloader.is_model_downloaded(key):
+                raise ValueError(f"Missing snapshot for {key}.")
+            paths.append(snapshot)
+        if (
+            not download_all
+            and config.draft_model
+            and not ModelDownloader.download_model(config.draft_model, hf_token=config.hf_token)
+        ):
+            raise ValueError("Draft model download failed.")
+        return paths
+
+    @classmethod
+    def _snapshot_checksum_problem(cls, snapshot: Path) -> str | None:
+        files = [file for file in snapshot.rglob("*") if file.is_file()]
+        if not files:
+            return "The downloaded snapshot is empty."
+        for file in files:
+            blob = file.resolve()
+            expected = blob.name
+            if not _CACHE_CHECKSUM.fullmatch(expected):
+                return f"No checksum for {file.name}."
+            if cls._blob_checksum(blob, expected) != expected:
+                return f"Checksum mismatch for {file.name}."
+        return None
+
+    @classmethod
+    def _blob_checksum(cls, blob: Path, expected: str) -> str:
+        # The Hub addresses regular Git blobs by SHA-1 over the Git blob header and data.
+        # Large files and release assets are addressed by SHA-256 over just the file.
+        with blob.open("rb") as stream:
+            if len(expected) != GIT_BLOB_HASH_LENGTH:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+            digest = hashlib.sha1(usedforsecurity=False)
+            digest.update(f"blob {blob.stat().st_size}\0".encode())
+            for data in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(data)
+            return digest.hexdigest()
+
+    @classmethod
+    def main_model_inspect(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """Returns structured checkpoint, context and drafter information."""
+        import requests
+
+        from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+        from dreamference.cli.model_deep_inspector import ModelDeepInspector
+        from dreamference.hardware import (
+            ModelDownloader,
+            ModelMatrixRegistry,
+            model_key_for_served_id,
+        )
+
+        config = cls._node_config()
+        with requests.Session() as session:
+            model, context = DreamferenceCLIController._inspect_resolve_model(
+                session, config.vllm_host, config.model
+            )
+        key = model_key_for_served_id(model, config.model)
+        snapshot = ModelDownloader.get_model_snapshot_dir(key) if key else None
+        metadata = ModelDeepInspector._snapshot_config(key) if key else None
+        spec = ModelMatrixRegistry.get_spec(key) if key else None
+        if inputs.get("deep"):
+            DreamferenceCLIController._inspect_main_model(argparse.Namespace(deep=True), config)
+        return {
+            "summary": f"Inspected {model}.",
+            "fields": {
+                "model": model,
+                "architecture": (metadata or {}).get("architectures"),
+                "sizeBytes": sum(
+                    item.stat().st_size for item in snapshot.rglob("*") if item.is_file()
+                )
+                if snapshot
+                else None,
+                "context": context,
+                "quantization": (metadata or {}).get("quantization_config")
+                or (spec.supported_precisions if spec else None),
+                "drafter": ModelMatrixRegistry.get_speculative_draft_repo(key) if key else None,
+            },
+        }
+
+    @classmethod
+    def model_sync(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """Reports the byte count from a successful model transfer."""
+        from dreamference.node.node_model_sync import NodeModelSync
+
+        copied: list[int] = []
+        result = NodeModelSync.sync(
+            str(inputs["name"]), str(inputs["model"]), on_copied=copied.append
+        )
+        return {
+            "ok": result == 0,
+            "summary": "Model sync completed." if result == 0 else "Model sync failed.",
+            "fields": {"bytesCopied": sum(copied)},
+        }
+
+    @classmethod
+    def model_cache_clear(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """Reports bytes removed by clearing the model and tensorizer caches."""
+        return cls._clear_caches(models=True)
+
+    @classmethod
+    def tensorize_cache_clear(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """Reports bytes removed by clearing the tensorizer cache."""
+        return cls._clear_caches(models=False)
+
+    @classmethod
+    def _clear_caches(cls, *, models: bool) -> dict[str, object]:
+        from dreamference.hardware import ModelDownloader
+
+        folders = [ModelDownloader.get_tensorizer_cache_dir()]
+        if models:
+            folders.append(ModelDownloader.get_hf_cache_dir())
+        before = sum(cls._dir_bytes(folder) for folder in folders)
+        ok = ModelDownloader.clear_cache() if models else ModelDownloader.clear_tensorizer_cache()
+        freed = max(0, before - sum(cls._dir_bytes(folder) for folder in folders))
+        return {
+            "ok": ok,
+            "summary": "Cache cleared." if ok else "Cache clear failed.",
+            "fields": {"bytesFreed": freed},
         }
 
     @classmethod
@@ -962,10 +1263,18 @@ class AdminRunner:
                 "summary": cls._text("adapter_third_party_repo"),
                 "fields": {},
             }
+        commit = inputs.get("commit")
+        confirmation = inputs.get("confirmation")
+        if bool(repo) != bool(commit) or (third_party and not confirmation):
+            return cls._refused(
+                "A repository needs a full commit and a third-party install needs the manifest name.",
+                refused="inputs",
+            )
+        pinned_repo = f"{repo}@{commit}" if repo else None
         token = str(inputs["hfToken"]) if inputs.get("hfToken") else config_obj.hf_token
-        confirm = (lambda _manifest: True) if third_party else None
+        confirm = (lambda manifest: manifest.name == confirmation) if third_party else None
         try:
-            entry = AdapterInstaller.install(name, repo, base, confirm=confirm, token=token)
+            entry = AdapterInstaller.install(name, pinned_repo, base, confirm=confirm, token=token)
         except ValueError as error:
             return {"ok": False, "summary": str(error), "fields": {}}
         installed = str(entry["name"])

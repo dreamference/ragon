@@ -2235,6 +2235,8 @@
       "inputs": {
         "name": "pick:adapter.available?",
         "repo": "repo?",
+        "commit": "commit?",
+        "confirmation": "name?",
         "thirdParty": "bool",
         "hfToken": "secret?"
       },
