@@ -39,6 +39,15 @@ LIST_ITEM: Final[re.Pattern] = re.compile(r"^\s*([-*+]|(\d+)[.)])\s+")
 STANDALONE: Final[re.Pattern] = re.compile(r"^\s*(#{1,6}\s|\||<!--|-->|\*\*\*\s*$|___\s*$)")
 
 
+LANGUAGES: Final[tuple] = (
+    "en", "zh", "hi", "es", "ar", "fr", "bn", "pt", "id", "ur",
+    "ru", "de", "ja", "pcm", "mr", "vi", "te", "sw", "ha", "tr",
+)  # fmt: skip
+PLACEHOLDER: Final[re.Pattern] = re.compile(r"\{([A-Za-z][A-Za-z0-9_]*)\}")
+MAX_LINE_CHARS: Final[int] = 600
+MAX_GROWTH: Final[int] = 4
+
+
 class ReleaseNotesError(Exception):
     """The notes spec is missing, has no description, or the description is not finished."""
 
@@ -207,6 +216,87 @@ def render(path: Path) -> str:
     return "\n".join(unwrap(body)) + "\n"
 
 
+def bundle_dir(version: str, root: Optional[Path] = None) -> Path:
+    """The folder of a version's localized notes.
+
+    Args:
+        version: The release version without the leading ``v``.
+        root: The repository root; this checkout by default.
+
+    Returns:
+        ``<root>/docs/releases/<version>``, holding ``<language>.md`` for each of the 20 languages.
+    """
+    return (root or ROOT) / "docs" / "releases" / version
+
+
+def _names(text: str) -> List[str]:
+    """The sorted placeholder names of a text, a repeated name kept as often as it occurs."""
+    return sorted(PLACEHOLDER.findall(text))
+
+
+def _text_lines(text: str) -> List[str]:
+    """The non-blank lines of a notes file."""
+    return [line for line in text.splitlines() if line.strip()]
+
+
+def check_bundle(folder: Path) -> List[str]:
+    """Check a version's 20 localized notes against its English file, as the UI's T18 does for keys.
+
+    Rules: every language has a file and nothing else is there; a file is not empty and has the
+    English file's non-blank line count; its placeholders (``{name}``) match line by line; no line
+    is longer than the limit; the whole is at most four times the English length; and a language
+    other than English does not carry an English line unchanged unless the line has no letters
+    outside placeholders, code spans and links (a command, a version, a URL).
+
+    Args:
+        folder: ``docs/releases/<version>``.
+
+    Returns:
+        One message per problem, empty when the bundle passes.
+    """
+    problems: List[str] = []
+    if not folder.is_dir():
+        return [f"{folder} does not exist"]
+    present = {path.stem for path in folder.glob("*.md")}
+    others = sorted(
+        path.name for path in folder.iterdir() if path.suffix != ".md" or path.stem not in LANGUAGES
+    )
+    problems += [f"{code}.md is missing" for code in LANGUAGES if code not in present]
+    problems += [f"{name} is not one of the 20 languages' files" for name in others]
+    if "en" not in present:
+        return problems
+    english = _text_lines((folder / "en.md").read_text(encoding="utf-8"))
+    if not english:
+        return problems + ["en.md is empty"]
+    english_total = sum(len(line) for line in english)
+    for code in LANGUAGES[1:]:
+        if code not in present:
+            continue
+        lines = _text_lines((folder / f"{code}.md").read_text(encoding="utf-8"))
+        if not lines:
+            problems.append(f"{code}.md is empty")
+            continue
+        if len(lines) != len(english):
+            problems.append(f"{code}.md has {len(lines)} lines, English has {len(english)}")
+            continue
+        if sum(len(line) for line in lines) > MAX_GROWTH * english_total:
+            problems.append(f"{code}.md is more than {MAX_GROWTH} times as long as English")
+        for number, (line, source) in enumerate(zip(lines, english), start=1):
+            if _names(line) != _names(source) or re.search(r"[{}]", PLACEHOLDER.sub("", line)):
+                problems.append(f"{code}.md line {number}: placeholders differ from English")
+            if len(line) > MAX_LINE_CHARS:
+                problems.append(f"{code}.md line {number}: longer than {MAX_LINE_CHARS} characters")
+            if line == source and _has_prose(source):
+                problems.append(f"{code}.md line {number}: untranslated")
+    return problems
+
+
+def _has_prose(line: str) -> bool:
+    """Whether a line has letters outside placeholders, code spans and links' targets."""
+    stripped = re.sub(r"`[^`]*`|\([^)]*\)|https?://\S+", "", PLACEHOLDER.sub("", line))
+    return bool(re.search(r"[^\W\d_]{3,}", stripped))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Print or write a version's release description.
 
@@ -222,10 +312,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     source.add_argument(
         "--version", help="the version; reads specs/DREAMFERENCE_RELEASE_<version>.md"
     )
+    source.add_argument(
+        "--check-bundle",
+        metavar="VERSION",
+        help="check docs/releases/<version>/ (the 20 languages' notes) instead of rendering",
+    )
     parser.add_argument(
         "--out", type=Path, help="write the description here instead of standard output"
     )
     args = parser.parse_args(argv)
+    if args.check_bundle:
+        problems = check_bundle(bundle_dir(args.check_bundle))
+        for problem in problems:
+            print(f"release notes: {problem}", file=sys.stderr)
+        return 1 if problems else 0
     path = args.spec if args.spec else spec_path(args.version)
     try:
         notes = render(path)

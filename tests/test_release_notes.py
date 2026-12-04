@@ -172,3 +172,76 @@ def test_the_notes_of_the_first_release_render(notes):
     assert text.startswith("## Ragon 0.9.0\n")
     assert "\n### What 0.9.0 contains\n" in text
     assert "release_notes.py" not in text
+
+
+ENGLISH = (
+    "# Release {version}\n\nAdmin now shows the notes in your language.\n\n"
+    "- Update {count} nodes with one click.\n- Run `ragon update` to apply it.\n"
+)
+
+
+def _bundle(tmp_path: Path, notes) -> Path:
+    folder = tmp_path / "docs" / "releases" / "9.9.9"
+    folder.mkdir(parents=True)
+    for code in notes.LANGUAGES:
+        body = ENGLISH
+        if code != "en":
+            for old, new in (
+                ("Release", "Version"),
+                ("Admin now shows the notes in your language", "Admin zeigt"),
+                ("Update", "Aktualisiere"),
+                ("Run", "Starte"),
+                ("to apply it", "zum Anwenden"),
+            ):
+                body = body.replace(old, f"[{code}] {new}" if old != "to apply it" else new)
+        (folder / f"{code}.md").write_text(body, encoding="utf-8")
+    return folder
+
+
+def test_a_complete_bundle_of_20_languages_passes(notes, tmp_path):
+    assert len(notes.LANGUAGES) == 20
+    assert notes.check_bundle(_bundle(tmp_path, notes)) == []
+
+
+def test_the_command_line_checks_a_bundle_and_fails_on_a_missing_language(
+    notes, tmp_path, monkeypatch
+):
+    folder = _bundle(tmp_path, notes)
+    monkeypatch.setattr(notes, "ROOT", tmp_path)
+    assert notes.main(["--check-bundle", "9.9.9"]) == 0
+    (folder / "ja.md").unlink()
+    assert notes.main(["--check-bundle", "9.9.9"]) == 1
+
+
+@pytest.mark.parametrize(
+    "edit, expected",
+    [
+        (lambda text: text.replace("{count}", ""), "placeholders differ"),
+        (lambda text: text.replace("{count}", "{cnt}"), "placeholders differ"),
+        (lambda text: text + "\nextra line\n", "lines, English has"),
+        (lambda text: ENGLISH, "untranslated"),
+        (lambda text: "", "is empty"),
+        (lambda text: text.replace("Aktualisiere", "x" * 700), "longer than"),
+    ],
+)
+def test_a_planted_fault_in_one_language_fails(notes, tmp_path, edit, expected):
+    folder = _bundle(tmp_path, notes)
+    target = folder / "de.md"
+    target.write_text(edit(target.read_text(encoding="utf-8")), encoding="utf-8")
+    problems = notes.check_bundle(folder)
+    assert problems and all("de.md" in p for p in problems)
+    assert any(expected in p for p in problems)
+
+
+def test_a_stray_file_and_a_missing_english_file_fail(notes, tmp_path):
+    folder = _bundle(tmp_path, notes)
+    (folder / "xx.md").write_text("x", encoding="utf-8")
+    (folder / "en.md").unlink()
+    problems = notes.check_bundle(folder)
+    assert any("en.md is missing" in p for p in problems)
+    assert any("xx.md" in p for p in problems)
+
+
+def test_a_command_line_may_stay_identical_in_every_language(notes, tmp_path):
+    assert not notes._has_prose("`ragon update`")
+    assert notes._has_prose("Admin now shows the notes")
