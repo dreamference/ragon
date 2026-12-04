@@ -3929,3 +3929,48 @@ def test_the_txt_keys_are_the_shared_vector():
     assert {k: records[k] for k in keys} == vector["values"]
     forge_block = NodeServiceFile.service_block(text, "_ragon-forge._tcp")
     assert re.findall(r"<txt-record>([a-z]+)=", forge_block or "") == vector["forge"]["keys"]
+
+
+def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(capsys, monkeypatch):
+    """T1 (BRIDGES_ON_PRIMARY §8): missing, advertise-only, primary, secondary, malformed, pin-wins, unreadable."""
+    from dreamference.node import ROLE_SINGLE, NodeBrowser
+
+    cases_path = Path(__file__).parent.parent / "ragon-rs" / "node-locator" / "role_cases.json"
+    cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    path = NodeSettings.path()
+    for case in cases:
+        if path.is_dir():
+            path.rmdir()
+        elif path.exists():
+            path.unlink()
+        capsys.readouterr()
+        if case["content"] is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(case["content"], encoding="utf-8")
+        assert NodeSettings.role() == case["role"], case["name"]
+        assert NodeSettings.pinned_primary() == case["primary_id"], case["name"]
+        err = capsys.readouterr().err
+        if case["name"] == "malformed":
+            assert "malformed" in err and "single" in err
+        else:
+            assert err == "", case["name"]
+
+    # Unreadable file (directory at the file path fails read_text with OSError even as root).
+    if path.exists():
+        path.unlink()
+    path.mkdir(parents=True, exist_ok=True)
+    capsys.readouterr()
+    assert NodeSettings.role() == ROLE_SINGLE
+    assert "could not read" in capsys.readouterr().err
+    path.rmdir()
+
+    # Primary display name: browse match within 2 s wins; otherwise short id (`node-` + 8 hex).
+    pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
+    NodeSettings.set_pinned_primary(pin)
+    assert NodeSettings.primary_name() == "node-7c1e0c7a"
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(lambda cls, timeout=6: [{"node": pin, "name": "primary-box"}]),
+    )
+    assert NodeSettings.primary_name() == "primary-box"

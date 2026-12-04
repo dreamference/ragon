@@ -1,0 +1,44 @@
+[
+  {
+    "name": "missing",
+    "content": null,
+    "role": "single",
+    "primary_id": null
+  },
+  {
+    "name": "advertise_only",
+    "content": "{\n  \"advertise\": true,\n  \"web\": true\n}\n",
+    "role": "single",
+    "primary_id": null
+  },
+  {
+    "name": "auth_primary",
+    "content": "{\n  \"advertise\": true,\n  \"auth\": \"primary\"\n}\n",
+    "role": "primary",
+    "primary_id": null
+  },
+  {
+    "name": "pinned_secondary",
+    "content": "{\n  \"advertise\": true,\n  \"primary\": \"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001\"\n}\n",
+    "role": "secondary",
+    "primary_id": "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
+  },
+  {
+    "name": "malformed",
+    "content": "{\"auth\": \"primary\"",
+    "role": "single",
+    "primary_id": null
+  },
+  {
+    "name": "both_keys_pin_wins",
+    "content": "{\n  \"auth\": \"primary\",\n  \"primary\": \"0f6c2a9e-1b3d-4c5e-8f70-9a1b2c3d4e5f\"\n}\n",
+    "role": "secondary",
+    "primary_id": "0f6c2a9e-1b3d-4c5e-8f70-9a1b2c3d4e5f"
+  },
+  {
+    "name": "non_string_and_nested",
+    "content": "{\n  \"extra\": [1, {\"auth\": \"primary\"}],\n  \"primary\": null,\n  \"auth\": true\n}\n",
+    "role": "single",
+    "primary_id": null
+  }
+]

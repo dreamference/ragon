@@ -27,11 +27,19 @@ from dreamference.node.node_remote import NodeRemote
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_service_file import PROTO, SERVICE_TYPE, NodeServiceFile
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_settings import (
+    ROLE_PRIMARY,
+    ROLE_SECONDARY,
+    ROLE_SINGLE,
+    NodeSettings,
+)
 from dreamference.node.node_shelly_plug import NodeShellyPlug
 
 __all__ = [
     "PROTO",
+    "ROLE_PRIMARY",
+    "ROLE_SECONDARY",
+    "ROLE_SINGLE",
     "SERVICE_TYPE",
     "FleetAskpass",
     "FleetBundle",
