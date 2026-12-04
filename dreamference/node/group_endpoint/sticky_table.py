@@ -6,6 +6,7 @@ by user id, so two users never share an entry. A second map remembers response i
 key for 24 hours (the `previous_response_id` rule). Nothing here is wired in yet.
 """
 
+import math
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -39,6 +40,7 @@ class StickyTable:
         self._max = max_entries
         self._response_ttl = response_ttl_s
         self._entries: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+        self._entries_time_ordered = True
         self._responses: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
 
     def __len__(self) -> int:
@@ -61,8 +63,7 @@ class StickyTable:
         if now - entry[1] >= self._idle:
             del self._entries[slot]
             return None
-        self._entries[slot] = (entry[0], now)
-        self._entries.move_to_end(slot)
+        self._record_entry(slot, entry[0], now)
         return entry[0]
 
     def put(self, user: str, key: str, node: str) -> None:
@@ -74,9 +75,7 @@ class StickyTable:
             node: The node id now holding the cached prefix.
         """
         self._expire()
-        slot = (user, key)
-        self._entries[slot] = (node, self._clock())
-        self._entries.move_to_end(slot)
+        self._record_entry((user, key), node, self._clock())
         while len(self._entries) > self._max:
             self._entries.popitem(last=False)
 
@@ -116,11 +115,30 @@ class StickyTable:
             return None
         return entry[0]
 
+    def _record_entry(self, slot: tuple[str, str], node: str, now: float) -> None:
+        """Record use at the end of the LRU and detect an injected clock going backwards."""
+        if not self._entries:
+            self._entries_time_ordered = not math.isnan(now)
+        elif self._entries_time_ordered:
+            newest = next(reversed(self._entries))
+            self._entries_time_ordered = now >= self._entries[newest][1]
+        self._entries[slot] = (node, now)
+        self._entries.move_to_end(slot)
+
     def _expire(self) -> None:
-        """Drop idle entries; the OrderedDict is not sorted by time after get, so scan."""
+        """Drop idle entries from the oldest end while timestamps are ordered."""
         now = self._clock()
-        for slot in [s for s, (_, at) in self._entries.items() if now - at >= self._idle]:
-            del self._entries[slot]
+        if self._entries_time_ordered:
+            while self._entries:
+                slot = next(iter(self._entries))
+                if now - self._entries[slot][1] >= self._idle:
+                    del self._entries[slot]
+                else:
+                    break
+        else:
+            # An injected clock can put an older timestamp at the end of the LRU.
+            for slot in [s for s, (_, at) in self._entries.items() if now - at >= self._idle]:
+                del self._entries[slot]
         self._expire_responses()
 
     def _expire_responses(self) -> None:
