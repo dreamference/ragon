@@ -30,17 +30,15 @@ An admin API key is an accounts-service API key plus a rule set kept by `ragon w
 - A key lives at most 90 days (`expires`, a duration up to `90d`).
 - A call whose resolved risk is danger is refused for a key even for an action in its set; a `risky`
   call is refused over the overlay (a key has no password for step-up); on the LAN and at the node it runs.
-- A key stops working at once when its minting admin is demoted, disabled or deleted: the role is
-  read live from the accounts service on every call, and the first call that sees the admin demoted
-  or disabled (or the service refusing the key) drops the key's rules for good, as does demoting,
-  disabling or removing that person through the actions, so promoting or enabling them again does not
-  bring the key back. A key name of another admin never matches.
-- The rules are bound to the key's value (a hash of it), not to its name: a later key of the same
-  name, or an ordinary key of the admin, never passes as an admin API key.
-- `admin.key.mint` makes the key at the accounts service and keeps its rules in one step, and shows
-  the key once in its answer; `admin.key.list` shows names, sets, expiry and last use, never a key;
-  `admin.key.revoke` removes the rules and the accounts key. A write that fails is an error of the
-  action, never a silent success. Expired records are dropped at the next mint and free their name.
+- The accounts service revokes scoped keys when their minting admin is demoted or disabled, including
+  changes through the CLI. Promoting or restoring that account cannot reactivate those keys.
+  Expiry and revocation also prevent the credential from being used outside Admin.
+- Rules bind to the SHA-256 hash of the key and its minting account. A replacement with the same
+  name gets only its own rules. A refused Admin request leaves ordinary and service keys alone.
+- `admin.key.mint` returns the secret in `result.once.key` on the first successful response.
+  A nonce replay returns the prior result without `once`. `admin.key.list` returns names, sets,
+  expiry and last use. `admin.key.revoke` revokes the exact scoped credential and removes its
+  rules. An expired or revoked name is available for reuse.
 - The same checks, locks, nonces and audit lines as the page; the audit line says `via: apiKey` and names the key.
 
 ## Actions
