@@ -985,6 +985,25 @@ async fn an_action_that_ran_to_the_end_lets_the_lock_go() {
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 5))).await.0, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn a_member_job_grey_reason_reaches_the_admin_page() {
+    let env = env("t27-member-grey", true, &[]).await;
+    let platform_reply = json!({
+        "ok": false,
+        "greyed": true,
+        "reason": "This node runs macOS; long actions run as jobs, which need Linux for now."
+    });
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: platform_reply.clone() };
+    let (status, body) = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 1))).await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["result"], platform_reply);
+    assert!(body.get("job").is_none());
+    assert!(env.runs.lock().unwrap()[0].job);
+    assert_eq!(send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 2))).await.0, StatusCode::OK);
+}
+
 // RQ-14.1: the audit, and T21's Rust half.
 
 #[tokio::test]

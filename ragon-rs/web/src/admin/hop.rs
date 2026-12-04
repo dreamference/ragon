@@ -191,6 +191,12 @@ impl Hop {
         match reply(&line) {
             None => RunAnswer::Failed { reason: text("hop.garbled", &name) },
             Some(Reply::Update { summary }) | Some(Reply::Refused { summary }) => RunAnswer::Failed { reason: summary },
+            Some(Reply::Result(value))
+                if value["ok"] == false && value["greyed"] == true
+                    && value["reason"].as_str().is_some_and(|reason| !reason.trim().is_empty()) =>
+            {
+                RunAnswer::Done { result: value }
+            }
             Some(Reply::Result(value)) if request.job => match value["job"].as_str() {
                 Some(job) if value["ok"] == true => RunAnswer::Started { job: job.to_string(), member: true },
                 _ => RunAnswer::Failed { reason: text("hop.garbled", &name) },
@@ -321,6 +327,19 @@ mod tests {
             r#"{"ok":false,"refused":"update_node","summary":"This node runs 0.9.1; update it to use this page."}"#,
         );
         assert!(matches!(hop2.run(request(false)).await, RunAnswer::Failed { ref reason } if reason.contains("update it")));
+    }
+
+    #[tokio::test]
+    async fn a_job_start_preserves_the_members_grey_reason() {
+        for platform in ["Windows", "macOS"] {
+            let reason = format!("This node runs {platform}; long actions run as jobs, which need Linux for now.");
+            let member = json!({ "ok": false, "greyed": true, "reason": reason });
+            let (hop, _, transport) = hop(Arc::new(Here), &member.to_string());
+            assert!(matches!(hop.run(request(true)).await, RunAnswer::Done { result } if result == member));
+            assert_eq!(transport.1.lock().unwrap()[0].0, "admin-job start");
+        }
+        let (hop, _, _) = hop(Arc::new(Here), r#"{"ok":false,"greyed":true}"#);
+        assert!(matches!(hop.run(request(true)).await, RunAnswer::Failed { reason } if reason.contains("not readable")));
     }
 
     #[tokio::test]
