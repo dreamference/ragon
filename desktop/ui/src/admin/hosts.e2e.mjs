@@ -57,7 +57,8 @@ for (const host of ["web", "electron"]) {
           throw new Error("Mock host has no running services");
         } };
       }, host);
-      await page.goto(origin);
+      // Vite transforms the renderer graph on the first cold navigation.
+      await page.goto(origin, { timeout: 30_000 });
       const button = name => page.getByRole("button", { name, exact: true });
       if (host === "web") await button("Mode").waitFor();
       else await page.getByRole("heading", { name: "Starting Ragon…" }).waitFor();
