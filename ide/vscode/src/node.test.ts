@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
@@ -104,5 +106,16 @@ describe("the child", () => {
     await new Promise((r) => setTimeout(r, 350));
     expect(exits).toHaveLength(1);
     expect(proc.running).toBe(false);
+  });
+});
+
+describe("the ragon.executable setting (spec 3.2)", () => {
+  it("is machine scoped, so a workspace cannot name the program that runs", () => {
+    const pkg = JSON.parse(readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+    expect(pkg.contributes.configuration.properties["ragon.executable"].scope).toBe("machine");
+  });
+  it("a set setting that names no file ends the search without falling through", () => {
+    const found = findRagon({ setting: "/gone/ragon", env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files("/usr/bin/ragon") });
+    expect(found).toBeNull();
   });
 });
