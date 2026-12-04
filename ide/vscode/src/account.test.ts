@@ -4,11 +4,12 @@
 // arguments. A sentinel password checks that it reaches nothing but the sign-in request's body.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { accountView, isGate } from "../../../desktop/ui/src/account";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS, type Requester } from "../../../desktop/shared/login";
-import { AccountGate, TEXT, isAccountMessage, type AccountHost } from "./account";
+import { AUTH_FILE, AccountGate, TEXT, isAccountMessage, type AccountHost, type Watch } from "./account";
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
 const VECTORS = path.resolve(__dirname, "../../../ragon-rs/web/vectors/account.json");
@@ -215,7 +216,7 @@ describe("signing in through the child", () => {
 });
 
 describe("signing out", () => {
-  it("asks the child's account/logout, so the running server reloads its auth", async () => {
+  it("asks this window's child for account/logout, so it drops its cached auth", async () => {
     const { gate: account, requests, runs } = gate();
     expect(await account.handle({ type: "account/signOut" })).toEqual({ ok: true, message: null });
     expect(requests).toEqual([{ method: "account/logout", params: undefined }]);
@@ -235,5 +236,237 @@ describe("signing out", () => {
   it("passes the server's refusal on", async () => {
     const { gate: account } = gate({ answer: () => ({ id: 1, error: { message: "not signed in" } }) });
     expect(await account.handle({ type: "account/signOut" })).toEqual({ ok: false, message: "not signed in" });
+  });
+});
+
+const SIGNED_IN_ADA = { ...SIGNED_OUT, signedIn: true, user: "ada", role: "user" };
+const LOGOUT: Call = { method: "account/logout", params: undefined };
+
+/**
+ * One editor window: its gate, the requests its child got, how often its panel was told to read its
+ * state again, and every `ragon` run. `status` is what `ragon login status --json` prints now;
+ * `child` answers a request (a throw: no child runs).
+ */
+function editorWindow(status: () => unknown, child: (call: Call) => unknown | Promise<unknown> = () => ({ id: 1, result: {} }), home?: string) {
+  const requests: Call[] = [];
+  const runs: string[][] = [];
+  let refreshes = 0;
+  const host: AccountHost = {
+    server: {
+      async request(method, params) {
+        const call = { method, params };
+        requests.push(call);
+        return await child(call);
+      },
+    },
+    ragon: () => "/opt/ragon/bin/ragon",
+    locale: () => "en",
+    env: home ? { PATH: "/usr/bin", CODEX_HOME: home } : { PATH: "/usr/bin" },
+    run: async (_ragon, args) => {
+      runs.push(args);
+      return `${JSON.stringify(status())}\n`;
+    },
+    refresh: () => {
+      refreshes += 1;
+    },
+  };
+  return { gate: new AccountGate(host), requests, runs, refreshes: () => refreshes };
+}
+
+/** auth.json as patch 0041 keeps it: the active primary's entry, none after a sign-out (its `delete`). */
+function writeAuth(home: string, user: string | null): void {
+  const entries = user ? { box: { tokens: { access_token: `token-of-${user}` }, user } } : {};
+  fs.writeFileSync(path.join(home, AUTH_FILE), JSON.stringify({ version: 2, active: "box", entries }));
+}
+
+/** `ragon login status --json` as the launcher derives it from that file. */
+function statusFrom(home: string): unknown {
+  const file = JSON.parse(fs.readFileSync(path.join(home, AUTH_FILE), "utf8")) as { active: string; entries: Record<string, { user: string }> };
+  const entry = file.entries[file.active];
+  return entry ? { ...SIGNED_IN_ADA, user: entry.user } : SIGNED_OUT;
+}
+
+/** A watch that the test fires by hand. */
+function handWatch() {
+  const listeners: ((name: string | null) => void)[] = [];
+  let closed = 0;
+  const watch: Watch = (_folder, listener) => {
+    listeners.push(listener);
+    return {
+      close() {
+        closed += 1;
+      },
+    };
+  };
+  return { watch, fire: (name: string | null) => listeners.forEach((listener) => listener(name)), closed: () => closed };
+}
+
+describe("a sign-out in another window (one child per window, §3.1)", () => {
+  it("two gates on one auth.json: window A signs out, window B's child gets account/logout and B's panel reads its state again", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auth-"));
+    writeAuth(home, "ada");
+    let loggedOutB: () => void = () => {};
+    const bLoggedOut = new Promise<void>((resolve) => {
+      loggedOutB = resolve;
+    });
+    // A's child does what the app-server's logout does to the file: it removes the active entry.
+    const a = editorWindow(
+      () => statusFrom(home),
+      (call) => {
+        if (call.method === "account/logout") writeAuth(home, null);
+        return { id: 1, result: {} };
+      },
+      home,
+    );
+    const b = editorWindow(
+      () => statusFrom(home),
+      (call) => {
+        if (call.method === "account/logout") loggedOutB();
+        return { id: 1, result: {} };
+      },
+      home,
+    );
+    expect(await a.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: true, user: "ada" });
+    expect(await b.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: true, user: "ada" });
+    // The default folder is $CODEX_HOME from the host's environment, watched for real.
+    const watches = [a.gate.watchAuth(undefined, undefined, 20), b.gate.watchAuth(undefined, undefined, 20)];
+    try {
+      expect(await a.gate.handle({ type: "account/signOut" })).toEqual({ ok: true, message: null });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([bLoggedOut, new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("window B's child was never told")), 5000)))]);
+      clearTimeout(timer);
+      // Any check still running ends, and one more finds nothing new: neither window logs out again.
+      await Promise.all([a.gate.authChanged(), b.gate.authChanged()]);
+      expect(a.requests).toEqual([LOGOUT]);
+      expect(b.requests).toEqual([LOGOUT]);
+      expect(b.refreshes()).toBe(1);
+      expect(a.refreshes()).toBe(0);
+      expect(await b.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: false });
+      // Neither window ran `ragon logout`: only the state was read.
+      expect([...a.runs, ...b.runs].every((args) => args.join(" ") === "login status --json")).toBe(true);
+    } finally {
+      for (const watch of watches) watch.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the child alone when the file changes but the session stays: a token refresh, another account made active", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const window = editorWindow(() => status);
+    await window.gate.handle({ type: "account/state" });
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([]);
+    expect(window.refreshes()).toBe(0);
+    // A logout here would delete the entry another window just wrote; the panel only reads its state again.
+    status = { ...SIGNED_IN_ADA, user: "bob" };
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([]);
+    expect(window.refreshes()).toBe(1);
+  });
+
+  it("does nothing on a state it could not read, and still acts on the next one", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const window = editorWindow(() => status);
+    await window.gate.handle({ type: "account/state" });
+    status = { ...SIGNED_OUT, reachable: false, error: "the node did not answer" };
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([]);
+    expect(window.refreshes()).toBe(0);
+    status = SIGNED_OUT;
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+  });
+
+  it("logs the child out once, however often the file changes afterwards", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const window = editorWindow(() => status);
+    await window.gate.handle({ type: "account/state" });
+    status = SIGNED_OUT;
+    await Promise.all([window.gate.authChanged(), window.gate.authChanged(), window.gate.authChanged()]);
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+    expect(window.refreshes()).toBe(1);
+  });
+
+  it("with no child running, redraws the panel and runs no `ragon logout`", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const window = editorWindow(
+      () => status,
+      () => {
+        throw new Error("the agent's server is not running");
+      },
+    );
+    await window.gate.handle({ type: "account/state" });
+    status = SIGNED_OUT;
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+    expect(window.refreshes()).toBe(1);
+    expect(window.runs.map((args) => args[0])).toEqual(["login", "login"]);
+  });
+
+  it("this window's own sign-out reaches its child once, even when its change is read while the sign-out runs", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    let gateRef: AccountGate | null = null;
+    const window = editorWindow(
+      () => status,
+      async (call) => {
+        if (call.method === "account/logout") {
+          status = SIGNED_OUT;
+          await gateRef?.authChanged();
+        }
+        return { id: 1, result: {} };
+      },
+    );
+    gateRef = window.gate;
+    await window.gate.handle({ type: "account/state" });
+    expect(await window.gate.handle({ type: "account/signOut" })).toEqual({ ok: true, message: null });
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+    expect(window.refreshes()).toBe(0);
+  });
+
+  it("follows a sign-out made before the panel read any state", async () => {
+    const window = editorWindow(() => SIGNED_OUT);
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+    await window.gate.authChanged();
+    expect(window.requests).toEqual([LOGOUT]);
+  });
+});
+
+describe("watching auth.json", () => {
+  it("reads only auth.json's changes, several at once as one, and stops on close", async () => {
+    vi.useFakeTimers();
+    try {
+      const hand = handWatch();
+      const window = editorWindow(() => SIGNED_IN_ADA);
+      const watch = window.gate.watchAuth(path.join(os.tmpdir(), "ragon-hand-watched"), hand.watch, 50);
+      hand.fire("auth.json.lock");
+      hand.fire("model_catalog.json");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(window.runs).toEqual([]);
+      hand.fire("auth.json");
+      hand.fire(".auth.json.tmp");
+      hand.fire(null);
+      hand.fire("auth.json");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(window.runs).toEqual([["login", "status", "--json"]]);
+      hand.fire("auth.json");
+      watch.close();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(window.runs.length).toBe(1);
+      expect(hand.closed()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a handle that does nothing when there is no folder to watch", () => {
+    const window = editorWindow(() => SIGNED_IN_ADA);
+    const missing = window.gate.watchAuth(path.join(os.tmpdir(), "ragon-no-such-folder", String(process.pid)));
+    missing.close();
+    const none = window.gate.watchAuth(null);
+    none.close();
+    expect(window.runs).toEqual([]);
   });
 });
