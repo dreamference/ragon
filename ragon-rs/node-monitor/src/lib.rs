@@ -6,6 +6,7 @@
 pub mod alerts;
 pub mod backup;
 pub mod disk;
+pub mod fleet;
 pub mod fleet_alerts;
 pub mod fleet_config;
 pub mod gate;
