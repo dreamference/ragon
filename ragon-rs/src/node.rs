@@ -1431,6 +1431,57 @@ impl Browser for MdnsBrowser {
     }
 }
 
+/// Browses up to `timeout` for a single node's advertised `name` by its `node_id` (`BRIDGES_ON_PRIMARY` §2.2).
+/// Stops as soon as that node resolves and never prints or returns a host name or address.
+pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
+    if node_id.trim().is_empty() {
+        return None;
+    }
+    let daemon = mdns_sd::ServiceDaemon::new().ok()?;
+    let events = match daemon.browse(locator::SERVICE_TYPE) {
+        Ok(events) => events,
+        Err(_) => {
+            let _ = daemon.shutdown();
+            return None;
+        }
+    };
+    let deadline = Instant::now() + timeout;
+    let mut matched: Option<String> = None;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let slice = (deadline - now).min(Duration::from_millis(10));
+        let waited = Instant::now();
+        let Ok(event) = events.recv_timeout(slice) else {
+            std::thread::sleep(slice.saturating_sub(waited.elapsed()));
+            continue;
+        };
+        if let mdns_sd::ServiceEvent::ServiceResolved(service) = event {
+            let id_matches = service
+                .txt_properties
+                .iter()
+                .any(|prop| prop.key() == "node" && prop.val_str() == node_id);
+            if id_matches {
+                let name = service
+                    .fullname
+                    .strip_suffix(locator::SERVICE_TYPE)
+                    .map(|raw| raw.trim_end_matches('.'))
+                    .unwrap_or(&service.fullname)
+                    .trim();
+                if !name.is_empty() {
+                    matched = Some(name.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    let _ = daemon.stop_browse(locator::SERVICE_TYPE);
+    let _ = daemon.shutdown();
+    matched
+}
+
 /// Builds an advert from what a browse resolved. `None` when no usable address came with it.
 pub fn advert_from(fullname: &str, port: u16, addresses: &[IpAddr], records: &[(String, String)]) -> Option<Advert> {
     let record = |key: &str| records.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str());

@@ -217,9 +217,58 @@ fn has_extra_words(args: &[String]) -> bool {
     args.len() > takes
 }
 
+/// Whether `args` turns the bridge on or sets up an adapter (`BRIDGES_ON_PRIMARY` §2.2).
+pub fn is_bridge_command(args: &[String]) -> bool {
+    if has_extra_words(args) {
+        return false;
+    }
+    matches!(
+        (args.first().map(String::as_str), args.get(1).map(String::as_str)),
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
+    )
+}
+
+fn clean_node_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
+pub fn check_primary_role(
+    args: &[String],
+    home: &Path,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), String> {
+    if !is_bridge_command(args) {
+        return Ok(());
+    }
+    match ragon_node_locator::node_role(home) {
+        ragon_node_locator::NodeRole::Single | ragon_node_locator::NodeRole::Primary => Ok(()),
+        ragon_node_locator::NodeRole::Secondary { primary_id } => {
+            let name = browse(&primary_id)
+                .and_then(|raw| clean_node_name(&raw))
+                .unwrap_or_else(|| ragon_node_locator::short_node_id(&primary_id));
+            let command = format!("ragon chat {}", args.join(" "));
+            Err(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
+        }
+    }
+}
+
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
+    run_cli_with_browse(args, environment, &|_| None).await
+}
+
+pub async fn run_cli_with_browse(
+    args: &[String],
+    environment: Environment,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> i32 {
     if has_extra_words(args) {
         eprintln!("{USAGE}");
+        return 2;
+    }
+    if let Err(refusal) = check_primary_role(args, &environment.home, browse) {
+        eprintln!("{refusal}");
         return 2;
     }
     let dir = environment.dir();
@@ -865,5 +914,116 @@ mod tests {
         assert!(TelegramConfig::load(&dir).is_none());
         assert!(!store::take_pairing_code(&dir, &code));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn single_and_primary_nodes_keep_bridge_commands_unchanged() {
+        let scratch = std::env::temp_dir().join(format!("ragon-chat-role-primary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let browsed = std::sync::atomic::AtomicUsize::new(0);
+        let browse = |_id: &str| {
+            browsed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("unexpected".to_string())
+        };
+
+        for (tag, content) in [
+            ("missing", None),
+            ("advertise-only", Some("{\"advertise\": true}\n")),
+            ("primary", Some("{\"auth\": \"primary\"}\n")),
+        ] {
+            let home = scratch.join(tag).join("home");
+            let codex_home = scratch.join(tag).join("codex-home");
+            if let Some(json) = content {
+                let file = home.join(".config/dreamference/node-advertise.json");
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, json).unwrap();
+            }
+            for cmd in [&["start"][..], &["serve"], &["telegram", "setup"], &["discord", "setup"]] {
+                let args = words(cmd);
+                assert!(check_primary_role(&args, &home, &browse).is_ok(), "{tag} {cmd:?}");
+            }
+            let env = Environment {
+                codex_home: codex_home.clone(),
+                home: home.clone(),
+                ragon: PathBuf::from("/nonexistent/ragon"),
+                accounts: None,
+            };
+            // Without configured adapters, `start` and `serve` still return 1 (not secondary exit 2).
+            assert_eq!(run_cli_with_browse(&words(&["start"]), env.clone(), &browse).await, 1);
+            assert_eq!(run_cli_with_browse(&words(&["serve"]), env, &browse).await, 1);
+        }
+        assert_eq!(browsed.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[tokio::test]
+    async fn secondary_node_refuses_bridge_commands_and_leaves_status_off_remove_alone() {
+        let scratch = std::env::temp_dir().join(format!("ragon-chat-role-secondary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let home = scratch.join("home");
+        let codex_home = scratch.join("codex-home");
+        let pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+        let file = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, format!("{{\"primary\": \"{pin}\"}}\n")).unwrap();
+
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let named_browse = |id: &str| {
+            assert_eq!(id, pin);
+            Some("primary-box".to_string())
+        };
+        let empty_browse = |id: &str| {
+            assert_eq!(id, pin);
+            None
+        };
+
+        for (cmd, rendered) in [
+            (&["start"][..], "ragon chat start"),
+            (&["serve"], "ragon chat serve"),
+            (&["telegram", "setup"], "ragon chat telegram setup"),
+            (&["discord", "setup"], "ragon chat discord setup"),
+        ] {
+            let args = words(cmd);
+            assert_eq!(
+                check_primary_role(&args, &home, &named_browse),
+                Err(format!(
+                    "Phone bridges run only on the primary node, primary-box; run `{rendered}` there."
+                ))
+            );
+            assert_eq!(
+                check_primary_role(&args, &home, &empty_browse),
+                Err(format!(
+                    "Phone bridges run only on the primary node, node-7c1e0c7a; run `{rendered}` there."
+                ))
+            );
+            let env = Environment {
+                codex_home: codex_home.clone(),
+                home: home.clone(),
+                ragon: PathBuf::from("/nonexistent/ragon"),
+                accounts: None,
+            };
+            assert_eq!(run_cli_with_browse(&args, env.clone(), &named_browse).await, 2);
+            assert_eq!(run_cli_with_browse(&args, env, &empty_browse).await, 2);
+        }
+        // Nothing written: no unit file, no state dir, no token file.
+        assert!(!home.join(".config/systemd/user").exists());
+        assert!(!codex_home.exists());
+
+        // T4: status, off, users, remove are never refused on a secondary.
+        let env = Environment {
+            codex_home: codex_home.clone(),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            accounts: None,
+        };
+        let never_called = |_id: &str| -> Option<String> { panic!("browse must not run") };
+        assert_eq!(run_cli_with_browse(&words(&["status"]), env.clone(), &never_called).await, 0);
+        assert_eq!(run_cli_with_browse(&words(&["telegram", "off"]), env.clone(), &never_called).await, 0);
+        assert_eq!(run_cli_with_browse(&words(&["discord", "off"]), env.clone(), &never_called).await, 0);
+        assert_eq!(run_cli_with_browse(&words(&["telegram", "remove", "42"]), env.clone(), &never_called).await, 1);
+        assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
+
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }
