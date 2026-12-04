@@ -29,6 +29,8 @@ from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
 # English source of every sentence the page shows; the keys are what A3's table will take over.
 TEXT: Final[dict[str, str]] = {
@@ -127,6 +129,8 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).
 ARGV_SECRETS: Final[frozenset[tuple[str, str]]] = frozenset({("server.start", "apiKey")})
+LABS_LIST: Final[str] = "labs.list"
+LABS_SET: Final[str] = "labs.set"
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -152,7 +156,22 @@ class AdminRunner:
             return cls.energy_show
         if action == QUIET_HOURS:
             return cls.quiet_hours_set
-        return cls.HANDLERS.get(action)
+        return cls.HANDLERS.get(action) or {LABS_LIST: cls.labs_list, LABS_SET: cls.labs_set}.get(
+            action
+        )
+
+    @classmethod
+    def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`labs.list`: each experimental switch, its state, what it does and how to go back."""
+        return {"fields": LabsRegistry.list_switches(ConfigPathResolver.user_path())}
+
+    @classmethod
+    def labs_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`labs.set`: persists one switch under `[labs]`; a refused value writes nothing and fails."""
+        summary = LabsRegistry.set_switch(
+            str(inputs.get("switch", "")), inputs.get("on"), ConfigPathResolver.user_path()
+        )
+        return {"fields": {}, "summary": summary}
 
     @classmethod
     def node_step(cls, action: str) -> Handler | None:
@@ -522,14 +541,17 @@ class AdminRunner:
         section = catalogue.load_catalogue()
         if action not in section["actions"]:
             return cls._unlisted(action, inputs, request.get("op"))
+        picker_lists = dict(lists or {})
+        if action == LABS_SET:
+            picker_lists.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
         try:
-            catalogue.vet_action_inputs(action, inputs, dict(lists or {}), section)
+            catalogue.vet_action_inputs(action, inputs, picker_lists, section)
         except AdminRefusalError as error:
             return cls._refused(str(error), refused="inputs")
         if request.get("op") == OP_SHOW:
             return cls._show(action, inputs)
         blocked = cls._blocked(action, inputs, section, platform, airgapped)
-        blocked = blocked or cls._unsafe_inputs(action, inputs, dict(lists or {}), section)
+        blocked = blocked or cls._unsafe_inputs(action, inputs, picker_lists, section)
         if blocked is not None:
             return blocked
         return cls._execute(action, inputs, section["actions"][action]["inputs"])

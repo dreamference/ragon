@@ -513,3 +513,70 @@ def test_admin_exec_cap_counts_bytes(monkeypatch):
     assert AdminRunner.main(stream, out) == 0
     assert data.tell() == 2 * 1024 * 1024 + 1
     assert json.loads(out.getvalue())["refused"] == "request"
+
+
+def test_t15_labs_are_all_off_by_default_and_say_effect_and_rollback(monkeypatch, tmp_path):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    monkeypatch.setattr(
+        ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
+    )
+    out = run(monkeypatch, "labs.list", {}, platform="linux")
+    switches = out["fields"]["switches"]
+    assert out["ok"] and switches
+    assert all(s["on"] is False and s["effect"] and s["rollback"] for s in switches)
+    assert "diffusion_sidecar" in {s["name"] for s in switches}
+
+
+def labs_request(action, inputs):
+    sink = io.StringIO()
+    request = io.StringIO(json.dumps({"action": action, "inputs": inputs}))
+    assert AdminRunner.main(request, sink) == 0
+    return json.loads(sink.getvalue())
+
+
+def test_t15_labs_set_persists_and_labs_list_reads_it_back(monkeypatch, tmp_path):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_DIFFUSION_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+
+    path = tmp_path / "config.toml"
+    path.write_text("[night]\nbest_of = 2\n")
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
+    assert not ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS)
+    for on in (True, False):
+        out = labs_request("labs.set", {"switch": "diffusion_sidecar", "on": on})
+        assert out["ok"] and out["summary"].startswith("Switched on" if on else "Switched off")
+        listed = labs_request("labs.list", {})["fields"]["switches"]
+        assert [s["on"] for s in listed if s["name"] == "diffusion_sidecar"] == [on]
+        assert ModelMatrixRegistry.is_offered(DEFAULT_DIFFUSION_MODEL_ALIAS) is on
+    assert "[night]\nbest_of = 2" in path.read_text()
+
+
+@pytest.mark.parametrize(
+    ("name", "on"), [("nope", True), ("diffusion_sidecar", "true"), ("diffusion_sidecar", 1)]
+)
+def test_t15_labs_set_refuses_unlisted_switches_and_non_booleans(monkeypatch, tmp_path, name, on):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
+    out = labs_request("labs.set", {"switch": name, "on": on})
+    assert not out["ok"] and out["refused"] == "inputs"
+    assert not path.exists()
+
+
+def test_t15_invalid_labs_config_fails_closed_and_is_not_overwritten(monkeypatch, tmp_path):
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+    from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
+
+    path = tmp_path / "config.toml"
+    broken = "[labs\ndiffusion_sidecar = true\n"
+    path.write_text(broken)
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: path))
+    assert ModelMatrixRegistry.diffusion_enabled() is False
+    assert labs_request("labs.list", {})["ok"] is False
+    assert labs_request("labs.set", {"switch": "diffusion_sidecar", "on": True})["ok"] is False
+    assert path.read_text() == broken
