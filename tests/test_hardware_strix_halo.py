@@ -3,6 +3,7 @@
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -320,3 +321,34 @@ def test_host_setup_on_a_strix_halo_keeps_swap_sysctls_and_explains_the_kernel(
     fake_machine(tmp_path, monkeypatch, kernel="6.8.0-31-generic")
     names = [step["name"] for step in HostSafetySetup.steps()]
     assert names[0] == "swap" and "update the kernel" in names[1]
+
+
+def test_device_groups_follow_kfd_then_sorted_render_nodes(monkeypatch, tmp_path):
+    monkeypatch.setattr(gpu_platform, "DEVICE_ROOT", tmp_path)
+    (tmp_path / "dri").mkdir()
+    gids = {"kfd": 901, "renderD128": 902, "renderD129": 901, "renderD130": 903}
+    for node in reversed(list(gids)[1:]):
+        (tmp_path / "dri" / node).touch()
+    original_stat = Path.stat
+
+    def device_stat(path, **kwargs):
+        if path.name in gids:
+            return SimpleNamespace(st_gid=gids[path.name])
+        return original_stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", device_stat)
+    args = gpu_platform.gpu_docker_args(PLATFORM_STRIX_HALO_LINUX)
+    assert [args[i + 1] for i, arg in enumerate(args) if arg == "--group-add"] == [
+        "901",
+        "902",
+        "903",
+    ]
+
+
+def test_paged_plan_fits_the_measured_64_gib_page_pool():
+    for sessions in (1, 10):
+        count, pool_mb, context = gpu_platform.strix_paged_plan(
+            64 * 2**30 / 1e9, sessions, 32768, 196608
+        )
+        assert 1 <= count <= sessions
+        assert 131072 <= context <= (pool_mb // 4) * 64 <= 189824

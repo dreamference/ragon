@@ -630,6 +630,44 @@ def test_the_image_recipe_builds_the_grammar_library_from_a_neutral_xgrammar():
     assert 'grep -q -a -F "structured output on:" "$BINARY"' in script
 
 
+def test_the_hip_image_keeps_the_gb10_images_contract():
+    """ragon-serve-hip: same labels, launch and gate contract as the GB10 image, base pinned by digest."""
+    hip = (DOCKERFILE.parent.parent / "ragon-serve-hip" / "Dockerfile").read_text()
+    assert re.search(r"^ARG UBUNTU_BASE=ubuntu@sha256:[0-9a-f]{64}$", hip, re.M)
+    for line in (
+        'org.opencontainers.image.revision="${ENGINE_COMMIT}"',
+        'ai.dreamference.ragon-engine.commit="${ENGINE_COMMIT}"',
+        'ai.dreamference.ragon-serve.sha256="${BINARY_SHA256}"',
+        'CMD ["ragon-serve"]',
+    ):
+        assert line in hip and line in DOCKERFILE.read_text()
+    assert "ENTRYPOINT" not in hip
+    assert re.search(
+        r"^\s+python3 \\$", hip, re.M
+    )  # the model gate's proxy runs in the engine's image
+    assert "ENV LD_LIBRARY_PATH=/opt/rocm/lib" in hip
+
+
+def test_the_hip_recipe_maps_the_build_paths_away_and_sets_no_runpath():
+    script = (
+        DOCKERFILE.parent.parent.parent / "scripts" / "build_ragon_serve_image.sh"
+    ).read_text()
+    configure = re.search(
+        r'^\s+PATH=\$ROCM/bin:\$PATH cmake -S "\$WORK/src".*?(?<!\\)\n', script, re.M | re.S
+    )
+    assert configure, "the HIP configure line is gone"
+    for flag_ in (
+        "-DRAGON_BACKEND=hip",
+        "-DCMAKE_HIP_ARCHITECTURES=gfx1151",
+        "-DCMAKE_SKIP_RPATH=ON",
+        '-DCMAKE_HIP_FLAGS="$MAPS"',
+        '-DCMAKE_CXX_FLAGS="$MAPS"',
+    ):
+        assert flag_ in configure.group(0)
+    assert 'MAPS="-ffile-prefix-map=$WORK/src=/build -ffile-prefix-map=$ROCM=/opt/rocm"' in script
+    assert "IMAGE=${IMAGE:-ghcr.io/dreamference/ragon-serve-hip}" in script
+
+
 def test_the_drafter_is_one_pinned_constant_away_from_the_scalesearch_one():
     from dreamference.hardware.model_matrix_registry import (
         QWEN38_RAGON_DRAFTER,
