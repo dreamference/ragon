@@ -175,3 +175,17 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         fetch = script.index("node node_modules/electron/install.js")
         assert script.index("npm ci") < fetch < script.index("npm test"), name
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
+
+
+def test_the_shared_build_runs_the_browser_sandbox_policy_test() -> None:
+    steps = workflow("release-build.yml")["jobs"]["ragon"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Test the browser server")
+    run = str(step["run"])
+    assert 'if [[ ! -x "$ragon_bin" ]]' in run
+    assert 'RAGON_SANDBOX_BINARY="$ragon_bin"' in run
+    assert "cargo test --release -p ragon-browser" in run
+    assert (
+        "policy::tests::workspace_sandbox_cannot_write_policy_or_saved_sites -- --exact --ignored"
+        in run
+    )
+    assert 'grep -q "1 passed; 0 failed; 0 ignored"' in run
