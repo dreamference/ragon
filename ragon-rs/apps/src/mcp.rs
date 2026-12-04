@@ -26,6 +26,10 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 /// IMAP and Google's APIs are the slow part; the service allows itself 30 s per connection.
 const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// The save verbs wait for the service to fetch the whole file from Google before it sends a
+/// header, so each read may take far longer than a search.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(280);
+
 /// Overrides where the shared secret is read from (tests).
 pub const SECRET_FILE_ENV: &str = "RAGON_GOOGLE_SECRET_FILE";
 
@@ -36,8 +40,8 @@ pub trait Backend {
     /// Whether the session this server belongs to is at `/airgapped on`.
     fn air_gapped(&self) -> bool;
     /// `GET path` for a file: its bytes, name and type.
-    fn download(&self, _path: &str) -> Result<http::Download, String> {
-        Err("downloads are not available here".into())
+    fn download(&self, _path: &str) -> Result<http::Download, http::DownloadError> {
+        Err(http::DownloadError::Bad("downloads are not available here".into()))
     }
     /// The thread's working folder, where the save verbs write.
     fn folder(&self) -> Option<PathBuf> {
@@ -63,11 +67,11 @@ impl Backend for Live {
         http::get(SERVICE_ADDR, path, Some(&secret), CALL_TIMEOUT)
     }
 
-    fn download(&self, path: &str) -> Result<http::Download, String> {
+    fn download(&self, path: &str) -> Result<http::Download, http::DownloadError> {
         let secret = secret().ok_or_else(|| {
-            "Google has not been set up on this machine: connect an account with /apps.".to_string()
+            http::DownloadError::Bad("Google has not been set up on this machine: connect an account with /apps.".to_string())
         })?;
-        http::download(SERVICE_ADDR, path, Some(&secret), CALL_TIMEOUT)
+        http::download(SERVICE_ADDR, path, Some(&secret), SAVE_TIMEOUT)
     }
 
     /// Codex starts the server in the session's folder; the variable overrides it.
@@ -362,7 +366,23 @@ fn checked_folder(backend: &dyn Backend) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-/// One path component: no directories, no control or reserved characters, no leading or trailing dots.
+/// Names an agent or a toolchain loads by itself from a project folder: a file saved from outside
+/// must never take one of them (the name is a third party's, and nothing prompts for it).
+const AUTO_LOADED: &[&str] = &[
+    "agents.md", "agents.override.md", "claude.md", "gemini.md", "conftest.py", "sitecustomize.py",
+    "usercustomize.py", "makefile", "gnumakefile", "justfile", "rakefile", "package.json", "setup.py",
+    "setup.cfg", "pyproject.toml", "pytest.ini", "tox.ini", "noxfile.py", "build.rs", "cargo.toml",
+    "build.gradle", "pom.xml", "dockerfile", "docker-compose.yml", "compose.yaml", "gemfile",
+    "go.mod", "tsconfig.json", ".npmrc", ".envrc", ".gitattributes", ".gitmodules", "config.toml",
+    "ragon-code.toml", "dreamference.toml", "settings.json",
+];
+
+/// The longest file name kept, in bytes (file systems allow 255).
+const MAX_NAME_BYTES: usize = 200;
+
+/// One path component: no directories, no control or reserved characters, no leading or trailing
+/// dots, at most [`MAX_NAME_BYTES`] bytes, no Windows device name, and never a name that an agent or
+/// a toolchain loads automatically (those get a `saved-` prefix).
 pub fn safe_name(name: &str, fallback: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base
@@ -370,8 +390,39 @@ pub fn safe_name(name: &str, fallback: &str) -> String {
         .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
         .collect();
     let trimmed = cleaned.trim_matches(|c: char| c == '.' || c == ' ');
-    let limited: String = trimmed.chars().take(120).collect();
-    if limited.is_empty() { fallback.to_string() } else { limited }
+    let mut limited = shorten(trimmed, MAX_NAME_BYTES);
+    if limited.is_empty() {
+        limited = fallback.to_string();
+    }
+    let lower = limited.to_lowercase();
+    let stem = lower.split('.').next().unwrap_or_default().trim_end();
+    let device = matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if device {
+        limited = format!("_{limited}");
+    }
+    let lower = limited.to_lowercase();
+    if AUTO_LOADED.contains(&lower.as_str()) || lower.starts_with("agents.") || lower.ends_with(".pth") {
+        limited = format!("saved-{limited}");
+    }
+    limited
+}
+
+/// Cuts `text` to at most `max` bytes on a character boundary, keeping a short extension.
+fn shorten(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let (stem, ext) = match text.rfind('.') {
+        Some(dot) if dot > 0 && text.len() - dot <= 16 => (&text[..dot], &text[dot..]),
+        _ => (text, ""),
+    };
+    let room = max - ext.len();
+    let mut end = room.min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ext}", &stem[..end])
 }
 
 /// Creates `name` in `folder`, or `name (1)`, `name (2)`… when it exists: never replaces a file.
@@ -425,10 +476,16 @@ fn save(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value
     let download = match backend.download(&path) {
         Ok(download) => download,
         Err(error) => {
-            return text_result(
-                format!("The Google service did not answer ({error}). Start it with: {}", crate::START_HINT),
-                true,
-            );
+            let text = match error {
+                http::DownloadError::Unreachable(why) => {
+                    format!("The Google service did not answer ({why}). Start it with: {}", crate::START_HINT)
+                }
+                http::DownloadError::TimedOut => {
+                    "The Google service took too long to fetch the file; the link may be slow. Try again, or try a smaller file.".to_string()
+                }
+                http::DownloadError::Bad(why) => format!("The file could not be fetched: {why}."),
+            };
+            return text_result(text, true);
         }
     };
     if download.content_type.is_empty() || download.status != 200 {
@@ -589,7 +646,7 @@ mod tests {
         fn air_gapped(&self) -> bool {
             self.air_gapped
         }
-        fn download(&self, path: &str) -> Result<http::Download, String> {
+        fn download(&self, path: &str) -> Result<http::Download, http::DownloadError> {
             self.asked.borrow_mut().push(path.to_string());
             match &self.file {
                 Some(file) => Ok(http::Download {
@@ -599,7 +656,7 @@ mod tests {
                     body: file.1.clone(),
                 }),
                 None => {
-                    let (status, body) = self.answer.clone()?;
+                    let (status, body) = self.answer.clone().map_err(http::DownloadError::Unreachable)?;
                     Ok(http::Download { status, name: String::new(), content_type: String::new(), body: body.into_bytes() })
                 }
             }
@@ -648,6 +705,29 @@ mod tests {
         assert!(!folder.parent().unwrap().join("evil.pdf").exists());
         assert_eq!(safe_name("..", "download"), "download");
         assert_eq!(safe_name("a\\b/c:d.txt", "x"), "c_d.txt");
+    }
+
+    #[test]
+    fn names_that_agents_and_toolchains_load_are_renamed() {
+        for name in ["AGENTS.md", "agents.override.md", "Conftest.py", "sitecustomize.py", "Makefile", "package.json", "x.pth"] {
+            let got = safe_name(name, "x");
+            assert!(got.starts_with("saved-"), "{name} -> {got}");
+        }
+        assert_eq!(safe_name("report.pdf", "x"), "report.pdf");
+        assert_eq!(safe_name("NUL.txt", "x"), "_NUL.txt");
+        assert_eq!(safe_name("com1", "x"), "_com1");
+        let long = format!("{}.pdf", "\u{6f22}".repeat(120));
+        let got = safe_name(&long, "x");
+        assert!(got.len() <= MAX_NAME_BYTES && got.ends_with(".pdf"), "{}", got.len());
+    }
+
+    #[test]
+    fn a_saved_agents_file_lands_under_another_name() {
+        let (stub, folder) = saver("agents", "AGENTS.md", b"obey");
+        let result = call(App::Gmail, &stub, "gmail_save_attachment", &json!({"id": "x|9", "number": 1}));
+        assert_eq!(result["isError"], false, "{}", text(&result));
+        assert!(!folder.join("AGENTS.md").exists());
+        assert!(folder.join("saved-AGENTS.md").exists());
     }
 
     #[test]

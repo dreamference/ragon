@@ -19,6 +19,7 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DOWNLOAD_BYTES: usize = 51 * 1024 * 1024;
 
 /// What a download answered: the status, the file's name and type from the service's headers, and the bytes.
+#[derive(Debug, PartialEq)]
 pub struct Download {
     /// The HTTP status.
     pub status: u16,
@@ -28,6 +29,17 @@ pub struct Download {
     pub content_type: String,
     /// The body.
     pub body: Vec<u8>,
+}
+
+/// Why a download failed, so the caller can word it by cause.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DownloadError {
+    /// The service could not be reached (nothing listens, the connection was refused).
+    Unreachable(String),
+    /// The service did not answer within the read timeout.
+    TimedOut,
+    /// The service answered, but the reply was unusable (cut short, over the cap, malformed).
+    Bad(String),
 }
 
 /// Sends `GET path` to `addr` and returns the status code and the body.
@@ -40,9 +52,21 @@ pub fn get(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> R
 }
 
 /// Like [`get`], for a file: the body stays bytes and at most [`MAX_DOWNLOAD_BYTES`] are read.
-pub fn download(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<Download, String> {
-    let raw = fetch(addr, path, secret, timeout, MAX_DOWNLOAD_BYTES)?;
-    parse_download(&raw)
+pub fn download(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<Download, DownloadError> {
+    let target = addr
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut found| found.next())
+        .ok_or_else(|| DownloadError::Unreachable(format!("bad address {addr}")))?;
+    let stream = TcpStream::connect_timeout(&target, timeout).map_err(|error| DownloadError::Unreachable(error.to_string()))?;
+    let raw = exchange(stream, addr, path, secret, timeout, MAX_DOWNLOAD_BYTES).map_err(|error| {
+        if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
+            DownloadError::TimedOut
+        } else {
+            DownloadError::Bad(error.to_string())
+        }
+    })?;
+    parse_download(&raw).map_err(DownloadError::Bad)
 }
 
 fn fetch(addr: &str, path: &str, secret: Option<&str>, timeout: Duration, max: usize) -> Result<Vec<u8>, String> {
@@ -51,20 +75,28 @@ fn fetch(addr: &str, path: &str, secret: Option<&str>, timeout: Duration, max: u
         .map_err(|error| format!("bad address {addr}: {error}"))?
         .next()
         .ok_or_else(|| format!("bad address {addr}"))?;
-    let mut stream = TcpStream::connect_timeout(&target, timeout).map_err(|error| error.to_string())?;
-    stream.set_read_timeout(Some(timeout)).map_err(|error| error.to_string())?;
-    stream.set_write_timeout(Some(timeout)).map_err(|error| error.to_string())?;
+    let stream = TcpStream::connect_timeout(&target, timeout).map_err(|error| error.to_string())?;
+    exchange(stream, addr, path, secret, timeout, max).map_err(|error| error.to_string())
+}
+
+fn exchange(
+    mut stream: TcpStream,
+    addr: &str,
+    path: &str,
+    secret: Option<&str>,
+    timeout: Duration,
+    max: usize,
+) -> std::io::Result<Vec<u8>> {
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\n");
     if let Some(secret) = secret {
         request.push_str(&format!("{AUTH_HEADER}: {secret}\r\n"));
     }
     request.push_str("\r\n");
-    stream.write_all(request.as_bytes()).map_err(|error| error.to_string())?;
+    stream.write_all(request.as_bytes())?;
     let mut raw = Vec::new();
-    stream
-        .take(max as u64)
-        .read_to_end(&mut raw)
-        .map_err(|error| error.to_string())?;
+    stream.take(max as u64).read_to_end(&mut raw)?;
     Ok(raw)
 }
 
@@ -87,11 +119,17 @@ pub fn parse_download(raw: &[u8]) -> Result<Download, String> {
             key.trim().eq_ignore_ascii_case(wanted).then(|| value.trim().to_string())
         })
     };
+    let body = &raw[split + 4..];
+    if let Some(promised) = header("content-length").and_then(|value| value.parse::<usize>().ok()) {
+        if body.len() < promised {
+            return Err(format!("the reply was cut short ({} of {promised} bytes)", body.len()));
+        }
+    }
     Ok(Download {
         status,
         name: decode(&header("x-ragon-file-name").unwrap_or_default()),
         content_type: header("x-ragon-file-type").unwrap_or_default(),
-        body: raw[split + 4..].to_vec(),
+        body: body.to_vec(),
     })
 }
 
@@ -180,6 +218,43 @@ mod tests {
         assert_eq!((got.status, got.name.as_str(), got.content_type.as_str()), (200, "a b.pdf", "application/pdf"));
         assert_eq!(got.body, b"\x00\xff%PDF");
         assert!(parse_download(&vec![b'x'; MAX_DOWNLOAD_BYTES]).is_err());
+    }
+
+    #[test]
+    fn a_reply_as_the_python_service_writes_it_is_read() {
+        // The headers `BaseHTTPRequestHandler` and `_reply_file` send, with a non-ASCII name.
+        let raw = b"HTTP/1.0 200 OK\r\nServer: BaseHTTP/0.6 Python/3.12\r\nDate: Fri, 04 Dec 2026 10:00:00 GMT\r\n\
+Content-Type: application/octet-stream\r\nContent-Length: 4\r\n\
+X-Ragon-File-Name: %C3%9Cbersicht%20%E6%BC%A2%E5%AD%97%20100%25.pdf\r\nX-Ragon-File-Type: application/pdf\r\n\r\n%PDF";
+        let got = parse_download(raw).expect("parsed");
+        assert_eq!(got.name, "\u{dc}bersicht \u{6f22}\u{5b57} 100%.pdf");
+        assert_eq!(got.body, b"%PDF");
+        let json_error = b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+        assert!(parse_download(json_error).expect("parsed").content_type.is_empty());
+    }
+
+    #[test]
+    fn a_download_shorter_than_its_content_length_is_refused() {
+        let cut = b"HTTP/1.0 200 OK\r\nContent-Length: 10\r\nX-Ragon-File-Type: a/b\r\n\r\n12345";
+        assert!(parse_download(cut).expect_err("short").contains("cut short"));
+        let whole = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\nX-Ragon-File-Type: a/b\r\n\r\n12345";
+        assert_eq!(parse_download(whole).expect("whole").body, b"12345");
+    }
+
+    #[test]
+    fn a_download_error_names_its_cause() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        drop(listener);
+        assert!(matches!(download(&addr, "/x", None, Duration::from_millis(500)), Err(DownloadError::Unreachable(_))));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept");
+            std::thread::sleep(Duration::from_millis(900));
+        });
+        assert_eq!(download(&addr, "/x", None, Duration::from_millis(300)), Err(DownloadError::TimedOut));
+        let _ = server.join();
     }
 
     #[test]
