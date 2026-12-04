@@ -12,6 +12,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::SystemTime;
 
 use anyhow::{bail, Context, Result};
 
@@ -29,6 +30,10 @@ pub struct LiveScope {
 }
 
 pub trait Host {
+    fn utc_now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
     fn mem_available(&self) -> u64;
     fn mem_total(&self) -> u64;
     /// earlyoom's `-m` percentage, if earlyoom runs.
@@ -434,6 +439,8 @@ pub mod fake {
         /// What a started scope runs instead of its command (`true` by default).
         pub stand_in: Vec<String>,
         pub dir: PathBuf,
+        #[cfg(test)]
+        pub clock: Option<fn(&Self) -> SystemTime>,
     }
 
     impl FakeHost {
@@ -447,11 +454,18 @@ pub mod fake {
                 actions: Mutex::new(Vec::new()),
                 stand_in: vec!["true".to_string()],
                 dir: dir.to_path_buf(),
+                #[cfg(test)]
+                clock: None,
             }
         }
     }
 
     impl Host for FakeHost {
+        #[cfg(test)]
+        fn utc_now(&self) -> SystemTime {
+            self.clock.map_or_else(SystemTime::now, |clock| clock(self))
+        }
+
         fn mem_available(&self) -> u64 {
             self.available
         }

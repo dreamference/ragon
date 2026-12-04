@@ -136,7 +136,8 @@ pub fn run(
     }
     let mut out = Vec::new();
     for collection in docs.enabled().filter(|c| only.is_none_or(|n| n == c.name)) {
-        if let Some(reason) = quiet_hours::refusal(&env.user_home) {
+        if let Some(reason) = quiet_hours::refusal_with_clock(&env.user_home, || env.host.utc_now())
+        {
             out.push((collection.name.clone(), Outcome::Deferred(reason.into())));
             continue;
         }
@@ -812,6 +813,10 @@ fn run_phase(
         if std::env::var_os("RAGON_DOCS_TRACE_SCOPES").is_some() {
             eprintln!("scope {unit}: {argv:?}");
         }
+        if let Some(reason) = quiet_hours::refusal_with_clock(&env.user_home, || env.host.utc_now())
+        {
+            return Ok(Err(Outcome::Deferred(reason.into())));
+        }
         let mut child = env.host.start_scope(&unit, admitted.cap, &argv, &log)?;
         admitted.release();
         let (finished, current, status) = watch(
@@ -1143,6 +1148,9 @@ fn start_embed(
     let argv = scope_argv(env, spec, &peak_file);
     let log = scratch.join("embed.log");
     let cap = admitted.cap;
+    if let Some(reason) = quiet_hours::refusal_with_clock(&env.user_home, || env.host.utc_now()) {
+        return Ok(Err(Outcome::Deferred(reason.into())));
+    }
     let child = env.host.start_scope(&unit, cap, &argv, &log)?;
     admitted.release();
     Ok(Ok(Embedding {
@@ -1850,6 +1858,81 @@ mod tests {
             paths
         };
         (of("--bind"), of("--ro-bind"))
+    }
+
+    #[test]
+    fn workers_defer_when_admission_crosses_into_quiet_hours() {
+        use std::time::UNIX_EPOCH;
+
+        for kind in [Kind::Extract, Kind::Ocr, Kind::Embed] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = crate::host::fake::FakeHost::new(dir.path(), 64);
+            // The fake admission advances the clock from 21:59 to 22:00 UTC when
+            // the host applies the admitted cap under the ledger lock.
+            host.clock = Some(|host| {
+                let seconds = 22 * 3600
+                    - if host.slice_max.lock().unwrap().is_none() {
+                        60
+                    } else {
+                        0
+                    };
+                UNIX_EPOCH + Duration::from_secs(seconds)
+            });
+            let env = sandboxed(&host, dir.path());
+            let conf = env.user_home.join(".config/dreamference");
+            std::fs::create_dir_all(&conf).unwrap();
+            std::fs::write(
+                conf.join("config.toml"),
+                "[background]\nquiet_hours = '22:00-06:00'",
+            )
+            .unwrap();
+            assert!(quiet_hours::refusal_with_clock(&env.user_home, || host.utc_now()).is_none());
+
+            let events = dir.path().join("events");
+            let deferred = if kind == Kind::Embed {
+                start_embed(
+                    &env,
+                    "documents",
+                    &dir.path().join("docs.db"),
+                    dir.path(),
+                    &events,
+                    0,
+                )
+                .unwrap()
+                .err()
+            } else {
+                let phase = Phase {
+                    worker: Vec::new(),
+                    extra: Vec::new(),
+                    kind,
+                    letter: "x",
+                    what: "the worker",
+                    timeout: Duration::from_secs(5),
+                    read_only: Vec::new(),
+                    failed: |id, error| Event::Failed { id, error },
+                };
+                run_phase(
+                    &env,
+                    &phase,
+                    "documents",
+                    &[],
+                    dir.path(),
+                    &[(1, "{}".into())],
+                    &events,
+                    0,
+                )
+                .unwrap()
+                .err()
+            };
+            assert!(
+                matches!(deferred, Some(Outcome::Deferred(reason)) if reason.contains("background quiet hours"))
+            );
+            assert!(
+                host.slice_max.lock().unwrap().is_some(),
+                "admitted {kind:?}"
+            );
+            assert!(host.started.lock().unwrap().is_empty(), "started {kind:?}");
+        }
     }
 
     #[test]
