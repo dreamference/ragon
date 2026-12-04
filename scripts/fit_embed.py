@@ -1,0 +1,165 @@
+"""Embed the release table into the fit check scripts and write the two release assets.
+
+specs/DREAMFERENCE_FIT_CARD.md §5 and §10 (row R5). The release workflow runs
+
+    fit_table.py build --release X.Y.Z          fills release/fit-table.json
+    fit_embed.py --release X.Y.Z --out dist     writes dist/fit.sh and dist/fit.ps1
+
+so the table in the published scripts is the release's own, never the seed that sits in the
+repository. Nothing is fetched: the scripts carry their table (no network command, §6.1).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Final
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SH_SOURCE = REPO_ROOT / "scripts" / "fit" / "fit.sh"
+PS1_SOURCE = REPO_ROOT / "scripts" / "fit" / "fit.ps1"
+TABLE_PATH = REPO_ROOT / "release" / "fit-table.json"
+
+SINGLE_QUOTE: Final = "'"
+HERE_STRING_END: Final = "\n'@"
+ID_KEY: Final = "id"
+FAMILY_KEY: Final = "family"
+
+SH_BLOCK = re.compile(r"(# --- fit-table begin ---\n).*?(\n# --- fit-table end ---)", re.S)
+PS1_BLOCK = re.compile(
+    r"(# ---- fit-table begin ----\n\$FitTableJson = @'\n).*?(\n'@\n# ---- fit-table end ----)",
+    re.S,
+)
+
+
+def _dump(value: object) -> str:
+    return json.dumps(value, ensure_ascii=True)
+
+
+def sh_layout(table: dict[str, Any]) -> str:
+    """Render the table in the one-record-per-line layout fit.sh reads (no jq, grep and sed).
+
+    Args:
+        table: The parsed release table.
+
+    Returns:
+        The text that goes between fit.sh's marker lines.
+    """
+    lines = [f'{{"schema": {_dump(table["schema"])}, "release": {_dump(table["release"])},']
+    lines.append(f'"rules": {_dump(table["rules"])},')
+    lines.append('"families": [')
+    families = [
+        _dump({"id": f["id"], **{k: v for k, v in f.items() if k != ID_KEY}})
+        for f in table["families"]
+    ]
+    lines.append(",\n".join(families))
+    lines.append("],")
+    lines.append('"rows": [')
+    rows = [
+        _dump({"family": r["family"], **{k: v for k, v in r.items() if k != FAMILY_KEY}})
+        for r in table["rows"]
+    ]
+    lines.append(",\n".join(rows))
+    lines.append("]}")
+    return "\n".join(lines)
+
+
+def ps1_layout(table: dict[str, Any]) -> str:
+    """Render the table as indented JSON for fit.ps1's here-string.
+
+    Args:
+        table: The parsed release table.
+
+    Returns:
+        The text that goes between fit.ps1's marker lines.
+    """
+    return json.dumps(table, indent=2, ensure_ascii=True)
+
+
+def embed(source: str, block: re.Pattern[str], text: str) -> str:
+    """Replace the text between a script's marker lines.
+
+    Args:
+        source: The script's text.
+        block: The pattern of its two marker lines (groups 1 and 2 are kept).
+        text: The new table text.
+
+    Returns:
+        The script with the table replaced.
+
+    Raises:
+        ValueError: If the markers are not there exactly once.
+    """
+    if len(block.findall(source)) != 1:
+        raise ValueError("the fit-table marker lines are not there exactly once")
+    return block.sub(lambda m: m.group(1) + text + m.group(2), source)
+
+
+def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
+    """Write fit.sh and fit.ps1 with the release table embedded.
+
+    Args:
+        table_path: The release table (release/fit-table.json after `fit_table.py build`).
+        release: The release version the table must carry.
+        out: The directory the two assets are written to.
+
+    Returns:
+        The two written paths.
+
+    Raises:
+        ValueError: If the table is for another release or a script cannot hold it.
+    """
+    table = json.loads(table_path.read_text(encoding="utf-8"))
+    if table.get("release") != release:
+        raise ValueError(f"the table is for release {table.get('release')!r}, not {release!r}")
+    sh_text = sh_layout(table)
+    if SINGLE_QUOTE in sh_text:
+        raise ValueError("the table holds a single quote, which fit.sh's quoting cannot carry")
+    ps1_text = ps1_layout(table)
+    if HERE_STRING_END in ps1_text:
+        raise ValueError("the table holds a line that ends fit.ps1's here-string")
+    out.mkdir(parents=True, exist_ok=True)
+    sh_out, ps1_out = out / "fit.sh", out / "fit.ps1"
+    sh_out.write_text(
+        embed(SH_SOURCE.read_text(encoding="utf-8"), SH_BLOCK, sh_text),
+        encoding="utf-8",
+        newline="\n",
+    )
+    ps1_out.write_text(
+        embed(PS1_SOURCE.read_text(encoding="utf-8"), PS1_BLOCK, ps1_text),
+        encoding="utf-8",
+        newline="\n",
+    )
+    sh_out.chmod(0o755)
+    return [sh_out, ps1_out]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command line entry.
+
+    Args:
+        argv: Arguments, or None for sys.argv.
+
+    Returns:
+        The exit status.
+    """
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--release", required=True)
+    parser.add_argument("--table", type=Path, default=TABLE_PATH)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        paths = build_assets(args.table, args.release, args.out)
+    except (ValueError, OSError) as error:
+        sys.stderr.write(f"❌ {error}\n")
+        return 1
+    for path in paths:
+        sys.stdout.write(f"✅ {path}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
