@@ -3995,6 +3995,7 @@ def test_node_settings_primary_name_clamps_timeout_and_rejects_hosts_and_address
     assert seen_timeouts == [2]
     assert NodeSettings.short_id("host.local") == "node-unknown"
     assert NodeSettings.short_id("short") == "node-unknown"
+    assert NodeSettings.short_id("deadbeef.local") == "node-unknown"
 
     line = f'=;eth0;IPv4;legacy-instance;_ragon-node._tcp;local;legacy-instance.local;192.0.2.10;8000;"node={pin}"'
     monkeypatch.setattr(
