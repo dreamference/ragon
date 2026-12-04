@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final
 
@@ -150,7 +151,14 @@ class NodeModelSync:
     # -- the sender ------------------------------------------------------------------------------
 
     @classmethod
-    def sync(cls, name: str, model_key: str, address: str | None = None) -> int:
+    def sync(
+        cls,
+        name: str,
+        model_key: str,
+        address: str | None = None,
+        *,
+        on_copied: Callable[[int], None] | None = None,
+    ) -> int:
         """Sends a model's cache folders to a paired node.
 
         Args:
@@ -158,6 +166,7 @@ class NodeModelSync:
             model_key: A key of the model matrix.
             address: Reach the node at this address instead of the advertised one (its QSFP
                 link's). The host key is pinned to the node, so any address of it is checked.
+            on_copied: Receives the number of cache bytes after a successful transfer.
 
         Returns:
             int: 0 when the node has the files, 1 otherwise.
@@ -221,6 +230,8 @@ class NodeModelSync:
                 f"{record['name']}'s cache is as it was."
             )
             return 1
+        if on_copied is not None:
+            on_copied(size)
         seconds = max(1.0, time.time() - started)
         _say(
             f"✅ {record['name']} has {model_key} ({size / GIB / seconds * 8:.1f} Gbit/s over {seconds:.0f} s). "

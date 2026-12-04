@@ -573,7 +573,7 @@ class AdminJobs:
     @classmethod
     def progress_hook(
         cls, job_id: str, hidden: Mapping[str, Any] | None = None
-    ) -> Callable[[int | None, str], None]:
+    ) -> Callable[..., None]:
         """The hook a function that knows its progress is given.
 
         Args:
@@ -585,12 +585,14 @@ class AdminJobs:
             0..100, None leaves it absent; the stage is one line.
         """
 
-        def hook(percent: int | None, stage: str = "") -> None:
+        def hook(percent: int | None, stage: str = "", *, bytes_fetched: int | None = None) -> None:
             def change(record: dict[str, Any]) -> bool:
                 if record.get("state") != STATE_RUNNING:
                     return False
                 if percent is not None:
                     record["progress"] = max(0, min(100, int(percent)))
+                if bytes_fetched is not None:
+                    record["bytesFetched"] = bytes_fetched
                 line = cls.scrub(" ".join(str(stage).split()), hidden or {})
                 record["stage"] = line[:STAGE_MAX]
                 return True

@@ -475,3 +475,68 @@ def test_the_index_refuses_entries_that_are_not_well_formed(manager):
     AdminJobs.index_path().write_text("not json")
     assert AdminJobs.index_list() == []
     assert json.loads(json.dumps(AdminJobs.index_entries())) == []
+
+
+def test_a28_download_reports_live_bytes_and_final_result(manager, monkeypatch, tmp_path):
+    import hashlib
+    import threading
+
+    from dreamference.admin.jobs import AdminJobs as RunningJobs
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.config import DreamferenceConfig
+    from dreamference.hardware import ModelDownloader, ModelMatrixRegistry
+
+    key = "qwen3.8-27b-nvfp4-dflash2"
+    repo = ModelMatrixRegistry.resolve_hf_repo(key)
+    monkeypatch.setattr(ModelDownloader, "get_hf_cache_dir", lambda: tmp_path)
+    folder = tmp_path / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / "test"
+    blob = folder / "blobs" / hashlib.sha256(b"abcdef").hexdigest()
+    live = threading.Event()
+    updates = []
+    original = RunningJobs.progress_hook
+
+    def track(job_id, hidden):
+        write = original(job_id, hidden)
+
+        def hook(percent, stage, **details):
+            write(percent, stage, **details)
+            if details.get("bytes_fetched") == 3:
+                updates.append(AdminJobs.read(job_id))
+                live.set()
+
+        return hook
+
+    def download(model, **kwargs):
+        assert model == key
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(b"abc")
+        assert live.wait(5)
+        blob.write_bytes(b"abcdef")
+        snapshot.mkdir(parents=True)
+        (snapshot / "weights.safetensors").symlink_to(blob)
+        return True
+
+    monkeypatch.setattr(RunningJobs, "progress_hook", track)
+    monkeypatch.setattr(AdminRunner, "airgap_level", lambda: "off")
+    config = DreamferenceConfig()
+    config.draft_model = None
+    monkeypatch.setattr(AdminRunner, "_node_config", lambda: config)
+    monkeypatch.setattr(ModelDownloader, "download_with_drafter", download)
+    monkeypatch.setattr(ModelDownloader, "get_model_snapshot_dir", lambda model: snapshot)
+    monkeypatch.setattr(ModelDownloader, "is_model_downloaded", lambda model: True)
+    record = start(action="model.download", inputs={"model": key, "tensorize": False, "all": False})
+    with pytest.raises(SystemExit) as stopped:
+        DreamferenceCLIController.run_cli(["admin-exec", "--job", record["id"]])
+    assert stopped.value.code == 0, RunningJobs.read(record["id"]).get("result")
+    assert updates[0]["state"] == "running"
+    assert updates[0]["bytesFetched"] == 3
+    assert "result" not in updates[0]
+    stored = AdminJobs.read(record["id"])
+    assert stored["state"] == "done"
+    assert stored["result"]["fields"] == {
+        "bytesFetched": 6,
+        "path": str(snapshot),
+        "checksum": "verified",
+    }
