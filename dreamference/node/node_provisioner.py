@@ -26,6 +26,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sys
@@ -37,7 +38,7 @@ from typing import Any, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT, SEARXNG_PORT
 from dreamference.node.fleet_askpass import FleetAskpass
-from dreamference.node.fleet_bundle import FleetBundle
+from dreamference.node.fleet_bundle import SOURCE_THIS, FleetBundle
 from dreamference.node.fleet_hub_fetch import FleetHubFetch
 from dreamference.node.fleet_model_plan import GIB, FleetModelPlan
 from dreamference.node.fleet_probe import FleetProbe
@@ -45,6 +46,7 @@ from dreamference.node.fleet_session import REMOTE_ADMIN, FleetSession
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+from dreamference.release_signature import ReleaseSignature
 
 FLAG_SET: Final[str] = "1"
 FLAG_TRUE: Final[str] = "true"
@@ -107,6 +109,7 @@ class NodeProvisioner:
         self.sessions: dict[str, FleetSession] = {}
         self.results: dict[str, dict[str, Any]] = {}
         self.bundle: Path | None = None
+        self.release_checksums: dict[str, str] = {}
         self.plan: dict[str, Any] = {}
         # `--role`: the steps that leave a node as the last one was set up by hand (persistent
         # access FLEET decisions 3 and 6 rule out otherwise; node_role_provisioner.py).
@@ -124,10 +127,8 @@ class NodeProvisioner:
         """
         if not self._check_model() or not self._resolve_hosts():
             return 1
-        if not self.options.get("dry_run"):
-            self.bundle = FleetBundle.build(self.options.get("source") or "this")
-            if self.bundle is None:
-                return 1
+        if not self.options.get("dry_run") and not self._build_bundle():
+            return 1
         self.plan = FleetModelPlan.plan(self.model)
         try:
             self._questions_first()
@@ -147,6 +148,24 @@ class NodeProvisioner:
             )
         self.print_summary()
         return 0 if all(result.get("complete") for result in self.results.values()) else 1
+
+    def _build_bundle(self) -> bool:
+        source = self.options.get("source") or SOURCE_THIS
+        self.bundle = FleetBundle.build(source)
+        if self.bundle is None:
+            return False
+        # A release installation also resolves "this" to a release bundle. Its path
+        # comes from the chosen tag, independently of the cached VERSION file.
+        if source != SOURCE_THIS or self.bundle.name.startswith("bundle-v"):
+            try:
+                self.release_checksums = ReleaseSignature.node_checksums(self.bundle)
+            except (OSError, ValueError) as error:
+                _say(
+                    f"❌ Cannot provision a node from this release bundle: {error}. "
+                    "Use a release with a signed installer and fit companion, or a checkout build."
+                )
+                return False
+        return True
 
     # -- choosing the machines --------------------------------------------------------------------
 
@@ -434,10 +453,21 @@ class NodeProvisioner:
                 copied.stderr.strip()[-200:],
                 f"ragon-admin node provision {host}",
             )
-        installed = session.run(
-            f"bash {remote}/install.sh --from {remote} --role node --no-advertise --no-host-setup --no-model",
-            timeout=60 * 60,
+        remote_path = f"{REMOTE_BUNDLE_DIR}/{shlex.quote(self.bundle.name)}"
+        install = (
+            f"bash {remote_path}/install.sh --from {remote_path} --role node "
+            "--no-advertise --no-host-setup --no-model"
         )
+        if self.release_checksums:
+            # rsync may leave an older same-size copy in the remote cache.
+            checksums = shlex.join(
+                f"{digest}  {name}" for name, digest in self.release_checksums.items()
+            )
+            install = (
+                f"printf '%s\\n' {checksums} "
+                f"| (cd {remote_path} && sha256sum --check --quiet >&2) && {install}"
+            )
+        installed = session.run(install, timeout=60 * 60)
         if installed.returncode != 0:
             return self._fail(
                 host,

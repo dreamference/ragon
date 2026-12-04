@@ -42,6 +42,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
 # The default `--from`: this machine's own build (or, on a release install, its release).
 SOURCE_THIS: Final[str] = "this"
 RELEASE_PREFIX: Final[str] = "release="
+RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v[0-9][0-9A-Za-z.+-]*")
 FIT_SCRIPT: Final[str] = "fit.sh"
 
 RELEASE_REPO: Final[str] = os.environ.get("RAGON_RELEASE_REPO", "dreamference/ragon")
@@ -215,6 +216,8 @@ class FleetBundle:
             OSError: The release was not found or not downloaded.
         """
         tag = f"v{version.lstrip('v')}" if version else cls.latest_tag()
+        if not RELEASE_TAG.fullmatch(tag):
+            raise OSError("Invalid release version: use --from release=X.Y.Z.")
         bundle = Path(BUNDLE_ROOT) / f"bundle-{tag}"
         target = cls.target()
         if cls._release_cached(bundle, target):
@@ -267,13 +270,10 @@ class FleetBundle:
             bundle.glob("dreamference-*.whl")
         ):
             return False
-        # Older signed releases did not list fit.sh. The installer verifies the signature.
-        for line in (bundle / "SHA256SUMS").read_text().splitlines():
-            digest, _, name = line.partition(" ")
-            if name.strip().removeprefix("*") == FIT_SCRIPT:
-                fit = bundle / FIT_SCRIPT
-                return fit.is_file() and cls._sha256(fit) == digest
-        return True
+        # This is a completeness check. The provisioner authenticates the manifest and assets.
+        manifest = (bundle / "SHA256SUMS").read_bytes()
+        fit_listed = re.search(rb"^\S+[ \t]+\*?fit\.sh[ \t]*\r?$", manifest, re.MULTILINE)
+        return fit_listed is None or (bundle / FIT_SCRIPT).is_file()
 
     @classmethod
     def latest_tag(cls) -> str:
@@ -295,7 +295,7 @@ class FleetBundle:
             check=False,
         )
         tag = result.stdout.strip()
-        if result.returncode != 0 or not re.fullmatch(r"v[0-9][0-9A-Za-z.+-]*", tag):
+        if result.returncode != 0 or not RELEASE_TAG.fullmatch(tag):
             raise OSError(
                 f"Could not find the latest release: {result.stderr.strip()[-300:] or tag}"
             )
