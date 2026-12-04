@@ -936,6 +936,59 @@
       "cuts": false,
       "wave": 1
     },
+    "second-step.status": {
+      "inputs": {},
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
+    "second-step.enrol": {
+      "inputs": {},
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "second-step.confirm": {
+      "inputs": {
+        "code": "text"
+      },
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "second-step.remove": {
+      "inputs": {},
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
+    "node.user.second-step.reset": {
+      "inputs": {
+        "name": "pick:node.user.list"
+      },
+      "risk": "danger",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1,
+      "noKey": true
+    },
     "node.user.key": {
       "inputs": {
         "name": "pick:node.user.list",
