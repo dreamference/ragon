@@ -21,6 +21,19 @@ BASE_SCRIPT: Final[str] = r"""
 v() { printf '%s=%s\n' "$1" "$2"; }
 [ -f /etc/dgx-release ] && v dgx 1 || v dgx 0
 v gpu "$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1)"
+strix=0
+if [ "$(uname -m 2>/dev/null)" = x86_64 ]; then
+  strix_pci=0
+  for d in /sys/bus/pci/devices/*; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = 0x1002 ] && [ "$(cat "$d/device" 2>/dev/null)" = 0x1586 ] && strix_pci=1
+  done
+  if [ "$strix_pci" = 1 ]; then
+    for n in /sys/class/kfd/kfd/topology/nodes/*; do
+      grep -Eq '^gfx_target_version[[:space:]]+110501[[:space:]]*$' "$n/properties" 2>/dev/null && strix=1
+    done
+  fi
+fi
+v strix "$strix"
 v hostname "$(hostname)"
 v bundle "$(cat "$HOME/.local/share/dreamference/ragon/VERSION" 2>/dev/null)"
 [ -x "$HOME/.local/share/dreamference/venv/bin/ragon-admin" ] && v admin 1 || v admin 0
@@ -103,6 +116,18 @@ class FleetProbe:
             GB10).
         """
         return state.get("dgx") == _FLAG_ON or _GB10 in state.get("gpu", "")
+
+    @classmethod
+    def is_strix_halo(cls, state: dict[str, str]) -> bool:
+        """Tell whether the probed machine is an AMD Strix Halo Linux node.
+
+        Args:
+            state: A parsed probe.
+
+        Returns:
+            bool: True when x86-64 Linux with PCI 1002:1586 and KFD gfx1151 (`strix=1`).
+        """
+        return state.get("strix") == _FLAG_ON
 
     @classmethod
     def missing_models(cls, state: dict[str, str], folders: list[str]) -> list[str]:

@@ -333,6 +333,16 @@ def test_the_probe_output_is_parsed_and_judged():
     state.update(sandbox_profile="1", telemetry="disabled")
     assert FleetProbe.prepared(state)
     assert not FleetProbe.is_gb10({"dgx": "0", "gpu": "NVIDIA H100"})
+    assert FleetProbe.is_strix_halo({"strix": "1"})
+    assert not FleetProbe.is_strix_halo({"strix": "0"})
+
+
+def test_strix_halo_daemon_json_merges_attempts_without_nvidia_runtime():
+    from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+
+    merged = NodeRoleProvisioner.merge_daemon_json("", nvidia_runtime=False)
+    assert merged is not None and '"nvidia"' not in merged
+    assert NodeRoleProvisioner.merge_daemon_json(merged, nvidia_runtime=False) is None
 
 
 # -- the model plan ------------------------------------------------------------------------------

@@ -634,9 +634,11 @@ class NodeJob:
             "TERM": "dumb",
             "RAGON_JOB": job_id,
             "GIT_TERMINAL_PROMPT": "0",
-            # CPU-only: a job that reached CUDA would be outside its memory cap.
+            # CPU-only: a job that reached CUDA or HIP would be outside its memory cap.
             "CUDA_VISIBLE_DEVICES": "",
             "NVIDIA_VISIBLE_DEVICES": "none",
+            "HIP_VISIBLE_DEVICES": "",
+            "ROCR_VISIBLE_DEVICES": "",
         }
         variables.update(environment or {})
         for key, value in variables.items():

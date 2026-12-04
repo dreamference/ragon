@@ -40,6 +40,8 @@ except ImportError:  # pragma: no cover
 
 ROOT_USER: Final[str] = "root"
 DOCKER_GROUP: Final[str] = "docker"
+GPU_GROUPS: Final[tuple[str, ...]] = ("video", "render")
+PLATFORM_STRIX_HALO_LINUX: Final[str] = "strix-halo-linux"
 UNIT_ACTIVE: Final[str] = "active"
 BUBBLEWRAP_STEP: Final[str] = "let bubblewrap create its sandbox"
 TELEMETRY_UNIT: Final[str] = "nvidia-dgx-telemetry"
@@ -103,6 +105,7 @@ class NodePrepare:
         for step in (
             *cls._host_steps(),
             cls._docker_step(user),
+            *cls._gpu_group_steps(user),
             cls._linger_step(user),
             cls._avahi_step(user),
             cls._sandbox_step(),
@@ -180,6 +183,47 @@ class NodePrepare:
             "why": f"{user} is not in the docker group, which the first-boot wizard does not add",
             "commands": [["usermod", "-aG", "docker", user]],
         }
+
+    @classmethod
+    def _is_strix_halo(cls) -> bool:
+        """Tell whether this machine is an AMD Strix Halo Linux node."""
+        try:
+            from dreamference.hardware.hardware_manager import HardwareManager
+
+            detect = getattr(HardwareManager, "detect_platform", None)
+            return bool(detect is not None and detect() == PLATFORM_STRIX_HALO_LINUX)
+        except Exception:  # noqa: BLE001 - a failed probe means not Strix Halo
+            return False
+
+    @classmethod
+    def _gpu_group_steps(cls, user: str) -> list[dict[str, Any]]:
+        """Add `user` to `video` and `render` on Strix Halo, where they own `/dev/kfd` and `/dev/dri`."""
+        if not cls._is_strix_halo():
+            return []
+        steps: list[dict[str, Any]] = []
+        primary = cls._primary_group(user)
+        for group_name in GPU_GROUPS:
+            try:
+                members = grp.getgrnam(group_name).gr_mem
+            except KeyError:
+                steps.append(
+                    {
+                        "name": f"{group_name} group",
+                        "why": f"there is no `{group_name}` group on this machine",
+                        "manual": f"create `{group_name}` (`sudo groupadd {group_name}`), then run node prepare again",
+                    }
+                )
+                continue
+            if user in members or primary == group_name:
+                continue
+            steps.append(
+                {
+                    "name": f"{group_name} group",
+                    "why": f"{user} is not in `{group_name}`, which owns the AMD GPU device nodes",
+                    "commands": [["usermod", "-aG", group_name, user]],
+                }
+            )
+        return steps
 
     @classmethod
     def _linger_step(cls, user: str) -> dict[str, Any] | None:

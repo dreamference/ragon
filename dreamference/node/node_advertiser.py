@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 from dreamference.config.ports import DEFAULT_MODEL_PORT, WEB_PORT
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_service_file import NodeServiceFile
+from dreamference.node.node_service_file import KEEP, NodeServiceFile
 from dreamference.node.node_settings import LOOPBACK, NodeSettings
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
@@ -37,6 +37,7 @@ WEB_UNIT = str(pathlib.Path("~/.config/systemd/user/ragon-web.service").expandus
 AVAHI_DAEMON = "/usr/sbin/avahi-daemon"
 HTTP_OK = 200
 LAN_FLAG = " --lan"
+PLATFORM_GB10 = "gb10"
 SUDO_MODE = "sudo"
 
 SHARING_NOTICE = (
@@ -72,9 +73,10 @@ class NodeAdvertiser:
             bool: True when the service file is installed and the binds applied; False, with
             nothing published, when the file could not be installed.
         """
-        if not cls.is_gb10():
+        platform = cls.node_platform()
+        if platform is None:
             _say(
-                "⚠️  This machine does not look like a GB10 (DGX Spark); a node on anything else is "
+                "⚠️  This machine does not look like a GB10 (DGX Spark) or AMD Strix Halo; a node on anything else is "
                 "untested."
             )
         # DGX OS has Avahi (GNOME depends on it); a GB10 reinstalled as Ubuntu Server does not, and
@@ -103,6 +105,7 @@ class NodeAdvertiser:
             main=cls.serves_main_model(),
             remote=cls.remote_name(),
             auth_primary=NodeSettings.auth_primary(),
+            platform=platform,
         )
         # The advertisement first, the binds only once it is in place: a node whose web UI is on
         # the LAN but which nobody can find is the worst of both states.
@@ -211,9 +214,10 @@ class NodeAdvertiser:
             )
         for node in found:
             mine = " (this node)" if node_id and node.get("node") == node_id else ""
+            plat = f" platform={node['platform']}" if node.get("platform") else ""
             lines.append(
                 f"Seen on the network: {node['name']} at {node['address']}:{node['port']} "
-                f"state={node.get('state', '?')} version={node.get('version', '?')}{mine}"
+                f"state={node.get('state', '?')} version={node.get('version', '?')}{plat}{mine}"
             )
         return "\n".join(lines)
 
@@ -233,7 +237,11 @@ class NodeAdvertiser:
         NodeIdentity.ensure()
         cls._report(
             NodeServiceFile.update(
-                state="loading", port=port, version=cls.version(), main=cls.is_main_model(model_key)
+                state="loading",
+                port=port,
+                version=cls.version(),
+                main=cls.is_main_model(model_key),
+                platform=cls.node_platform() or KEEP,
             )
         )
 
@@ -513,6 +521,27 @@ class NodeAdvertiser:
             return bool(HardwareManager.detect_gb10_hardware().is_gb10)
         except Exception:  # noqa: BLE001 - a failed probe means "not a GB10"
             return False
+
+    @classmethod
+    def node_platform(cls) -> str | None:
+        """Return this machine's node platform (`gb10`, `strix-halo-linux`), or None.
+
+        Returns:
+            str | None: The qualified platform name, or None on any other machine.
+        """
+        if cls.is_gb10():
+            return PLATFORM_GB10
+        try:
+            from dreamference.hardware.hardware_manager import HardwareManager
+
+            detect = getattr(HardwareManager, "detect_platform", None)
+            if detect is not None:
+                detected = detect()
+                if detected and detected != PLATFORM_GB10:
+                    return str(detected)
+        except Exception:  # noqa: BLE001 - a failed probe means "not a recognized node"
+            return None
+        return None
 
     @classmethod
     def version(cls) -> str:

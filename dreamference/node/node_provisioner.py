@@ -376,7 +376,7 @@ class NodeProvisioner:
         )
         if node_id:
             session.name_log(f"{datetime.date.today().isoformat()}-{node_id}")
-        if not FleetProbe.is_gb10(state):
+        if not FleetProbe.is_gb10(state) and not FleetProbe.is_strix_halo(state):
             return self._fail(
                 host, "check the machine", "not a GB10 (no /etc/dgx-release, no GB10 GPU)", ""
             )

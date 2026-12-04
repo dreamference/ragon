@@ -250,10 +250,12 @@ class NodeRoleProvisioner:
             bool: True when the file holds both settings.
         """
         current = session.run(f"if [ -e {DOCKER_DAEMON_JSON} ]; then cat {DOCKER_DAEMON_JSON}; fi")
+        probe = self.provisioner.results.get(host, {}).get("probe", {})
+        is_strix = FleetProbe.is_strix_halo(probe if isinstance(probe, dict) else {})
         try:
             if current.returncode != 0:
                 raise ValueError(current.stderr.strip() or "unreadable")
-            merged = self.merge_daemon_json(current.stdout)
+            merged = self.merge_daemon_json(current.stdout, nvidia_runtime=not is_strix)
         except ValueError as error:
             return self.provisioner._fail(
                 host, "docker daemon.json", f"left alone: {error}", f"cat {DOCKER_DAEMON_JSON}"
@@ -266,18 +268,24 @@ class NodeRoleProvisioner:
             + "'; then echo 'a model server runs: docker not restarted'; "
             "else systemctl restart docker; fi"
         )
+        what = (
+            f"merge max-download-attempts into {DOCKER_DAEMON_JSON}"
+            if is_strix
+            else f"merge the nvidia runtime and max-download-attempts into {DOCKER_DAEMON_JSON}"
+        )
         return self._change(
             host,
-            f"merge the nvidia runtime and max-download-attempts into {DOCKER_DAEMON_JSON}",
+            what,
             lambda: self._root_file(session, DOCKER_DAEMON_JSON, merged, "0644", then=restart),
         )
 
     @classmethod
-    def merge_daemon_json(cls, text: str) -> str | None:
-        """Return daemon.json with Ragon's two settings merged in, or None when it has them.
+    def merge_daemon_json(cls, text: str, nvidia_runtime: bool = True) -> str | None:
+        """Return daemon.json with Ragon's settings merged in, or None when it has them.
 
         Args:
             text: The current file; empty when there is none.
+            nvidia_runtime: Include the `nvidia` container runtime (True on GB10, False on Strix Halo).
 
         Returns:
             str | None: The merged file (every other key and runtime kept), or None.
@@ -291,12 +299,12 @@ class NodeRoleProvisioner:
         runtimes = config.get("runtimes", {})
         # An nvidia runtime already there (`nvidia-ctk` may name its own path) is kept as it is.
         nvidia = runtimes.get("nvidia")
-        has_nvidia = isinstance(nvidia, dict) and bool(nvidia.get("path"))
+        has_nvidia = (not nvidia_runtime) or (isinstance(nvidia, dict) and bool(nvidia.get("path")))
         attempts = DOCKER_SETTINGS["max-download-attempts"]
         if has_nvidia and config.get("max-download-attempts") == attempts:
             return None
         config["max-download-attempts"] = attempts
-        if not has_nvidia:
+        if nvidia_runtime and not has_nvidia:
             config["runtimes"] = {**runtimes, "nvidia": DOCKER_SETTINGS["runtimes"]["nvidia"]}
         return json.dumps(config, indent=4) + "\n"
 

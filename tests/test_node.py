@@ -734,6 +734,26 @@ def test_enable_warns_off_a_gb10_and_says_nothing_of_a_web_ui_it_does_not_share(
     assert "does not look like a GB10" in out and "ragon web pair" not in out
 
 
+def test_strix_halo_node_advertises_platform_without_untested_warning(machine, monkeypatch, capsys):
+    from dreamference.hardware.hardware_manager import HardwareManager
+
+    monkeypatch.setattr(NodeAdvertiser, "is_gb10", classmethod(lambda cls: False))
+    monkeypatch.setattr(
+        HardwareManager,
+        "detect_platform",
+        classmethod(lambda cls: "strix-halo-linux"),
+        raising=False,
+    )
+    NodeServiceFile.service_path.write_text("")
+    assert NodeAdvertiser.enable(no_web=True) is True
+    out = capsys.readouterr().out
+    assert "does not look like a GB10" not in out
+    records = NodeServiceFile.read()
+    assert records is not None and records["platform"] == "strix-halo-linux"
+    assert NodeServiceFile.update(state="loading") is True
+    assert NodeServiceFile.read()["platform"] == "strix-halo-linux"
+
+
 def test_the_browse_output_is_read_and_docker_interfaces_are_left_out():
     output = "\n".join(
         [
@@ -1930,6 +1950,8 @@ def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(
     assert (
         environment["CUDA_VISIBLE_DEVICES"] == ""
         and environment["NVIDIA_VISIBLE_DEVICES"] == "none"
+        and environment["HIP_VISIBLE_DEVICES"] == ""
+        and environment["ROCR_VISIBLE_DEVICES"] == ""
         and environment["RAGON_JOB"] == "20151002-1200-abc"
     )
     assert "SSH_AUTH_SOCK" not in environment

@@ -249,3 +249,16 @@ def test_a_command_that_cannot_run_or_fails_is_a_failure(monkeypatch, capsys):
     )
     assert NodePrepare._execute(["loginctl", "enable-linger", "owner"]) is False
     assert NodePrepare._execute(["loginctl", "enable-linger", "owner"]) is True
+
+
+def test_strix_halo_adds_video_and_render_group_steps(monkeypatch):
+    monkeypatch.setattr(NodePrepare, "_is_strix_halo", classmethod(lambda cls: False))
+    assert NodePrepare._gpu_group_steps("owner") == []
+
+    monkeypatch.setattr(NodePrepare, "_is_strix_halo", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodePrepare, "_primary_group", classmethod(lambda cls, user: "owner"))
+    groups = {"video": SimpleNamespace(gr_mem=["owner"]), "render": SimpleNamespace(gr_mem=[])}
+    monkeypatch.setattr(node_prepare.grp, "getgrnam", lambda name: groups[name])
+    steps = NodePrepare._gpu_group_steps("owner")
+    assert len(steps) == 1
+    assert steps[0]["commands"] == [["usermod", "-aG", "render", "owner"]]

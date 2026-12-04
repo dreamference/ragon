@@ -52,6 +52,7 @@ class NodeServiceFile:
         remote: str | None = None,
         forge: tuple[str, int] | None = None,
         auth_primary: bool = False,
+        platform: str | None = None,
     ) -> str:
         """Renders the service file.
 
@@ -69,6 +70,7 @@ class NodeServiceFile:
                 service, `_ragon-forge._tcp`; None when the forge is off.
             auth_primary: Whether the node is the authentication primary; adds `auth=primary`
                 (specs/DREAMFERENCE_AUTH.md §7).
+            platform: The node's GPU platform (`gb10`, `strix-halo-linux`); None leaves it out.
 
         Returns:
             str: The file's exact text. The instance name is the host name (`%h`).
@@ -87,6 +89,8 @@ class NodeServiceFile:
             records.append(f"remote={remote}")
         if auth_primary:
             records.append(f"auth={AUTH_PRIMARY}")
+        if platform:
+            records.append(f"platform={platform}")
         lines = [
             "<?xml version=\"1.0\" standalone='no'?>",
             '<!DOCTYPE service-group SYSTEM "avahi-service.dtd">',
@@ -216,6 +220,7 @@ class NodeServiceFile:
         remote: object = KEEP,
         forge: object = KEEP,
         auth_primary: bool | None = None,
+        platform: object = KEEP,
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
@@ -229,6 +234,7 @@ class NodeServiceFile:
             remote: The node's overlay name, or None to stop advertising it; `KEEP` leaves it.
             forge: The forge's (role, port), or None to stop advertising it; `KEEP` leaves it.
             auth_primary: Whether `auth=primary` is advertised; None leaves it as it is.
+            platform: The node's GPU platform, or None to stop advertising it; `KEEP` leaves it.
 
         Returns:
             Optional[bool]: None when the node is not advertised (nothing to do), True when the
@@ -262,6 +268,9 @@ class NodeServiceFile:
             auth_primary=(current.get("auth") == AUTH_PRIMARY)
             if auth_primary is None
             else auth_primary,
+            platform=(current.get("platform") or None)
+            if platform is KEEP
+            else (str(platform) if platform else None),
         )
         try:
             if cls.service_path.read_text() == text:
