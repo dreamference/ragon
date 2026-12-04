@@ -1431,19 +1431,19 @@ impl Browser for MdnsBrowser {
     }
 }
 
-/// Extracts and validates the DNS-SD `_ragon-node._tcp` service instance name (`DREAMFERENCE_RAGON_NODE` §5.1)
-/// from `fullname`, rejecting `.local`/FQDN hosts and IP addresses (`BRIDGES_ON_PRIMARY` §2.2).
-pub fn display_name_from_fullname(fullname: &str) -> Option<String> {
-    let raw = fullname
-        .strip_suffix(locator::SERVICE_TYPE)
-        .map(|part| part.trim_end_matches('.'))
-        .unwrap_or(fullname);
-    locator::clean_display_node_name(raw)
+fn advertised_display_name(
+    service: &mdns_sd::TxtProperties,
+    node_id: &str,
+) -> Option<String> {
+    if service.get_property_val_str("node") != Some(node_id) {
+        return None;
+    }
+    service
+        .get_property_val_str(locator::DISPLAY_NAME_RECORD)
+        .and_then(locator::clean_display_node_name)
 }
 
-/// Browses up to `timeout` (clamped to <=2 s) for a single node's advertised `name` by `node_id`
-/// (`BRIDGES_ON_PRIMARY` §2.2). Stops as soon as that node resolves and never prints or returns a
-/// `.local` host name or IP address.
+/// Browses up to two seconds for the pinned node's explicit display-name TXT record.
 pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
     if node_id.trim().is_empty() {
         return None;
@@ -1469,15 +1469,11 @@ pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
             std::thread::sleep(slice.saturating_sub(waited.elapsed()));
             continue;
         };
-        if let mdns_sd::ServiceEvent::ServiceResolved(service) = event {
-            let id_matches = service
-                .txt_properties
-                .iter()
-                .any(|prop| prop.key() == "node" && prop.val_str() == node_id);
-            if id_matches && let Some(name) = display_name_from_fullname(&service.fullname) {
-                matched = Some(name);
-                break;
-            }
+        if let mdns_sd::ServiceEvent::ServiceResolved(service) = event
+            && let Some(name) = advertised_display_name(service.get_properties(), node_id)
+        {
+            matched = Some(name);
+            break;
         }
     }
     let _ = daemon.stop_browse(locator::SERVICE_TYPE);
@@ -2535,18 +2531,27 @@ mod tests {
     }
 
     #[test]
-    fn display_name_from_fullname_accepts_advertised_instance_and_rejects_host_or_ip() {
+    fn explicit_display_name_is_independent_of_discovered_host_and_instance() {
+        let id = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
+        let resolved = |name: Option<&str>| {
+            let mut records = vec![("node", id)];
+            records.extend(name.map(|name| (locator::DISPLAY_NAME_RECORD, name)));
+            mdns_sd::ServiceInfo::new(
+                locator::SERVICE_TYPE,
+                "legacy-instance",
+                "legacy-instance.local.",
+                "192.0.2.10",
+                8000,
+                records.as_slice(),
+            )
+            .unwrap()
+        };
+        assert_eq!(advertised_display_name(resolved(None).get_properties(), id), None);
         assert_eq!(
-            display_name_from_fullname("primary-box._ragon-node._tcp.local.").as_deref(),
-            Some("primary-box")
+            advertised_display_name(resolved(Some("Test Primary")).get_properties(), id).as_deref(),
+            Some("Test Primary")
         );
-        assert_eq!(
-            display_name_from_fullname("primary-box.local._ragon-node._tcp.local."),
-            None
-        );
-        assert_eq!(
-            display_name_from_fullname("192.0.2.10._ragon-node._tcp.local."),
-            None
-        );
+        assert_eq!(advertised_display_name(resolved(Some("Test Primary")).get_properties(), "other"), None);
+        assert_eq!(advertised_display_name(resolved(Some("192.0.2.10")).get_properties(), id), None);
     }
 }
