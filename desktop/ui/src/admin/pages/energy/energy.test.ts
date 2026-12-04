@@ -20,12 +20,15 @@ const stub = (answer: Result | StepUpRequired, seen: unknown[] = []): AdminTrans
 describe("A56 energy", () => {
   it("uses A7 fields, keeping null sensors distinct from zero", () => {
     expect(parseEnergy(fields)).toEqual({
-      current: { at: 120, watts: null, celsius: -2 },
-      readings: [{ at: 60, watts: 0, celsius: null }],
-      perDay: [{ day: 0, wh: 4800 }],
+      telemetry: {
+        current: { at: 120, watts: null, celsius: -2 },
+        readings: [{ at: 60, watts: 0, celsius: null }],
+        perDay: [{ day: 0, wh: 4800 }],
+      },
       quietHours: span,
     });
     expect(() => parseEnergy({})).toThrow();
+    expect(parseEnergy({ ...fields, series: [{}] })).toEqual({ telemetry: null, quietHours: span });
   });
 
   it("asks the runner for the selected node and period", async () => {
@@ -50,6 +53,20 @@ describe("A56 energy", () => {
     ]);
   });
 
+  it("loads the saved schedule and can clear it when telemetry is unavailable", async () => {
+    const seen: unknown[] = [];
+    const transport = stub({
+      ok: true, summary: "Energy readings unavailable",
+      fields: { quiet_hours: span, telemetry_unavailable: true },
+    }, seen);
+    expect(await loadEnergy(transport, "n1", "24h")).toEqual({ telemetry: null, quietHours: span });
+    await saveQuietHours(transport, "n1", null);
+    expect(seen).toEqual([
+      { node: "n1", action: "energy.show", inputs: { node: "n1", period: "24h" } },
+      { node: "n1", action: "quiet-hours.set", inputs: { node: "n1", from: "00:00", to: "00:00" } },
+    ]);
+  });
+
   it("refuses a failed action or unexpected step-up on either request", async () => {
     for (const answer of [{ stepUp: "required", risk: "risky" } as const, { ok: false, summary: "Refused" }]) {
       await expect(loadEnergy(stub(answer), "n1", "24h")).rejects.toThrow();
@@ -58,7 +75,7 @@ describe("A56 energy", () => {
   });
 
   it("renders current values, availability, estimates and a separate UTC form", () => {
-    const tables = render(h(EnergyTables, { view: parseEnergy(fields) }));
+    const tables = render(h(EnergyTables, { view: parseEnergy(fields).telemetry! }));
     expect(tables).toContain("Current watts");
     expect(tables).toContain("Unavailable");
     expect(tables).toContain("1970-01-01");

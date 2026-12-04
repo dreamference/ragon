@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { AdminTransport } from "../../transport";
 import { energyText as t } from "./text";
-import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyView, type Period, type QuietHours } from "./energy";
+import { loadEnergy, periods, saveQuietHours, validQuietHours, type EnergyReadings, type Period, type QuietHours } from "./energy";
 
 const label: Record<Period, string> = { "24h": t.day, "7d": t.week, "30d": t.month };
 const utc = (seconds: number) => new Date(seconds * 1000).toISOString();
 const sensor = (value: number | null) => value === null ? t.unavailable : value.toLocaleString(undefined, { maximumFractionDigits: 2 });
 const empty = { from: "", to: "" };
 
-export function EnergyTables({ view }: { view: EnergyView }) {
+export function EnergyTables({ view }: { view: EnergyReadings }) {
   return <div>
     <dl>
       <dt>{t.nowWatts}</dt><dd>{sensor(view.current?.watts ?? null)}</dd>
@@ -33,7 +33,7 @@ export function EnergyPage(props: Props) {
 function NodeEnergy({ transport, node }: Props) {
   const [period, setPeriod] = useState<Period>("24h");
   const [refresh, setRefresh] = useState(0);
-  const [view, setView] = useState<EnergyView | null>(null);
+  const [view, setView] = useState<EnergyReadings | null>(null);
   const [error, setError] = useState("");
   const [savedSpan, setSavedSpan] = useState<QuietHours | null>();
   const [draft, setDraft] = useState<QuietHours | null>(null);
@@ -55,7 +55,8 @@ function NodeEnergy({ transport, node }: Props) {
     loadEnergy(transport, node, period).then(
       report => {
         if (!active) return;
-        setView(report);
+        setView(report.telemetry);
+        if (!report.telemetry) setError(t.failed);
         if (revision.current === requestedRevision) setSavedSpan(report.quietHours);
       },
       () => { if (active) setError(t.failed); },

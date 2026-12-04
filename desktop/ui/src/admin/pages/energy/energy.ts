@@ -5,10 +5,13 @@ export type Period = (typeof periods)[number];
 export interface Reading { at: number; watts: number | null; celsius: number | null }
 export interface DayEnergy { day: number; wh: number | null }
 export interface QuietHours { from: string; to: string }
-export interface EnergyView {
+export interface EnergyReadings {
   readings: Reading[];
   perDay: DayEnergy[];
   current: Reading | null;
+}
+export interface EnergyView {
+  telemetry: EnergyReadings | null;
   quietHours: QuietHours | null;
 }
 
@@ -33,7 +36,7 @@ function energyDay(value: unknown): DayEnergy {
 }
 
 export function parseEnergy(fields: Record<string, unknown> | undefined): EnergyView {
-  if (!Array.isArray(fields?.series) || !Array.isArray(fields.energy_per_day)) throw new Error("report");
+  if (!fields) throw new Error("report");
   const span = fields.quiet_hours as Partial<QuietHours> | null;
   let quietHours = null;
   if (span !== null) {
@@ -41,12 +44,21 @@ export function parseEnergy(fields: Record<string, unknown> | undefined): Energy
         !validQuietHours(span.from, span.to)) throw new Error("quiet hours");
     quietHours = { from: span.from, to: span.to };
   }
-  return {
-    readings: fields.series.map(reading),
-    perDay: fields.energy_per_day.map(energyDay),
-    current: fields.current == null ? null : reading(fields.current),
-    quietHours,
-  };
+  return { telemetry: parseTelemetry(fields), quietHours };
+}
+
+function parseTelemetry(fields: Record<string, unknown>): EnergyReadings | null {
+  if (fields.telemetry_unavailable === true ||
+      !Array.isArray(fields.series) || !Array.isArray(fields.energy_per_day)) return null;
+  try {
+    return {
+      readings: fields.series.map(reading),
+      perDay: fields.energy_per_day.map(energyDay),
+      current: fields.current == null ? null : reading(fields.current),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function loadEnergy(transport: AdminTransport, node: string, period: Period): Promise<EnergyView> {
