@@ -17,6 +17,7 @@ from dreamference.node.node_job import NodeJob
 from dreamference.node.node_job_sender import NodeJobSender
 from dreamference.node.node_lanes import NodeLanes
 from dreamference.node.node_model_sync import NodeModelSync
+from dreamference.node.node_monitor_status import NodeMonitorStatus
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_power_cycle import NodePowerCycle
 from dreamference.node.node_power_settings import NodePowerSettings
@@ -54,6 +55,7 @@ __all__ = [
     "NodeJobSender",
     "NodeLanes",
     "NodeModelSync",
+    "NodeMonitorStatus",
     "NodePairing",
     "NodePowerCycle",
     "NodePowerSettings",
