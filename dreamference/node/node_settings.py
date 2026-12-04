@@ -267,53 +267,41 @@ def _ignore_json_number(_value: str) -> int:
     return 0
 
 
-def _check_non_dict_strings(value: object) -> None:
-    if isinstance(value, str):
-        value.encode("utf-8")
-        return
-    if not isinstance(value, list):
-        return
-    stack: list[object] = list(value)
-    while stack:
-        item = stack.pop()
-        if isinstance(item, str):
-            item.encode("utf-8")
-        elif isinstance(item, list):
-            stack.extend(item)
-
-
-def _decode_role_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+def _decode_role_pairs(
+    pairs: list[tuple[str, object]], object_depths: dict[int, int]
+) -> dict[str, object]:
+    max_depth = 0
     for key, value in pairs:
         key.encode("utf-8")
-        _check_non_dict_strings(value)
-    return dict(pairs)
+        stack: list[tuple[object, int]] = [(value, 1)]
+        while stack:
+            item, depth = stack.pop()
+            if isinstance(item, str):
+                item.encode("utf-8")
+            elif isinstance(item, dict):
+                # Include descendants of duplicate keys that the nested hook already collapsed.
+                depth += object_depths.pop(id(item))
+            elif isinstance(item, list):
+                stack.extend((child, depth + 1) for child in item)
+            if depth > MAX_ROLE_JSON_DEPTH:
+                raise ValueError("role JSON nesting is too deep")
+            max_depth = max(max_depth, depth)
+    decoded = dict(pairs)
+    object_depths[id(decoded)] = max_depth
+    return decoded
 
 
 def _parse_role_bytes(raw_bytes: bytes) -> dict[str, object] | None:
+    object_depths: dict[int, int] = {}
     try:
         raw_text = raw_bytes.decode("utf-8")
         data: object = json.loads(
             raw_text,
-            object_pairs_hook=_decode_role_pairs,
+            object_pairs_hook=lambda pairs: _decode_role_pairs(pairs, object_depths),
             parse_constant=_reject_json_constant,
             parse_int=_ignore_json_number,
             parse_float=_ignore_json_number,
         )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
-    if not isinstance(data, dict) or _exceeds_json_depth(data):
-        return None
-    return data
-
-
-def _exceeds_json_depth(root: dict[str, object]) -> bool:
-    stack: list[tuple[object, int]] = [(value, 1) for value in root.values()]
-    while stack:
-        current, depth = stack.pop()
-        if depth > MAX_ROLE_JSON_DEPTH:
-            return True
-        if isinstance(current, dict):
-            stack.extend((item, depth + 1) for item in current.values())
-        elif isinstance(current, list):
-            stack.extend((item, depth + 1) for item in current)
-    return False
+    return data if isinstance(data, dict) else None

@@ -2,7 +2,7 @@
 //! on the same `role_cases.json` files (`tests/test_node.py` runs the Python side).
 
 use ragon_node_locator::NodeRole;
-use ragon_node_locator::node_role;
+use ragon_node_locator::{node_role, parse_node_role};
 
 const CASES_JSON: &str = include_str!("../role_cases.json");
 
@@ -67,6 +67,15 @@ fn rust_role_reader_matches_shared_cases() {
             ),
             expected: NodeRole::Single,
         },
+        Case {
+            name: "overwritten_value_too_deep",
+            content: Some(concat!(
+                "{\"auth\":\"primary\",\"extra\":{\"x\":",
+                "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+                ",\"x\":1}}",
+            )),
+            expected: NodeRole::Single,
+        },
     ];
     for case in &cases {
         assert!(
@@ -95,6 +104,9 @@ fn rust_role_reader_matches_shared_cases() {
             let file = home.join(".config/dreamference/node-advertise.json");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, content).unwrap();
+            if case.name == "overwritten_value_too_deep" {
+                assert_eq!(parse_node_role(content), None, "{}", case.name);
+            }
         }
         assert_eq!(node_role(&home), case.expected, "{}", case.name);
         let _ = std::fs::remove_dir_all(&home);
