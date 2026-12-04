@@ -94,6 +94,22 @@ def _say(text: str) -> None:
     sys.stdout.flush()
 
 
+def refuse_matrix_start_on_secondary(network: str | None, typed_command: str | None = None) -> bool:
+    """Prints the spec §2.2 refusal on stderr and returns True when this node is a secondary."""
+    from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+
+    if NodeSettings.role() != ROLE_SECONDARY:
+        return False
+    command = typed_command or (
+        f"ragon-admin matrix start --network {network}" if network else "ragon-admin matrix start"
+    )
+    sys.stderr.write(
+        f"Phone bridges run only on the primary node, {NodeSettings.primary_name()}; "
+        f"run `{command}` there.\n"
+    )
+    return True
+
+
 class MatrixHomeserver:
     """`ragon-admin matrix start|stop|status|add-user|push|remove`."""
 
@@ -708,24 +724,6 @@ class MatrixHomeserver:
         return True
 
     @classmethod
-    def _refuse_if_secondary(cls, network: str | None, typed_command: str | None = None) -> bool:
-        """Prints the spec §2.2 refusal on stderr and returns True when this node is a secondary."""
-        from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
-
-        if NodeSettings.role() != ROLE_SECONDARY:
-            return False
-        command = typed_command or (
-            f"ragon-admin matrix start --network {network}"
-            if network
-            else "ragon-admin matrix start"
-        )
-        sys.stderr.write(
-            f"Phone bridges run only on the primary node, {NodeSettings.primary_name()}; "
-            f"run `{command}` there.\n"
-        )
-        return True
-
-    @classmethod
     def start(cls, network: str | None = None) -> int:
         """Starts (or creates) the homeserver, the proxy, the bot account and `tailscale serve`.
 
@@ -735,7 +733,7 @@ class MatrixHomeserver:
         Returns:
             int: The exit code.
         """
-        if cls._refuse_if_secondary(network):
+        if refuse_matrix_start_on_secondary(network):
             return 2
         prepared = cls._prepare(network)
         if prepared is None:
