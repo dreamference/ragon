@@ -4,6 +4,12 @@ Choose the situation that matches yours; each link goes to the section that answ
 
 <div class="grid cards" markdown>
 
+-   **[Linux on AMD Ryzen AI Max: setup and graphics memory](amd-linux.md#troubleshooting)**
+
+    ---
+
+    The kernel floor, the firmware memory setting, the groups, and the "reboot needed" message.
+
 -   **[A laptop does not find the DGX Spark](../get-started/installation.md#6-optional-your-laptop-as-a-client)**
 
     ---

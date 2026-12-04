@@ -8,4 +8,5 @@ A client finds its node by itself on your network. You can also name one with `R
 - **[Accounts](accounts.md)**: every node asks you to sign in; one node, the primary, keeps the accounts.
 - **[Away from home](remote.md)**: reach the DGX Spark from anywhere without opening a port on your router.
 - **[Monitoring](monitoring.md)**: the node watches its own model server, memory, disk, GPU and services.
+- **[Linux on AMD Ryzen AI Max](amd-linux.md)**: setup, kernel and firmware memory setting, and troubleshooting for the AMD node (coming in 0.9.10).
 - **[Troubleshooting](troubleshooting.md)**: where to look when something does not work.

@@ -25,6 +25,8 @@ See [how to install a node](installation.md#install-node).
 These nodes will support **64 GB or more of unified or shared memory**. The full tier needs
 **128 GB**. Support for **32 GB** is coming later.
 
+The Linux AMD node has its own setup guide, including the firmware memory setting it needs: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
+
 ## Connect to a node as a client
 
 The client runs on **Linux**, **macOS** and **Windows 11**. The Windows client is in preview. There is
@@ -34,7 +36,8 @@ no model memory requirement for the client because the node runs the model. See 
 
 - **macOS** — Choose **About This Mac** from the Apple menu and look for **Memory**.
 - **Windows** — Open **Task Manager**, choose **Performance**, then **Memory**.
-- **Linux** — Run `free -g` and read the `total` column on the `Mem:` row.
+- **Linux** — Run `free -g` and read the `total` column on the `Mem:` row. On an AMD Ryzen AI Max machine,
+`free -g` leaves out the memory reserved for the GPU: see [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md#check-the-memory).
 
 ## Use a machine with less memory
 

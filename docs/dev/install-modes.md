@@ -24,3 +24,8 @@ A GB10 is recognised by arm64 and `nvidia-smi` naming it, or the GPU's PCI id `1
 ## `HostSafetySetup`
 
 `HostSafetySetup` (`vllm_server/host_safety_setup.py`) applies what `check_host_safety()` only printed, taking every reading from the check's own helpers; it resizes swap only when it is the single `/swap.img`, and its sudo path is covered by tests alone, since this machine already passes. See [host-safety.md](host-safety.md).
+
+## The Strix Halo Linux node
+
+The `install.sh --role node` path on Ubuntu 24.04 x86-64 with a Ryzen AI Max (`gfx1151`). Differences from the
+GB10 node, the memory checks and the kernel floors: [Linux node on Strix Halo](amd-linux-node.md). Setup: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).

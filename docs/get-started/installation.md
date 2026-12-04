@@ -72,6 +72,9 @@ What happens next:
 Coming in 0.9.10: serving the model from a Mac or a Windows machine. Today, install the client on
 that system and point it at a node on a DGX Spark.
 
+A Linux node on an AMD Ryzen AI Max is also coming in 0.9.10. Read its setup guide first, including the
+graphics memory setting the machine needs: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
+
 ## Install from a checkout
 
 The steps below install from a checkout, which is what you want for changing Ragon itself.
