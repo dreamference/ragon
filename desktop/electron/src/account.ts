@@ -10,7 +10,7 @@
 
 import { execFile } from "node:child_process";
 
-import type { AppServer } from "./server";
+import type { Requester } from "../../shared/login";
 import { command } from "./platform";
 
 /** What the window is drawn from. */
@@ -99,7 +99,7 @@ export async function accountState(ragon: string, locale: string, run: Run = run
  * Signs out: the running server's `account/logout` (it reloads its auth and tells every window with
  * `account/updated`), else `ragon logout` when no server runs. Resolves with whether it worked.
  */
-export async function signOut(server: Pick<AppServer, "request">, ragon: string | null, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; message: string | null }> {
+export async function signOut(server: Requester, ragon: string | null, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; message: string | null }> {
   try {
     const answer = (await server.request("account/logout", undefined)) as { error?: { message?: unknown } } | undefined;
     if (answer?.error) return { ok: false, message: str(answer.error.message) ?? "Signing out failed." };
