@@ -157,8 +157,9 @@ def test_without_a_client_or_a_checked_binary_nothing_is_written_or_run(monkeypa
     assert not RemoteSettings.path("node-setup-key").exists()
 
 
+@pytest.mark.parametrize("peer_name", [None, "existing-peer"])
 def test_the_setup_key_is_in_a_private_file_never_the_script_and_both_go_after_the_run(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, peer_name
 ):
     seen = {}
 
@@ -171,7 +172,15 @@ def test_the_setup_key_is_in_a_private_file_never_the_script_and_both_go_after_t
 
     monkeypatch.setattr(RemoteNodePeer, "installed", classmethod(lambda cls: "/usr/bin/netbird"))
     monkeypatch.setattr(RemoteNodePeer, "_run_root", classmethod(run_root))
-    assert RemoteNodePeer.enrol(tmp_path / "ca.crt", "https://b", "SETUPKEY", NODE_ID, True) is True
+    assert (
+        RemoteNodePeer.enrol(
+            tmp_path / "ca.crt", "https://b", "SETUPKEY", NODE_ID, True, peer_name=peer_name
+        )
+        is True
+    )
+    assert (
+        f"--hostname {peer_name or RemoteSettings.node_peer_name(NODE_ID)}" in seen["script_text"]
+    )
     assert "SETUPKEY" not in seen["script_text"] and "--setup-key-file" in seen["script_text"]
     assert (
         seen["key"] == "SETUPKEY\n" and seen["key_mode"] == 0o600 and seen["script_mode"] == 0o600
