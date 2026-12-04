@@ -247,6 +247,14 @@ impl Policy {
     /// Parses a policy file.
     pub fn parse(text: &str) -> Result<Policy, String> {
         let value: Value = serde_json::from_str(text).map_err(|err| format!("policy.json: {err}"))?;
+        let monitor_notices = value
+            .get("monitorNotices")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| "policy.json: `monitorNotices` must be an object".to_string())?;
+        let notice_path = string(monitor_notices, "path")?;
+        if !notice_path.starts_with('/') {
+            return Err("policy.json: `monitorNotices.path` must start with /".to_string());
+        }
         let policy = Policy {
             allowed_requests: strings(&value, "allowedRequests")?.into_iter().collect(),
             bridge_allowed_requests: strings(&value, "bridgeAllowedRequests")?.into_iter().collect(),
@@ -316,8 +324,8 @@ impl Policy {
                 .collect(),
             desktop_account: account_messages(value.get("desktopAccount"))?,
             monitor_notices: MonitorNotices {
-                path: string(&value["monitorNotices"], "path")?,
-                role: string(&value["monitorNotices"], "role")?,
+                path: notice_path,
+                role: string(monitor_notices, "role")?,
             },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
@@ -1843,6 +1851,21 @@ mod tests {
         }
         assert_eq!(catalogue.effective("node.power-cycle", &serde_json::json!({"force": true})).risk, "danger");
         assert_eq!(catalogue.effective("node.power-cycle", &serde_json::json!({"force": 1})).risk, "risky");
+    }
+
+    #[test]
+    fn monitor_notices_policy_requires_an_object_with_an_absolute_path() {
+        for entry in [
+            Value::Null,
+            serde_json::json!([]),
+            serde_json::json!({"role": "admin"}),
+            serde_json::json!({"role": "admin", "path": ""}),
+            serde_json::json!({"role": "admin", "path": "api/monitor/notices"}),
+        ] {
+            let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+            file["monitorNotices"] = entry;
+            assert!(Policy::parse(&file.to_string()).is_err());
+        }
     }
 
     #[test]

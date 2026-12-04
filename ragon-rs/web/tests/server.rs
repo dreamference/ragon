@@ -1056,6 +1056,7 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("ANY", "/api/admin/{*rest}", "/api/admin/run"),
     ("ANY", "/api/automations", "/api/automations"),
     ("ANY", "/api/automations/{*rest}", "/api/automations/daily/run"),
+    ("ANY", "/api/monitor/notices", "/api/monitor/notices"),
     ("POST", "/pair", "/pair"),
     ("POST", "/devices/pair", "/devices/pair"),
     ("POST", "/devices/phone", "/devices/phone"),
@@ -1125,8 +1126,9 @@ fn routes_that_change_in_the_source() -> std::collections::BTreeSet<(String, Str
 }
 
 /// A `watch` device (SYNC §5.1, O4) is refused at the router on every request but a read, on every
-/// route that takes one and on a path that does not exist, before any handler runs: only the Mini
-/// App's launch check passes. A `control` device and a sync agent's secret are not touched by it.
+/// route that takes one and on a path that does not exist. The Mini App's launch check passes.
+/// Monitor notices have their own Bearer check and refuse watch cookies with 401.
+/// A `control` device and a sync agent's secret are not touched by this guard.
 #[tokio::test]
 async fn a_watch_device_is_refused_everything_but_a_read_at_the_router() {
     let listed: std::collections::BTreeSet<(String, String)> =
@@ -1162,6 +1164,10 @@ async fn a_watch_device_is_refused_everything_but_a_read_at_the_router() {
             let (status, _, body) = call(&server, send(method, uri, &watch)).await;
             if server::WATCH_MAY_SEND.contains(&uri) {
                 assert_eq!(status, StatusCode::OK, "{method} {uri}: {body}");
+                continue;
+            }
+            if uri == "/api/monitor/notices" {
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}: {body}");
                 continue;
             }
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");

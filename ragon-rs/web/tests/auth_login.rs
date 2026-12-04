@@ -241,27 +241,43 @@ async fn a_token_the_service_does_not_know_is_not_handed_over() {
 }
 
 #[tokio::test]
+async fn monitor_notices_are_absent_without_a_supported_store() {
+    let (server, _dir) = server_without_account("monitor-notices-unavailable").await;
+    #[cfg(not(target_os = "linux"))]
+    let server = {
+        let mut server = server;
+        Arc::get_mut(&mut server).unwrap().config.monitor_store = Some(_dir.0.join("fixture.sqlite"));
+        server
+    };
+    let request = Request::builder()
+        .uri("/api/monitor/notices")
+        .header(header::HOST, HOST)
+        .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&server, request).await.0, StatusCode::NOT_FOUND);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_outbox() {
     use ragon_node_monitor::fleet_alerts::{Alerts, Event, Kind, Notice};
     use ragon_node_monitor::store::Store;
 
     let (mut server, dir) = server_for("monitor-notices").await;
     let db = dir.0.join("fixture.sqlite");
-    let missing_store = req("GET", "/api/monitor/notices")
-        .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(call(&server, missing_store).await.0, StatusCode::NOT_FOUND);
     Arc::get_mut(&mut server).unwrap().config.monitor_store = Some(db.clone());
     let (_, device_token) = ragon_web_server::auth::add_device(&server.config.state_dir, "fixture").unwrap();
     let device_cookie = format!("{}={device_token}", ragon_web_server::auth::DEVICE_COOKIE);
     let response = |method: &str, path: &str, credential: &str| {
-        let request = match credential {
-            "none" => req(method, path),
-            "device" => req(method, path).header(header::COOKIE, &device_cookie),
-            token => req(method, path).header(header::AUTHORIZATION, format!("Bearer {token}")),
-        };
-        request.body(Body::empty()).unwrap()
+        let request = Request::builder().method(method).uri(path).header(header::HOST, HOST);
+        match credential {
+            "none" => request,
+            "device" => request.header(header::COOKIE, &device_cookie),
+            token => request.header(header::AUTHORIZATION, format!("Bearer {token}")),
+        }
+        .body(Body::empty())
+        .unwrap()
     };
 
     let (status, body) = call(&server, response("GET", "/api/monitor/notices", "sk-ragon-bk1")).await;
@@ -290,29 +306,47 @@ async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_o
     drop(store);
 
     let vectors: Value = serde_json::from_str(include_str!("../vectors/monitor-notices.json")).unwrap();
-    for case in vectors["cases"].as_array().unwrap() {
-        let request = response(
-            case["method"].as_str().unwrap(),
-            case["uri"].as_str().unwrap(),
-            case["credential"].as_str().unwrap(),
-        );
-        let (status, body) = call(&server, request).await;
-        assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{}", case["name"]);
-        if let Some(ids) = case.get("ids") {
-            let value: Value = serde_json::from_str(&body).unwrap();
-            let notices = value["notices"].as_array().unwrap();
-            assert_eq!(value["latest"], 3);
-            let delivered: Vec<&Value> = notices.iter().map(|notice| &notice["id"]).collect();
-            assert_eq!(json!(delivered), *ids);
-            for notice in notices {
-                assert_eq!(notice["recipient"], "7");
-                assert_eq!(notice["node"], "fixture-node");
-                assert_eq!(notice["severity"], "critical");
-                assert_eq!(notice["link"], "/status");
-                assert_eq!(notice["ring"], true);
-                assert!(notice["text"].as_str().unwrap().contains("backup"));
+    for served_account in [Some("7"), None] {
+        if served_account.is_none() {
+            std::fs::remove_file(server.config.state_dir.join("served-account.json")).unwrap();
+        }
+        assert_eq!(server.served_account().as_deref(), served_account);
+        for case in vectors["cases"].as_array().unwrap() {
+            let request = response(
+                case["method"].as_str().unwrap(),
+                case["uri"].as_str().unwrap(),
+                case["credential"].as_str().unwrap(),
+            );
+            let (status, body) = call(&server, request).await;
+            assert_eq!(status.as_u16(), case["status"].as_u64().unwrap() as u16, "{}", case["name"]);
+            if case["method"] == "HEAD" {
+                assert!(body.is_empty());
+            }
+            if let Some(ids) = case.get("ids") {
+                let value: Value = serde_json::from_str(&body).unwrap();
+                let notices = value["notices"].as_array().unwrap();
+                assert_eq!(value["latest"], case["latest"]);
+                let delivered: Vec<&Value> = notices.iter().map(|notice| &notice["id"]).collect();
+                assert_eq!(json!(delivered), *ids);
+                for notice in notices {
+                    assert_eq!(notice["recipient"], case["recipient"]);
+                    assert_eq!(notice["node"], "fixture-node");
+                    assert_eq!(notice["severity"], "critical");
+                    assert_eq!(notice["link"], "/status");
+                    assert_eq!(notice["ring"], true);
+                    assert!(notice["text"].as_str().unwrap().contains("backup"));
+                }
             }
         }
+    }
+
+    let polls = ["sk-ragon-bk1", "sk-ragon-bk-other"].into_iter().cycle().take(8);
+    let replies = futures::future::join_all(
+        polls.map(|token| call(&server, response("GET", "/api/monitor/notices", token))),
+    )
+    .await;
+    for (status, _) in replies {
+        assert_eq!(status, StatusCode::OK);
     }
 
     std::fs::write(&db, "not a database").unwrap();

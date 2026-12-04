@@ -567,7 +567,10 @@ async fn serve_command(args: &[String], environment: &Environment) -> i32 {
         forge_url: None,
         phone_admin: overlay_name(&environment.home).map(|_| environment.home.join(".local/bin/ragon-admin")),
         monitor: Some(environment.home.join(".local/bin/ragon-node-monitor")),
+        #[cfg(target_os = "linux")]
         monitor_store: Some(environment.home.join(ragon_node_monitor::store::DB_PATH)),
+        #[cfg(not(target_os = "linux"))]
+        monitor_store: None,
         accounts_url: std::env::var("RAGON_ACCOUNTS_URL").ok(),
     };
     let server = match Server::new(config.clone()) {
