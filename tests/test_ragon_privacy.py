@@ -34,8 +34,10 @@ def test_ragon_uses_its_own_home_before_codex_reads_one(tmp_path):
     # is never read. ragon-rs/src/home.rs carries session history over without auth.json.
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     main = (tmp_path / "src" / "codex-rs" / "cli" / "src" / "main.rs").read_text()
-    start = main.index("fn main() -> anyhow::Result<()> {")
-    body = main[start : start + 400]
+    signature = "fn main() -> anyhow::Result<()> {"
+    start = main.index(signature) + len(signature)
+    # The unindented closing brace ends main(), while nested blocks are indented.
+    body = main[start : main.index("\n}", start)]
     assert body.index("ragon_launcher::home::use_ragon_home();") < body.index(
         "arg0_dispatch_or_else"
     )
