@@ -1313,15 +1313,6 @@ class EgressAudit:
         return verdict.exit_code
 
     @classmethod
-    def _apply_unscoped(cls, verdict: EgressVerdict, unscoped: str | None) -> EgressVerdict:
-        """Preserves `FAIL` findings (such as secondary bridges) when an IDE trace is unscoped."""
-        if not unscoped:
-            return verdict
-        if verdict.status == FAIL:
-            return EgressVerdict(FAIL, [*verdict.problems, unscoped])
-        return EgressVerdict(TRACE_FAILED, [unscoped])
-
-    @classmethod
     def run_ide(
         cls,
         prompt: str | None = None,
@@ -1390,9 +1381,12 @@ class EgressAudit:
             )
             trace = StraceParser.parse(kept)
             outside = StraceParser.parse(rest)
-            verdict = cls._apply_unscoped(
-                cls.judge(trace, allowed, replied, remote_allowed=node), unscoped
-            )
+            if unscoped:
+                bridge_problems = cls.secondary_bridge_problems()
+                status = FAIL if bridge_problems else TRACE_FAILED
+                verdict = EgressVerdict(status, [*bridge_problems, unscoped])
+            else:
+                verdict = cls.judge(trace, allowed, replied, remote_allowed=node)
             if (
                 not unscoped
                 and verdict.status == PASS
