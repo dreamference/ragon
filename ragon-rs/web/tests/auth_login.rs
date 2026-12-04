@@ -239,13 +239,30 @@ async fn a_token_the_service_does_not_know_is_not_handed_over() {
 #[tokio::test]
 async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_does_not() {
     let (server, _dir) = server_for("binding").await;
-    for path in ["/api/airgapped", "/api/chat/settings", "/api/night/status"] {
-        let (status, _) = call(&server, req("GET", path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "{path} with the binding key");
+    for (method, path) in [
+        ("GET", "/api/airgapped"),
+        ("GET", "/api/chat/settings"),
+        ("GET", "/api/night/status"),
+        ("GET", "/api/automations"),
+        ("GET", "/api/automations/reports"),
+        ("PATCH", "/api/automations/daily"),
+        ("POST", "/api/automations/daily/run"),
+    ] {
+        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path} with the binding key");
         for other in ["Bearer at1", "Bearer sk-ragon-own"] {
-            let (status, _) = call(&server, req("GET", path).header(header::AUTHORIZATION, other).body(Body::empty()).unwrap()).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} with {other}");
+            let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, other).body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {other}");
         }
+    }
+    for (method, path) in [
+        ("POST", "/api/automations"),
+        ("DELETE", "/api/automations/daily"),
+        ("GET", "/api/automations/runs"),
+        ("POST", "/api/automations/runs/run-1/read"),
+    ] {
+        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} stays closed to a binding key");
     }
     // The binding key still opens the voice upload, as the JWT does.
     let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
