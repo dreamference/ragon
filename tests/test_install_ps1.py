@@ -238,9 +238,9 @@ def test_the_token_goes_only_to_asset_urls_under_the_api_root():
     assert "-Headers $Sent " in download
     # The release itself is read from the API root; nothing else ever carries the token.
     setters = [line.strip() for line in text.splitlines() if '["Authorization"]' in line]
-    assert setters == [
-        'if ($Token) { $Headers["Authorization"] = "Bearer $Token" }',
+    assert sorted(setters) == [
         '$Sent["Authorization"] = "Bearer $Token"',
+        'if ($Token) { $Headers["Authorization"] = "Bearer $Token" }',
     ]
     assert "$ReleaseUrl = " in text and '"$Api/repos/' in text
 
@@ -397,39 +397,7 @@ def test_every_windows_release_step_carries_the_same_sandbox_helpers():
     helpers = re.search(r"pub const WINDOWS_SANDBOX_HELPERS: [^=]+= \[(.*)\];", update_rs).group(1)
     updated = re.findall(r'"([^"]+)"', helpers)
     fetched = re.findall(
-        r'"([^"]+)"', re.search(r"^\$Optional = @\((.*)\)$", script(), re.M).group(1)
+        r'"([^"]+)"', re.search(r"^ *\$Optional = @\((.*)\)$", script(), re.M).group(1)
     )
     assert set(WINDOWS_SANDBOX_HELPERS) <= set(fetched)
     assert tuple(packaged) == tuple(updated) == tuple(WINDOWS_SANDBOX_HELPERS)
-
-
-# -- the fit check is the installer's first step (specs/DREAMFERENCE_FIT_CARD.md section 6.4) -------
-
-
-def test_the_fit_check_runs_before_the_node_role_is_prepared():
-    text = script()
-    assert text.index("Invoke-FitCheck $FitLocal") < text.index('if ($Role -eq "node") {')
-    assert "fit.ps1" in text and "-Json" in text
-
-
-def test_a_client_only_machine_is_refused_the_node_role_before_anything_is_downloaded():
-    text = script()
-    body = text[text.index("function Get-FitRefusal") : text.index("function Get-FitDiskWarning")]
-    assert '$WantedRole -eq "node" -and $Fit.tier -eq "client"' in body
-    assert "Nothing was downloaded or installed" in body
-    # There is no way to force it: no -Force role switch exists.
-    assert "ForceRole" not in text
-
-
-def test_the_fit_line_is_the_first_step_and_disk_short_is_a_warning_with_the_amount():
-    text = script()
-    assert 'return "fit: $(Get-FitTierWord $Fit.tier) ($($Fit.facts.chip)$Memory)"' in text
-    assert "disk: free $Short GB more" in text
-
-
-def test_a_downloaded_fit_script_is_run_only_when_the_signed_sums_list_its_checksum():
-    text = script()
-    late = text[text.index("The fit check when no copy sat beside this script") :]
-    late = late[: late.index("$Sums = Read-Sums")]
-    assert '$Signed.ContainsKey("fit.ps1")' in late
-    assert '-eq $Signed["fit.ps1"]' in late

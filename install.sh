@@ -33,10 +33,10 @@
 #            /dev/dri/renderD* and the groups video and render. Every other machine gets the client.
 #
 # You can run it on a fresh GB10 and leave. A node install changes the machine outside your home
-# folder, so it needs root, asked for once at the very start: nothing at all when sudo needs no
+# folder, so it needs root, asked for once after the fit check: nothing at all when sudo needs no
 # password (root, or a NOPASSWD rule), otherwise sudo's own password prompt, after which sudo is
 # kept from expiring until the script ends. With no terminal to ask on (`curl … | bash` over a
-# plain ssh) and a sudo that wants a password, it stops before anything is downloaded and says how
+# plain ssh) and a sudo that wants a password, it stops before downloading install payloads and says how
 # to run it so that it can ask: download it, then `bash install.sh` in a terminal (or `ssh -t`).
 #
 # System updates. A node also checks, at the start, for package upgrades (`apt-get update`;
@@ -82,10 +82,10 @@
 # docker group, lingering), and the model copied from the machine provisioning it. With --no-host-setup this
 # script needs no root, and checks for no system updates.
 #
-# The first step is the fit check (fit.sh beside this script, in the --from folder, or the release's
-# own, checked against SHA256SUMS): its answer is the first line of the summary, --role node on a
-# machine it calls client only stops before anything is downloaded, and a node's disk shortfall is
-# named (the install stops before the model download; --no-model only warns).
+# The first step is the fit check. The installer reads the release's signed SHA256SUMS and checks
+# the fit.sh it names before running it. --role node stops on client-only or an unusable check
+# before host preparation or payload downloads. A disk shortfall stops a node's model download
+# (--no-model only warns).
 #
 # RAGON_LINGER_DIR, RAGON_PCI_DEVICES and the PATH are where the tests point it at
 # stand-ins; nothing else reads them.
@@ -298,77 +298,41 @@ case "$ROLE" in
     node|both)   ROLE="node" ;;
     *)           fail "--role is client or node, not '$ROLE'." ;;
 esac
-# The node is a GB10's model server, its containers and its host settings; a Mac can only use one.
-if [ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ]; then
-    fail "macOS cannot be a Ragon node (the node runs the model on a GB10, under Linux). Install the client here (--role client, the default) and point it at your GB10."
-fi
-# A Strix Halo node is checked before anything is downloaded: the kernel (the KFD fixes) and the
-# memory (the model and one session must fit). Below either, the node is refused: the default
-# role falls back to the client; --role node stops here.
-PLATFORM=""
-if [ "$ROLE" = "node" ] && ! is_gb10 && is_strix_halo; then
-    PLATFORM="strix-halo"
-    say "🔎 AMD Strix Halo (gfx1151) found:"
-    strix_memory_facts
-    STRIX_REFUSAL=""
-    if ! kernel_meets_floor "$(uname -r)"; then
-        STRIX_REFUSAL="kernel $(uname -r) is below the floor of a Strix Halo node (6.18.4, Ubuntu HWE 6.17.0-19 or OEM 6.14.0-1018: AMD's two KFD fixes for gfx1151)"
-    elif [ "$STRIX_TIER" = "none" ]; then
-        STRIX_REFUSAL="$STRIX_WHY"
-    fi
-    if [ -n "$STRIX_REFUSAL" ]; then
-        if [ "$ROLE_DEFAULTED" = 1 ]; then
-            say "⚠️  Not installing the node: $STRIX_REFUSAL. Installing the client; run this again with --role node when it is fixed."
-            ROLE="client"
-            PLATFORM=""
-        else
-            fail "this Strix Halo cannot be a Ragon node: $STRIX_REFUSAL. Use --role client."
-        fi
-    fi
-fi
-if [ "$ROLE" = "node" ] && [ "$PLATFORM" != "strix-halo" ] && ! is_gb10; then
-    say "⚠️  This machine is not a GB10. The node's model recipes and host-safety checks are written"
-    say "   for one; installing the node anyway because --role node was given."
-fi
-
-# -- the fit check, the first step [key] -------------------------------------------------------
-# scripts/fit/fit.sh (specs/DREAMFERENCE_FIT_CARD.md section 6.4) is the one copy of the rule: this
-# script runs it, never carries thresholds of its own. It is found beside this script or in the --from
-# folder; piped from curl there is no "beside", so it is downloaded and checked against the release's
-# SHA256SUMS once the release is known (below). A machine the check cannot read is never refused.
-FIT_DONE=0
+# -- the fit check, the first step ------------------------------------------------------------
 fit_json_str() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -n 1; }
-fit_json_num() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\([0-9][0-9]*\).*/\1/p" | head -n 1; }
-fit_check() {  # fit_check <fit.sh>: the first step line, the node refusal, the disk warning
-    FIT_JSON="$(sh "$1" --json 2>/dev/null | tr '\n' ' ')" || FIT_JSON=""
-    local tier chip mem short sentence word
+fit_json_num() { printf '%s' "$FIT_JSON" | sed -n "s/.*\"$1\": *\([0-9][0-9]*\)[ ,}].*/\1/p" | head -n 1; }
+fit_unavailable() {
+    step off "fit: not checked ($1)"
+    say "ℹ️  fit: not checked ($1)"
+    if [ "$ROLE" = "node" ] && [ -n "$FIT_DIGEST" ]; then
+        fail "cannot install a Ragon node without a usable fit check ($1). Nothing was installed."
+    fi
+}
+fit_check() {
+    local FIT_JSON tier chip mem short sentence word
+    FIT_JSON="$(sh "$1" --json 2>/dev/null < /dev/null)" || return 1
+    case "$FIT_JSON" in '{'*'}') ;; *) return 1 ;; esac
     tier="$(fit_json_str tier)"
-    case "$tier" in full|entry|client) ;; *) step off "fit: not checked (the check gave no answer)"; say "ℹ️  fit: not checked (the check gave no answer)"; return 0 ;; esac
-    FIT_DONE=1
+    case "$tier" in full|entry|client) ;; *) return 1 ;; esac
     chip="$(fit_json_str chip)"
     mem="$(fit_json_num memory_gb)"
     short="$(fit_json_num disk_short_gb)"
+    [ "$(fit_json_num schema)" = 1 ] && [ -n "$chip" ] && [ -n "$short" ] || return 1
     case "$tier" in full) word="full node" ;; entry) word="entry node" ;; *) word="client only" ;; esac
     step done "fit: $word ($chip${mem:+, $mem GB})"
     say "🔎 fit: $word ($chip${mem:+, $mem GB})"
     if [ "$tier" = client ] && [ "$ROLE" = "node" ]; then
-        sentence="$(sh "$1" 2>/dev/null | awk '/^  Tier:/ { t = 1; next } t && NF && !s { sub(/^ +/, ""); s = $0 } END { print s }')"
-        fail "this machine cannot be a Ragon node: ${sentence:-it is client only.} Nothing was downloaded or installed. Install the client here (--role client) and use a node on your network."
+        sentence="$(sh "$1" 2>/dev/null < /dev/null | awk '/^  Tier:/ { t = 1; next } t && NF && !s { sub(/^ +/, ""); s = $0 } END { print s }')" || sentence=""
+        fail "this machine cannot be a Ragon node: ${sentence:-it is client only.} Nothing was installed. Install the client here (--role client) and use a node on your network."
     fi
-    if [ -n "$short" ] && [ "$short" -gt 0 ] 2>/dev/null; then
+    if [ "$short" -gt 0 ] 2>/dev/null; then
         step off "⚠️  disk: free $short GB more before the node's model download"
         say "⚠️  The default model needs about $short GB more free disk than this machine has."
         if [ "$ROLE" = "node" ] && [ "$MODEL" = 1 ]; then
-            fail "free at least $short GB and run this again, or pass --no-model to install the node without the model. Nothing was downloaded or installed."
+            fail "free at least $short GB and run this again, or pass --no-model to install the node without the model. Nothing was installed."
         fi
     fi
 }
-
-FIT_LOCAL=""
-for candidate in "${FROM:+$FROM/fit.sh}" "${BASH_SOURCE[0]:+$(dirname "${BASH_SOURCE[0]}")/fit.sh}"; do
-    if [ -n "$candidate" ] && [ -f "$candidate" ]; then FIT_LOCAL="$candidate"; break; fi
-done
-if [ -n "$FIT_LOCAL" ]; then fit_check "$FIT_LOCAL"; fi
 
 # A read-only or foreign HOME is named before anything is downloaded: the nearest folder that
 # exists above each place the files go must be writable. Nothing is created here.
@@ -388,89 +352,6 @@ cleanup() {
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
-
-# -- root, asked for once --------------------------------------------------------------------
-
-# A terminal to ask on: standard input, or the one the script runs in when it was piped into bash.
-have_terminal() { [ -t 0 ] || { [ -r /dev/tty ] && (exec < /dev/tty) 2>/dev/null; }; }
-
-USER_NAME="$(id -un)"
-# Every root command of the node goes through "$SUDO": nothing as root, `sudo -n` otherwise, so
-# that nothing after this point can stop to ask for a password.
-SUDO=""
-NODE_ROOT=0
-if [ "$ROLE" = "node" ] && [ "$HOST_SETUP" = 1 ]; then
-    NODE_ROOT=1
-    if [ "$(id -u)" != 0 ]; then
-        command -v sudo >/dev/null 2>&1 || fail "a node install changes the machine as root (host \
-settings, the docker group, lingering) and sudo was not found. Run it as root, or install sudo."
-        if sudo -n true 2>/dev/null; then
-            :
-        elif have_terminal; then
-            say "🔑 A node install changes the machine outside your home folder (host settings, the docker"
-            say "   group, lingering, advertising, system updates), so it needs sudo. Your password is"
-            say "   asked for once, now; nothing else is asked after the update question below."
-            if [ -t 0 ]; then sudo -v; else sudo -v < /dev/tty; fi \
-                || fail "sudo did not accept the password; nothing was changed."
-        else
-            fail "a node install needs root, sudo wants a password, and there is no terminal to ask \
-on, so nothing was done (this is what \`curl … | bash\` over a plain ssh does). Download the script \
-and run it in a terminal, where sudo can ask once: \`curl -fsSL -o install.sh \
-https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\` (over ssh: \`ssh -t\`)."
-        fi
-        SUDO="sudo -n"
-        # sudo forgets the password after 15 minutes, and the model download takes longer.
-        ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null || true; sleep 50; done ) >/dev/null 2>&1 &
-        KEEPALIVE=$!
-    fi
-fi
-
-# -- system updates, asked about once ----------------------------------------------------------
-
-# Package upgrades as `apt-get full-upgrade` would install them: its simulation leaves out what apt
-# holds back on its own (Ubuntu's phased updates), which `apt list --upgradable` would count.
-UPGRADES=""          # every package
-NVIDIA_UPGRADES=""   # NVIDIA's (DGX, CUDA, the driver, the kernels built for it)
-FIRMWARE=""          # one "device: from -> to" per line
-INSTALL_UPDATES=0
-if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
-    say "🔎 Checking for system updates (apt, firmware) ..."
-    $SUDO apt-get -o DPkg::Lock::Timeout=300 -qq update > "$WORK/apt-update.log" 2>&1 \
-        || say "⚠️  apt-get update failed (see below); the list of updates may be out of date. $(tail -n 1 "$WORK/apt-update.log")"
-    apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null < /dev/null | awk '/^Inst / {print}' > "$WORK/upgrades" || true
-    UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
-    NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
-    if command -v fwupdmgr >/dev/null 2>&1; then
-        $SUDO fwupdmgr refresh --force > /dev/null 2>&1 < /dev/null || true
-        # fwupdmgr prints its JSON pretty, one key a line: a device's keys at depth 3, a release's
-        # at 5. Exit 2 means nothing to update.
-        fwupdmgr get-updates --json --no-unreported-check < /dev/null 2>/dev/null > "$WORK/firmware.json" || true
-        FIRMWARE="$(awk '
-            function value(line) { sub(/^[^:]*: *"/, "", line); sub(/".*$/, "", line); return line }
-            /"Name" *:/ && depth == 3 { name = value($0); current = "" }
-            /"Version" *:/ && depth == 3 { current = value($0) }
-            /"Version" *:/ && depth == 5 && name != "" && !(name in seen) {
-                seen[name] = 1; print name ": " (current == "" ? "?" : current) " -> " value($0)
-            }
-            { line = $0; depth += gsub(/[{[]/, "", line) - gsub(/[]}]/, "", line) }
-        ' "$WORK/firmware.json")"
-    fi
-    COUNT="$(printf '%s' "$UPGRADES" | wc -w | tr -d ' ')"
-    FW_COUNT="$(printf '%s' "$FIRMWARE" | grep -c . || true)"
-    if [ "$COUNT" -gt 0 ] || [ "$FW_COUNT" -gt 0 ]; then
-        say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
-        if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
-        if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
-        if have_terminal; then
-            printf '❓ Install them after Ragon (a reboot is needed afterwards; this script never reboots)? [y/N] '
-            answer=""
-            if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
-            case "$answer" in y|Y|yes|Yes|YES) INSTALL_UPDATES=1 ;; esac
-        fi
-    else
-        say "✅ No system updates."
-    fi
-fi
 
 # -- the release -----------------------------------------------------------------------------
 
@@ -555,14 +436,6 @@ else
     }
 fi
 
-say "🐧 Ragon $TAG for $TARGET, role: $ROLE"
-
-SUMS="ragon-$TARGET.sha256sums"
-if ! fetch "$SUMS"; then
-    [ "$FETCH_ERR" = missing ] || fail "$SUMS: $FETCH_ERR"
-    fail "release $TAG has no binaries for $TARGET (no $SUMS). Published targets: $(awk -F'\t' '/sha256sums/ {sub(/^ragon-/, "", $1); sub(/\.sha256sums$/, "", $1); printf "%s ", $1}' "$WORK/assets.tsv")"
-fi
-
 # -- the signature ---------------------------------------------------------------------------
 
 # Whether a tag is SIGNED_SINCE or newer. A tag that is not a version is treated as new: a name
@@ -579,6 +452,12 @@ signers() {  # the allowed-signers lines for the keys of a public-key file on st
     awk 'NF && $1 !~ /^#/ { print "ragon-release " $1 " " $2 }'
 }
 
+manifest_digest() {
+    awk -v file="$1" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/SHA256SUMS"
+}
+
+RELEASE_SIGNED=0
+SIGNATURE_NOTE=""
 if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
     command -v ssh-keygen >/dev/null 2>&1 || fail "ssh-keygen (OpenSSH 8.1 or newer) is needed to \
 check the release's signature and was not found. On Debian and Ubuntu: sudo apt install openssh-client."
@@ -600,18 +479,13 @@ check the release's signature and was not found. On Debian and Ubuntu: sudo apt 
         fail "release $TAG failed its signature check: SHA256SUMS is not signed by Ragon's \
 release key ($(tail -n 1 "$WORK/verify.out")). Nothing was installed."
     fi
-    # The per-target sums file is one of the files SHA256SUMS lists, which is what ties every
-    # binary checked below to the signature.
-    wanted="$(awk -v file="$SUMS" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/SHA256SUMS")"
-    [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $SUMS; nothing was installed."
-    [ "$(sha256 "$WORK/$SUMS")" = "$wanted" ] \
-        || fail "$SUMS does not match its checksum in SHA256SUMS; nothing was installed."
-    say "🔏 Release $TAG is signed by Ragon's release key."
+    RELEASE_SIGNED=1
+    SIGNATURE_NOTE="🔏 Release $TAG is signed by Ragon's release key."
 elif [ -n "$FROM" ] && [ "${TAG#this-}" != "$TAG" ]; then
     # `ragon-admin node provision` bundles the build this node runs (VERSION `this-<digest>`): no
     # release job made it, so there is no release signature to check, only its checksums. A
     # bundle of a release (VERSION `vX.Y.Z`) carries that release's signature and is checked above.
-    say "⚠️  Bundle $TAG is a build copied from another node, not a release; it is checked against its checksums only."
+    SIGNATURE_NOTE="⚠️  Bundle $TAG is a build copied from another node, not a release; it is checked against its checksums only."
 elif [ -z "$VERSION" ] && [ -z "$FROM" ]; then
     # Asked for the latest release, an install takes whatever is marked latest: the tag of an
     # unsigned one is only a name, and an old-looking one (v0.8.9) must not bypass the signature.
@@ -622,25 +496,154 @@ elif signing_required "$TAG"; then
     fail "release $TAG is not signed (it has no SHA256SUMS.sig); nothing was installed. Every release \
 from $SIGNED_SINCE on is signed by Ragon's release key, so an unsigned one did not come from its release job."
 else
-    say "⚠️  Release $TAG predates signed releases ($SIGNED_SINCE); it is checked against its checksums only."
+    SIGNATURE_NOTE="⚠️  Release $TAG predates signed releases ($SIGNED_SINCE); it is checked against its checksums only."
 fi
 
-# The fit check when no copy sat beside this script: the release's own fit.sh, checked against the
-# SHA256SUMS the signature above covers (a copy that is not listed is not run).
-if [ "$FIT_DONE" = 0 ] && [ -z "$FIT_LOCAL" ]; then
-    if [ -n "$(asset_url fit.sh)" ] && { [ -f "$WORK/SHA256SUMS" ] || fetch SHA256SUMS; } && fetch fit.sh; then
-        wanted="$(awk '{ f = $2; sub(/^\*/, "", f); if (f == "fit.sh") { print $1; exit } }' "$WORK/SHA256SUMS")"
-        if [ -n "$wanted" ] && [ "$(sha256 "$WORK/fit.sh")" = "$wanted" ]; then
-            fit_check "$WORK/fit.sh"
+# Only a verified manifest can authorize execution, including when --from provides the files.
+FIT_DIGEST=""
+if [ "$RELEASE_SIGNED" = 1 ]; then FIT_DIGEST="$(manifest_digest fit.sh)"; fi
+if [ -z "$FIT_DIGEST" ]; then
+    fit_unavailable "release $TAG has no signed fit.sh"
+elif ! fetch fit.sh; then
+    fit_unavailable "could not get fit.sh"
+elif [ "$(sha256 "$WORK/fit.sh")" != "$FIT_DIGEST" ]; then
+    fit_unavailable "fit.sh does not match its checksum in SHA256SUMS"
+elif ! fit_check "$WORK/fit.sh"; then
+    fit_unavailable "the check gave no usable answer"
+fi
+
+# This installer's node workflow still uses the Linux model server and host setup.
+if [ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ]; then
+    fail "this installer supports only the client on macOS. Run it with --role client. Nothing was installed."
+fi
+# A Strix Halo node is checked before install payloads are downloaded: the kernel (the KFD fixes)
+# and the memory (the model and one session must fit). Below either, the node is refused: the
+# default role falls back to the client; --role node stops here.
+PLATFORM=""
+if [ "$ROLE" = "node" ] && ! is_gb10 && is_strix_halo; then
+    PLATFORM="strix-halo"
+    say "🔎 AMD Strix Halo (gfx1151) found:"
+    strix_memory_facts
+    STRIX_REFUSAL=""
+    if ! kernel_meets_floor "$(uname -r)"; then
+        STRIX_REFUSAL="kernel $(uname -r) is below the floor of a Strix Halo node (6.18.4, Ubuntu HWE 6.17.0-19 or OEM 6.14.0-1018: AMD's two KFD fixes for gfx1151)"
+    elif [ "$STRIX_TIER" = "none" ]; then
+        STRIX_REFUSAL="$STRIX_WHY"
+    fi
+    if [ -n "$STRIX_REFUSAL" ]; then
+        if [ "$ROLE_DEFAULTED" = 1 ]; then
+            say "⚠️  Not installing the node: $STRIX_REFUSAL. Installing the client; run this again with --role node when it is fixed."
+            ROLE="client"
+            PLATFORM=""
         else
-            step off "fit: not checked (fit.sh is not in the release's SHA256SUMS)"
-            say "ℹ️  fit: not checked (fit.sh is not in the release's SHA256SUMS)"
+            fail "this Strix Halo cannot be a Ragon node: $STRIX_REFUSAL. Use --role client."
         fi
-    else
-        step off "fit: not checked (release $TAG has no fit.sh)"
-        say "ℹ️  fit: not checked (release $TAG has no fit.sh)"
     fi
 fi
+if [ "$ROLE" = "node" ] && [ "$PLATFORM" != "strix-halo" ] && ! is_gb10; then
+    say "⚠️  This machine is not a GB10. The node's model recipes and host-safety checks are written"
+    say "   for one; installing the node anyway because --role node was given."
+fi
+
+# -- root, asked for once --------------------------------------------------------------------
+
+# A terminal to ask on: standard input, or the one the script runs in when it was piped into bash.
+have_terminal() { [ -t 0 ] || { [ -r /dev/tty ] && (exec < /dev/tty) 2>/dev/null; }; }
+
+USER_NAME="$(id -un)"
+# Every root command of the node goes through "$SUDO": nothing as root, `sudo -n` otherwise, so
+# that nothing after this point can stop to ask for a password.
+SUDO=""
+NODE_ROOT=0
+if [ "$ROLE" = "node" ] && [ "$HOST_SETUP" = 1 ]; then
+    NODE_ROOT=1
+    if [ "$(id -u)" != 0 ]; then
+        command -v sudo >/dev/null 2>&1 || fail "a node install changes the machine as root (host \
+settings, the docker group, lingering) and sudo was not found. Run it as root, or install sudo."
+        if sudo -n true 2>/dev/null; then
+            :
+        elif have_terminal; then
+            say "🔑 A node install changes the machine outside your home folder (host settings, the docker"
+            say "   group, lingering, advertising, system updates), so it needs sudo. Your password is"
+            say "   asked for once, now; nothing else is asked after the update question below."
+            if [ -t 0 ]; then sudo -v; else sudo -v < /dev/tty; fi \
+                || fail "sudo did not accept the password; nothing was changed."
+        else
+            fail "a node install needs root, sudo wants a password, and there is no terminal to ask \
+on, so nothing was installed (this is what \`curl … | bash\` over a plain ssh does). Download the script \
+and run it in a terminal, where sudo can ask once: \`curl -fsSL -o install.sh \
+https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\` (over ssh: \`ssh -t\`)."
+        fi
+        SUDO="sudo -n"
+        # sudo forgets the password after 15 minutes, and the model download takes longer.
+        ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null || true; sleep 50; done ) >/dev/null 2>&1 &
+        KEEPALIVE=$!
+    fi
+fi
+
+# -- system updates, asked about once ----------------------------------------------------------
+
+# Package upgrades as `apt-get full-upgrade` would install them: its simulation leaves out what apt
+# holds back on its own (Ubuntu's phased updates), which `apt list --upgradable` would count.
+UPGRADES=""          # every package
+NVIDIA_UPGRADES=""   # NVIDIA's (DGX, CUDA, the driver, the kernels built for it)
+FIRMWARE=""          # one "device: from -> to" per line
+INSTALL_UPDATES=0
+if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
+    say "🔎 Checking for system updates (apt, firmware) ..."
+    $SUDO apt-get -o DPkg::Lock::Timeout=300 -qq update > "$WORK/apt-update.log" 2>&1 \
+        || say "⚠️  apt-get update failed (see below); the list of updates may be out of date. $(tail -n 1 "$WORK/apt-update.log")"
+    apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null < /dev/null | awk '/^Inst / {print}' > "$WORK/upgrades" || true
+    UPGRADES="$(awk '{print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    NVIDIA_UPGRADES="$(awk 'tolower($0) ~ /nvidia|dgx|cuda/ {print $2}' "$WORK/upgrades" | paste -sd ' ' -)"
+    if command -v fwupdmgr >/dev/null 2>&1; then
+        $SUDO fwupdmgr refresh --force > /dev/null 2>&1 < /dev/null || true
+        # fwupdmgr prints its JSON pretty, one key a line: a device's keys at depth 3, a release's
+        # at 5. Exit 2 means nothing to update.
+        fwupdmgr get-updates --json --no-unreported-check < /dev/null 2>/dev/null > "$WORK/firmware.json" || true
+        FIRMWARE="$(awk '
+            function value(line) { sub(/^[^:]*: *"/, "", line); sub(/".*$/, "", line); return line }
+            /"Name" *:/ && depth == 3 { name = value($0); current = "" }
+            /"Version" *:/ && depth == 3 { current = value($0) }
+            /"Version" *:/ && depth == 5 && name != "" && !(name in seen) {
+                seen[name] = 1; print name ": " (current == "" ? "?" : current) " -> " value($0)
+            }
+            { line = $0; depth += gsub(/[{[]/, "", line) - gsub(/[]}]/, "", line) }
+        ' "$WORK/firmware.json")"
+    fi
+    COUNT="$(printf '%s' "$UPGRADES" | wc -w | tr -d ' ')"
+    FW_COUNT="$(printf '%s' "$FIRMWARE" | grep -c . || true)"
+    if [ "$COUNT" -gt 0 ] || [ "$FW_COUNT" -gt 0 ]; then
+        say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
+        if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
+        if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
+        if have_terminal; then
+            printf '❓ Install them after Ragon (a reboot is needed afterwards; this script never reboots)? [y/N] '
+            answer=""
+            if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
+            case "$answer" in y|Y|yes|Yes|YES) INSTALL_UPDATES=1 ;; esac
+        fi
+    else
+        say "✅ No system updates."
+    fi
+fi
+
+say "🐧 Ragon $TAG for $TARGET, role: $ROLE"
+
+SUMS="ragon-$TARGET.sha256sums"
+if ! fetch "$SUMS"; then
+    [ "$FETCH_ERR" = missing ] || fail "$SUMS: $FETCH_ERR"
+    fail "release $TAG has no binaries for $TARGET (no $SUMS). Published targets: $(awk -F'\t' '/sha256sums/ {sub(/^ragon-/, "", $1); sub(/\.sha256sums$/, "", $1); printf "%s ", $1}' "$WORK/assets.tsv")"
+fi
+
+# The per-target sums file ties each binary checked below to the verified signature.
+if [ "$RELEASE_SIGNED" = 1 ]; then
+    wanted="$(manifest_digest "$SUMS")"
+    [ -n "$wanted" ] || fail "SHA256SUMS has no checksum for $SUMS; nothing was installed."
+    [ "$(sha256 "$WORK/$SUMS")" = "$wanted" ] \
+        || fail "$SUMS does not match its checksum in SHA256SUMS; nothing was installed."
+fi
+say "$SIGNATURE_NOTE"
 
 # Required, then optional, as `ragon update` treats them. The local file index, ragon-docs,
 # is built for Linux only, as is ragon-signal, Ragon over Signal's bridge. The bridge is installed and nothing more: it is off until `ragon signal setup`,

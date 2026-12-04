@@ -95,6 +95,14 @@ class FakeRelease:
             target=lambda: self.server.serve_forever(poll_interval=0.02), daemon=True
         ).start()
 
+    def requested_assets(self):
+        names = list(self.assets)
+        return [
+            names[int(path.rsplit("/", 1)[1])]
+            for path, _ in self.requests
+            if "/releases/assets/" in path
+        ]
+
     def document(self, port):
         base = f"http://127.0.0.1:{port}/repos/test/ragon"
         return json.dumps(
@@ -357,6 +365,8 @@ def run_install(
     uname_s="Linux",
     env_extra=None,
     terminal_input=None,
+    piped=False,
+    installer=None,
 ):
     """Runs install.sh against a stand-in machine.
 
@@ -408,12 +418,14 @@ def run_install(
     if terminal_input is None:
         # A session of its own: no /dev/tty, as under `ssh host 'bash install.sh'`, whatever
         # terminal runs the tests.
+        installer = installer or KEYS["installer"]
+        command = ["bash", "-s", "--"] if piped else ["bash", str(installer)]
         return subprocess.run(
-            ["bash", str(KEYS["installer"]), *args],
+            [*command, *args],
             env=env,
             capture_output=True,
             text=True,
-            stdin=subprocess.DEVNULL,
+            **({"input": installer.read_text()} if piped else {"stdin": subprocess.DEVNULL}),
             timeout=120,
             check=False,
             start_new_session=True,
@@ -702,7 +714,7 @@ def test_role_both_is_the_node(tmp_path, release_server):
     server = release_server(binaries(target="aarch64-apple-darwin"))
     result = run_install(tmp_path, server, "--role", "both", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1 and "macOS" in result.stderr
-    assert server.requests == []
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
 
 
 def test_the_machine_decides_the_role(tmp_path, release_server):
@@ -774,12 +786,12 @@ def test_a_laptop_that_is_not_a_gb10_gets_the_client_built_for_it(
 
 def test_a_mac_is_never_installed_as_a_node(tmp_path, release_server):
     # The node is a GB10's model server, its Docker containers and host settings: nothing a Mac can
-    # run. Refused before anything is downloaded, rather than installed and left broken.
+    # run. Refused before any install payload is downloaded.
     server = release_server(binaries(target="aarch64-apple-darwin"))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
     assert "macOS" in result.stderr and "client" in result.stderr
-    assert server.requests == []
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
 
 
 @pytest.mark.parametrize(
@@ -1043,8 +1055,9 @@ def test_no_terminal_and_a_sudo_that_wants_a_password_stops_before_anything(
     result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={"FAKE_SUDO": "password"})
     assert result.returncode == 1
     assert "no terminal" in result.stderr and "bash install.sh" in result.stderr
-    # Not half the work: not even the release was asked for.
-    assert server.requests == [] and not (tmp_path / ".local/share/dreamference").exists()
+    # Only the fit preflight reads release metadata. No install payload was downloaded.
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+    assert not (tmp_path / ".local/share/dreamference").exists()
 
 
 def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, release_server):
@@ -1058,7 +1071,10 @@ def test_a_wrong_password_at_the_terminal_stops_before_anything(tmp_path, releas
     )
     assert result.returncode == 1
     assert "sudo did not accept the password; nothing was changed." in result.stderr
-    assert server.requests == [] and logged(tmp_path, "sudo.log") == ""
+    assert (
+        server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS"]
+        and logged(tmp_path, "sudo.log") == ""
+    )
 
 
 def test_at_a_terminal_the_password_and_the_updates_are_asked_once_at_the_start(
@@ -2809,60 +2825,128 @@ FIT_SH = INSTALL_SH.parent / "scripts" / "fit" / "fit.sh"
 FIT_FIXTURES = INSTALL_SH.parent / "tests" / "fixtures" / "fit"
 
 
-def _fit_beside_the_installer():
-    """Puts fit.sh next to the test's copy of install.sh, as a release download folder has it."""
-    beside = KEYS["installer"].parent / "fit.sh"
-    beside.write_text(FIT_SH.read_text())
-    return beside
-
-
-def test_the_fit_line_is_a_step_and_a_client_only_machine_cannot_be_a_node(
-    tmp_path, release_server
+@pytest.mark.parametrize(
+    ("uname_s", "target", "fixture", "reason"),
+    [
+        ("Linux", TARGET, "x86-linux-32", "does not run on this chip"),
+        ("Darwin", "aarch64-apple-darwin", "m2ultra-128-macos26", "this chip generation"),
+    ],
+)
+def test_a_piped_node_install_checks_verified_fit_before_host_preparation(
+    tmp_path, release_server, uname_s, target, fixture, reason
 ):
-    beside = _fit_beside_the_installer()
-    try:
-        server = release_server(binaries())
-        env = {"RAGON_FIT_FIXTURES": str(FIT_FIXTURES / "x86-linux-32")}
-        result = run_install(tmp_path, server, "--role", "node", env_extra=env)
-        assert result.returncode == 1
-        assert "client only" in result.stdout
-        assert "cannot be a Ragon node" in result.stderr
-        assert "Nothing was downloaded or installed" in result.stderr
-        assert server.requests == []
-        # The same machine installs the client, with the fit line among the steps.
-        ok = run_install(tmp_path, server, env_extra=env)
-        assert ok.returncode == 0, ok.stdout + ok.stderr
-        assert "fit: client only" in ok.stdout
-    finally:
-        beside.unlink()
+    assets = binaries(target=target, signed=False)
+    assets["fit.sh"] = FIT_SH.read_bytes()
+    server = release_server(sign(assets))
+    env = {"RAGON_FIT_FIXTURES": str(FIT_FIXTURES / fixture), "FAKE_SUDO": "password"}
+    result = run_install(
+        tmp_path, server, "--role", "node", env_extra=env, piped=True, uname_s=uname_s
+    )
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[0].startswith("🔎 fit: client only")
+    assert reason in result.stderr
+    assert "Nothing was installed" in result.stderr
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
+    assert logged(tmp_path, "sudo.log") == ""
+    assert logged(tmp_path, "apt.log") == ""
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("digest", "does not match its checksum"),
+        ("missing", "could not get fit.sh"),
+        ("no answer", "no usable answer"),
+        ("failed exit", "no usable answer"),
+    ],
+)
+def test_a_listed_fit_check_must_succeed_before_a_node_install(
+    tmp_path, release_server, failure, message
+):
+    assets = binaries(signed=False)
+    if failure == "failed exit":
+        assets["fit.sh"] = FIT_SH.read_bytes().replace(
+            b'if [ "$MODE" = json ]; then print_json;',
+            b'if [ "$MODE" = json ]; then print_json; exit 9;',
+        )
+    else:
+        assets["fit.sh"] = b'echo ran > "$HOME/fit-ran"; echo invalid\n'
+    sign(assets)
+    if failure == "digest":
+        assets["fit.sh"] += b"# changed after signing\n"
+    if failure == "missing":
+        del assets["fit.sh"]
+    server = release_server(assets)
+    result = run_install(
+        tmp_path,
+        server,
+        "--role",
+        "node",
+        piped=True,
+        env_extra={"RAGON_FIT_FIXTURES": str(FIT_FIXTURES / "gb10-linux")},
+    )
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert server.requested_assets()[:2] == ["SHA256SUMS.sig", "SHA256SUMS"]
+    assert set(server.requested_assets()) <= {"SHA256SUMS.sig", "SHA256SUMS", "fit.sh"}
+    assert logged(tmp_path, "sudo.log") == ""
+    assert (tmp_path / "fit-ran").exists() == (failure == "no answer")
+
+
+@pytest.mark.parametrize("source", ["neighbor", "legacy", "bundle"])
+def test_unsigned_fit_scripts_are_never_run(tmp_path, release_server, source):
+    assets = binaries(signed=False)
+    installer = tmp_path / "install.sh"
+    shutil.copy(KEYS["installer"], installer)
+    marker = b'echo ran > "$HOME/fit-ran"\n'
+    if source == "neighbor":
+        (tmp_path / "fit.sh").write_bytes(marker)
+        sign(assets)
+        args, tag = [], "v9.9.9"
+    else:
+        assets["fit.sh"] = marker
+        sign(assets)
+        del assets["SHA256SUMS.sig"]
+        args, tag = ["--version", "v0.8.9"], "v0.8.9"
+        if source == "bundle":
+            bundle = tmp_path / "bundle"
+            bundle.mkdir()
+            for name, body in assets.items():
+                (bundle / name).write_bytes(body)
+            (bundle / "VERSION").write_text("this-fixture\n")
+            args = ["--from", str(bundle)]
+    server = release_server(assets, tag=tag)
+    result = run_install(tmp_path, server, *args, installer=installer, piped=source == "legacy")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fit: not checked" in result.stdout.splitlines()[0]
+    assert "fit.sh" not in server.requested_assets()
+    assert not (tmp_path / "fit-ran").exists()
 
 
 def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_warns(
     tmp_path, release_server
 ):
-    beside = _fit_beside_the_installer()
-    try:
-        fixtures = tmp_path / "short-disk"
-        shutil.copytree(FIT_FIXTURES / "gb10-linux", fixtures)
-        shutil.copy(FIT_FIXTURES / "fit-table.json", fixtures / "fit-table.json")
-        (fixtures / "df").write_text(
-            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-            "/dev/nvme0n1p2 976490576 924061776 52428800 95% /home\n"
-        )
-        env = {"RAGON_FIT_FIXTURES": str(fixtures)}
-        server = release_server(binaries())
-        stopped = run_install(tmp_path, server, "--role", "node", env_extra=env)
-        assert stopped.returncode == 1
-        assert "fit: full node" in stopped.stdout
-        assert "free at least" in stopped.stderr
-        assert server.requests == []
-        warned = run_install(
-            tmp_path, server, "--role", "node", "--no-model", "--no-host-setup", env_extra=env
-        )
-        assert "more free disk" in warned.stdout
-        assert "free at least" not in warned.stderr
-    finally:
-        beside.unlink()
+    fixtures = tmp_path / "short-disk"
+    shutil.copytree(FIT_FIXTURES / "gb10-linux", fixtures)
+    shutil.copy(FIT_FIXTURES / "fit-table.json", fixtures / "fit-table.json")
+    (fixtures / "df").write_text(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+        "/dev/nvme0n1p2 976490576 924061776 52428800 95% /home\n"
+    )
+    env = {"RAGON_FIT_FIXTURES": str(fixtures)}
+    assets = node_release()
+    assets["fit.sh"] = FIT_SH.read_bytes()
+    server = release_server(sign(assets))
+    stopped = run_install(tmp_path, server, "--role", "node", env_extra=env)
+    assert stopped.returncode == 1
+    assert "fit: full node" in stopped.stdout.splitlines()[0]
+    assert "free at least" in stopped.stderr
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
+    warned = run_install(
+        tmp_path, server, "--role", "node", "--no-model", "--no-host-setup", env_extra=env
+    )
+    assert warned.returncode == 0, warned.stdout + warned.stderr
+    assert "more free disk" in warned.stdout
 
 
 def test_a_release_without_fit_sh_is_installed_and_says_the_fit_was_not_checked(
