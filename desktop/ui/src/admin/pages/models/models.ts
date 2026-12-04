@@ -232,11 +232,13 @@ export const adapterListRequest = (node: string, available: boolean): Request =>
 });
 export const installAdapterRequest = (
   node: string,
-  options: { name?: string; repo?: string; thirdParty?: boolean; hfToken?: string },
+  options: { name?: string; repo?: string; commit?: string; confirmation?: string; thirdParty?: boolean; hfToken?: string },
 ): Request => {
   const inputs: Inputs = { thirdParty: options.thirdParty === true };
   if (options.name) inputs.name = options.name;
   if (options.repo) inputs.repo = options.repo;
+  if (options.commit) inputs.commit = options.commit;
+  if (options.confirmation) inputs.confirmation = options.confirmation;
   if (options.hfToken) inputs.hfToken = options.hfToken;
   return { node, action: "adapter.install", inputs };
 };
@@ -368,6 +370,8 @@ export function modelsCatalogue(diffusionEnabled = false): Action[] {
       inputs: {
         name: { label: t.adapterNameField, kind: "pick:adapter.available?" },
         repo: { label: t.adapterRepoField, kind: "repo?" },
+        commit: { label: t.adapterCommitField, kind: "commit?" },
+        confirmation: { label: t.adapterConfirmationField, kind: "name?" },
         thirdParty: { label: t.adapterThirdPartyField, kind: "bool" },
         hfToken: { label: t.adapterTokenField, kind: "secret?" },
       },
@@ -376,7 +380,7 @@ export function modelsCatalogue(diffusionEnabled = false): Action[] {
       command: inputs => {
         const parts = ["ragon-admin adapter install"];
         if (inputs.name) parts.push(String(inputs.name));
-        if (inputs.repo) parts.push("--repo", String(inputs.repo));
+        if (inputs.repo) parts.push("--repo", `${inputs.repo}@${inputs.commit || "<commit>"}`);
         if (inputs.thirdParty) parts.push("--third-party");
         if (inputs.hfToken) parts.push("--hf-token", "<secret>");
         return parts.join(" ");
@@ -489,6 +493,7 @@ export function createModelsMock(
   jobs: Job[],
   nextId: () => string,
   options: ModelsMockOptions = {},
+  notifyJobs: () => void = () => {},
 ) {
   const availableMemoryGb = options.availableMemoryGb ?? 64;
   const totalMemoryGb = options.totalMemoryGb ?? 128;
@@ -564,16 +569,6 @@ export function createModelsMock(
       if (!targets.length) throw new Error(t.actionFailed);
       const totalBytes = targets.reduce((sum, row) => sum + Math.max(row.sizeBytes, row.minMemoryGb * 0.9 * GB), 0);
       const fetched = Math.round(totalBytes * 0.65);
-      for (const row of targets) {
-        const full = Math.round(Math.max(row.sizeBytes, row.minMemoryGb * 0.9 * GB));
-        row.onDisk = true;
-        row.sizeBytes = full;
-        row.size = formatBytes(full);
-        if (request.inputs.tensorize === true) {
-          row.tensorized = true;
-          store.tensorizerBytes = Math.max(store.tensorizerBytes, 2.4 * GB);
-        }
-      }
       const job: Job = {
         id: nextId(),
         node: request.node,
@@ -586,11 +581,29 @@ export function createModelsMock(
         log: [t.downloadProgress(modelName ?? "all models", formatBytes(fetched), formatBytes(totalBytes), 65)],
       };
       jobs.push(job);
+      setTimeout(() => {
+        if (job.state !== "running") return;
+        for (const row of targets) {
+          const full = Math.round(Math.max(row.sizeBytes, row.minMemoryGb * 0.9 * GB));
+          row.onDisk = true;
+          row.sizeBytes = full;
+          row.size = formatBytes(full);
+          if (request.inputs.tensorize === true) {
+            row.tensorized = true;
+            store.tensorizerBytes = Math.max(store.tensorizerBytes, 2.4 * GB);
+          }
+        }
+        job.state = "done";
+        job.progress = 100;
+        job.bytesFetched = totalBytes;
+        job.fields = { bytesFetched: totalBytes, checksum: "verified" };
+        notifyJobs();
+      }, 1000);
       return {
         ok: true,
         summary: t.downloadProgress(modelName ?? "all models", formatBytes(fetched), formatBytes(totalBytes), 65),
         job: job.id,
-        fields: { bytesFetched: fetched, totalBytes, checksum: "verified" },
+        fields: { bytesFetched: fetched, totalBytes },
       };
     }
 
@@ -648,7 +661,7 @@ export function createModelsMock(
       return {
         ok: true,
         summary: `${active.displayName} · 262144 context · NVFP4 · DFlash2`,
-        fields: { model: active.name, context: 262144, quantization: "NVFP4", drafter: "DFlash2" },
+        fields: { model: active.name, architecture: "Qwen 3.8", sizeBytes: active.sizeBytes, context: 262144, quantization: "NVFP4", drafter: "DFlash2" },
       };
     }
 
@@ -770,12 +783,15 @@ export function createModelsMock(
       const repo = request.inputs.repo ? String(request.inputs.repo) : "";
       const thirdParty = request.inputs.thirdParty === true;
       const validRepo = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/.test(repo);
-      if ((picked === "") === (repo === "") || (repo !== "" && !validRepo) || (thirdParty && !repo)) {
+      if ((picked === "") === (repo === "") || (repo !== "" && (!validRepo || !/^[a-f0-9]{40}$/.test(String(request.inputs.commit ?? "")))) || (thirdParty && !repo)) {
         throw new Error(t.actionFailed);
       }
       const catalogued = picked ? CATALOGUED_ADAPTERS.find(item => item.name === picked) : undefined;
       if (picked && !catalogued) throw new Error(t.actionFailed);
       const adapterName = catalogued?.name ?? repo.split("/")[1] ?? "custom-adapter";
+      if (thirdParty && request.inputs.confirmation !== adapterName) {
+        return { ok: false, summary: t.adapterConfirmationField };
+      }
       const version = catalogued?.version ?? "0.1.0";
       const checksum = `sha256-${adapterName}`;
       store.installedAdapters = [

@@ -23,6 +23,7 @@ export interface ModelsState {
   overview?: ModelsOverview;
   adapters?: AdaptersOverview;
   message?: string;
+  fields?: Record<string, unknown>;
   alert?: string;
   pending?: PendingConfirmation;
   busy: boolean;
@@ -154,7 +155,7 @@ export class ModelsController {
 
   private async execute(action: Action, request: Request, proof?: string): Promise<void> {
     const startEpoch = this.epoch;
-    this.update({ pending: undefined, busy: true, alert: undefined, message: undefined });
+    this.update({ pending: undefined, busy: true, alert: undefined, message: undefined, fields: undefined });
     try {
       const answer = await submit(this.transport, request, proof);
       if (this.epoch !== startEpoch) return;
@@ -168,7 +169,7 @@ export class ModelsController {
         return;
       }
       if (answer.job) this.openJob(answer.job);
-      this.update({ busy: false, message: answer.summary });
+      this.update({ busy: false, message: answer.summary, fields: answer.fields });
       await this.load();
     } catch {
       if (this.epoch !== startEpoch) return;

@@ -315,6 +315,7 @@ const ADMIN_PATTERNS: Readonly<Record<string, RegExp>> = {
   uuid: UUID,
   jobId: /^[0-9a-f]{16}$/,
   hash: /^[0-9a-f]{64}$/,
+  commit: /^[0-9a-f]{40}$/,
   phone: /^\+[0-9]{6,15}$/,
   memory: /^[1-9][0-9]{0,3}G$/,
   sweInstance: /^[A-Za-z0-9_.-]{1,100}__[A-Za-z0-9_.-]{1,100}-[0-9]{1,7}$/,

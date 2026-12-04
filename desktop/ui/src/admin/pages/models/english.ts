@@ -90,6 +90,8 @@ export const modelsText = {
   adapterInstallTitle: "Install adapter",
   adapterInstallLabel: "Install adapter",
   adapterNameField: "Catalogued adapter",
+  adapterCommitField: "Repository commit (40 lowercase hexadecimal characters)",
+  adapterConfirmationField: "Type the adapter name from its manifest",
   adapterRepoField: "Repository (owner/name)",
   adapterThirdPartyField: "Allow unsigned third-party adapter",
   adapterTokenField: "Hugging Face token",

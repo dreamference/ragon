@@ -4,7 +4,7 @@ import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
-import { ModelsPage } from "./pages/models/ModelsPage";
+import { ModelResultFields, ModelsPage } from "./pages/models/ModelsPage";
 import type { ModelsController } from "./pages/models/controller";
 import "./admin.css";
 
@@ -52,6 +52,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   const [expanded, setExpanded] = useState(false);
   const [jobId, setJobId] = useState<string | undefined>(initialJobId);
   const node = transport.nodes.find(item => item.id === target)!;
+  useSyncExternalStore(transport.watchJobs ?? (() => () => {}), transport.jobVersion ?? (() => 0), () => 0);
   const job = transport.jobs(node.id).find(item => item.id === jobId);
   return <div className="admin-shell">
     <aside>{modes}
@@ -69,6 +70,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
       <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p>
       {job.bytesFetched !== undefined && !!job.totalBytes && <progress value={job.bytesFetched} max={job.totalBytes} />}
       <pre>{job.log.join("\n")}</pre>
+      <ModelResultFields fields={job.fields ?? (job.state === "running" ? { bytesFetched: job.bytesFetched } : undefined)} />
       {job.state === "running" && <button onClick={() => { transport.cancel(job.id); setJobId(undefined); }}>{en.stopJob}</button>}
       <button onClick={() => setJobId(undefined)}>{en.close}</button>
     </Dialog>}

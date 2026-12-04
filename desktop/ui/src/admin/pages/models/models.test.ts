@@ -132,7 +132,21 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
     expect(html).toContain("Active downloads");
     expect(html).toContain("<progress");
     expect(html).toContain("(65%)");
-    expect(controller.state.overview?.models.find(m => m.name === "qwen3.8-27b-minima-nvfp4-dflash2")?.onDisk).toBe(true);
+    const downloaded = () => controller.state.overview?.models.find(
+      m => m.name === "qwen3.8-27b-minima-nvfp4-dflash2",
+    );
+    expect(downloaded()?.onDisk).toBe(false);
+    expect(transport.jobs(node.id)[0].fields?.checksum).toBeUndefined();
+    await new Promise<void>(resolve => {
+      const stop = transport.watchJobs!(() => { stop(); resolve(); });
+    });
+    await controller.load();
+    expect(downloaded()?.onDisk).toBe(true);
+    expect(transport.jobs(node.id)[0].fields?.checksum).toBe("verified");
+    const completed = render(h(AdminLayout, {
+      session: admin, transport, modes: null, phone: false, initialArea: "models", initialJobId: lastJob,
+    }));
+    expect(completed).toContain("<dt>Checksum</dt><dd>verified</dd>");
     expect(controller.state.overview?.models.find(m => m.name === "qwen3.8-27b-minima-nvfp4-dflash2")?.tensorized).toBe(true);
   });
 
@@ -159,7 +173,7 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
     // Install a third-party adapter on primary first (risky -> needs confirm).
     await controller.dispatch(
       "adapter.install",
-      installAdapterRequest(primaryNode.id, { repo: "community/unverified-lora", thirdParty: true }).inputs,
+      installAdapterRequest(primaryNode.id, { repo: "community/unverified-lora", commit: "a".repeat(40), confirmation: "unverified-lora", thirdParty: true }).inputs,
     );
     expect(controller.state.pending?.action.id).toBe("adapter.install");
     await controller.confirmPending("");
@@ -170,6 +184,7 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
       "node.sync-model",
       syncModelRequest(primaryNode.id, memberNode.id, "qwen3.8-27b-nvfp4-dflash2").inputs,
     );
+    expect(controller.state.fields?.bytesCopied).toBeGreaterThan(0);
     expect(controller.state.message).toContain("Copied qwen3.8-27b-nvfp4-dflash2 (18.4 GB) to Member.");
 
     const memberSnap = transport.modelsState!(memberNode.id)!;
@@ -193,7 +208,7 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
         jobs: [],
         picks: list => transport.picks(node.id, list),
         state: controller.state,
-        forms: { ...emptyForms(), adapterRepo: "org/private-lora", adapterThirdParty: true, adapterToken: "hf_REAL_SECRET" },
+        forms: { ...emptyForms(), adapterRepo: "org/private-lora", adapterCommit: "a".repeat(40), adapterThirdParty: true, adapterToken: "hf_REAL_SECRET" },
         accounts: true,
         setForms: noop,
         dispatch: noop,
@@ -204,11 +219,13 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
     );
     const codes = Array.from(formHtml.matchAll(/<code>(.*?)<\/code>/g), m => m[1]).join("\n");
     expect(codes).not.toContain("hf_REAL_SECRET");
-    expect(codes).toContain("ragon-admin adapter install --repo org/private-lora --third-party --hf-token &lt;secret&gt;");
+    expect(codes).toContain(`ragon-admin adapter install --repo org/private-lora@${"a".repeat(40)} --third-party --hf-token &lt;secret&gt;`);
 
     // Third-party install is risky: over overlay, first confirm gets stepUp required, then proof succeeds.
     await controller.dispatch("adapter.install", {
       repo: "org/private-lora",
+      commit: "a".repeat(40),
+      confirmation: "private-lora",
       thirdParty: true,
       hfToken: "hf_REAL_SECRET",
     });
@@ -224,6 +241,9 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
     expect(controller.state.pending).toBeUndefined();
     expect(controller.state.adapters?.installed.some(a => a.name === "private-lora" && a.trust === "third-party")).toBe(true);
     expect(JSON.stringify(transport.jobs(node.id))).not.toContain("hf_REAL_SECRET");
+    expect(render(h(AdminPage, {
+      area: "models", node, session: admin, transport, openJob: noop, modelsController: controller,
+    }))).toContain("<dt>Checksum</dt>");
 
     // Verify runs directly (read).
     await controller.dispatch("adapter.verify", { name: "private-lora" });
@@ -255,6 +275,9 @@ describe("T15 Models and Adapters mounted through AdminShell", () => {
     expect(confirmHtml).toContain('type="password"');
     await controller.confirmPending("admin-pass");
     expect(controller.state.overview?.diskBytes).toBe(0);
+    expect(render(h(AdminPage, {
+      area: "models", node, session: admin, transport, openJob: noop, modelsController: controller,
+    }))).toContain("<dt>Bytes freed</dt>");
   });
 
   it("clears pending confirmations and ignores stale answers when switching target nodes", async () => {

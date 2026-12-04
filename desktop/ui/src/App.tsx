@@ -262,7 +262,7 @@ export function App() {
   const adminSession = HOST === "web" ? webAccount : account;
   const allowed = !POPOUT && canAdmin(adminSession);
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
-  const adminTransport = useMemo(() => mockPrimary(), [principal]);
+  const adminTransport = useMemo(() => mockPrimary({ models: true }), [principal]);
   useEffect(() => setAdminOpen(false), [principal]);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;

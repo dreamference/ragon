@@ -17,6 +17,8 @@ export interface ModelsForms {
   syncModel: string;
   adapterName: string;
   adapterRepo: string;
+  adapterCommit: string;
+  adapterConfirmation: string;
   adapterThirdParty: boolean;
   adapterToken: string;
   verifyName: string;
@@ -33,6 +35,8 @@ export const emptyForms = (defaultModel = ""): ModelsForms => ({
   syncModel: defaultModel,
   adapterName: "",
   adapterRepo: "",
+  adapterCommit: "",
+  adapterConfirmation: "",
   adapterThirdParty: false,
   adapterToken: "",
   verifyName: "",
@@ -51,6 +55,23 @@ function ShowCommand({ action, inputs }: { action: Action; inputs: Inputs }) {
       <code>{action.command(safeInputs)}</code>
     </details>
   );
+}
+
+const resultLabels: Record<string, string> = {
+  model: "Model", architecture: "Architecture", sizeBytes: "Size", context: "Context",
+  quantization: "Quantization", drafter: "Drafter", path: "Path", checksum: "Checksum",
+  bytesFetched: "Bytes fetched", bytesCopied: "Bytes copied", bytesFreed: "Bytes freed",
+};
+
+export function ModelResultFields({ fields }: { fields?: Record<string, unknown> }) {
+  const entries = Object.entries(fields ?? {}).filter(([key, value]) => key in resultLabels && value != null);
+  if (!entries.length) return null;
+  return <dl>{entries.map(([key, value]) => <div key={key}>
+    <dt>{resultLabels[key]}</dt>
+    <dd>{typeof value === "number" && (key.startsWith("bytes") || key === "sizeBytes")
+      ? formatBytes(value) : Array.isArray(value) ? value.join(", ")
+      : typeof value === "object" ? JSON.stringify(value) : String(value)}</dd>
+  </div>)}</dl>;
 }
 
 /** Pure view for the Models and Adapters area: renders synchronously in both hosts and SSR tests. */
@@ -111,6 +132,7 @@ export function ModelsView({
     <div className="admin-models">
       {state.alert && <p role="alert">{state.alert}</p>}
       {state.message && <p role="status">{state.message}</p>}
+      <ModelResultFields fields={state.fields} />
       {airgapped && <p role="note">{t.airgapped}</p>}
 
       <section className="admin-action">
@@ -172,7 +194,8 @@ export function ModelsView({
             const pct = job.progress ?? (total > 0 ? Math.round((fetched / total) * 100) : 0);
             return (
               <div key={job.id}>
-                <p>{t.downloadProgress(job.label, formatBytes(fetched), formatBytes(total), pct)}</p>
+                <p>{total > 0 ? t.downloadProgress(job.label, formatBytes(fetched), formatBytes(total), pct)
+                  : `${job.label} · ${formatBytes(fetched)} fetched`}</p>
                 {total > 0 && <progress value={fetched} max={total} />}
                 <button type="button" onClick={() => openJob(job.id)}>
                   {t.openJob}
@@ -483,7 +506,11 @@ export function ModelsView({
                   event.preventDefault();
                   const inputs: Inputs = { thirdParty: forms.adapterThirdParty };
                   if (forms.adapterName) inputs.name = forms.adapterName;
-                  if (forms.adapterRepo) inputs.repo = forms.adapterRepo;
+                  if (forms.adapterRepo) {
+                    inputs.repo = forms.adapterRepo;
+                    inputs.commit = forms.adapterCommit;
+                  }
+                  if (forms.adapterThirdParty) inputs.confirmation = forms.adapterConfirmation;
                   if (forms.adapterToken) inputs.hfToken = forms.adapterToken;
                   dispatch(adapterInstallAction.id, inputs);
                 }}
@@ -511,18 +538,29 @@ export function ModelsView({
                     disabled={airgapped || forms.adapterName !== ""}
                     value={forms.adapterRepo}
                     autoComplete="off"
-                    onChange={event => setForms({ adapterRepo: event.target.value })}
+                    onChange={event => setForms(event.target.value ? { adapterRepo: event.target.value } :
+                      { adapterRepo: "", adapterThirdParty: false, adapterConfirmation: "", adapterCommit: "" })}
                   />
                 </label>
+                {forms.adapterRepo && <label>
+                  {t.adapterCommitField}
+                  <input required pattern="[0-9a-f]{40}" value={forms.adapterCommit}
+                    onChange={event => setForms({ adapterCommit: event.target.value })} />
+                </label>}
                 <label>
                   <input
                     type="checkbox"
-                    disabled={airgapped}
+                    disabled={airgapped || !forms.adapterRepo}
                     checked={forms.adapterThirdParty}
                     onChange={event => setForms({ adapterThirdParty: event.target.checked })}
                   />
                   {t.adapterThirdPartyField}
                 </label>
+                {forms.adapterThirdParty && <label>
+                  {t.adapterConfirmationField}
+                  <input required autoComplete="off" value={forms.adapterConfirmation}
+                    onChange={event => setForms({ adapterConfirmation: event.target.value })} />
+                </label>}
                 <label>
                   {t.adapterTokenField}
                   <input
@@ -543,7 +581,7 @@ export function ModelsView({
                 action={adapterInstallAction}
                 inputs={{
                   ...(forms.adapterName ? { name: forms.adapterName } : {}),
-                  ...(forms.adapterRepo ? { repo: forms.adapterRepo } : {}),
+                  ...(forms.adapterRepo ? { repo: forms.adapterRepo, commit: forms.adapterCommit } : {}),
                   thirdParty: forms.adapterThirdParty,
                   ...(forms.adapterToken ? { hfToken: forms.adapterToken } : {}),
                 }}
@@ -639,6 +677,7 @@ export function ModelsPage({
   const [forms, setFormsState] = useState<ModelsForms>(() => emptyForms(state.overview?.configuredModel ?? ""));
   useEffect(() => {
     void controller.load();
+    return transport.watchJobs?.(() => void controller.load());
   }, [controller, transport, node.id]);
   const actions = transport.catalogue(node.id).filter(action => action.area === "models");
   const peers = transport.nodes.filter(peer => peer.id !== node.id);

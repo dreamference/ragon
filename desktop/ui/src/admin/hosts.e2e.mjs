@@ -72,6 +72,10 @@ for (const host of ["web", "electron"]) {
       await changeRole("admin");
       await button("Admin").click();
       await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await button("Models").click();
+      await button("Inspect main model").click();
+      await page.getByText("Quantization", { exact: true }).waitFor();
+      await page.getByText("NVFP4", { exact: true }).waitFor();
       await page.evaluate(() => { document.documentElement.dir = "rtl"; });
       const menu = await page.locator(".admin-shell aside").boundingBox();
       const content = await page.locator(".admin-shell main").boundingBox();

@@ -46,7 +46,7 @@ export interface Request { node: string; action: string; inputs: Inputs }
 export interface Job {
   id: string; node: string; action?: string; label: string;
   state: "running" | "done" | "failed" | "cancelled"; log: string[];
-  progress?: number; bytesFetched?: number; totalBytes?: number;
+  progress?: number; bytesFetched?: number; totalBytes?: number; fields?: Record<string, unknown>;
 }
 export interface Result {
   summary: string; once?: Record<string, string>; job?: string;
@@ -63,6 +63,8 @@ export interface AdminTransport {
   stepUp(request: Request, proof: string): Promise<string>;
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;
   jobs(node: string): Job[];
+  jobVersion?(): number;
+  watchJobs?(listener: () => void): () => void;
   cancel(id: string): void;
   /** Read-only catalogue calls (class 1, no step-up): `audit.search` and `audit.export` answer with audit lines. */
   read(node: string, action: "audit.search" | "audit.export", args: Record<string, string>): Promise<unknown>;
@@ -95,12 +97,18 @@ const actions: Action[] = [
 export function mockPrimary(options: { overlay?: boolean; models?: boolean | ModelsMockOptions } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
+  const jobListeners = new Set<() => void>();
+  let jobVersion = 0;
+  const notifyJobs = () => {
+    jobVersion += 1;
+    for (const listener of jobListeners) listener();
+  };
   const proofs = new Map<string, string>();
   const nodes: NodeInfo[] = [
     { id: "primary", name: en.primary, state: "online" }, { id: "member", name: en.member, state: "online" },
   ];
   const modelsMock = options.models
-    ? createModelsMock(nodes, jobs, () => String(++sequence), typeof options.models === "object" ? options.models : {})
+    ? createModelsMock(nodes, jobs, () => String(++sequence), typeof options.models === "object" ? options.models : {}, notifyJobs)
     : undefined;
   return {
     nodes, primary: nodes[0].id,
@@ -147,6 +155,11 @@ export function mockPrimary(options: { overlay?: boolean; models?: boolean | Mod
       return { summary: en.page(en[node.state], node.name) };
     },
     jobs: node => jobs.filter(job => job.node === node),
+    jobVersion: () => jobVersion,
+    watchJobs(listener) {
+      jobListeners.add(listener);
+      return () => { jobListeners.delete(listener); };
+    },
     async read(node, action, args) {
       if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
       const source = mockAudit();
@@ -154,6 +167,6 @@ export function mockPrimary(options: { overlay?: boolean; models?: boolean | Mod
       return source.search({ result: "any", ...args, from: args.from ?? "", to: args.to ?? "" } as AuditQuery);
     },
     modelsState: modelsMock ? node => modelsMock.snapshot(node) : undefined,
-    cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
+    cancel(id) { const job = jobs.find(item => item.id === id); if (job?.state === "running") { job.state = "cancelled"; notifyJobs(); } },
   };
 }
