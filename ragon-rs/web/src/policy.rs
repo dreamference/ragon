@@ -77,6 +77,11 @@ pub trait PromptSource: Send + Sync {
     fn workspace_sandbox(&self, _thread_id: &str) -> WorkspaceSandbox {
         WorkspaceSandbox::default()
     }
+    /// Whether `in_app_local_automation` is enabled by requirements (`[features]
+    /// in_app_local_automation = false` in `requirements.toml` turns it off, AUTOMATIONS §1.1 row 2).
+    fn automations_enabled(&self) -> bool {
+        true
+    }
 }
 
 /// What a `workspaceWrite` sandbox policy holds beside its type (the app-server's `SandboxPolicy`).
@@ -147,9 +152,10 @@ pub struct Policy {
     /// up (Codex refuses a server with neither a command nor a url); a disabled server never starts.
     pub prompt_thread_config: BTreeMap<String, Map<String, Value>>,
     /// The field of `thread/start` in which the UI names the window's own tools it answers
-    /// (`windowTools`: the terminal's output, the preview's console; DESKTOP_PARITY §4.5, the
-    /// owner's decision 5). The policy, not the UI, writes their definitions as `dynamicTools`.
+    /// (`windowTools`: the terminal's output, the preview's console, `automation_update`). The
+    /// policy, not the UI, writes their definitions as `dynamicTools`.
     pub window_tools_field: String,
+    pub bridge_window_tools: BTreeSet<String>,
     pub window_tools: BTreeMap<String, Value>,
     /// The desktop window's account messages to its main process (`desktopAccount`), each with
     /// the fields it carries; `ragon web` has none, the desktop app vets them with the same cases.
@@ -243,6 +249,41 @@ fn string(value: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("policy.json: `{key}` must be a string"))
 }
 
+/// Checks one entry of `windowTools`: either a plain `{"type": "function", "name": name, ...}` or a
+/// namespaced tool `{"type": "namespace", "name": "<ns>", "tools": [{"type": "function", "name": name, ...}]}`.
+fn valid_window_tool_spec(name: &str, spec: &Value) -> bool {
+    let Some(object) = spec.as_object() else { return false };
+    match object.get("type").and_then(Value::as_str) {
+        Some("namespace") => {
+            let ns_ok = object.get("name").and_then(Value::as_str).is_some_and(|ns| !ns.is_empty());
+            let Some(tools) = object.get("tools").and_then(Value::as_array) else { return false };
+            ns_ok
+                && tools.len() == 1
+                && tools[0].get("type").and_then(Value::as_str) == Some("function")
+                && tools[0].get("name").and_then(Value::as_str) == Some(name)
+        }
+        Some("function") | None => object.get("name").and_then(Value::as_str) == Some(name),
+        _ => false,
+    }
+}
+
+/// Appends `spec` to `tools`, merging tools that share a `namespace` entry into one namespace spec.
+fn append_dynamic_tool(tools: &mut Vec<Value>, spec: Value) {
+    if spec.get("type").and_then(Value::as_str) == Some("namespace")
+        && let Some(ns) = spec.get("name").and_then(Value::as_str)
+        && let Some(new_tools) = spec.get("tools").and_then(Value::as_array)
+        && let Some(existing) = tools.iter_mut().find(|entry| {
+            entry.get("type").and_then(Value::as_str) == Some("namespace")
+                && entry.get("name").and_then(Value::as_str) == Some(ns)
+        })
+        && let Some(list) = existing.get_mut("tools").and_then(Value::as_array_mut)
+    {
+        list.extend(new_tools.iter().cloned());
+        return;
+    }
+    tools.push(spec);
+}
+
 impl Policy {
     /// Parses a policy file.
     pub fn parse(text: &str) -> Result<Policy, String> {
@@ -315,6 +356,7 @@ impl Policy {
                 Some(_) => return Err("policy.json: `promptThreadConfig` must be an object".to_string()),
             },
             window_tools_field: string(&value, "windowToolsField")?,
+            bridge_window_tools: strings(&value, "bridgeWindowTools")?.into_iter().collect(),
             window_tools: value
                 .get("windowTools")
                 .and_then(Value::as_object)
@@ -330,9 +372,12 @@ impl Policy {
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
         for (name, spec) in &policy.window_tools {
-            if spec.get("name").and_then(Value::as_str) != Some(name.as_str()) {
+            if !valid_window_tool_spec(name, spec) {
                 return Err(format!("policy.json: the window tool `{name}` must carry its own name"));
             }
+        }
+        if !policy.bridge_window_tools.iter().all(|name| policy.window_tools.contains_key(name)) {
+            return Err("policy.json: every bridge window tool must also be a window tool".to_string());
         }
         if !policy.scratch_prompts.is_subset(&policy.named_prompts) {
             return Err("policy.json: every scratch prompt must also be a named prompt".to_string());
@@ -549,6 +594,7 @@ impl Policy {
             let Value::Array(names) = names else {
                 return Err(format!("`{}` must list tool names", self.window_tools_field));
             };
+            let mut seen = BTreeSet::new();
             let mut tools = Vec::new();
             for name in names {
                 let Some(name) = name.as_str() else {
@@ -557,7 +603,16 @@ impl Policy {
                 let Some(spec) = self.window_tools.get(name) else {
                     return Err(format!("no window tool named \"{name}\""));
                 };
-                tools.push(spec.clone());
+                if prompts.is_bridge() && !self.bridge_window_tools.contains(name) {
+                    return Err(format!("a phone bridge does not offer the window tool \"{name}\""));
+                }
+                if !seen.insert(name.to_string()) {
+                    continue;
+                }
+                if name == "automation_update" && !prompts.automations_enabled() {
+                    continue;
+                }
+                append_dynamic_tool(&mut tools, spec.clone());
             }
             if !tools.is_empty() {
                 params.insert("dynamicTools".to_string(), Value::Array(tools));
@@ -1350,6 +1405,7 @@ mod tests {
         repo_full_access: Mutex<BTreeSet<String>>,
         bridge: std::sync::atomic::AtomicBool,
         workspace: Mutex<WorkspaceSandbox>,
+        automations: std::sync::atomic::AtomicBool,
     }
 
     impl PromptSource for Stub {
@@ -1384,6 +1440,9 @@ mod tests {
         }
         fn workspace_sandbox(&self, _thread_id: &str) -> WorkspaceSandbox {
             self.workspace.lock().unwrap().clone()
+        }
+        fn automations_enabled(&self) -> bool {
+            self.automations.load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -1480,6 +1539,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
+            automations: std::sync::atomic::AtomicBool::new(true),
         };
         let cases = vectors["cases"].as_array().unwrap();
         assert!(cases.len() >= 25);
@@ -1509,6 +1569,9 @@ mod tests {
                 .map(|ids| ids.iter().map(|id| id.as_str().unwrap().to_string()).collect())
                 .unwrap_or_default();
             stub.bridge.store(case.get("bridge").and_then(Value::as_bool).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            let automations = case.get("automations").and_then(Value::as_str).unwrap_or("on");
+            assert!(matches!(automations, "on" | "off"), "{name}: automations is on or off");
+            stub.automations.store(automations == "on", std::sync::atomic::Ordering::Relaxed);
             // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
             let workspace = case.get("workspaceSandbox");
             let flag = |key: &str| workspace.and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
@@ -1593,6 +1656,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
+            automations: std::sync::atomic::AtomicBool::new(true),
         };
         let vet = |method: &str, thread: &str, cwd: &str| {
             let message = serde_json::json!({"id": 1, "method": method, "params": {"threadId": thread, "cwd": cwd, "sandbox": "danger-full-access", "permissions": ":danger-full-access", "runtimeWorkspaceRoots": ["/"]}});
@@ -1679,6 +1743,8 @@ mod tests {
             ("repoPrompts", serde_json::json!(["ask"]), "a prompt that is both a repo and a scratch prompt"),
             ("promptOpeners", serde_json::json!(["turn/start"]), "a prompt opener that opens no thread"),
             ("windowTools", serde_json::json!({"x": {"name": "y"}}), "a window tool under another name"),
+            ("windowTools", serde_json::json!({"automation_update": {"type": "namespace", "name": "codex_app", "tools": [{"type": "function", "name": "wrong"}]}}), "a namespaced window tool under another name"),
+            ("bridgeWindowTools", serde_json::json!(["not_a_window_tool"]), "a bridge window tool that is not a window tool"),
         ] {
             let mut value = policy.clone();
             value[field] = broken;

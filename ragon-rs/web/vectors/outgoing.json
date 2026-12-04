@@ -890,6 +890,39 @@
       "message": {"id": 367, "method": "config/value/write", "params": {"keyPath": "features.memories", "value": true, "mergeStrategy": "upsert"}},
       "accept": true,
       "out": {"id": 367, "method": "config/value/write", "params": {"keyPath": "features.memories", "value": true, "mergeStrategy": "upsert"}}
+    },
+    {
+      "name": "automation_update in windowTools becomes the codex_app namespaced deferred dynamicTool",
+      "message": {"id": 368, "method": "thread/start", "params": {"cwd": "/work/repo", "windowTools": ["ragon_terminal_output", "automation_update"]}},
+      "accept": true,
+      "out": {"id": 368, "method": "thread/start", "params": {"cwd": "/work/repo", "dynamicTools": [{"type": "function", "name": "ragon_terminal_output", "description": "Read the recent output of the terminal tabs the user has open for this thread in the Ragon app (a dev server, a build, a test run): each tab's command line and its last lines of output, newest last. Use it to see what the user sees in their terminal instead of asking them to paste it. Secrets that look like tokens are masked.", "inputSchema": {"type": "object", "properties": {"lines": {"type": "integer", "minimum": 1, "maximum": 400, "description": "How many of the last lines of each tab to return (default 120)."}}, "additionalProperties": false}}, {"type": "namespace", "name": "codex_app", "description": "Tools in the codex_app namespace.", "tools": [{"type": "function", "name": "automation_update", "description": "Create, update, view, or delete recurring automations.", "deferLoading": true, "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["view", "create", "update", "delete"], "description": "Operation to perform on recurring automations."}, "id": {"type": "string", "description": "Automation identifier (for view, update, delete, or optional custom id on create)."}, "kind": {"type": "string", "enum": ["cron", "heartbeat"], "description": "Automation kind: standalone scheduled task (cron) or check-in inside a chat (heartbeat)."}, "name": {"type": "string", "description": "Human-readable automation name."}, "prompt": {"type": "string", "description": "Instructions the automation runs on each firing."}, "status": {"type": "string", "enum": ["ACTIVE", "PAUSED"], "description": "Whether the automation is scheduled (ACTIVE) or paused (PAUSED)."}, "rrule": {"type": "string", "description": "RFC 5545 recurrence rule (e.g. RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0)."}, "cwds": {"type": "array", "items": {"type": "string"}, "description": "Workspace directories the automation runs in."}, "model": {"type": "string", "description": "Optional model identifier."}, "reasoningEffort": {"type": "string", "enum": ["none", "low", "medium", "high", "xhigh"], "description": "Optional reasoning effort."}, "executionEnvironment": {"type": "string", "enum": ["local", "worktree"], "description": "Whether standalone runs execute in a background Git worktree or the local directory."}, "targetThreadId": {"type": "string", "description": "Target thread id for heartbeat automations."}, "destination": {"type": "string", "enum": ["thread", "local"], "description": "Destination kind (thread for current chat, local for standalone)."}}, "required": ["mode"], "additionalProperties": true}}]}]}}
+    },
+    {
+      "name": "when requirements turn in_app_local_automation off, automation_update is not offered",
+      "automations": "off",
+      "message": {"id": 369, "method": "thread/start", "params": {"cwd": "/work/repo", "windowTools": ["automation_update"]}},
+      "accept": true,
+      "out": {"id": 369, "method": "thread/start", "params": {"cwd": "/work/repo"}}
+    },
+    {
+      "name": "a phone bridge may start a chat thread with automation_update",
+      "bridge": true,
+      "message": {"id": 370, "method": "thread/start", "params": {"prompt": "chat", "windowTools": ["automation_update"]}},
+      "accept": true,
+      "out": {"id": 370, "method": "thread/start", "params": {"baseInstructions": "PROMPT:chat", "cwd": "SCRATCH/6", "sandbox": "workspace-write", "config": {"mcp_servers.ragon_images.enabled": false, "mcp_servers.ragon_images.command": "true", "approval_policy": "never"}, "dynamicTools": [{"type": "namespace", "name": "codex_app", "description": "Tools in the codex_app namespace.", "tools": [{"type": "function", "name": "automation_update", "description": "Create, update, view, or delete recurring automations.", "deferLoading": true, "inputSchema": {"type": "object", "properties": {"mode": {"type": "string", "enum": ["view", "create", "update", "delete"], "description": "Operation to perform on recurring automations."}, "id": {"type": "string", "description": "Automation identifier (for view, update, delete, or optional custom id on create)."}, "kind": {"type": "string", "enum": ["cron", "heartbeat"], "description": "Automation kind: standalone scheduled task (cron) or check-in inside a chat (heartbeat)."}, "name": {"type": "string", "description": "Human-readable automation name."}, "prompt": {"type": "string", "description": "Instructions the automation runs on each firing."}, "status": {"type": "string", "enum": ["ACTIVE", "PAUSED"], "description": "Whether the automation is scheduled (ACTIVE) or paused (PAUSED)."}, "rrule": {"type": "string", "description": "RFC 5545 recurrence rule (e.g. RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0)."}, "cwds": {"type": "array", "items": {"type": "string"}, "description": "Workspace directories the automation runs in."}, "model": {"type": "string", "description": "Optional model identifier."}, "reasoningEffort": {"type": "string", "enum": ["none", "low", "medium", "high", "xhigh"], "description": "Optional reasoning effort."}, "executionEnvironment": {"type": "string", "enum": ["local", "worktree"], "description": "Whether standalone runs execute in a background Git worktree or the local directory."}, "targetThreadId": {"type": "string", "description": "Target thread id for heartbeat automations."}, "destination": {"type": "string", "enum": ["thread", "local"], "description": "Destination kind (thread for current chat, local for standalone)."}}, "required": ["mode"], "additionalProperties": true}}]}]}}
+    },
+    {
+      "name": "a phone bridge may not ask for desktop terminal or preview tools",
+      "bridge": true,
+      "message": {"id": 371, "method": "thread/start", "params": {"prompt": "chat", "windowTools": ["ragon_terminal_output"]}},
+      "accept": false
+    },
+    {
+      "name": "a phone bridge may read configRequirements",
+      "bridge": true,
+      "message": {"id": 372, "method": "configRequirements/read"},
+      "accept": true,
+      "out": {"id": 372, "method": "configRequirements/read"}
     }
   ]
 }

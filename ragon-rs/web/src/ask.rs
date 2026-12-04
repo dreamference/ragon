@@ -147,6 +147,28 @@ pub fn configured_workspace_sandbox(codex_home: &Path) -> crate::policy::Workspa
     }
 }
 
+/// Whether `in_app_local_automation` is enabled by requirements (`requirements.toml` in
+/// `codex_home` or `/etc/codex/requirements.toml`, AUTOMATIONS §1.1 row 2).
+pub fn configured_automations_enabled(codex_home: &Path) -> bool {
+    let mut paths = vec![codex_home.join("requirements.toml")];
+    #[cfg(unix)]
+    paths.push(PathBuf::from("/etc/codex/requirements.toml"));
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(parsed) = text.parse::<toml::Table>() else { continue };
+        let disabled = parsed
+            .get("features")
+            .or_else(|| parsed.get("feature_requirements"))
+            .and_then(|features| features.get("in_app_local_automation"))
+            .and_then(toml::Value::as_bool)
+            == Some(false);
+        if disabled {
+            return false;
+        }
+    }
+    true
+}
+
 /// What the policy layer asks while vetting one message: the named prompt's text, fetched before
 /// the message is vetted, and the Ask folders.
 pub struct MessagePrompts<'a> {
@@ -265,6 +287,10 @@ impl PromptSource for MessagePrompts<'_> {
         }
         sandbox
     }
+
+    fn automations_enabled(&self) -> bool {
+        configured_automations_enabled(self.codex_home())
+    }
 }
 
 impl PromptSource for TabPrompts<'_> {
@@ -310,6 +336,10 @@ impl PromptSource for TabPrompts<'_> {
     fn workspace_sandbox(&self, thread_id: &str) -> crate::policy::WorkspaceSandbox {
         self.inner.workspace_sandbox(thread_id)
     }
+
+    fn automations_enabled(&self) -> bool {
+        self.inner.automations_enabled()
+    }
 }
 
 #[cfg(test)]
@@ -336,6 +366,17 @@ mod tests {
         link_thread(&root, "0199-thread", &folder).unwrap();
         assert!(link_thread(&root, "../escape", &folder).is_err());
         assert_eq!(folder_of(&root, "../escape"), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn requirements_toml_can_disable_in_app_local_automation() {
+        let home = scratch("requirements");
+        assert!(configured_automations_enabled(&home));
+        std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
+        assert!(!configured_automations_enabled(&home));
+        std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = true\n").unwrap();
+        assert!(configured_automations_enabled(&home));
         let _ = std::fs::remove_dir_all(&home);
     }
 

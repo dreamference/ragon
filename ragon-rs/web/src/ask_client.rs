@@ -214,17 +214,18 @@ pub async fn web_json(port: u16, cookie: &str, path_and_query: &str, body: Optio
     web_request(port, cookie, if body.is_some() { "POST" } else { "GET" }, path_and_query, body).await
 }
 
-/// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`):
+/// An HTTP JSON request (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web` as a signed-in client:
 /// 2xx answers return their JSON, and any other status returns its `error`.
 pub async fn web_request(port: u16, cookie: &str, method: &str, path_and_query: &str, body: Option<&Value>) -> Result<Value, String> {
     let (status, raw) = if method == "GET" && body.is_none() {
         get(port, cookie, path_and_query).await?
     } else {
-        let body = body.map(Value::to_string).unwrap_or_default();
+        let serialized = body.map(Value::to_string).unwrap_or_default();
         let auth = auth_line(cookie);
+        let content_type = if body.is_some() { "Content-Type: application/json\r\n" } else { "" };
         let request = format!(
-            "{method} {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "{method} {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{serialized}",
+            serialized.len()
         );
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
