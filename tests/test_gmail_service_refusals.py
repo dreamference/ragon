@@ -380,3 +380,17 @@ def test_an_exchange_reply_cut_short_answers_400_with_the_reason(service_port, s
     )
     assert status == 400 and "IncompleteRead" in json.loads(body)["error"]
     assert saved == []
+
+
+def test_an_attachment_error_from_the_account_holding_the_message_is_not_hidden(monkeypatch):
+    """Without an account prefix, "no attachment with that number" is not answered "not found"."""
+    first = _Mailbox()
+    second = _Mailbox()
+    answers = {id(first): None, id(second): {"error": "That message has no attachment with that number."}}
+    monkeypatch.setattr(
+        GmailSearchService,
+        "_read_by_gmail_id",
+        classmethod(lambda cls, conn, uid, attachment=None: answers[id(conn)]),
+    )
+    found = GmailSearchService._find_message({"a@x": first, "b@x": second}, None, "1", 5)
+    assert found == {"error": "That message has no attachment with that number."}
