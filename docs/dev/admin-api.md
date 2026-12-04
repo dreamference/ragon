@@ -19,8 +19,8 @@ A repeated `nonce` returns the first answer instead of running the action again.
 
 ## Admin API keys
 
-An admin API key is an accounts-service API key plus a rule set kept by `ragon web`
-(`admin/keys.rs`): the actions it was minted for and an expiry.
+An Admin API key is a scoped accounts credential that authenticates only for Admin.
+The accounts service enforces its expiry, and `ragon web` (`admin/keys.rs`) enforces its action set.
 
 - It reaches `POST run` and nothing else.
 - Minting (`admin.key.mint`) is a `danger` action: it needs step-up and, over the overlay, the second step.
@@ -32,7 +32,6 @@ An admin API key is an accounts-service API key plus a rule set kept by `ragon w
   call is refused over the overlay (a key has no password for step-up); on the LAN and at the node it runs.
 - The accounts service revokes scoped keys when their minting admin is demoted or disabled, including
   changes through the CLI. Promoting or restoring that account cannot reactivate those keys.
-  Expiry and revocation also prevent the credential from being used outside Admin.
 - Rules bind to the SHA-256 hash of the key and its minting account. A replacement with the same
   name gets only its own rules. A refused Admin request leaves ordinary and service keys alone.
 - `admin.key.mint` returns the secret in `result.once.key` on the first successful response.
