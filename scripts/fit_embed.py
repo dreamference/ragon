@@ -27,7 +27,8 @@ SINGLE_QUOTE: Final = "'"
 HERE_STRING_END: Final = "\n'@"
 ID_KEY: Final = "id"
 FAMILY_KEY: Final = "family"
-RELEASE_RE: Final = re.compile(r"\d+\.\d+\.\d+")
+# Keep this grammar aligned with release.yml.
+RELEASE_RE: Final = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[0-9A-Za-z.]+)?")
 
 SH_BLOCK = re.compile(r"(# --- fit-table begin ---\n).*?(\n# --- fit-table end ---)", re.S)
 PS1_BLOCK = re.compile(
@@ -103,7 +104,7 @@ def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
     """Write fit.sh and fit.ps1 with the release table embedded.
 
     Args:
-        table_path: The release table (release/fit-table.json after `fit_table.py build`).
+        table_path: The release table, normally release/fit-table.json.
         release: The release version stamped into the embedded table.
         out: The directory the two assets are written to.
 
@@ -111,11 +112,13 @@ def build_assets(table_path: Path, release: str, out: Path) -> list[Path]:
         The two written paths.
 
     Raises:
-        ValueError: If the table is missing or unreadable, the release is not X.Y.Z, or a script
+        ValueError: If the table is missing or unreadable, the release version is invalid, or a script
             cannot hold the table.
     """
     if not RELEASE_RE.fullmatch(release):
-        raise ValueError(f"the release {release!r} is not X.Y.Z")
+        raise ValueError(
+            f"invalid release {release!r}, expected X.Y.Z with an optional fourth component and suffix"
+        )
     if not table_path.is_file():
         raise ValueError(f"the release table {table_path} does not exist")
     table = {**json.loads(table_path.read_text(encoding="utf-8")), "release": release}

@@ -8,7 +8,9 @@ commands.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -112,10 +114,13 @@ def _python_dist_run_text() -> str:
     return build.split("\n  python-dist:", 1)[1].split("\n  desktop:", 1)[0]
 
 
+@pytest.mark.parametrize(
+    "version", ["0.9.9", "0.9.10-dev.42", "0.9.11-rc.1", "0.9.9.2", "0.9.9.2-rc.1"]
+)
 def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end(
-    tmp_path: Path,
+    tmp_path: Path, version: str
 ) -> None:
-    """Run the workflow's own fit_embed command line against a fixture table."""
+    """Run the workflow's fit_embed command with the committed release table."""
     job = _python_dist_run_text()
     scripts = re.findall(r"^\s*python (scripts/\S+\.py)(.*)$", job, re.M)
     assert scripts, "python-dist invokes no script"
@@ -124,17 +129,60 @@ def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end
     embed_calls = [args for script, args in scripts if script == "scripts/fit_embed.py"]
     assert len(embed_calls) == 1
     assert re.search(r"--out dist\b", embed_calls[0])
-    args = (
-        embed_calls[0]
-        .replace('"$VERSION"', "9.9.9")
-        .replace("--out dist", f"--out {tmp_path}/dist")
-    )
+    args = shlex.split(embed_calls[0])
+    args[args.index("$VERSION")] = version
+    args[args.index("--out") + 1] = str(tmp_path / "dist")
     done = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "fit_embed.py"), *args.split(),
-         "--table", str(_table(tmp_path, "0.0.1"))],
-        capture_output=True, text=True, check=False,
-    )  # fmt: skip
+        [sys.executable, str(ROOT / "scripts" / "fit_embed.py"), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert done.returncode == 0, done.stderr
-    assert 'release": "9.9.9"' in (tmp_path / "dist" / "fit.sh").read_text()
-    ps1 = (tmp_path / "dist" / "fit.ps1").read_text()
-    assert '"release": "9.9.9"' in ps1
+    for name in ("fit.sh", "fit.ps1"):
+        assert f'"release": "{version}"' in (tmp_path / "dist" / name).read_text()
+
+
+@pytest.mark.parametrize("os_name", ["linux", "windows"])
+def test_embedded_release_table_matches_the_64_gb_amd_entry_row(
+    tmp_path: Path, os_name: str
+) -> None:
+    interpreter = shutil.which("sh" if os_name == "linux" else "pwsh")
+    if interpreter is None:
+        pytest.skip(f"needs a shell for the {os_name} fixture")
+
+    release = "0.9.9"
+    sh_path, ps1_path = fit_embed.build_assets(fit_embed.TABLE_PATH, release, tmp_path / "dist")
+    if os_name == "linux":
+        fixture = tmp_path / "machine"
+        shutil.copytree(FIXTURES / "amd-gfx1151-linux-carveout", fixture)
+        # 32 GiB of VRAM and just under 32 GiB of usable RAM.
+        (fixture / "vram").write_text(f"{32 << 30}\n")
+        command = [interpreter, str(sh_path), "--json"]
+    else:
+        fixture = ROOT / "tests" / "fixtures" / "fit-win" / "amd395-64"
+        command = [interpreter, "-NoProfile", "-NonInteractive", "-File", str(ps1_path), "-Json"]
+    done = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RAGON_FIT_FIXTURES": str(fixture)},
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    answer = json.loads(done.stdout)
+    assert answer["release"] == release
+    assert answer["tier"] == "entry"
+    assert answer["facts"]["os"] == os_name
+    assert answer["facts"]["memory_gb"] == 64
+
+    table = json.loads(fit_embed.TABLE_PATH.read_text())
+    row = next(
+        r
+        for r in table["rows"]
+        if (r["family"], r["memory_gb"], r["os"]) == ("amd-gfx1151", 64, "any")
+    )
+    metrics = ("read_tps", "write_tps", "first_token_2k_s", "conversations")
+    assert answer["expect"] == {
+        metric: {"value": row[metric]["value"], "kind": row[metric]["kind"]} for metric in metrics
+    }

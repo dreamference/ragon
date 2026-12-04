@@ -162,7 +162,9 @@ function Find-Family {
 function Find-Row {
     param($Table, $FamilyId, $MemoryGb)
     foreach ($r in $Table.rows) {
-        if ($r.family -eq $FamilyId -and [int]$r.memory_gb -eq $MemoryGb -and (@($r.os) -contains "windows")) { return $r }
+        if ($r.family -ne $FamilyId -or [int]$r.memory_gb -ne $MemoryGb) { continue }
+        $targets = @($r.os)
+        if ($targets -contains "windows" -or $targets -contains "any") { return $r }
     }
     return $null
 }

@@ -237,7 +237,10 @@ find_row() { # the row for this family and nominal memory; sets ROW
         [ "$(jstr family "$line")" = "$fam_id" ] || continue
         [ "$(jnum memory_gb "$line")" = "$MEM_GB" ] || continue
         r_os=$(jstr os "$line")
-        if [ -n "$r_os" ] && [ "$r_os" != "$OS" ]; then continue; fi
+        case "$r_os" in
+            ""|any|"$OS") ;;
+            *) continue ;;
+        esac
         ROW=$line
         break
     done
