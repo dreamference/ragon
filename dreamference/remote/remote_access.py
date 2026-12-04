@@ -510,17 +510,11 @@ class RemoteAccess:
     ) -> tuple[str | None, bool]:
         """Check management's assignment and recover a deleted peer under its original name."""
         peer_name = expected.split(".", 1)[0]
-        label = cls.node_label(run["dns_name"], run["token"], peer_name)
-        absent = False
-        if recover and label != expected:
-            peers = RemoteControlPlane.peers(run["dns_name"], run["token"])
-            # A successful listing distinguishes a deleted peer from a failed or ambiguous check.
-            absent = peers is not None and not any(
-                str(p.get("name", "")).lower() == peer_name for p in peers
-            )
-            pending = (run["existing"] or {}).get("peer_check_pending") is True
-            if (absent or (pending and label is not None)) and cls._join_node(run, peer_name):
-                label = cls.node_label(run["dns_name"], run["token"], peer_name)
+        label, absent = cls._poll_peer_inventory(run["dns_name"], run["token"], peer_name)
+        pending = (run["existing"] or {}).get("peer_check_pending") is True
+        retry = absent or (pending and label is not None and label != expected)
+        if recover and retry and cls._join_node(run, peer_name):
+            label = cls.node_label(run["dns_name"], run["token"], peer_name)
         return label, absent
 
     @classmethod
@@ -683,19 +677,55 @@ class RemoteAccess:
         Returns:
             Optional[str]: The node peer's overlay name, or None when it is not there.
         """
+        label, _ = cls._poll_peer_inventory(dns_name, token, peer_name, seconds)
+        return label
+
+    @classmethod
+    def _poll_peer_inventory(
+        cls, dns_name: str, token: str, peer_name: str, seconds: int = 30
+    ) -> tuple[str | None, bool]:
+        """Wait for a peer and report absence only from the final valid inventory."""
         deadline = time.monotonic() + seconds
         while True:
-            peers = RemoteControlPlane.peers(dns_name, token) or []
-            labels = [
-                str(peer.get("dns_label", "")).lower().rstrip(DOT)
-                for peer in peers
-                if str(peer.get("name", "")).lower() == peer_name
-            ]
-            if labels:
-                return labels[0] if len(labels) == 1 else None
+            peers = RemoteControlPlane.peers(dns_name, token)
+            if peers is not None:
+                label, absent = cls._peer_assignment(peers, peer_name)
+                if not absent:
+                    return label, False
             if time.monotonic() >= deadline:
-                return None
+                return None, peers is not None
             time.sleep(2)
+
+    @staticmethod
+    def _peer_assignment(peers: list[dict[str, Any]], peer_name: str) -> tuple[str | None, bool]:
+        """Return the unique assigned FQDN and distinguish absence from unusable evidence."""
+        assigned = None
+        for peer in peers:
+            if not isinstance(peer, dict):
+                return None, False
+            name, label = peer.get("name"), peer.get("dns_label")
+            if (
+                not isinstance(name, str)
+                or not name
+                or name != name.strip()
+                or not isinstance(label, str)
+            ):
+                return None, False
+            fqdn = label.removesuffix(DOT)
+            parts = fqdn.split(DOT)
+            if (
+                DOT not in fqdn
+                or len(fqdn) > MAX_DNS_NAME
+                or not all(DNS_LABEL.fullmatch(part) for part in parts)
+            ):
+                return None, False
+            if name.lower() == peer_name:
+                if assigned is not None:
+                    return None, False
+                assigned = fqdn.lower()
+            elif parts[0].lower() == peer_name:
+                return None, False
+        return assigned, assigned is None
 
     # -- status, peers, revoke --------------------------------------------------------------------
 
