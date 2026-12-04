@@ -82,7 +82,9 @@ class NodeAdminHop:
         if (operation == ADMIN_JOB and verb not in ADMIN_JOB_VERBS) or len(arguments) != wanted:
             sys.stderr.write(REFUSAL + "\n")
             return 2
-        raw = source.read(ENVELOPE_MAX_BYTES + 1)
+        from dreamference.node.move_primary import MAX_STEP_BYTES
+
+        raw = source.read(MAX_STEP_BYTES + 1)
         answer = cls.hop_answer(raw, verb, arguments[1] if len(arguments) > 1 else "")
         sys.stdout.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sys.stdout.flush()
@@ -205,7 +207,8 @@ class NodeAdminHop:
         nonce = claims.get("nonce")
         if not isinstance(nonce, str) or not nonce or len(nonce) > NONCE_MAX:
             return cls.hop_refused("bad_envelope")
-        if not scope and envelope["action"] not in catalogue.load_catalogue()["actions"]:
+        known = catalogue.load_catalogue()["actions"]
+        if not scope and envelope["action"] not in known and not cls.hop_step(envelope["action"]):
             from dreamference import __version__
 
             return cls.hop_refused("update_node", version=__version__)
@@ -252,10 +255,7 @@ class NodeAdminHop:
         Returns:
             dict: The answer, always with `ok`.
         """
-        try:
-            envelope = json.loads(raw) if len(raw) <= ENVELOPE_MAX_BYTES else None
-        except ValueError:
-            envelope = None
+        envelope = cls.hop_parse(raw, verb)
         scope = verb if verb not in ("", START) else ""
         if scope and not JOB_ID_FORMAT.fullmatch(job_id):
             return cls.hop_refused("bad_job")
@@ -269,6 +269,28 @@ class NodeAdminHop:
         if verb == START:
             return cls.hop_job_start(checked)
         return cls.hop_job_read(scope, job_id, checked) if scope else cls.hop_run(checked)
+
+    @staticmethod
+    def hop_step(action: object) -> bool:
+        """Whether the action is a node step (`move-primary.*`): signed by the primary, never paged."""
+        from dreamference.node.move_primary import NODE_STEPS
+
+        return isinstance(action, str) and action in NODE_STEPS
+
+    @classmethod
+    def hop_parse(cls, raw: str, verb: str) -> object:
+        """The envelope's JSON, or None; only a node step's `admin-action` may pass 1 MiB."""
+        from dreamference.node.move_primary import MAX_STEP_BYTES
+
+        if len(raw) > MAX_STEP_BYTES:
+            return None
+        try:
+            envelope = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        large = len(raw) > ENVELOPE_MAX_BYTES
+        step = verb == "" and isinstance(envelope, dict) and cls.hop_step(envelope.get("action"))
+        return None if large and not step else envelope
 
     @classmethod
     def hop_run(cls, envelope: dict) -> dict:
@@ -301,8 +323,8 @@ class NodeAdminHop:
         from dreamference.admin.jobs import AdminJobs
 
         action = envelope["action"]
-        entry = catalogue.load_catalogue()["actions"][action]
-        if not (entry.get("long") or entry.get("cuts")):
+        entry = catalogue.load_catalogue()["actions"].get(action)
+        if entry is None or not (entry.get("long") or entry.get("cuts")):
             return cls.hop_refused("not_long")
         admin = cls.hop_admin(envelope)
         record = AdminJobs.start(

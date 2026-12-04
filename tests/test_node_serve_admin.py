@@ -181,3 +181,52 @@ def test_serve_routes_the_operations(member, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["ok"] is True
     assert Serve.serve("admin-job explode") == 2
     assert Serve.serve("admin-action extra") == 2
+
+
+# ---- node steps (row A30 wiring): move-primary.* is no catalogue action, only primary-signed
+
+
+def test_a_node_step_runs_though_the_catalogue_lacks_it(member):
+    assert _answer(_envelope("move-primary.check", {"jwtKey": ""})) == {
+        "ok": True,
+        "summary": "done",
+    }
+    assert member == ["move-primary.check"]
+
+
+def test_a_node_step_from_another_key_is_refused(member):
+    answer = _answer(_envelope("move-primary.follow", {"jwtKey": "x"}, key=OTHER_KEY))
+    assert answer["refused"] == "bad_signature" and member == []
+
+
+def test_only_a_node_step_envelope_may_pass_one_mib(member):
+    big = {"accounts": "A" * (2 * 1024 * 1024)}
+    assert _answer(_envelope("move-primary.accounts-take", big))["ok"] is True
+    assert _answer(_envelope("status", {"x": big["accounts"]}, nonce="n2"))["refused"] == (
+        "bad_envelope"
+    )
+    assert member == ["move-primary.accounts-take"]
+
+
+def test_a_node_step_is_never_a_job(member, monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        "dreamference.admin.jobs.AdminJobs.start", classmethod(lambda *a: started.append(a))
+    )
+    answer = _answer(_envelope("move-primary.snapshot", {}), verb="start")
+    assert answer["refused"] == "not_long" and started == []
+
+
+def test_a_signed_node_step_reaches_move_primary_through_the_runner(member, monkeypatch):
+    from dreamference.admin.runner import AdminRunner
+    from dreamference.node.move_primary import NOT_HERE, MovePrimary
+
+    monkeypatch.setattr(
+        Hop, "hop_run", classmethod(lambda cls, envelope: AdminRunner.run(envelope))
+    )
+    monkeypatch.setattr(MovePrimary, "helper_installed", staticmethod(lambda: False))
+    answer = _answer(_envelope("move-primary.check", {"jwtKey": ""}))
+    assert answer["ok"] is True and answer["keyMatches"] is False
+    # The relay and the bridges are not wired yet: check says so, and the move refuses on it.
+    assert not set(NOT_HERE) & set(answer["steps"])
+    assert "move-primary.snapshot" in answer["steps"]

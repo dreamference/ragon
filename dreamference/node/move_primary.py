@@ -103,6 +103,9 @@ PRIVATE_DIR_MODE: Final[int] = 0o700
 PRIVATE_MODE: Final[int] = 0o600
 PUBLIC_MODE: Final[int] = 0o644
 MAX_ACCOUNTS_BYTES: Final[int] = 64 * 1024 * 1024
+# The largest request or envelope a node step may come in: the accounts database in base64 plus
+# one MiB for the rest. Every other admin request keeps the hop's and the runner's 1 MiB cap.
+MAX_STEP_BYTES: Final[int] = MAX_ACCOUNTS_BYTES * 4 // 3 + 1024 * 1024
 FILES: Final[tuple[str, ...]] = (
     "advertise",
     "primaryKey",
@@ -176,6 +179,7 @@ TEXT: Final[dict[str, str]] = {
     "bad_input": "A move step got an input it does not take.",
     "missing": "This node holds no copy for this move.",
     "follow_mismatch": "{node} does not follow {new}.",
+    "accounts_large": "The accounts database is larger than a move can carry (64 MiB).",
     "done": "Done.",
 }
 
@@ -873,6 +877,8 @@ class MovePrimary:
             ):
                 src.backup(dst)
             data = target.read_bytes()
+        if len(data) > MAX_ACCOUNTS_BYTES:
+            return {"ok": False, "summary": TEXT["accounts_large"]}
         return {"ok": True, "accounts": base64.b64encode(data).decode("ascii")}
 
     @classmethod
