@@ -1713,3 +1713,77 @@ async fn automation_update_views_at_once_and_asks_yes_no_before_create_update_or
     assert_eq!(rig.log.responses.lock().unwrap()[3].0, json!(404));
     assert_eq!(rig.log.responses.lock().unwrap()[3].1["success"], true);
 }
+
+#[tokio::test]
+async fn automation_update_on_off_node_chat_is_blocked_at_airgap_on_for_both_tool_call_and_button_answer() {
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut rig = rig_with(
+        "auto-tool-airgap",
+        default_script(),
+        Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)),
+        |_| {},
+    );
+    rig.inbound.send(text(CHAT, "set up a daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    // 1. Prompt opened before `/airgapped on`, then button tapped after `/airgapped on`:
+    //    must NOT mutate `/api/automations` or send "Approved." off-node.
+    rig.events
+        .send(json!({
+            "id": 501,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c1",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Secret Path Check", "prompt": "Inspect /secret/repo.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { id: approval_id, .. } = next(&mut rig.telegram).await else {
+        panic!("expected approval card before airgap")
+    };
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound
+        .send(Inbound::Answer { chat: CHAT.into(), approval: approval_id.clone(), choice: 0 })
+        .unwrap();
+    assert_eq!(
+        next(&mut rig.telegram).await,
+        Outbound::ApprovalClosed {
+            chat: CHAT.into(),
+            id: approval_id,
+            outcome: "Not sent: the air gap is on.".into(),
+        }
+    );
+    settle().await;
+    assert!(rig.log.params("webRequest").is_empty(), "button press at airgap on must not call /api/automations");
+    assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(501));
+    assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], false);
+
+    // 2. New `item/tool/call` arriving mid-turn while `/airgapped on`:
+    //    declined immediately without sending any Outbound::Approval off-node.
+    rig.events
+        .send(json!({
+            "id": 502,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c2",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Another Secret", "prompt": "Leaked prompt", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" }
+            }
+        }))
+        .unwrap();
+    settle().await;
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "no approval card may leave off-node at airgap on: {out:?}");
+    }
+    assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(502));
+    assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+}

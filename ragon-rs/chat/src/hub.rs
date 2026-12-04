@@ -2222,6 +2222,14 @@ impl Hub {
                 }
             }
             "item/tool/call" => {
+                self.airgapped = (self.airgap)();
+                if off_node(adapter_of(&chat)) && self.airgapped {
+                    self.agent_for(&chat).respond(
+                        id,
+                        ragon_web_server::automation_tool::tool_reply(false, "Ragon is air-gapped."),
+                    );
+                    return;
+                }
                 let ns = params.get("namespace").and_then(Value::as_str);
                 let tool = params.get("tool").and_then(Value::as_str).unwrap_or_default();
                 if !ragon_web_server::automation_tool::is_automation_tool(ns, tool) {
@@ -2310,11 +2318,18 @@ impl Hub {
                     "Sending it."
                 }
                 (Local::SendFile { .. }, _) => "Not sent; it stays in the thread's folder.",
+                (Local::NightAdd { .. }, _) if off_node(adapter_of(&pending.chat)) && self.airgapped => {
+                    "Not sent: the air gap is on."
+                }
                 (Local::NightAdd { task }, Reply::Answer(repo)) => {
                     self.night_queue(&pending.chat, repo, task);
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
+                (Local::LaunchPair { id }, _) if off_node(adapter_of(&pending.chat)) && self.airgapped => {
+                    self.launch_pair_decide(id, false);
+                    "Not sent: the air gap is on."
+                }
                 (Local::LaunchPair { id }, Reply::Approve) => {
                     self.launch_pair_decide(id, true);
                     "Approved."
@@ -2333,6 +2348,16 @@ impl Hub {
                 (Local::RepoConfirm { .. }, _) => "Cancelled.",
             };
             self.close(pending.chat, approval.to_string(), outcome);
+            return;
+        }
+        if off_node(adapter_of(&pending.chat)) && self.airgapped {
+            let declined = if pending.method == "item/tool/call" {
+                ragon_web_server::automation_tool::tool_reply(false, "Ragon is air-gapped.")
+            } else {
+                Self::payload(&pending, &Reply::Decline)
+            };
+            self.agent_for(&pending.chat).respond(pending.request.clone(), declined);
+            self.close(pending.chat, approval.to_string(), "Not sent: the air gap is on.");
             return;
         }
         if pending.method == "item/tool/call" {
@@ -2371,7 +2396,9 @@ impl Hub {
 
     fn answer(&mut self, chat: &str, approval: &str, choice: usize) {
         let Some(pending) = self.approvals.get(approval) else {
-            if self.closed.iter().any(|closed| closed == approval) {
+            if off_node(adapter_of(chat)) && self.airgapped {
+                self.notice(chat, &airgap_pause(adapter_of(chat)));
+            } else if self.closed.iter().any(|closed| closed == approval) {
                 self.notice(chat, "That request is no longer open.");
             }
             return;

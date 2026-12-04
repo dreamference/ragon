@@ -1385,7 +1385,7 @@ impl Bridge {
                         result: crate::automation_tool::tool_reply(false, "Ragon is air-gapped."),
                     });
                 } else {
-                    match crate::automation_tool::parse_call(&arguments, Some(&thread)) {
+                    match crate::automation_tool::parse_call(&arguments, Some(&thread), None, None) {
                         Err(err) => {
                             actions.push(Action::AnswerApproval {
                                 id,
