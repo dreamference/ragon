@@ -58,6 +58,14 @@ FINAL_STATES: Final[tuple[str, ...]] = (
     STATE_INTERRUPTED,
 )
 ACTIVE_UNIT_STATES: Final[tuple[str, ...]] = ("active", "activating", "deactivating", "reloading")
+UNIT_ACTIVE: Final[str] = "active"
+# `systemctl is-active` says `inactive`: not there (yet) or no longer running.
+UNIT_GONE: Final[str] = "gone"
+# It says `failed`: the unit ran and ended badly, so a job still `queued` will never start.
+UNIT_FAILED: Final[str] = "failed"
+ENDED_UNIT_STATES: Final[tuple[str, ...]] = (UNIT_GONE, UNIT_FAILED)
+# The manager could not be asked, or answered something else: the unit may still run.
+UNIT_UNKNOWN: Final[str] = "unknown"
 
 LOG_CAP_BYTES: Final[int] = 5 * 1024 * 1024
 UNIT_LINE_MAX_BYTES: Final[int] = 64 * 1024
@@ -72,6 +80,8 @@ RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
 SECRETS_FILE: Final[str] = ".secrets.json"
 LOCK_FILE: Final[str] = ".lock"
+# The node's change lock (§5.2, RQ-24.1): held while a changing request checks and starts.
+CHANGE_LOCK_FILE: Final[str] = ".change.lock"
 INDEX_FILE: Final[str] = "admin-jobs-index.json"
 INDEX_FIELDS: Final[tuple[str, ...]] = (
     "id",
@@ -241,6 +251,24 @@ class AdminJobs:
         return (
             cls.systemctl(["is-active", cls.unit_name(job_id)]).stdout.strip() in ACTIVE_UNIT_STATES
         )
+
+    @classmethod
+    def unit_state(cls, job_id: str) -> str:
+        """Whether the job's unit runs, is gone, or cannot be told (which counts as running).
+
+        Args:
+            job_id: The job's id.
+
+        Returns:
+            str: `active`, `gone` (`inactive`), `failed`, or `unknown` (no answer from the manager).
+        """
+        try:
+            answer = cls.systemctl(["is-active", cls.unit_name(job_id)]).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return UNIT_UNKNOWN
+        if answer in ACTIVE_UNIT_STATES:
+            return UNIT_ACTIVE
+        return {"inactive": UNIT_GONE, "failed": UNIT_FAILED}.get(answer, UNIT_UNKNOWN)
 
     @classmethod
     def render_unit(cls, admin_bin: str) -> str:
@@ -1089,16 +1117,19 @@ class AdminJobs:
         """Args: record: A job's record.
 
         Returns:
-            bool: True for a running job whose unit is gone, or a queued one whose unit never came up.
+            bool: True for a running job whose unit is gone, or a queued one whose unit failed or
+                never came up. A unit the manager cannot be asked about is not gone: the job keeps
+                its state.
         """
         state = record.get("state")
         if state not in OPEN_STATES:
             return False
-        if state == STATE_QUEUED:
+        unit = cls.unit_state(record["id"])
+        if state == STATE_QUEUED and unit != UNIT_FAILED:
             started = cls.parse_time(record.get("started"))
             if started is not None and cls.now() - started < QUEUED_GRACE:
                 return False
-        return not cls.unit_active(record["id"])
+        return unit in ENDED_UNIT_STATES
 
     @classmethod
     def interrupt(cls, job_id: str) -> dict[str, Any] | None:
@@ -1140,6 +1171,91 @@ class AdminJobs:
                 if settled and settled.get("state") == STATE_INTERRUPTED:
                     marked.append(record["id"])
         return marked
+
+    # -- the node's change lock (§5.2) ------------------------------------------------------------
+
+    @classmethod
+    @contextmanager
+    def change_lock(cls) -> Iterator[bool]:
+        """Holds this node's change lock file while one changing request checks and starts.
+
+        The lock of a job that runs is its record (`change_holder`); this file only keeps two
+        requests from both finding the node free. It is never waited for.
+
+        Yields:
+            bool: True while held; False when another request holds it now.
+        """
+        directory = cls.private_dir(cls.jobs_dir())
+        descriptor = cls.private_open(
+            directory / CHANGE_LOCK_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        )
+        with os.fdopen(descriptor, "a") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                FileLock.unlock(handle)
+
+    @classmethod
+    def change_holder(cls, changing: Callable[[Mapping[str, Any]], bool]) -> dict[str, Any] | None:
+        """The job that holds this node's change lock until it ends (§5.2, RQ-24.1).
+
+        A job holds it while its record is `queued` or `running` and its unit is not known to be
+        gone (a manager that cannot be asked keeps it held), and while a `cancelled` job's unit
+        still stops. `done`, `failed` and `interrupted` let go. Call it under `change_lock`.
+
+        Args:
+            changing: Whether a record's action changes the node (read actions never hold it).
+
+        Returns:
+            Optional[Dict[str, Any]]: The holding record, or None when the node is free.
+
+        Raises:
+            OSError: When the job store, or the record of a job whose unit may run, cannot be
+                read (the caller refuses: fail closed).
+        """
+        try:
+            with cls._directory_fd(cls.jobs_dir()) as store_fd:
+                history, _ = cls._history_at(store_fd)
+                # A directory descriptor (no path race with pruning): Path cannot list one.
+                names = os.listdir(store_fd)  # noqa: PTH208
+                folders = [name for name in names if JOB_ID.fullmatch(name)]
+        except FileNotFoundError:
+            return None
+        # A job folder whose record cannot be read may still run: it holds the node until its
+        # unit is known to be gone (a folder of a create that failed never had a unit).
+        readable = {str(record.get("id")) for record, _ in history}
+        for name in folders:
+            if name not in readable and cls.unit_state(name) not in ENDED_UNIT_STATES:
+                raise OSError(f"job {name} has no readable record")
+        for record, _ in history:
+            if cls.holds_node(record) and changing(record):
+                return record
+        return None
+
+    @classmethod
+    def holds_node(cls, record: Mapping[str, Any]) -> bool:
+        """Whether a job still holds its node: open and not settled as gone, or cancelled and stopping.
+
+        Args:
+            record: A job's record; an open one whose unit is gone is settled `interrupted` here.
+
+        Returns:
+            bool: True until the job's end is known.
+        """
+        state = record.get("state")
+        if state == STATE_CANCELLED:
+            return cls.unit_state(record["id"]) not in ENDED_UNIT_STATES
+        if state not in OPEN_STATES:
+            return False
+        if not cls.is_stale(record):
+            return True
+        settled = cls.interrupt(record["id"])
+        return settled is None or settled.get("state") in OPEN_STATES
 
     @classmethod
     def cancel(cls, job_id: str, by: Mapping[str, str]) -> dict[str, Any]:

@@ -577,3 +577,270 @@ def test_the_member_lock_and_executable_work_without_fcntl(monkeypatch, tmp_path
     (scripts / "ragon-admin.exe").write_text("")
     monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
     assert Serve.admin_executable() == str(scripts / "ragon-admin.exe")
+
+
+# ---- the member's change lock (§5.2, RQ-24.1): a job holds its node until it ends --------------
+
+
+class _Units:
+    """A fake `systemctl --user`: the units it started run until a test ends them."""
+
+    def __init__(self):
+        self.active = set()
+        self.answer = None  # what `is-active` prints when set (a manager that answers oddly)
+        self.raises = False  # the manager cannot be reached at all
+        self.failed = set()  # units that ran and failed (`--job` refused, a crash at start)
+
+    def __call__(self, arguments):
+        import subprocess
+
+        arguments = list(arguments)
+        verb, unit = arguments[0], arguments[-1]
+        if self.raises:
+            raise FileNotFoundError("systemctl")
+        if verb == "start":
+            self.active.add(unit)
+        if verb == "is-active":
+            said = (
+                self.answer
+                if self.answer is not None
+                else (
+                    "active"
+                    if unit in self.active
+                    else "failed"
+                    if unit in self.failed
+                    else "inactive"
+                )
+            )
+            return subprocess.CompletedProcess(arguments, 0, said + "\n", "")
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+
+@pytest.fixture
+def units(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    fake = _Units()
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_hop.NodeServe.admin_executable",
+        staticmethod(lambda: "/opt/ragon/bin/ragon-admin"),
+    )
+    return fake
+
+
+class _Nonces:
+    def __init__(self):
+        self.n = 0
+
+    def __call__(self, action, inputs=None):
+        self.n += 1
+        return _envelope(action, inputs, nonce=f"lock-{self.n}")
+
+
+def _started(units, nonces):
+    answer = _answer(nonces("server.stop"), verb="start")
+    assert answer["ok"] is True, answer
+    return answer["job"]
+
+
+def test_a_member_job_holds_the_node_until_it_ends(member, units):
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    busy = _answer(nonces("chat.start"))
+    assert busy["refused"] == "busy" and "a is running server.stop on this node" in busy["summary"]
+    assert _answer(nonces("server.stop"), verb="start")["refused"] == "busy"
+    # Reads never wait for the lock and never take it.
+    assert _answer(nonces("status")) == {"ok": True, "summary": "done"}
+    AdminJobs.update(job, lambda record: record.update(state="running") or True)
+    assert _answer(nonces("chat.start"))["refused"] == "busy"
+    AdminJobs.finish(job, "done")
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+    assert member == ["status", "chat.start"]
+
+
+@pytest.mark.parametrize("end", ["failed", "interrupted"])
+def test_a_failed_or_interrupted_job_lets_the_node_go(member, units, end):
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    AdminJobs.update(job, lambda record: record.update(state="running") or True)
+    if end == "failed":
+        AdminJobs.finish(job, "failed")
+    else:
+        units.active.clear()  # the node restarted: the unit is gone, the record says running
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+    assert AdminJobs.read(job)["state"] == end
+
+
+def test_a_cancelled_job_holds_the_node_until_its_unit_stopped(member, units):
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    AdminJobs.update(job, lambda record: record.update(cancellable=True) or True)
+    AdminJobs.cancel(job, {"id": "admin-2", "username": "b"})
+    # `stop --no-block`: the record says cancelled while the unit still stops.
+    assert _answer(nonces("chat.start"))["refused"] == "busy"
+    units.active.clear()
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+
+
+@pytest.mark.parametrize("manager", ["raises", "odd"])
+def test_a_unit_that_cannot_be_read_keeps_the_node_held(member, units, manager):
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    AdminJobs.update(job, lambda record: record.update(state="running") or True)
+    if manager == "raises":
+        units.raises = True
+    else:
+        units.answer = ""  # no state at all: the bus did not answer
+    assert _answer(nonces("chat.start"))["refused"] == "busy"
+    assert AdminJobs.status(job)["state"] == "running", "an unknown unit is not interrupted"
+    assert AdminJobs.mark_interrupted() == []
+    units.raises, units.answer = False, None
+    AdminJobs.finish(job, "done")
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+
+
+def test_the_hold_survives_a_restart_of_the_primary_and_a_lost_connection(member, units):
+    """The member keeps no lock in memory: a fresh process reads the hold from the job store.
+
+    A new `ragon web` on the primary has no locks and a dropped SSH connection leaves the unit
+    running; the next request is a new `serve-job` process, and it still meets the running job.
+    """
+    import os
+    import subprocess
+    import sys
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    probe = (
+        "import subprocess\n"
+        "from dreamference.admin.jobs import AdminJobs\n"
+        "AdminJobs.systemctl = classmethod(lambda cls, a: subprocess.CompletedProcess(a, 0, 'active\\n', ''))\n"
+        "holder = AdminJobs.change_holder(lambda record: True)\n"
+        "print(holder['id'] if holder else 'free')\n"
+    )
+    fresh = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "HOME": str(Path.home())},
+    )
+    assert fresh.stdout.strip() == job
+
+
+def test_two_changes_never_both_find_the_node_free(member, units):
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    with AdminJobs.change_lock() as held:
+        assert held
+        assert _answer(nonces("chat.start"))["refused"] == "busy_now"
+        assert _answer(nonces("server.stop"), verb="start")["refused"] == "busy_now"
+        assert _answer(nonces("status")) == {"ok": True, "summary": "done"}
+    assert AdminJobs.records() == []
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+
+
+def test_an_unreadable_job_store_refuses_every_change(member, units, monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    def unreadable(path, *, dir_fd=None):
+        raise PermissionError("store")
+
+    nonces = _Nonces()
+    AdminJobs.private_dir(AdminJobs.jobs_dir())
+    monkeypatch.setattr(AdminJobs, "_directory_fd", staticmethod(unreadable))
+    assert _answer(nonces("chat.start"))["refused"] == "busy_unreadable"
+    assert _answer(nonces("status")) == {"ok": True, "summary": "done"}
+    assert member == ["status"]
+
+
+def test_a_node_step_of_the_primary_is_not_held_back(member, units, monkeypatch):
+    """The move's own steps pass: the primary's move job holds every node's lock (A30-F2)."""
+    nonces = _Nonces()
+    _started(units, nonces)
+    monkeypatch.setattr(Hop, "hop_step", staticmethod(lambda action: action == "chat.start"))
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+
+
+def test_a_job_whose_unit_failed_at_start_lets_the_node_go_at_once(member, units):
+    """Today's worker refuses `--job`: the unit fails at once and the record stays `queued`."""
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    unit = AdminJobs.unit_name(job)
+    units.active.discard(unit)
+    units.failed.add(unit)
+    assert AdminJobs.read(job)["state"] == "queued"
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+    assert AdminJobs.read(job)["state"] == "interrupted"
+
+
+def test_a_queued_job_whose_unit_is_not_up_yet_holds_the_node_for_its_grace(
+    member, units, monkeypatch
+):
+    from datetime import timedelta
+
+    from dreamference.admin.jobs import QUEUED_GRACE, AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    units.active.discard(AdminJobs.unit_name(job))  # `start --no-block`: not loaded yet
+    assert _answer(nonces("chat.start"))["refused"] == "busy"
+    later = AdminJobs.now() + QUEUED_GRACE + timedelta(seconds=1)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda cls: later))
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+    assert AdminJobs.read(job)["state"] == "interrupted"
+
+
+def test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_may_run(
+    member, units
+):
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    (AdminJobs.job_dir(job) / "record.json").write_text("{not json")
+    assert _answer(nonces("chat.start"))["refused"] == "busy_unreadable"
+    units.active.clear()
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+
+
+def test_a_held_member_still_reads_energy_and_labs_and_refuses_their_changes(member, units):
+    """The Energy, quiet-hours and Labs actions go through the same member lock as the others."""
+    nonces = _Nonces()
+    _started(units, nonces)
+    assert _answer(nonces("energy.show", {"node": NODE, "period": "7d"})) == {
+        "ok": True,
+        "summary": "done",
+    }
+    assert _answer(nonces("labs.list")) == {"ok": True, "summary": "done"}
+    quiet = _answer(nonces("quiet-hours.set", {"node": NODE, "from": "22:00", "to": "06:00"}))
+    assert quiet["refused"] == "busy"
+    assert _answer(nonces("labs.set", {"switch": "x", "on": True}))["refused"] == "busy"
+    assert member == ["energy.show", "labs.list"]
+
+
+def test_a_job_folder_half_pruned_never_holds_the_node(member, units):
+    """Pruning moves an ended record beside the folder before removing it: still readable."""
+    from dreamference.admin.jobs import AdminJobs
+
+    nonces = _Nonces()
+    job = _started(units, nonces)
+    AdminJobs.finish(job, "done")
+    units.active.clear()
+    folder = AdminJobs.job_dir(job)
+    pending = AdminJobs._prune_name(job, folder.stat())
+    (folder / "record.json").rename(AdminJobs.jobs_dir() / pending)
+    units.raises = True  # not even a manager that cannot answer holds a pruned job's node
+    assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}

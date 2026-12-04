@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -40,6 +41,8 @@ ENVELOPE_ISSUER: Final[str] = "ragon-primary"
 PRIMARY_KEY_FILE: Final[str] = "primary-jwt.pub.pem"
 NONCE_FILE: Final[str] = "admin-hop-nonces"
 JOB_ID_FORMAT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16}")
+# The risk of an action that never takes a node's change lock (§5.2).
+READ_RISK: Final[str] = "read"
 # User-facing text of the hop, in one place and keyed so the translation table can take it in one step.
 HOP_TEXT: Final[dict[str, str]] = {
     "hop.bad_envelope": "The action envelope is not readable.",
@@ -55,6 +58,9 @@ HOP_TEXT: Final[dict[str, str]] = {
     "hop.no_job": "There is no such job on this node.",
     "hop.not_long": "This action does not run as a job.",
     "hop.bad_verb": "That is not an admin-job operation.",
+    "hop.busy": "{admin} is running {action} on this node since {since}.",
+    "hop.busy_now": "Another change is starting on this node; try again in a moment.",
+    "hop.busy_unreadable": "This node's jobs cannot be read, so no change starts on it now.",
 }
 
 
@@ -282,9 +288,63 @@ class NodeAdminHop:
         checked, refusal = cls.hop_check(envelope, time.time() if now is None else now, scope)
         if checked is None:
             return refusal or cls.hop_refused("bad_envelope")
-        if verb == START:
-            return cls.hop_job_start(checked)
-        return cls.hop_job_read(scope, job_id, checked) if scope else cls.hop_run(checked)
+        if scope:
+            return cls.hop_job_read(scope, job_id, checked)
+        return cls.hop_exclusive(checked, cls.hop_job_start if verb == START else cls.hop_run)
+
+    @staticmethod
+    def hop_changing(action: object, inputs: object) -> bool:
+        """Whether an action with these inputs changes this node; one this node cannot rate does."""
+        from dreamference.admin import catalogue
+
+        try:
+            return (
+                catalogue.effective(str(action), inputs if isinstance(inputs, dict) else {})["risk"]
+                != READ_RISK
+            )
+        except (KeyError, TypeError, ValueError):
+            return True
+
+    @classmethod
+    def hop_exclusive(cls, envelope: dict, carry: Callable[[dict], dict]) -> dict:
+        """Carries a changing action only while no job holds this node's change lock (§5.2).
+
+        The primary lets go of its own lock for a member job once the member has started it,
+        because it may not read the job's end; the job's record holds the node here until it ends,
+        whatever happens to `ragon web` or the connection. Read actions and the primary's node
+        steps (`move-primary.*`, the primary's job holds every node's lock) pass unchecked.
+
+        Args:
+            envelope: The checked envelope.
+            carry: `hop_run` or `hop_job_start`.
+
+        Returns:
+            dict: The carried answer, or the refusal that names who holds the node.
+        """
+        from dreamference.admin.jobs import AdminJobs
+
+        action = envelope["action"]
+        if cls.hop_step(action) or not cls.hop_changing(action, envelope.get("inputs", {})):
+            return carry(envelope)
+        with AdminJobs.change_lock() as held:
+            if not held:
+                return cls.hop_refused("busy_now")
+            try:
+                holder = AdminJobs.change_holder(
+                    lambda record: cls.hop_changing(record.get("action"), record.get("inputs"))
+                )
+            except OSError:
+                return cls.hop_refused("busy_unreadable")
+            if holder is not None:
+                admin = holder.get("admin")
+                name = admin.get("username") if isinstance(admin, dict) else None
+                return cls.hop_refused(
+                    "busy",
+                    admin=str(name or "An admin"),
+                    action=str(holder.get("action", "")),
+                    since=str(holder.get("started", "")),
+                )
+            return carry(envelope)
 
     @staticmethod
     def hop_step(action: object) -> bool:
