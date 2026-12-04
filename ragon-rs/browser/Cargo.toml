@@ -18,6 +18,11 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+codex-utils-home-dir = { workspace = true }
+libc = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",

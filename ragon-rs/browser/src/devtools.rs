@@ -1,0 +1,335 @@
+//! Chromium DevTools transport over two anonymous pipes. JSON frames end in a NUL byte.
+
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const BROWSER_READ: RawFd = 3;
+const BROWSER_WRITE: RawFd = 4;
+const MAX_FRAME: usize = 32 * 1024 * 1024;
+
+/// The DevTools connection to an owned Chromium process.
+pub struct DevToolsPipe {
+    reader: BufReader<PipeReader>,
+    writer: PipeWriter,
+    frame: Vec<u8>,
+    next_id: u64,
+    failed: bool,
+}
+
+impl DevToolsPipe {
+    pub(crate) fn spawn(mut command: Command) -> io::Result<(Child, Self)> {
+        let (browser_read, writer) = io::pipe()?;
+        let (reader, browser_write) = io::pipe()?;
+        set_nonblocking(writer.as_raw_fd())?;
+        set_nonblocking(reader.as_raw_fd())?;
+        let read_fd = above_browser_fds(&browser_read)?;
+        let write_fd = above_browser_fds(&browser_write)?;
+        let source_read = read_fd.as_raw_fd();
+        let source_write = write_fd.as_raw_fd();
+
+        // SAFETY: Both source descriptors are kept open through spawn, and neither can alias
+        // either destination. The child does only async-signal-safe descriptor operations.
+        unsafe {
+            command.pre_exec(move || {
+                remap(source_read, BROWSER_READ)?;
+                remap(source_write, BROWSER_WRITE)
+            });
+        }
+        let child = command.spawn()?;
+        Ok((
+            child,
+            Self {
+                reader: BufReader::new(reader),
+                writer,
+                frame: Vec::new(),
+                next_id: 1,
+                failed: false,
+            },
+        ))
+    }
+
+    /// Sends a command and returns the ID to match with its reply. A flattened target command
+    /// carries its DevTools session ID on the message envelope.
+    pub fn send(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<u64> {
+        self.check_connection()?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut message = json!({"id": id, "method": method, "params": params});
+        if let Some(session_id) = session_id {
+            message["sessionId"] = json!(session_id);
+        }
+        let mut frame = serde_json::to_vec(&message)?;
+        if frame.len() > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "DevTools command exceeds the pipe frame limit",
+            ));
+        }
+        frame.push(0);
+        if let Err(error) = write_frame(&mut self.writer, &frame, deadline) {
+            // A partial command cannot be removed from the pipe.
+            self.failed = true;
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    /// Reads the next response or event in wire order. A timeout preserves any partial frame so
+    /// callers can try again with a new deadline.
+    pub fn receive(&mut self, deadline: Instant) -> io::Result<Value> {
+        self.check_connection()?;
+        let result = self.read_frame(deadline);
+        if let Err(error) = &result
+            && error.kind() != io::ErrorKind::TimedOut
+        {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn check_connection(&self) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "DevTools pipe is closed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_frame(&mut self, deadline: Instant) -> io::Result<Value> {
+        loop {
+            let buffer = loop {
+                remaining(deadline)?;
+                match self.reader.fill_buf() {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        wait_ready(self.reader.get_ref().as_raw_fd(), libc::POLLIN, deadline)?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    result => break result?,
+                }
+            };
+            if buffer.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Chromium closed its DevTools pipe",
+                ));
+            }
+            let end = buffer.iter().position(|&byte| byte == 0);
+            let len = end.unwrap_or(buffer.len());
+            if self.frame.len() + len > MAX_FRAME {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DevTools reply exceeds the pipe frame limit",
+                ));
+            }
+            self.frame.extend_from_slice(&buffer[..len]);
+            self.reader.consume(len + usize::from(end.is_some()));
+            if end.is_some() {
+                let message = serde_json::from_slice::<Value>(&self.frame);
+                self.frame.clear();
+                return match message {
+                    Ok(value) if value.is_object() => Ok(value),
+                    _ => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Malformed DevTools message",
+                    )),
+                };
+            }
+        }
+    }
+}
+
+fn write_frame(writer: &mut PipeWriter, mut frame: &[u8], deadline: Instant) -> io::Result<()> {
+    while !frame.is_empty() {
+        remaining(deadline)?;
+        match writer.write(frame) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => frame = &frame[n..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                wait_ready(writer.as_raw_fd(), libc::POLLOUT, deadline)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let duration = deadline.saturating_duration_since(Instant::now());
+    if duration.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "DevTools pipe timed out",
+        ));
+    }
+    Ok(duration)
+}
+
+fn wait_ready(fd: RawFd, events: libc::c_short, deadline: Instant) -> io::Result<()> {
+    let mut descriptor = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    loop {
+        let milliseconds = remaining(deadline)?.as_millis().saturating_add(1);
+        let timeout = libc::c_int::try_from(milliseconds).unwrap_or(libc::c_int::MAX);
+        // SAFETY: descriptor points to one initialized pollfd for the duration of the call.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+        if ready > 0 {
+            return Ok(());
+        }
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: The caller owns an open pipe descriptor. This only changes its status flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn above_browser_fds(pipe: &impl AsRawFd) -> io::Result<OwnedFd> {
+    // SAFETY: The reference holds the source descriptor open. fcntl returns a new descriptor.
+    let fd = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_DUPFD_CLOEXEC, BROWSER_WRITE + 1) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is an open, newly allocated descriptor, now owned by the returned value.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn remap(source: RawFd, destination: RawFd) -> io::Result<()> {
+    // SAFETY: Used in the child with open source descriptors above both reserved destinations.
+    if unsafe { libc::dup2(source, destination) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connection() -> (DevToolsPipe, PipeReader, PipeWriter) {
+        let (browser_read, writer) = io::pipe().unwrap();
+        let (reader, browser_write) = io::pipe().unwrap();
+        set_nonblocking(reader.as_raw_fd()).unwrap();
+        set_nonblocking(writer.as_raw_fd()).unwrap();
+        (
+            DevToolsPipe {
+                reader: BufReader::new(reader),
+                writer,
+                frame: Vec::new(),
+                next_id: 1,
+                failed: false,
+            },
+            browser_read,
+            browser_write,
+        )
+    }
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(2)
+    }
+
+    #[test]
+    fn sends_unique_ids_and_optional_target_sessions() {
+        let (mut client, reader, _writer) = connection();
+        let first = client
+            .send("Browser.getVersion", json!({}), None, deadline())
+            .unwrap();
+        let second = client
+            .send("Page.enable", json!({}), Some("tab"), deadline())
+            .unwrap();
+        let mut reader = BufReader::new(reader);
+        let mut frame = Vec::new();
+        for (id, method, session) in [
+            (first, "Browser.getVersion", None),
+            (second, "Page.enable", Some("tab")),
+        ] {
+            frame.clear();
+            reader.read_until(0, &mut frame).unwrap();
+            assert_eq!(frame.pop(), Some(0));
+            let message: Value = serde_json::from_slice(&frame).unwrap();
+            assert_eq!(message["id"], id);
+            assert_eq!(message["method"], method);
+            assert_eq!(message.get("sessionId").and_then(Value::as_str), session);
+        }
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn preserves_partial_frames_on_timeout_and_returns_messages_in_wire_order() {
+        let (mut client, _reader, mut writer) = connection();
+        writer.write_all(br#"{"method":"Target.event""#).unwrap();
+        let timeout = Instant::now() + Duration::from_millis(30);
+        assert_eq!(
+            client.receive(timeout).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        writer.write_all(b"}\0{\"id\":12,\"result\":{}}\0").unwrap();
+        assert_eq!(
+            client.receive(deadline()).unwrap()["method"],
+            "Target.event"
+        );
+        assert_eq!(client.receive(deadline()).unwrap()["id"], 12);
+        drop(writer);
+        assert_eq!(
+            client.receive(deadline()).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn invalid_messages_close_the_transport() {
+        let (mut client, _reader, mut writer) = connection();
+        writer.write_all(b"not-json\0").unwrap();
+        assert_eq!(
+            client.receive(deadline()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            client.receive(deadline()).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+
+    #[test]
+    fn a_stalled_writer_times_out() {
+        let (mut client, _reader, _writer) = connection();
+        let timeout = Instant::now() + Duration::from_millis(30);
+        let params = json!({"payload": "x".repeat(1024 * 1024)});
+        assert_eq!(
+            client
+                .send("Page.enable", params, None, timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            client.receive(deadline()).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+}
