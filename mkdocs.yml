@@ -84,6 +84,7 @@ nav:
           - Quick start: get-started/quickstart.md
           - Installation: get-started/installation.md
           - System requirements: get-started/system-requirements.md
+          - Will it run on your machine?: get-started/will-it-run.md
       - Night Shift:
           - Overview: night-shift/overview.md
           - Queue tasks: night-shift/queue-tasks.md
