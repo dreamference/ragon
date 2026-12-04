@@ -117,6 +117,22 @@ def test_a_unit_that_cannot_start_leaves_a_failed_record(monkeypatch):
     assert not (AdminJobs.job_dir(record["id"]) / ".secrets.json").exists()
 
 
+@pytest.mark.parametrize("step", ["prune", "install_unit"])
+def test_a_failing_prepare_step_fails_the_job_and_forgets_its_secrets(monkeypatch, step):
+    fake = FakeServiceManager()
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(lambda cls, arguments: fake(arguments)))
+
+    def boom(cls, *arguments):
+        raise ValueError("bad path")
+
+    monkeypatch.setattr(AdminJobs, step, classmethod(boom))
+    record = start(inputs={"token": "s3cret"}, secret_fields=("token",))
+    assert record["state"] == "failed"
+    assert "bad path" in record["note"]
+    assert AdminJobs.read(record["id"])["state"] == "failed"
+    assert not (AdminJobs.job_dir(record["id"]) / ".secrets.json").exists()
+
+
 def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     record = start(inputs={"model": "m1", "token": "s3cret"}, secret_fields=("token",))
     directory = AdminJobs.job_dir(record["id"])
