@@ -610,3 +610,20 @@ def test_snapshot_copies_only_the_named_files(tmp_path, monkeypatch):
     assert MovePrimary.node_step(mp.SNAPSHOT, {**move, "files": list(mp.FOLLOWER_FILES)})["ok"]
     names = {p.name for p in (tmp_path / mp.STATE_DIR / move["move"]).iterdir()}
     assert names == {"advertise.absent", "primaryKey.absent"}
+
+
+def test_a_wired_step_runs_and_is_reported_by_check(tmp_path, monkeypatch):
+    """`wire` registers a NOT_HERE step: `node_step` runs it and `check` lists it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(MovePrimary, "WIRED", {})
+    monkeypatch.setattr(MovePrimary, "helper_installed", staticmethod(lambda: False))
+    with pytest.raises(ValueError):
+        MovePrimary.wire(mp.CHECK, lambda _inputs: {"ok": True})
+    assert mp.BRIDGES_STOP not in MovePrimary.node_step(mp.CHECK, {})["steps"]
+    assert not MovePrimary.node_step(mp.BRIDGES_STOP, {})["ok"]
+    MovePrimary.wire(mp.BRIDGES_STOP, lambda inputs: {"ok": True, "bridges": [inputs["move"]]})
+    assert MovePrimary.node_step(mp.BRIDGES_STOP, {"move": "m"}) == {"ok": True, "bridges": ["m"]}
+    steps = MovePrimary.node_step(mp.CHECK, {})["steps"]
+    assert mp.BRIDGES_STOP in steps
+    assert mp.BRIDGES_START not in steps
+    assert mp.RELAY not in steps
