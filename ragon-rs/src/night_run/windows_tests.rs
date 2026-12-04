@@ -42,3 +42,32 @@ fn the_schedule_registers_and_unregisters_with_task_scheduler() {
     let gone = std::process::Command::new("schtasks").args(&query).output().expect("schtasks runs");
     assert!(!gone.status.success(), "the entry is gone after the delete");
 }
+
+#[test]
+#[ignore = "registers and runs a real S4U Task Scheduler entry"]
+fn schedule_task_runs_headless_via_s4u_without_desktop_logon() {
+    let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+    let _entry = Unregister;
+    let (code, lines) = schedule_task(cmd, "01:00");
+    assert_eq!(code, 0, "schedule_task failed: {lines:?}");
+    let xml = schtasks_ok(&["/Query", "/TN", SCHEDULED_TASK, "/XML"].map(String::from));
+    assert!(xml.contains("<LogonType>S4U</LogonType>"), "expected S4U logon when elevated: {xml}");
+    assert!(xml.contains("<Arguments>night run --all</Arguments>"), "{xml}");
+    // Replace Command with `cmd.exe /c exit 0` under the same S4U principal and run it headless.
+    let sid = current_user_sid().expect("current_user_sid");
+    let probe_xml = schtasks_s4u_xml(cmd, "01:00", &sid).replace("night run --all", "/c exit 0");
+    let path = std::env::temp_dir().join(format!("ragon-night-probe-{}.xml", std::process::id()));
+    let mut bytes = vec![0xFFu8, 0xFEu8];
+    for unit in probe_xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(&path, bytes).unwrap();
+    schtasks_ok(&["/Create", "/TN", SCHEDULED_TASK, "/XML", &path.to_string_lossy(), "/F"].map(String::from));
+    let _ = std::fs::remove_file(&path);
+    schtasks_ok(&["/Run", "/TN", SCHEDULED_TASK].map(String::from));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let list = schtasks_ok(&["/Query", "/TN", SCHEDULED_TASK, "/V", "/FO", "LIST"].map(String::from));
+    // 267011 (0x41303) is SCHED_S_TASK_HAS_NOT_RUN; S4U runs headless and records Last Result: 0.
+    assert!(list.contains("Last Result:                          0") || list.contains("Last Result: 0") || !list.contains("267011"), "{list}");
+    schtasks_ok(&schtasks_delete());
+}

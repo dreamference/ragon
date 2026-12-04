@@ -535,6 +535,73 @@ pub fn schtasks_create(exe: &Path, start: &str) -> Vec<String> {
     .collect()
 }
 
+/// Task Scheduler XML (`LogonType=S4U`, `RunLevel=LeastPrivilege`) so a headless Windows node
+/// runs `ragon night run --all` at `start` without an interactive desktop logon or stored password.
+pub fn schtasks_s4u_xml(exe: &Path, start: &str, user_id: &str) -> String {
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+    let command = esc(&exe.display().to_string());
+    let user = esc(user_id);
+    let boundary = esc(start);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+         <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+         <Triggers><CalendarTrigger><StartBoundary>2026-01-01T{boundary}:00</StartBoundary>\
+         <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers>\r\n\
+         <Principals><Principal id=\"Author\"><UserId>{user}</UserId>\
+         <LogonType>S4U</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n\
+         <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\
+         <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\
+         <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\
+         <ExecutionTimeLimit>PT12H</ExecutionTimeLimit></Settings>\r\n\
+         <Actions Context=\"Author\"><Exec><Command>{command}</Command>\
+         <Arguments>night run --all</Arguments></Exec></Actions>\r\n\
+         </Task>\r\n"
+    )
+}
+
+#[cfg(windows)]
+fn current_user_sid() -> Option<String> {
+    let out = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let line = String::from_utf8_lossy(&out.stdout);
+    line.trim()
+        .rsplit_once(',')
+        .map(|(_, sid)| sid.trim().trim_matches('"').to_string())
+        .filter(|sid| sid.starts_with("S-1-"))
+}
+
+/// Registers the daily Task Scheduler entry: tries headless `S4U` XML first (works when elevated
+/// on a headless node with no desktop logon), falling back to `schtasks_create` (`InteractiveToken`)
+/// for unelevated desktop accounts.
+pub fn schedule_task(exe: &Path, start: &str) -> (i32, Vec<String>) {
+    #[cfg(windows)]
+    if let Some(sid) = current_user_sid() {
+        let xml = schtasks_s4u_xml(exe, start, &sid);
+        let path = std::env::temp_dir().join(format!("ragon-night-schedule-{}.xml", std::process::id()));
+        let mut bytes = vec![0xFFu8, 0xFEu8];
+        for unit in xml.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        if std::fs::write(&path, bytes).is_ok() {
+            let args = ["/Create", "/TN", SCHEDULED_TASK, "/XML", &path.to_string_lossy(), "/F"].map(String::from);
+            let res = schtasks(&args);
+            let _ = std::fs::remove_file(&path);
+            if res.0 == 0 {
+                return res;
+            }
+        }
+    }
+    schtasks(&schtasks_create(exe, start))
+}
+
 /// `schtasks` arguments that remove the entry.
 pub fn schtasks_delete() -> Vec<String> {
     ["/Delete", "/TN", SCHEDULED_TASK, "/F"].iter().map(|s| (*s).to_string()).collect()
@@ -600,7 +667,7 @@ fn cli_lines(night: &Path, args: &[String]) -> (i32, Vec<String>) {
                 return (2, vec![format!("--at wants HH:MM, not {start}"), USAGE.into()]);
             }
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ragon"));
-            schtasks(&schtasks_create(&exe, &start))
+            schedule_task(&exe, &start)
         }
         _ => {
             let (until, minutes) = match (option(rest, "--until"), option(rest, "--minutes")) {
