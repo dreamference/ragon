@@ -29,6 +29,7 @@ from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
+from dreamference.admin.jobs import AdminJobs
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
@@ -52,6 +53,7 @@ TEXT: Final[dict[str, str]] = {
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
+_LINE_BREAK: Final[re.Pattern[str]] = re.compile(r"[\r\n]")
 DASHBOARD: Final[str] = "dashboard.summary"
 ENERGY: Final[str] = "energy.show"
 QUIET_HOURS: Final[str] = "quiet-hours.set"
@@ -555,6 +557,60 @@ class AdminRunner:
         if blocked is not None:
             return blocked
         return cls._execute(action, inputs, section["actions"][action]["inputs"])
+
+    @classmethod
+    def run_job(cls, job_id: str, function: Callable[..., Mapping[str, Any]]) -> int:
+        """Runs a queued action inside the job store's stdout and stderr capture.
+
+        Args:
+            job_id: The queued job's id.
+            function: The selected action, called with restored inputs and the progress and log hooks.
+
+        Returns:
+            The job's exit status.
+        """
+
+        def invoke(
+            inputs: Mapping[str, Any],
+            *,
+            progress: Callable[[int | None, str], None],
+            log: Callable[[str], None],
+        ) -> Mapping[str, Any]:
+            record = AdminJobs.read(job_id)
+            if record is None:
+                raise RuntimeError("The running job record is unreadable.")
+            hidden = {
+                name: inputs[name]
+                for name, shown in record["inputs"].items()
+                if shown == SECRET_PLACEHOLDER and name in inputs
+            }
+
+            def report(percent: int | None, stage: str = "") -> None:
+                # The job store flattens whitespace in the stage before writing it.
+                progress(percent, AdminJobs.scrub(stage, hidden))
+
+            if not any(_LINE_BREAK.search(str(value)) for value in hidden.values()):
+                return function(inputs, progress=report, log=log)
+
+            # The unit's live reader scrubs one line at a time. Capture multiline secrets
+            # whole before sending any of that output to the job log.
+            with tempfile.TemporaryFile(
+                mode="w+", encoding="utf-8", errors="replace", newline=""
+            ) as sink:
+                try:
+                    with cls._captured(sink):
+                        return dict(
+                            function(
+                                inputs,
+                                progress=report,
+                                log=lambda line: log(AdminJobs.scrub(line, hidden)),
+                            )
+                        )
+                finally:
+                    sink.seek(0)
+                    log(AdminJobs.scrub(sink.read(), hidden))
+
+        return AdminJobs.execute(job_id, invoke)
 
     @classmethod
     def _unsafe_inputs(
