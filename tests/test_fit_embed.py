@@ -180,9 +180,12 @@ def test_embedded_release_table_matches_the_64_gb_amd_entry_row(
     row = next(
         r
         for r in table["rows"]
-        if (r["family"], r["memory_gb"], r["os"]) == ("amd-gfx1151", 64, "any")
+        if (r["family"], r["memory_gb"], r["os"]) == ("amd-gfx1151", 64, os_name)
     )
     metrics = ("read_tps", "write_tps", "first_token_2k_s", "conversations")
     assert answer["expect"] == {
-        metric: {"value": row[metric]["value"], "kind": row[metric]["kind"]} for metric in metrics
+        metric: {"value": row[metric]["value"], "kind": row[metric]["kind"]}
+        if metric in row
+        else None
+        for metric in metrics
     }
