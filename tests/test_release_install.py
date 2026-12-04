@@ -2956,4 +2956,3 @@ def test_a_release_without_fit_sh_is_installed_and_says_the_fit_was_not_checked(
     result = run_install(tmp_path, server)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "fit: not checked" in result.stdout
-
