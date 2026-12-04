@@ -46,10 +46,33 @@ TEXT: Final[dict[str, str]] = {
     "not_choice": "`{field}` is not one of the choices.",
     "unplaceable": "`{field}` cannot be placed on this command.",
     "unknown_action": "This node does not know that action. Update it to use this page.",
+    "model_unknown": "`{model}` is not a model Ragon offers.",
+    "model_diffusion": "`{model}` is a diffusion model and cannot be served as the main model.",
+    "model_set": "Main model set to {model} (was {previous}); restart the server to use it.",
+    "memory_available": "{model} requires {required} GB free memory; {available} GB is available.",
+    "memory_reserve": "{model} leaves less than {reserve} GB for the host on {total} GB memory.",
+    "host_unsafe": "Host safety checks failed; run `ragon-admin host setup` before switching models.",
+    "not_a_node": "Adapters are managed on a node, not on a client machine.",
+    "adapter_choice": "Name a catalogued adapter or give a repository, not both.",
+    "adapter_third_party_repo": "A third-party adapter requires a repository reference.",
+    "adapter_installed": "Installed adapter {name} {version}.",
+    "adapter_missing": "No adapter named {name} is installed.",
+    "adapter_removed": "Removed adapter {name}.",
+    "adapter_verified": "Verified {count} adapter(s).",
+    "adapter_mismatch": "{failed} adapter check(s) failed.",
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 DASHBOARD: Final[str] = "dashboard.summary"
+MODEL_LIST: Final[str] = "model.list"
+MAIN_MODEL_SET: Final[str] = "main-model.set"
+ADAPTER_LIST: Final[str] = "adapter.list"
+ADAPTER_INSTALL: Final[str] = "adapter.install"
+ADAPTER_REMOVE: Final[str] = "adapter.remove"
+ADAPTER_VERIFY: Final[str] = "adapter.verify"
+BYTES_STEP: Final[int] = 1000
+HOST_RESERVE_GB: Final[float] = 12.0
+REFUSED_KEY: Final[str] = "refused"
 LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
 OP_SHOW: Final[str] = "show"
@@ -74,6 +97,7 @@ DEST_OVERRIDES: Final[dict[tuple[str, str], str]] = {
     ("night.pause", "for"): "duration",
     ("gmail.search", "n"): "max_results",
     ("gmail.read", "id"): "message_id",
+    ("diffusion-model.set", "name"): "model_name",
 }
 
 # What a Windows or Mac node cannot do yet: whatever needs the root helper, and these areas.
@@ -138,9 +162,16 @@ class AdminRunner:
     @classmethod
     def handler(cls, action: str) -> Handler | None:
         """The result function of an action that has one of its own."""
-        if action == DASHBOARD:
-            return cls.dashboard_summary
-        return cls.HANDLERS.get(action)
+        builtin: dict[str, Handler] = {
+            DASHBOARD: cls.dashboard_summary,
+            MODEL_LIST: cls.model_list,
+            MAIN_MODEL_SET: cls.main_model_set,
+            ADAPTER_LIST: cls.adapter_list,
+            ADAPTER_INSTALL: cls.adapter_install,
+            ADAPTER_REMOVE: cls.adapter_remove,
+            ADAPTER_VERIFY: cls.adapter_verify,
+        }
+        return builtin.get(action) or cls.HANDLERS.get(action)
 
     # ---- the result side -------------------------------------------------------------------
 
@@ -578,14 +609,19 @@ class AdminRunner:
             text = sink.read()
         hidden = [*secrets, *[str(v) for v in bag.values()]]
         log = cls._clean(text, hidden)
+        if isinstance(result.get("ok"), bool):
+            ok = bool(result["ok"])
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
-        return {
+        envelope: dict[str, Any] = {
             "ok": ok,
             "summary": cls._scrub(summary, hidden),
-            "fields": result.get("fields", {}) if ok else {},
+            "fields": result.get("fields", {}) if ok or REFUSED_KEY in result else {},
             "log": log,
             "once": bag if ok else {},
         }
+        if not ok and isinstance(result.get(REFUSED_KEY), str):
+            envelope[REFUSED_KEY] = result[REFUSED_KEY]
+        return envelope
 
     @classmethod
     def _invoke(
@@ -670,6 +706,335 @@ class AdminRunner:
             "problems": problems,
         }
         return {"summary": f"{len(problems)} problem(s)", "fields": fields}
+
+    # ---- models and adapters (section 7.2, 7.14) ------------------------------------------
+
+    @classmethod
+    def served_model_key(cls, host: str, configured: str) -> str | None:
+        """The registry key of the model the local server is serving, or None when unreachable."""
+        from dreamference.hardware import AdapterVerifier, model_key_for_served_id
+
+        served = AdapterVerifier.served_id(host)
+        return model_key_for_served_id(served, configured) if served else None
+
+    @classmethod
+    def _dir_bytes(cls, folder: os.PathLike[str]) -> int:
+        from pathlib import Path
+
+        root = Path(folder)
+        if not root.exists():
+            return 0
+        return sum(
+            item.stat().st_size
+            for item in root.rglob("*")
+            if item.is_file() and not item.is_symlink()
+        )
+
+    @classmethod
+    def _format_bytes(cls, count: int) -> str:
+        value = float(count)
+        units = ("B", "KB", "MB", "GB", "TB")
+        for index, unit in enumerate(units):
+            if value < BYTES_STEP or index == len(units) - 1:
+                return f"{int(value)} {unit}" if index == 0 else f"{value:.1f} {unit}"
+            value /= BYTES_STEP
+        return f"{value:.1f} TB"
+
+    @classmethod
+    def _node_config(cls) -> object:
+        """Loads this node's user config (`~/.config/dreamference/config.toml`), never CWD's."""
+        from dreamference.config import DreamferenceConfig
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+
+        return DreamferenceConfig(config_file=str(ConfigPathResolver.user_path()))
+
+    @classmethod
+    def model_list(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """`model.list`: offered models with disk size, download/tensorize state and served mark."""
+        from dreamference.config import DreamferenceConfig
+        from dreamference.hardware import ModelDownloader, ModelMatrixRegistry
+
+        del inputs
+        config = cls._node_config()
+        assert isinstance(config, DreamferenceConfig)
+        served = cls.served_model_key(config.vllm_host, config.model)
+        hub = ModelDownloader.get_hf_cache_dir()
+        rows: list[dict[str, object]] = []
+        for key, spec in ModelMatrixRegistry.MATRIX.items():
+            if not ModelMatrixRegistry.is_offered(key):
+                continue
+            cache_dir = hub / f"models--{spec.hf_repo_id.replace('/', '--')}"
+            size_bytes = cls._dir_bytes(cache_dir)
+            rows.append(
+                {
+                    "name": key,
+                    "displayName": spec.name,
+                    "repo": spec.hf_repo_id,
+                    "sizeBytes": size_bytes,
+                    "size": cls._format_bytes(size_bytes),
+                    "minMemoryGb": spec.min_memory_gb,
+                    "onDisk": ModelDownloader.is_model_downloaded(key),
+                    "tensorized": ModelDownloader.is_model_tensorized(key),
+                    "inUse": key == served,
+                    "configured": key == config.model,
+                }
+            )
+        disk_bytes = cls._dir_bytes(hub) + cls._dir_bytes(
+            ModelDownloader.get_tensorizer_cache_dir()
+        )
+        return {
+            "summary": f"{len(rows)} model(s)",
+            "fields": {
+                "models": rows,
+                "diskBytes": disk_bytes,
+                "servedModel": served,
+                "configuredModel": config.model,
+                "diffusionEnabled": ModelMatrixRegistry.diffusion_enabled(),
+            },
+        }
+
+    @classmethod
+    def check_model_memory(cls, model_name: str) -> dict[str, object]:
+        """Checks whether `model_name` fits the host's memory budget and host-safety gates."""
+        from dreamference.hardware import HardwareManager, ModelMatrixRegistry
+        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+        spec = ModelMatrixRegistry.get_spec(model_name)
+        required_gb = float(spec.min_memory_gb) if spec is not None else 0.0
+        drafter = ModelMatrixRegistry.get_speculative_draft_repo(model_name)
+        draft_key = ModelMatrixRegistry.key_for_served_id(drafter) if drafter else None
+        draft_spec = ModelMatrixRegistry.get_spec(draft_key) if draft_key else None
+        if draft_spec is not None:
+            required_gb += float(draft_spec.min_memory_gb)
+        compatible, reason = HardwareManager.check_model_compatibility(model_name)
+        memory = HardwareManager.get_system_memory()
+        safe = compatible
+        if safe and memory.total_gb > 0 and memory.total_gb - required_gb < HOST_RESERVE_GB:
+            safe = False
+            reason = cls._text(
+                "memory_reserve",
+                model=model_name,
+                reserve=f"{HOST_RESERVE_GB:.0f}",
+                total=f"{memory.total_gb:.1f}",
+            )
+        if safe and memory.total_gb > 0 and memory.available_gb < required_gb:
+            safe = False
+            reason = cls._text(
+                "memory_available",
+                model=model_name,
+                required=f"{required_gb:.1f}",
+                available=f"{memory.available_gb:.1f}",
+            )
+        if safe and HardwareManager.gb10_on_pci():
+            try:
+                VLLMServerManager.check_host_safety()
+            except SystemExit:
+                safe = False
+                reason = cls._text("host_unsafe")
+        return {
+            "safe": safe,
+            "reason": "" if safe else reason,
+            "requiredGb": required_gb,
+            "availableGb": memory.available_gb,
+            "totalGb": memory.total_gb,
+        }
+
+    @classmethod
+    def main_model_set(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """`main-model.set`: switches the configured main model after `check_model_memory`."""
+        from dreamference.config import DreamferenceConfig
+        from dreamference.hardware import ModelMatrixRegistry, model_is_diffusion
+
+        model_name = str(inputs.get("modelName", ""))
+        if not ModelMatrixRegistry.is_offered(model_name):
+            return {
+                "ok": False,
+                "refused": "inputs",
+                "summary": cls._text("model_unknown", model=model_name),
+                "fields": {},
+            }
+        if model_is_diffusion(model_name):
+            return {
+                "ok": False,
+                "refused": "inputs",
+                "summary": cls._text("model_diffusion", model=model_name),
+                "fields": {},
+            }
+        safety = cls.check_model_memory(model_name)
+        if not safety["safe"]:
+            return {
+                "ok": False,
+                "refused": "memory",
+                "summary": str(safety["reason"]),
+                "fields": {"memory": safety},
+            }
+        from dreamference.config.config_path_resolver import ConfigPathResolver
+
+        config = cls._node_config()
+        assert isinstance(config, DreamferenceConfig)
+        previous = config.model
+        config.model = model_name
+        config.save_config(target_path=ConfigPathResolver.user_path())
+        return {
+            "ok": True,
+            "summary": cls._text("model_set", model=model_name, previous=previous),
+            "fields": {
+                "previousModel": previous,
+                "model": model_name,
+                "restartNeeded": True,
+                "memory": safety,
+            },
+        }
+
+    @classmethod
+    def _adapter_base(cls) -> tuple[object, dict[str, str] | None, str | None]:
+        from dreamference.config import DreamferenceConfig
+        from dreamference.hardware.adapter_verifier import AdapterVerifier
+        from dreamference.node.node_identity import NodeIdentity
+
+        if NodeIdentity.read() is None:
+            return None, None, cls._text("not_a_node")
+        config = cls._node_config()
+        assert isinstance(config, DreamferenceConfig)
+        return config, AdapterVerifier.served_base(config.vllm_host, config.model), None
+
+    @classmethod
+    def adapter_list(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """`adapter.list`: installed adapters and, when asked, the release's catalogued ones."""
+        from dreamference.hardware.adapter_catalog import AdapterCatalog
+        from dreamference.hardware.adapter_store import AdapterStore
+
+        _config, base, refusal = cls._adapter_base()
+        if refusal is not None:
+            return {"ok": False, "refused": "node", "summary": refusal, "fields": {}}
+        installed = AdapterStore.entries()
+        rows = [
+            {
+                **{
+                    key: entry.get(key)
+                    for key in (
+                        "name",
+                        "version",
+                        "display_name",
+                        "repo",
+                        "commit",
+                        "rank",
+                        "trust",
+                    )
+                },
+                "base": entry.get("base_repo"),
+                "base_matches": base is not None
+                and (entry.get("base_repo"), entry.get("base_revision"))
+                == (base["repo"], base["revision"]),
+            }
+            for _, entry in sorted(installed.items())
+        ]
+        available = AdapterCatalog.available() if bool(inputs.get("available")) else []
+        return {
+            "ok": True,
+            "summary": f"{len(rows)} installed adapter(s)",
+            "fields": {"installed": rows, "available": available, "base": base},
+        }
+
+    @classmethod
+    def adapter_install(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """`adapter.install`: fetches, verifies and records an adapter without interactive stdin."""
+        from dreamference.config import DreamferenceConfig
+        from dreamference.hardware.adapter_installer import AdapterInstaller
+
+        config_obj, base, refusal = cls._adapter_base()
+        if refusal is not None or not isinstance(config_obj, DreamferenceConfig):
+            return {"ok": False, "refused": "node", "summary": refusal or "", "fields": {}}
+        name = str(inputs["name"]) if inputs.get("name") else None
+        repo = str(inputs["repo"]) if inputs.get("repo") else None
+        third_party = bool(inputs.get("thirdParty"))
+        if (name is None) == (repo is None):
+            return {
+                "ok": False,
+                "refused": "inputs",
+                "summary": cls._text("adapter_choice"),
+                "fields": {},
+            }
+        if third_party and repo is None:
+            return {
+                "ok": False,
+                "refused": "inputs",
+                "summary": cls._text("adapter_third_party_repo"),
+                "fields": {},
+            }
+        token = str(inputs["hfToken"]) if inputs.get("hfToken") else config_obj.hf_token
+        confirm = (lambda _manifest: True) if third_party else None
+        try:
+            entry = AdapterInstaller.install(name, repo, base, confirm=confirm, token=token)
+        except ValueError as error:
+            return {"ok": False, "summary": str(error), "fields": {}}
+        installed = str(entry["name"])
+        version = str(entry["version"])
+        return {
+            "ok": True,
+            "summary": cls._text("adapter_installed", name=installed, version=version),
+            "fields": {
+                "installed": installed,
+                "version": version,
+                "checksum": str(entry["manifest_sha256"]),
+                "trust": str(entry["trust"]),
+            },
+        }
+
+    @classmethod
+    def adapter_remove(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """`adapter.remove`: removes an installed adapter and withdraws it from serving."""
+        from dreamference.hardware.adapter_installer import AdapterInstaller
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        _config, _base, refusal = cls._adapter_base()
+        if refusal is not None:
+            return {"ok": False, "refused": "node", "summary": refusal, "fields": {}}
+        name = str(inputs.get("name", ""))
+        if not AdapterInstaller.remove(name):
+            return {
+                "ok": False,
+                "summary": cls._text("adapter_missing", name=name),
+                "fields": {},
+            }
+        AdapterServing.withdraw(name)
+        return {
+            "ok": True,
+            "summary": cls._text("adapter_removed", name=name),
+            "fields": {"removed": name},
+        }
+
+    @classmethod
+    def adapter_verify(cls, inputs: Mapping[str, object]) -> dict[str, object]:
+        """`adapter.verify`: verifies one or all installed adapters against signature, files and base."""
+        from dreamference.hardware.adapter_installer import AdapterInstaller
+        from dreamference.hardware.adapter_store import AdapterStore
+
+        _config, base, refusal = cls._adapter_base()
+        if refusal is not None:
+            return {"ok": False, "refused": "node", "summary": refusal, "fields": {}}
+        entries = AdapterStore.entries()
+        target = str(inputs["name"]) if inputs.get("name") else None
+        if target is not None:
+            if target not in entries:
+                return {
+                    "ok": False,
+                    "summary": cls._text("adapter_missing", name=target),
+                    "fields": {},
+                }
+            entries = {target: entries[target]}
+        results = [
+            {"name": name, "ok": problem is None, "problem": problem or ""}
+            for name, entry in sorted(entries.items())
+            for problem in (AdapterInstaller.verify(entry, base),)
+        ]
+        failed = sum(1 for item in results if not item["ok"])
+        summary = (
+            cls._text("adapter_mismatch", failed=str(failed))
+            if failed
+            else cls._text("adapter_verified", count=str(len(results)))
+        )
+        return {"ok": failed == 0, "summary": summary, "fields": {"results": results}}
 
     # ---- the command ---------------------------------------------------------------------------
 

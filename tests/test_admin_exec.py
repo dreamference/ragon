@@ -63,7 +63,10 @@ def test_t4_no_argument_string_is_built(monkeypatch):
 
 
 def run(monkeypatch, action, inputs, **kw):
+    from dreamference.hardware.adapter_verifier import AdapterVerifier
+
     monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: None)
+    monkeypatch.setattr(AdapterVerifier, "served_id", classmethod(lambda cls, host: None))
     return AdminRunner.run({"action": action, "inputs": inputs}, **kw)
 
 
@@ -410,3 +413,224 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
         "matrix.add-user",
     }
     assert printed_secrets <= SECRET_OUTPUT
+
+
+def test_a28_model_list_reports_disk_use_and_served_model_from_server(monkeypatch):
+    from dreamference.hardware import ModelDownloader, ModelMatrixRegistry
+    from dreamference.hardware.adapter_verifier import AdapterVerifier
+
+    default_key = "qwen3.8-27b-nvfp4-dflash2"
+    alt_key = "qwen3.8-27b-minima-nvfp4-dflash2"
+    served_repo = ModelMatrixRegistry.resolve_hf_repo(alt_key)
+    hub = ModelDownloader.get_hf_cache_dir()
+    blob = hub / f"models--{served_repo.replace('/', '--')}" / "blobs" / "shard"
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(b"w" * 2500)
+    monkeypatch.setattr(AdapterVerifier, "served_id", classmethod(lambda cls, host: served_repo))
+    monkeypatch.setattr(
+        ModelDownloader,
+        "is_model_downloaded",
+        classmethod(lambda cls, key, revision=None: key == alt_key),
+    )
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_tensorized", classmethod(lambda cls, key: key == alt_key)
+    )
+    out = AdminRunner.run({"action": "model.list", "inputs": {}}, platform="linux", airgapped=False)
+    assert out["ok"] is True
+    fields = out["fields"]
+    assert fields["servedModel"] == alt_key
+    assert fields["configuredModel"] == default_key
+    assert fields["diskBytes"] >= 2500
+    by_name = {row["name"]: row for row in fields["models"]}
+    assert by_name[alt_key]["inUse"] is True
+    assert by_name[alt_key]["onDisk"] is True
+    assert by_name[alt_key]["tensorized"] is True
+    assert by_name[alt_key]["sizeBytes"] == 2500
+    assert by_name[default_key]["inUse"] is False
+    assert by_name[default_key]["configured"] is True
+
+
+def test_a28_main_model_switch_refused_by_mocked_memory_check(monkeypatch):
+    from dreamference.config import DreamferenceConfig
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+    from dreamference.hardware import HardwareManager, MemoryMetrics
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    def node_cfg():
+        return DreamferenceConfig(config_file=str(ConfigPathResolver.user_path()))
+
+    target = "qwen3.8-flash-next-nvfp4-mtp"
+    picks = {"model.list": ["qwen3.8-27b-nvfp4-dflash2", target]}
+    monkeypatch.setattr(
+        HardwareManager,
+        "check_model_compatibility",
+        classmethod(lambda cls, key: (True, "ok")),
+    )
+    monkeypatch.setattr(
+        HardwareManager,
+        "get_system_memory",
+        classmethod(lambda cls: MemoryMetrics(total_gb=128.0, available_gb=32.0, used_gb=96.0)),
+    )
+    monkeypatch.setattr(HardwareManager, "gb10_on_pci", classmethod(lambda cls: False))
+    refused = AdminRunner.run(
+        {"action": "main-model.set", "inputs": {"modelName": target}},
+        platform="linux",
+        airgapped=False,
+        lists=picks,
+    )
+    assert refused["ok"] is False
+    assert refused["refused"] == "memory"
+    assert refused["fields"]["memory"]["safe"] is False
+    assert refused["fields"]["memory"]["availableGb"] == 32.0
+    assert node_cfg().model == "qwen3.8-27b-nvfp4-dflash2"
+
+    # Also refused when GB10 host safety check fails despite free RAM.
+    monkeypatch.setattr(
+        HardwareManager,
+        "get_system_memory",
+        classmethod(lambda cls: MemoryMetrics(total_gb=128.0, available_gb=115.0, used_gb=13.0)),
+    )
+    monkeypatch.setattr(HardwareManager, "gb10_on_pci", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        VLLMServerManager,
+        "check_host_safety",
+        classmethod(lambda cls: (_ for _ in ()).throw(SystemExit(1))),
+    )
+    unsafe = AdminRunner.run(
+        {"action": "main-model.set", "inputs": {"modelName": target}},
+        platform="linux",
+        airgapped=False,
+        lists=picks,
+    )
+    assert unsafe["ok"] is False and unsafe["refused"] == "memory"
+    assert node_cfg().model == "qwen3.8-27b-nvfp4-dflash2"
+
+    # Succeeds once the memory safety check passes, reporting old/new model and restart needed.
+    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
+    switched = AdminRunner.run(
+        {"action": "main-model.set", "inputs": {"modelName": target}},
+        platform="linux",
+        airgapped=False,
+        lists=picks,
+    )
+    assert switched["ok"] is True
+    assert switched["fields"]["previousModel"] == "qwen3.8-27b-nvfp4-dflash2"
+    assert switched["fields"]["model"] == target
+    assert switched["fields"]["restartNeeded"] is True
+    assert "restart the server to use it" in switched["summary"]
+    assert node_cfg().model == target
+
+
+def test_a28_adapter_actions_run_structured_and_scrub_token(monkeypatch):
+    from dreamference.hardware.adapter_catalog import AdapterCatalog
+    from dreamference.hardware.adapter_installer import AdapterInstaller
+    from dreamference.hardware.adapter_store import AdapterStore
+    from dreamference.hardware.adapter_verifier import AdapterVerifier
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.adapter_serving import AdapterServing
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-primary-1"))
+    monkeypatch.setattr(
+        AdapterVerifier,
+        "served_base",
+        classmethod(
+            lambda cls, host, cfg: {
+                "key": "qwen3.8-27b-nvfp4-dflash2",
+                "repo": "RadixArk/Qwen3.8-27B-NVFP4",
+                "revision": "rev1",
+                "snapshot": "/tmp/snap",
+                "source": "server",
+            }
+        ),
+    )
+    store: dict[str, dict[str, object]] = {}
+    monkeypatch.setattr(AdapterStore, "entries", classmethod(lambda cls: dict(store)))
+    monkeypatch.setattr(
+        AdapterCatalog,
+        "available",
+        classmethod(lambda cls: [{"name": "rust", "version": "1.0.0", "display_name": "Rust"}]),
+    )
+    seen_tokens: list[str | None] = []
+
+    def fake_install(cls, spec, repo, base, confirm=None, token=None):
+        seen_tokens.append(token)
+        assert confirm is None or confirm(None) is True
+        entry = {
+            "name": spec or "custom",
+            "version": "1.2.0",
+            "display_name": "Custom",
+            "repo": repo or "dreamference/rust",
+            "commit": "abcdef123456",
+            "rank": 16,
+            "trust": "third-party" if confirm else "dreamference",
+            "base_repo": "RadixArk/Qwen3.8-27B-NVFP4",
+            "base_revision": "rev1",
+            "manifest_sha256": "deadbeef" * 8,
+        }
+        store[str(entry["name"])] = entry
+        print(f"fetched with {token}")
+        return entry
+
+    monkeypatch.setattr(AdapterInstaller, "install", classmethod(fake_install))
+    monkeypatch.setattr(
+        AdapterInstaller,
+        "verify",
+        classmethod(lambda cls, entry, base: None),
+    )
+    monkeypatch.setattr(
+        AdapterInstaller,
+        "remove",
+        classmethod(lambda cls, name: store.pop(name, None) is not None),
+    )
+    withdrawn: list[str] = []
+    monkeypatch.setattr(
+        AdapterServing, "withdraw", classmethod(lambda cls, name: withdrawn.append(name))
+    )
+
+    installed = AdminRunner.run(
+        {
+            "action": "adapter.install",
+            "inputs": {
+                "repo": "org/custom-adapter",
+                "thirdParty": True,
+                "hfToken": "hf_TOPSECRET_42",
+            },
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert installed["ok"] is True
+    assert seen_tokens == ["hf_TOPSECRET_42"]
+    assert "hf_TOPSECRET_42" not in json.dumps(installed)
+    assert installed["fields"]["installed"] == "custom"
+    assert installed["fields"]["checksum"] == "deadbeef" * 8
+    assert installed["fields"]["trust"] == "third-party"
+
+    listed = AdminRunner.run(
+        {"action": "adapter.list", "inputs": {"available": True}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert listed["ok"] is True
+    assert [row["name"] for row in listed["fields"]["installed"]] == ["custom"]
+    assert listed["fields"]["installed"][0]["base_matches"] is True
+    assert [row["name"] for row in listed["fields"]["available"]] == ["rust"]
+
+    verified = AdminRunner.run(
+        {"action": "adapter.verify", "inputs": {"name": "custom"}},
+        platform="linux",
+        airgapped=False,
+        lists={"adapter.list": ["custom"]},
+    )
+    assert verified["ok"] is True
+    assert verified["fields"]["results"] == [{"name": "custom", "ok": True, "problem": ""}]
+
+    removed = AdminRunner.run(
+        {"action": "adapter.remove", "inputs": {"name": "custom"}},
+        platform="linux",
+        airgapped=False,
+        lists={"adapter.list": ["custom"]},
+    )
+    assert removed["ok"] is True
+    assert removed["fields"] == {"removed": "custom"}
+    assert withdrawn == ["custom"]
