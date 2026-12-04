@@ -799,9 +799,10 @@ class EgressAudit:
             return {}
         return value if isinstance(value, dict) else {}
 
-    # Where systemd keeps the enablement links of system units; a class attribute so tests can
-    # point it at a scratch folder.
+    # Where systemd keeps the enablement links of system units; class attributes so tests can
+    # point them at scratch folders without touching `/etc` or `/run`.
     SYSTEMD_SYSTEM_DIR: str = "/etc/systemd/system"
+    SYSTEMD_RUNTIME_DIR: str = "/run/systemd/system"
 
     @classmethod
     def _signal_instances(cls) -> list[str]:
@@ -853,6 +854,67 @@ class EgressAudit:
         return ()
 
     @classmethod
+    def _extract_signal_instance(cls, token: str) -> str | None:
+        """Extracts `<name>` from `ragon-signal@<name>.service`, ignoring bare `ragon-signal@.service`."""
+        cleaned = token.strip()
+        if not (
+            cleaned.startswith(SIGNAL_INSTANCE_PREFIX) and cleaned.endswith(SIGNAL_INSTANCE_SUFFIX)
+        ):
+            return None
+        name = cleaned[len(SIGNAL_INSTANCE_PREFIX) : -len(SIGNAL_INSTANCE_SUFFIX)]
+        return name if name else None
+
+    @classmethod
+    def _dir_signal_instances(cls, root: str) -> set[str]:
+        """Finds `ragon-signal@<name>.service` links in `.wants` and `.requires` under `root`."""
+        try:
+            subdirs = [
+                entry
+                for entry in Path(root).iterdir()
+                if entry.name.endswith((".wants", ".requires"))
+            ]
+        except OSError:
+            return set()
+        found: set[str] = set()
+        for subdir in subdirs:
+            try:
+                entries = [entry.name for entry in subdir.iterdir()]
+            except OSError:
+                continue
+            for entry in entries:
+                name = cls._extract_signal_instance(entry)
+                if name is not None:
+                    found.add(name)
+        return found
+
+    @classmethod
+    def _systemd_signal_instances(cls) -> list[str]:
+        """Enumerates candidate `ragon-signal@<name>.service` instances from systemd and link dirs."""
+        names = cls._dir_signal_instances(cls.SYSTEMD_SYSTEM_DIR) | cls._dir_signal_instances(
+            cls.SYSTEMD_RUNTIME_DIR
+        )
+        pattern = f"{SIGNAL_INSTANCE_PREFIX}*{SIGNAL_INSTANCE_SUFFIX}"
+        for subcmd in (
+            ["systemctl", "list-units", "--all", "--plain", "--no-legend", "--no-pager", pattern],
+            ["systemctl", "list-unit-files", "--no-legend", "--no-pager", pattern],
+            [
+                "systemctl",
+                "list-dependencies",
+                "--plain",
+                "--no-pager",
+                "multi-user.target",
+                "default.target",
+            ],
+        ):
+            result = subprocess.run(subcmd, capture_output=True, text=True)
+            for line in (result.stdout or "").splitlines():
+                first = line.strip().split(" ", 1)[0]
+                name = cls._extract_signal_instance(first)
+                if name is not None:
+                    names.add(name)
+        return sorted(names)
+
+    @classmethod
     def secondary_bridge_problems(cls) -> list[str]:
         """Failure lines for phone bridge units enabled on a secondary node (BRIDGES_ON_PRIMARY §7.1).
 
@@ -866,7 +928,7 @@ class EgressAudit:
         units: list[str] = []
         if cls._unit_enabled(SIGNAL_UNIT, user=False):
             units.append(SIGNAL_UNIT)
-        for name in cls._signal_instances():
+        for name in cls._systemd_signal_instances():
             unit = f"{SIGNAL_INSTANCE_PREFIX}{name}{SIGNAL_INSTANCE_SUFFIX}"
             if cls._unit_enabled(unit, user=False):
                 units.append(unit)
@@ -1251,6 +1313,15 @@ class EgressAudit:
         return verdict.exit_code
 
     @classmethod
+    def _apply_unscoped(cls, verdict: EgressVerdict, unscoped: str | None) -> EgressVerdict:
+        """Preserves `FAIL` findings (such as secondary bridges) when an IDE trace is unscoped."""
+        if not unscoped:
+            return verdict
+        if verdict.status == FAIL:
+            return EgressVerdict(FAIL, [*verdict.problems, unscoped])
+        return EgressVerdict(TRACE_FAILED, [unscoped])
+
+    @classmethod
     def run_ide(
         cls,
         prompt: str | None = None,
@@ -1319,11 +1390,15 @@ class EgressAudit:
             )
             trace = StraceParser.parse(kept)
             outside = StraceParser.parse(rest)
-            verdict = cls.judge(trace, allowed, replied, remote_allowed=node)
-            if unscoped:
-                verdict = EgressVerdict(TRACE_FAILED, [unscoped])
-            elif verdict.status == PASS and not IdeEditorSession.reached_model(
-                StraceParser.parse(ragon_part), vllm_host, node
+            verdict = cls._apply_unscoped(
+                cls.judge(trace, allowed, replied, remote_allowed=node), unscoped
+            )
+            if (
+                not unscoped
+                and verdict.status == PASS
+                and not IdeEditorSession.reached_model(
+                    StraceParser.parse(ragon_part), vllm_host, node
+                )
             ):
                 verdict = EgressVerdict(
                     TRACE_FAILED, ["the extension's `ragon` never reached the model server"]

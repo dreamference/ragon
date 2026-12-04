@@ -812,8 +812,9 @@ def _fake_units(monkeypatch, enabled_units):
         "dreamference.audit.egress_audit.shutil.which", lambda name: "/usr/bin/" + name
     )
     monkeypatch.setattr("dreamference.audit.egress_audit.subprocess.run", fake_run)
-    # No further Signal bridge unless a test makes one (the real /etc/systemd/system is never read).
+    # No further Signal bridge unless a test makes one (the real /etc and /run dirs are never read).
     monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", "/nonexistent/systemd/system")
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_RUNTIME_DIR", "/nonexistent/run/systemd/system")
     return calls
 
 
@@ -2502,3 +2503,65 @@ def test_secondary_node_counts_any_bridge_as_a_failure_and_allows_no_bridge_host
             _dns_trace(host), {}, replied=True, bridge_hosts=EgressAudit.discord_hosts()
         )
         assert dns_verdict.status == FAIL and host in dns_verdict.problems[0]
+
+
+def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_instances_and_ide_unscoped(
+    monkeypatch, tmp_path, capsys
+):
+    """Alternate Signal instance enablement (`/run`, `.requires`, `systemctl`) and unscoped IDE trace."""
+    from dreamference.audit.ide_editor_session import IdeEditorSession
+    from dreamference.node import NodeSettings
+
+    pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
+    NodeSettings.set_pinned_primary(pin)
+    req_dir = tmp_path / "run-systemd" / "multi-user.target.requires"
+    req_dir.mkdir(parents=True)
+    (req_dir / "ragon-signal@runtime.service").write_text("")
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", "/nonexistent/etc-systemd")
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_RUNTIME_DIR", str(tmp_path / "run-systemd"))
+    monkeypatch.setattr(
+        "dreamference.audit.egress_audit.shutil.which", lambda name: "/usr/bin/" + name
+    )
+
+    enabled = {"ragon-signal@runtime.service", "ragon-signal@listed.service"}
+
+    def fake_systemctl(command, **_kwargs):
+        if "list-units" in command:
+            return subprocess.CompletedProcess(
+                command, 0, stdout="ragon-signal@listed.service loaded active running\n", stderr=""
+            )
+        if "is-enabled" in command:
+            return subprocess.CompletedProcess(
+                command, 0 if command[-1] in enabled else 1, stdout="", stderr=""
+            )
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("dreamference.audit.egress_audit.subprocess.run", fake_systemctl)
+
+    clean_trace = EgressTrace()
+    clean_trace.processes = {"ragon": 1}
+    verdict = EgressAudit.judge(clean_trace, {}, replied=True)
+    assert verdict.status == FAIL
+    assert verdict.problems == [
+        "Phone bridge ragon-signal@listed.service is on, but this node is a secondary; "
+        "phone bridges run only on the primary node-7c1e0c7a.",
+        "Phone bridge ragon-signal@runtime.service is on, but this node is a secondary; "
+        "phone bridges run only on the primary node-7c1e0c7a.",
+    ]
+
+    # Unscoped IDE trace preserves secondary FAIL instead of downgrading to TRACE_FAILED (2),
+    # while primary/single keeps TRACE_FAILED (2) unchanged.
+    monkeypatch.setattr(IdeEditorSession, "missing", classmethod(lambda cls, ragon_bin: None))
+    monkeypatch.setattr(
+        IdeEditorSession, "node_destinations", classmethod(lambda cls, host: frozenset())
+    )
+    monkeypatch.setattr(IdeEditorSession, "run", _fake_ide_run("", replied=True))
+    assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 1
+    out = capsys.readouterr().out
+    assert "Egress audit: fail" in out
+    assert "Phone bridge ragon-signal@listed.service is on" in out
+    assert "never started its `ragon` child" in out
+
+    NodeSettings.set_self_primary()
+    monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
+    assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
