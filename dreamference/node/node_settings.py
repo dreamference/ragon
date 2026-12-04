@@ -270,7 +270,7 @@ def _parse_role_bytes(raw_bytes: bytes) -> dict[str, object] | None:
 
 
 def _exceeds_json_depth(root: dict[str, object]) -> bool:
-    stack: list[tuple[object, int]] = [
+    stack: list[tuple[dict[object, object] | list[object], int]] = [
         (value, 1) for value in root.values() if isinstance(value, (dict, list))
     ]
     while stack:

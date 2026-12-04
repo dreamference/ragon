@@ -3933,7 +3933,7 @@ def test_the_txt_keys_are_the_shared_vector():
 
 def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(capsys, monkeypatch):
     """T1 (BRIDGES_ON_PRIMARY §8): missing, advertise-only, primary, secondary, malformed, pin-wins, unreadable."""
-    from dreamference.node import ROLE_SINGLE, NodeBrowser
+    from dreamference.node import ROLE_SINGLE
 
     cases_path = Path(__file__).parent.parent / "ragon-rs" / "node-locator" / "role_cases.json"
     cases = json.loads(cases_path.read_text(encoding="utf-8"))
@@ -3982,7 +3982,10 @@ def test_node_settings_role_matches_shared_cases_and_handles_unreadable_file(cap
     assert "could not read" in capsys.readouterr().err
     path.rmdir()
 
-    # Primary display name: clamped <=2 s browse match wins; host/address values fall back to `node-<8 hex>`.
+
+def test_node_settings_primary_name_clamps_timeout_and_rejects_hosts_and_addresses(monkeypatch):
+    from dreamference.node import NodeBrowser
+
     pin = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"
     NodeSettings.set_pinned_primary(pin)
     seen_timeouts: list[int] = []
