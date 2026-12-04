@@ -160,9 +160,12 @@ impl Admin {
         change(&mut self.parts.write().unwrap_or_else(std::sync::PoisonError::into_inner));
     }
 
-    /// A job ended: its node's change lock is let go.
+    /// A job ended: its node's change lock is let go, and every other lock it held (a move of the
+    /// primary holds every node's).
     pub fn finished(&self, node: &str, job: &str) {
-        self.state().release(node, Some(job));
+        let mut state = self.state();
+        state.release(node, Some(job));
+        state.release_job(job);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, lock::State> {
@@ -733,12 +736,20 @@ async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
     }
     // One changing action per node at a time; reads never wait for it and never take it (RQ-24.1, RQ-24.2).
     let changing = risk != "read";
+    // A move of the primary changes every node, so it holds every node's lock, all or none.
+    let locked: Vec<String> = if !changing {
+        Vec::new()
+    } else if lock::group_wide(&action, &inputs) {
+        std::iter::once(node.clone()).chain(parts.fleet.nodes().into_iter().map(|known| known.id).filter(|id| *id != node)).collect()
+    } else {
+        vec![node.clone()]
+    };
     if changing {
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
-        let taken = admin.state().take(&node, holder);
-        if let Err(held) = taken {
+        let taken = admin.state().take_all(&locked, holder);
+        if let Err((busy, held)) = taken {
             admin.state().forget(&caller.user_id, &nonce);
-            let message = text::say(text::BUSY, &[("admin", &held.username), ("action", &held.action), ("node", &node), ("since", &audit::stamp(held.since))]);
+            let message = text::say(text::BUSY, &[("admin", &held.username), ("action", &held.action), ("node", &busy), ("since", &audit::stamp(held.since))]);
             admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: "refused: busy".to_string(), job: None });
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
@@ -747,15 +758,18 @@ async fn run(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
     let outcome = parts.runner.run(request).await;
     let write = |result: &str, job: Option<&str>| admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: stepped, result: result.to_string(), job });
     let release = || {
-        if changing {
-            admin.state().release(&node, None);
+        let mut state = admin.state();
+        for each in &locked {
+            state.release(each, None);
         }
     };
     match outcome {
         RunAnswer::Started { job } => {
-            if changing {
-                admin.state().bind_job(&node, &job);
+            let mut state = admin.state();
+            for each in &locked {
+                state.bind_job(each, &job);
             }
+            drop(state);
             write("ok", Some(&job));
             let first = json!({ "ok": true, "job": job, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
