@@ -139,6 +139,8 @@ impl Hop {
         let claims = json!({
             "iss": ISSUER,
             "sub": request.admin_id,
+            "name": request.admin_name,
+            "op": if request.job { "admin-job.start" } else { "admin-action" },
             "node": request.node,
             "act": request.action,
             "ih": inputs_hash(&request.action, &request.inputs),
@@ -262,7 +264,7 @@ mod tests {
     struct Sign;
     impl Signer for Sign {
         fn sign(&self, claims: Value) -> Boxed<Option<String>> {
-            Box::pin(async move { Some(format!("signed:{}", claims["nonce"])) })
+            Box::pin(async move { Some(claims.to_string()) })
         }
     }
 
@@ -361,6 +363,22 @@ mod tests {
         h.ticket = Some("ticket text".into());
         let sent: Value = serde_json::from_str(&h.envelope(&request(false), "n").await.unwrap()).unwrap();
         assert_eq!(sent["ticket"], "ticket text");
-        assert_eq!(sent["token"], "signed:\"n\"");
+        let claims: Value = serde_json::from_str(sent["token"].as_str().unwrap()).unwrap();
+        assert_eq!(claims["nonce"], "n");
+        assert_eq!(claims["th"], hex(&Sha256::digest(b"ticket text")));
+    }
+
+    #[tokio::test]
+    async fn both_operations_sign_the_account_in_the_envelope() {
+        let (hop, _, _) = hop(Arc::new(Here), "{}");
+        for (job, operation) in [(false, "admin-action"), (true, "admin-job.start")] {
+            let raw = hop.envelope(&request(job), "nonce").await.unwrap();
+            let sent: Value = serde_json::from_str(&raw).unwrap();
+            let claims: Value = serde_json::from_str(sent["token"].as_str().unwrap()).unwrap();
+            assert_eq!(claims["op"], operation);
+            assert_eq!(claims["act"], sent["action"]);
+            assert_eq!(claims["sub"], sent["admin"]["id"]);
+            assert_eq!(claims["name"], sent["admin"]["username"]);
+        }
     }
 }
