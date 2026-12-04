@@ -21,6 +21,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
@@ -50,6 +51,9 @@ TEXT: Final[dict[str, str]] = {
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 DASHBOARD: Final[str] = "dashboard.summary"
+ENERGY: Final[str] = "energy.show"
+QUIET_HOURS: Final[str] = "quiet-hours.set"
+_ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
 LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
 OP_SHOW: Final[str] = "show"
@@ -144,6 +148,10 @@ class AdminRunner:
         """The result function of an action that has one of its own."""
         if action == DASHBOARD:
             return cls.dashboard_summary
+        if action == ENERGY:
+            return cls.energy_show
+        if action == QUIET_HOURS:
+            return cls.quiet_hours_set
         return cls.HANDLERS.get(action)
 
     @classmethod
@@ -506,6 +514,11 @@ class AdminRunner:
         action, inputs = request.get("action"), request.get("inputs", {})
         if not isinstance(action, str) or not isinstance(inputs, dict):
             return cls._refused(cls._text("bad_request"), refused="request")
+        if lists is None and action in (ENERGY, QUIET_HOURS):
+            from dreamference.node.node_identity import NodeIdentity
+
+            node_id = NodeIdentity.read()
+            lists = {"node.list": [node_id] if node_id else []}
         section = catalogue.load_catalogue()
         if action not in section["actions"]:
             return cls._unlisted(action, inputs, request.get("op"))
@@ -718,6 +731,55 @@ class AdminRunner:
             "problems": problems,
         }
         return {"summary": f"{len(problems)} problem(s)", "fields": fields}
+
+    @classmethod
+    def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Returns the node monitor's energy data and the current background quiet hours."""
+        from dreamference.cli.monitor_command import MonitorCommand
+        from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
+
+        binary = MonitorCommand.executable()
+        days = _ENERGY_DAYS.get(inputs["period"])
+        if binary is None or days is None:
+            raise ValueError("Energy metrics or the requested period are unavailable")
+        result = subprocess.run(
+            [binary, "metrics", "--days", days],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+        report = json.loads(result.stdout)
+        span = BackgroundQuietHours.read()
+        return {
+            "summary": "Energy readings",
+            "fields": {
+                "series": report["series"],
+                "energy_per_day": report["energy_per_day"],
+                "current": report.get("current"),
+                "quiet_hours": {"from": f"{span[0]:%H:%M}", "to": f"{span[1]:%H:%M}"}
+                if span
+                else None,
+            },
+        }
+
+    @classmethod
+    def quiet_hours_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Changes the node's background quiet hours and explains how to undo it."""
+        from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
+
+        start, end = inputs["from"], inputs["to"]
+        previous = BackgroundQuietHours.set(start, end)
+        summary = (
+            "Background quiet hours are off."
+            if start == end
+            else f"Background quiet hours set to {start}-{end} UTC."
+        )
+        if previous is not None:
+            summary += f" To undo, set {previous[0]:%H:%M}-{previous[1]:%H:%M} UTC."
+        elif start != end:
+            summary += " To undo, use Clear quiet hours."
+        return {"summary": summary}
 
     # ---- the command ---------------------------------------------------------------------------
 
