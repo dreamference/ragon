@@ -21,6 +21,20 @@ use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+const BACKGROUND_OFF_SWITCHES: &[&str] = &[
+    // Chromium also uses this switch to skip Safe Browsing list updates.
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate",
+    "--blink-settings=dnsPrefetchingEnabled=false",
+    "--disable-breakpad",
+    "--disable-field-trial-config",
+    "--disable-variations-seed-fetch",
+    "--disable-domain-reliability",
+    "--disable-sync",
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+];
 
 /// A client with a display uses a visible window. Nodes use headless Chromium.
 #[derive(Clone, Copy)]
@@ -69,12 +83,15 @@ impl CleanBrowser {
                 "--no-first-run",
                 "--no-default-browser-check",
             ])
+            .args(BACKGROUND_OFF_SWITCHES)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // Linux Chromium can start a Crashpad helper in a separate session.
         #[cfg(target_os = "linux")]
         command.arg("--disable-crashpad-for-testing");
+        #[cfg(target_os = "macos")]
+        command.arg("--use-mock-keychain");
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -330,14 +347,6 @@ const FILE_FLAGS: OFlags = OFlags::CLOEXEC
     .union(OFlags::NONBLOCK);
 const PRIVATE_DIR: FileMode = FileMode::from_bits_truncate(0o700);
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
-const DISABLED_PREFERENCES: &[&[&str]] = &[
-    &["credentials_enable_service"],
-    &["credentials_enable_autosignin"],
-    &["profile", "password_manager_enabled"],
-    &["autofill", "profile_enabled"],
-    &["autofill", "credit_card_enabled"],
-];
-
 struct Profile {
     root: File,
     lock: File,
@@ -417,26 +426,32 @@ impl Profile {
             owned_dir(&self.root, "profile", true, 0o077)?.expect("profile creation requested");
         let default = owned_dir(&profile, "Default", true, 0o022)?
             .expect("Chromium Default creation requested");
-        let mut preferences = read_preferences(&default)?.unwrap_or_else(|| json!({}));
-        for keys in DISABLED_PREFERENCES {
-            let (last, parents) = keys.split_last().expect("nonempty preference path");
-            let mut section = &mut preferences;
-            for key in parents {
-                section = preference_object(section)?
-                    .entry(*key)
-                    .or_insert_with(|| json!({}));
-            }
-            preference_object(section)?.insert((*last).to_owned(), Value::Bool(false));
-        }
-        write_preferences(&default, &preferences)?;
-        let verified = read_preferences(&default)?.unwrap_or(Value::Null);
-        if DISABLED_PREFERENCES.iter().any(|keys| {
-            keys.iter().fold(&verified, |value, key| &value[*key]) != &Value::Bool(false)
-        }) {
-            return Err(io::Error::other(
-                "Could not verify clean Chromium preferences",
-            ));
-        }
+        apply_preferences(
+            &default,
+            "Preferences",
+            &[
+                (&["credentials_enable_service"], false.into()),
+                (&["credentials_enable_autosignin"], false.into()),
+                (&["profile", "password_manager_enabled"], false.into()),
+                (&["autofill", "profile_enabled"], false.into()),
+                (&["autofill", "credit_card_enabled"], false.into()),
+                (&["signin", "allowed"], false.into()),
+                (&["signin", "allowed_on_next_startup"], false.into()),
+                // Chromium's NetworkPredictionOptions::kDisabled.
+                (&["net", "network_prediction_options"], 2.into()),
+            ],
+        )?;
+        apply_preferences(
+            &profile,
+            "Local State",
+            &[
+                (&["dns_over_https", "mode"], "off".into()),
+                (
+                    &["user_experience_metrics", "reporting_enabled"],
+                    false.into(),
+                ),
+            ],
+        )?;
         Ok(profile)
     }
 
@@ -529,13 +544,34 @@ fn preference_object(value: &mut Value) -> io::Result<&mut serde_json::Map<Strin
     })
 }
 
-fn read_preferences(dir: &File) -> io::Result<Option<Value>> {
-    let file = match openat(
-        dir,
-        "Preferences",
-        FILE_FLAGS | OFlags::RDONLY,
-        FileMode::empty(),
-    ) {
+fn apply_preferences(dir: &File, name: &str, settings: &[(&[&str], Value)]) -> io::Result<()> {
+    let mut preferences = read_preferences(dir, name)?.unwrap_or_else(|| json!({}));
+    for (keys, setting) in settings {
+        let (last, parents) = keys.split_last().expect("nonempty preference path");
+        let mut section = &mut preferences;
+        for key in parents {
+            section = preference_object(section)?
+                .entry(*key)
+                .or_insert_with(|| json!({}));
+        }
+        preference_object(section)?.insert((*last).to_owned(), setting.clone());
+    }
+
+    write_preferences(dir, name, &preferences)?;
+    let verified = read_preferences(dir, name)?.unwrap_or(Value::Null);
+    if settings
+        .iter()
+        .any(|(keys, setting)| keys.iter().fold(&verified, |value, key| &value[*key]) != setting)
+    {
+        return Err(io::Error::other(format!(
+            "Could not verify clean Chromium {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn read_preferences(dir: &File, name: &str) -> io::Result<Option<Value>> {
+    let file = match openat(dir, name, FILE_FLAGS | OFlags::RDONLY, FileMode::empty()) {
         Ok(file) => File::from(file),
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -543,29 +579,29 @@ fn read_preferences(dir: &File) -> io::Result<Option<Value>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Chromium Preferences must be a regular file",
+            format!("Chromium {name} must be a regular file"),
         ));
     }
     Ok(Some(serde_json::from_reader(io::BufReader::new(file))?))
 }
 
-fn write_preferences(dir: &File, preferences: &Value) -> io::Result<()> {
-    const TEMP: &str = "Preferences.ragon-tmp";
+fn write_preferences(dir: &File, name: &str, preferences: &Value) -> io::Result<()> {
+    let temporary = format!("{name}.ragon-tmp");
     // Only the profile lock owner writes this file. Remove a stale temporary file from an
-    // interrupted launch without following it or modifying the existing Preferences.
-    match unlinkat(dir, TEMP, AtFlags::empty()) {
+    // interrupted launch without following it or modifying the existing file.
+    match unlinkat(dir, temporary.as_str(), AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => (),
         Err(error) => return Err(error.into()),
     }
     let file = File::from(openat(
         dir,
-        TEMP,
+        temporary.as_str(),
         FILE_FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
         PRIVATE_FILE,
     )?);
     serde_json::to_writer(&file, preferences)?;
     file.sync_all()?;
-    renameat(dir, TEMP, dir, "Preferences")?;
+    renameat(dir, temporary.as_str(), dir, name)?;
     Ok(())
 }
 
@@ -671,6 +707,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
+        --disable-background-networking|--disable-component-update|--disable-features=*|--blink-settings=*|--disable-breakpad|--disable-field-trial-config|--disable-variations-seed-fetch|--disable-domain-reliability|--disable-sync|--disable-quic|--force-webrtc-ip-handling-policy=*|--use-mock-keychain) ;;
         --enable-automation|--disable-crashpad-for-testing|--no-first-run|--no-default-browser-check|about:blank) ;;
         *) exit 20 ;;
     esac
@@ -684,8 +721,10 @@ done
             "{BROWSER}{}",
             r#"
 [[ "$profile" = . && "$debugging_pipe" = true && "$default_profile" = true ]]
-# Capture the file before the first DevTools request, as Chromium would read it on startup.
+# Capture the launch configuration before the first DevTools request.
+printf '%s\n' "$@" > "$profile/launch-args"
 cp "$profile/Default/Preferences" "$profile/launch-preferences"
+cp "$profile/Local State" "$profile/launch-local-state"
 printf '%s\n' "${headless:-false}" > "$profile/headless"
 IFS= read -r -d '' request <&3
 [[ "$request" = *'"method":"Browser.getVersion"'* ]]
@@ -702,6 +741,14 @@ printf 'closed\n' >> "$profile/session"
         let profile = root.join("profile");
         let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless).unwrap();
         assert!(browser.is_running().unwrap());
+        assert_background_off(&profile);
+        assert_eq!(
+            launch_local_state(&profile),
+            json!({
+                "dns_over_https": {"mode": "off"},
+                "user_experience_metrics": {"reporting_enabled": false},
+            })
+        );
         assert_eq!(
             launch_preferences(&profile),
             json!({
@@ -709,6 +756,8 @@ printf 'closed\n' >> "$profile/session"
                 "credentials_enable_autosignin": false,
                 "profile": {"password_manager_enabled": false},
                 "autofill": {"profile_enabled": false, "credit_card_enabled": false},
+                "signin": {"allowed": false, "allowed_on_next_startup": false},
+                "net": {"network_prediction_options": 2},
             })
         );
         assert_eq!(
@@ -737,12 +786,33 @@ printf 'closed\n' >> "$profile/session"
                 "credentials_enable_autosignin": true,
                 "profile": {"password_manager_enabled": true, "name": "Agent"},
                 "autofill": {"profile_enabled": true, "credit_card_enabled": true},
+                "signin": {"allowed": true, "allowed_on_next_startup": true},
+                "net": {"network_prediction_options": 0},
                 "session": {"restore_on_startup": 1},
             })
             .to_string(),
         )
         .unwrap();
+        fs::write(
+            profile.join("Local State"),
+            json!({
+                "dns_over_https": {"mode": "automatic"},
+                "user_experience_metrics": {"reporting_enabled": true},
+                "profile": {"last_used": "Default"},
+            })
+            .to_string(),
+        )
+        .unwrap();
         let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed).unwrap();
+        assert_background_off(&profile);
+        assert_eq!(
+            launch_local_state(&profile),
+            json!({
+                "dns_over_https": {"mode": "off"},
+                "user_experience_metrics": {"reporting_enabled": false},
+                "profile": {"last_used": "Default"},
+            })
+        );
         assert_eq!(
             launch_preferences(&profile),
             json!({
@@ -750,6 +820,8 @@ printf 'closed\n' >> "$profile/session"
                 "credentials_enable_autosignin": false,
                 "profile": {"password_manager_enabled": false, "name": "Agent"},
                 "autofill": {"profile_enabled": false, "credit_card_enabled": false},
+                "signin": {"allowed": false, "allowed_on_next_startup": false},
+                "net": {"network_prediction_options": 2},
                 "session": {"restore_on_startup": 1},
             })
         );
@@ -772,6 +844,69 @@ printf 'closed\n' >> "$profile/session"
 
     fn launch_preferences(profile: &Path) -> Value {
         serde_json::from_slice(&fs::read(profile.join("launch-preferences")).unwrap()).unwrap()
+    }
+
+    fn launch_local_state(profile: &Path) -> Value {
+        serde_json::from_slice(&fs::read(profile.join("launch-local-state")).unwrap()).unwrap()
+    }
+
+    fn assert_background_off(profile: &Path) {
+        let captured = fs::read_to_string(profile.join("launch-args")).unwrap();
+        let args: Vec<_> = captured.lines().collect();
+        for expected in [
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--blink-settings=dnsPrefetchingEnabled=false",
+            "--disable-breakpad",
+            "--disable-field-trial-config",
+            "--disable-variations-seed-fetch",
+            "--disable-domain-reliability",
+            "--disable-sync",
+            "--disable-quic",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            #[cfg(target_os = "linux")]
+            "--disable-crashpad-for-testing",
+            #[cfg(target_os = "macos")]
+            "--use-mock-keychain",
+        ] {
+            assert!(args.contains(&expected), "missing {expected}");
+        }
+        let disabled_features: Vec<_> = args
+            .iter()
+            .filter_map(|arg| arg.strip_prefix("--disable-features="))
+            .collect();
+        let [features] = disabled_features.as_slice() else {
+            panic!("expected exactly one --disable-features switch");
+        };
+        for feature in [
+            "AimEnabled",
+            "AutofillServerCommunication",
+            "NetworkTimeServiceQuerying",
+            "MediaRouter",
+            "Translate",
+        ] {
+            assert!(features.split(',').any(|disabled| disabled == feature));
+        }
+    }
+
+    #[test]
+    fn symlinked_local_state_prevents_launch() {
+        let scratch = Scratch::new();
+        let profile = Profile::acquire(&scratch.0, true).unwrap().unwrap();
+        profile.prepare().unwrap();
+        drop(profile);
+
+        let local_state = scratch.0.join("browser/profile/Local State");
+        let target = scratch.0.join("other-local-state");
+        fs::write(&target, "{}").unwrap();
+        fs::remove_file(&local_state).unwrap();
+        symlink(&target, &local_state).unwrap();
+
+        let executable = scratch.executable(r#"touch "$0-launched""#);
+        assert!(CleanBrowser::launch(&executable, &scratch.0, Mode::Headless).is_err());
+        assert!(!scratch.0.join("chromium-launched").exists());
+        assert_eq!(fs::read_to_string(target).unwrap(), "{}");
+        assert!(local_state.is_symlink());
     }
 
     #[test]
