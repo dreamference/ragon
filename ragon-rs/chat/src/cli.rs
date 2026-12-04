@@ -228,11 +228,6 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     )
 }
 
-fn clean_node_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
-    (!cleaned.is_empty()).then_some(cleaned)
-}
-
 /// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
 pub fn check_primary_role(
     args: &[String],
@@ -246,7 +241,7 @@ pub fn check_primary_role(
         ragon_node_locator::NodeRole::Single | ragon_node_locator::NodeRole::Primary => Ok(()),
         ragon_node_locator::NodeRole::Secondary { primary_id } => {
             let name = browse(&primary_id)
-                .and_then(|raw| clean_node_name(&raw))
+                .and_then(|raw| ragon_node_locator::clean_display_node_name(&raw))
                 .unwrap_or_else(|| ragon_node_locator::short_node_id(&primary_id));
             let command = format!("ragon chat {}", args.join(" "));
             Err(format!("Phone bridges run only on the primary node, {name}; run `{command}` there."))
@@ -997,6 +992,15 @@ mod tests {
                     "Phone bridges run only on the primary node, node-7c1e0c7a; run `{rendered}` there."
                 ))
             );
+            for bad in ["primary-box.local", "192.0.2.10", "fe80::1"] {
+                assert_eq!(
+                    check_primary_role(&args, &home, &|_| Some(bad.to_string())),
+                    Err(format!(
+                        "Phone bridges run only on the primary node, node-7c1e0c7a; run `{rendered}` there."
+                    )),
+                    "{bad}"
+                );
+            }
             let env = Environment {
                 codex_home: codex_home.clone(),
                 home: home.clone(),
@@ -1010,7 +1014,8 @@ mod tests {
         assert!(!home.join(".config/systemd/user").exists());
         assert!(!codex_home.exists());
 
-        // T4: status, off, users, remove are never refused on a secondary.
+        // T4: off, users, remove are never refused on a secondary (`status` and `stop` run under
+        // the stand-in `systemctl` in `tests/secondary.rs` so unit tests never spawn real systemctl).
         let env = Environment {
             codex_home: codex_home.clone(),
             home: home.clone(),
@@ -1018,7 +1023,8 @@ mod tests {
             accounts: None,
         };
         let never_called = |_id: &str| -> Option<String> { panic!("browse must not run") };
-        assert_eq!(run_cli_with_browse(&words(&["status"]), env.clone(), &never_called).await, 0);
+        assert_eq!(run_cli_with_browse(&words(&["telegram", "users"]), env.clone(), &never_called).await, 0);
+        assert_eq!(run_cli_with_browse(&words(&["discord", "users"]), env.clone(), &never_called).await, 0);
         assert_eq!(run_cli_with_browse(&words(&["telegram", "off"]), env.clone(), &never_called).await, 0);
         assert_eq!(run_cli_with_browse(&words(&["discord", "off"]), env.clone(), &never_called).await, 0);
         assert_eq!(run_cli_with_browse(&words(&["telegram", "remove", "42"]), env.clone(), &never_called).await, 1);
