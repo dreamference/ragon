@@ -1,0 +1,634 @@
+{
+  "version": 1,
+  "comment": "Shared RFC 5545 schedule vectors for ragon-rs/automations and the desktop Scheduled form preview (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §6.1). Next times are strictly greater than `after` (`t > after`), formatted in UTC (`YYYY-MM-DDTHH:MM:SSZ`), up to `limit` items. When `rrule` has no leading `DTSTART`, recurrence is anchored at `created_at` in `timezone` (or in `DTSTART`'s `TZID` when `DTSTART` is present). Non-zero `BYSECOND` values normalize to `:00` of that minute and set `second_rounded = true`. Heartbeats apply `floor_minutes` (default 5 minutes) when a minutely interval is shorter. Expected timestamps come from RFC 5545 §3.8.5.3 examples or hand arithmetic documented in each vector's `comment`.",
+  "vectors": [
+    {
+      "name": "docs_monthly_prefixed",
+      "comment": "Upstream docs example (§1.1 row 3, §6.1) with `RRULE:` prefix: 1st of each month at 09:00 UTC after 2026-01-15T10:00:00Z -> Feb 1, Mar 1, Apr 1, May 1 2026 at 09:00:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-01-15T10:00:00Z",
+      "after": "2026-01-15T10:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-02-01T09:00:00Z",
+        "2026-03-01T09:00:00Z",
+        "2026-04-01T09:00:00Z",
+        "2026-05-01T09:00:00Z"
+      ]
+    },
+    {
+      "name": "docs_monthly_unprefixed",
+      "comment": "Same rule without the `RRULE:` prefix (§1.2 row 25, §6.1): identical schedule to `docs_monthly_prefixed`.",
+      "kind": "cron",
+      "rrule": "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-01-15T10:00:00Z",
+      "after": "2026-01-15T10:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-02-01T09:00:00Z",
+        "2026-03-01T09:00:00Z",
+        "2026-04-01T09:00:00Z",
+        "2026-05-01T09:00:00Z"
+      ]
+    },
+    {
+      "name": "daily_unprefixed_not_weekly",
+      "comment": "Regression vector for openai/codex#21342 (§6.1): `FREQ=DAILY;BYHOUR=9;BYMINUTE=0` without prefix fires on consecutive days (Jun 1, 2, 3, 4), never 7 days apart.",
+      "kind": "cron",
+      "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T08:00:00Z",
+      "after": "2026-06-01T08:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T09:00:00Z",
+        "2026-06-02T09:00:00Z",
+        "2026-06-03T09:00:00Z",
+        "2026-06-04T09:00:00Z"
+      ]
+    },
+    {
+      "name": "daily_prefixed_after_exact_firing",
+      "comment": "Prefixed form of `FREQ=DAILY;BYHOUR=9;BYMINUTE=0` when `after` equals the 2026-06-01T09:00:00Z firing: strict `t > after` advances to Jun 2, 3, 4.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T08:00:00Z",
+      "after": "2026-06-01T09:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-02T09:00:00Z",
+        "2026-06-03T09:00:00Z",
+        "2026-06-04T09:00:00Z"
+      ]
+    },
+    {
+      "name": "weekly_mo_we_fr",
+      "comment": "Hand check: 2026-06-01 is Monday; `BYDAY=MO,WE,FR` at 09:30 UTC yields Mon Jun 1, Wed Jun 3, Fri Jun 5, Mon Jun 8, Wed Jun 10.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=9;BYMINUTE=30",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T08:00:00Z",
+      "after": "2026-06-01T08:00:00Z",
+      "limit": 5,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T09:30:00Z",
+        "2026-06-03T09:30:00Z",
+        "2026-06-05T09:30:00Z",
+        "2026-06-08T09:30:00Z",
+        "2026-06-10T09:30:00Z"
+      ]
+    },
+    {
+      "name": "rfc5545_daily_count_10",
+      "comment": "RFC 5545 §3.8.5.3 ('Daily for 10 occurrences'): Sep 2..11 1997 at 09:00 EDT (UTC-4 -> 13:00:00Z). Querying strictly after the 8th occurrence (1997-09-09T13:00:00Z) with limit 5 returns only the remaining 2 occurrences (Sep 10 and Sep 11).",
+      "kind": "cron",
+      "rrule": "DTSTART;TZID=America/New_York:19970902T090000\nRRULE:FREQ=DAILY;COUNT=10",
+      "timezone": "America/New_York",
+      "created_at": "1997-09-02T12:00:00Z",
+      "after": "1997-09-09T13:00:00Z",
+      "limit": 5,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "1997-09-10T13:00:00Z",
+        "1997-09-11T13:00:00Z"
+      ]
+    },
+    {
+      "name": "rfc5545_weekly_interval_2_mo_we_fr_until",
+      "comment": "RFC 5545 §3.8.5.3 ('Every other week on Monday, Wednesday, and Friday until December 24, 1997'): 1997-09-01 is Monday; week 1 gives Sep 1, 3, 5; week 2 skipped; week 3 gives Sep 15, 17, 19 at 09:00 EDT (UTC-4 -> 13:00:00Z).",
+      "kind": "cron",
+      "rrule": "DTSTART;TZID=America/New_York:19970901T090000\nRRULE:FREQ=WEEKLY;INTERVAL=2;UNTIL=19971224T000000Z;WKST=SU;BYDAY=MO,WE,FR",
+      "timezone": "America/New_York",
+      "created_at": "1997-09-01T12:00:00Z",
+      "after": "1997-09-01T12:00:00Z",
+      "limit": 6,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "1997-09-01T13:00:00Z",
+        "1997-09-03T13:00:00Z",
+        "1997-09-05T13:00:00Z",
+        "1997-09-15T13:00:00Z",
+        "1997-09-17T13:00:00Z",
+        "1997-09-19T13:00:00Z"
+      ]
+    },
+    {
+      "name": "monthly_bymonthday_neg1_non_leap",
+      "comment": "RFC 5545 §3.8.5.3 `BYMONTHDAY=-1` (last day of month) in non-leap year 2027 (2027 % 4 == 3): Jan 31, Feb 28, Mar 31, Apr 30 at 02:00 UTC.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=2;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2027-01-15T00:00:00Z",
+      "after": "2027-01-15T00:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2027-01-31T02:00:00Z",
+        "2027-02-28T02:00:00Z",
+        "2027-03-31T02:00:00Z",
+        "2027-04-30T02:00:00Z"
+      ]
+    },
+    {
+      "name": "monthly_bymonthday_neg1_leap",
+      "comment": "`BYMONTHDAY=-1` in leap year 2028 (2028 % 4 == 0): Jan 31, Feb 29, Mar 31, Apr 30 at 02:00 UTC.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=2;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2028-01-15T00:00:00Z",
+      "after": "2028-01-15T00:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2028-01-31T02:00:00Z",
+        "2028-02-29T02:00:00Z",
+        "2028-03-31T02:00:00Z",
+        "2028-04-30T02:00:00Z"
+      ]
+    },
+    {
+      "name": "night_shift_monthly_29_non_leap_and_leap",
+      "comment": "Night Shift `monthly 29` migration rule (§4.8, §6.1): `BYMONTHDAY=28,29;BYSETPOS=-1` picks `min(29, days_in_month)` across 14 months spanning non-leap Feb 2027 (28th) and leap Feb 2028 (29th).",
+      "kind": "night",
+      "rrule": "RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29;BYSETPOS=-1;BYHOUR=22;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2027-01-01T00:00:00Z",
+      "after": "2027-01-01T00:00:00Z",
+      "limit": 14,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2027-01-29T22:00:00Z",
+        "2027-02-28T22:00:00Z",
+        "2027-03-29T22:00:00Z",
+        "2027-04-29T22:00:00Z",
+        "2027-05-29T22:00:00Z",
+        "2027-06-29T22:00:00Z",
+        "2027-07-29T22:00:00Z",
+        "2027-08-29T22:00:00Z",
+        "2027-09-29T22:00:00Z",
+        "2027-10-29T22:00:00Z",
+        "2027-11-29T22:00:00Z",
+        "2027-12-29T22:00:00Z",
+        "2028-01-29T22:00:00Z",
+        "2028-02-29T22:00:00Z"
+      ]
+    },
+    {
+      "name": "night_shift_monthly_30_non_leap_and_leap",
+      "comment": "Night Shift `monthly 30` migration rule (§4.8, §6.1): `BYMONTHDAY=28,29,30;BYSETPOS=-1` picks `min(30, days_in_month)` -> Feb 2027 = 28th, Feb 2028 = 29th, all other months = 30th.",
+      "kind": "night",
+      "rrule": "RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30;BYSETPOS=-1;BYHOUR=22;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2027-01-01T00:00:00Z",
+      "after": "2027-01-01T00:00:00Z",
+      "limit": 14,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2027-01-30T22:00:00Z",
+        "2027-02-28T22:00:00Z",
+        "2027-03-30T22:00:00Z",
+        "2027-04-30T22:00:00Z",
+        "2027-05-30T22:00:00Z",
+        "2027-06-30T22:00:00Z",
+        "2027-07-30T22:00:00Z",
+        "2027-08-30T22:00:00Z",
+        "2027-09-30T22:00:00Z",
+        "2027-10-30T22:00:00Z",
+        "2027-11-30T22:00:00Z",
+        "2027-12-30T22:00:00Z",
+        "2028-01-30T22:00:00Z",
+        "2028-02-29T22:00:00Z"
+      ]
+    },
+    {
+      "name": "night_shift_monthly_31_non_leap_and_leap",
+      "comment": "Night Shift `monthly 31` migration rule (§4.8, §6.1): `BYMONTHDAY=28,29,30,31;BYSETPOS=-1` picks `min(31, days_in_month)` -> 31-day months = 31st, Apr/Jun/Sep/Nov = 30th, Feb 2027 = 28th, Feb 2028 = 29th.",
+      "kind": "night",
+      "rrule": "RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1;BYHOUR=22;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2027-01-01T00:00:00Z",
+      "after": "2027-01-01T00:00:00Z",
+      "limit": 14,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2027-01-31T22:00:00Z",
+        "2027-02-28T22:00:00Z",
+        "2027-03-31T22:00:00Z",
+        "2027-04-30T22:00:00Z",
+        "2027-05-31T22:00:00Z",
+        "2027-06-30T22:00:00Z",
+        "2027-07-31T22:00:00Z",
+        "2027-08-31T22:00:00Z",
+        "2027-09-30T22:00:00Z",
+        "2027-10-31T22:00:00Z",
+        "2027-11-30T22:00:00Z",
+        "2027-12-31T22:00:00Z",
+        "2028-01-31T22:00:00Z",
+        "2028-02-29T22:00:00Z"
+      ]
+    },
+    {
+      "name": "hourly_interval_2",
+      "comment": "Every 2 hours anchored at `created_at` 2026-06-01T08:00:00Z (§6.1): strictly after 08:00Z yields 10:00Z, 12:00Z, 14:00Z, 16:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=HOURLY;INTERVAL=2;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T08:00:00Z",
+      "after": "2026-06-01T08:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T10:00:00Z",
+        "2026-06-01T12:00:00Z",
+        "2026-06-01T14:00:00Z",
+        "2026-06-01T16:00:00Z"
+      ]
+    },
+    {
+      "name": "heartbeat_minutely_15",
+      "comment": "Heartbeat every 15 minutes (§6.1): 15 >= 5-minute floor, so `floor_applied` is false; strictly after 10:00Z gives 10:15Z, 10:30Z, 10:45Z, 11:00Z.",
+      "kind": "heartbeat",
+      "rrule": "FREQ=MINUTELY;INTERVAL=15",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T10:00:00Z",
+      "after": "2026-06-01T10:00:00Z",
+      "limit": 4,
+      "floor_minutes": 5,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T10:15:00Z",
+        "2026-06-01T10:30:00Z",
+        "2026-06-01T10:45:00Z",
+        "2026-06-01T11:00:00Z"
+      ]
+    },
+    {
+      "name": "heartbeat_minutely_1_raised_to_floor",
+      "comment": "Upstream 1-minute heartbeat (`FREQ=MINUTELY;INTERVAL=1`, openai/codex#17893) kept intact on disk and raised at runtime to Ragon's 5-minute floor (§0.4 Q5, §1.1 row 4, §6.1): fires at +5, +10, +15, +20 minutes.",
+      "kind": "heartbeat",
+      "rrule": "FREQ=MINUTELY;INTERVAL=1",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T10:00:00Z",
+      "after": "2026-06-01T10:00:00Z",
+      "limit": 4,
+      "floor_minutes": 5,
+      "floor_applied": true,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T10:05:00Z",
+        "2026-06-01T10:10:00Z",
+        "2026-06-01T10:15:00Z",
+        "2026-06-01T10:20:00Z"
+      ]
+    },
+    {
+      "name": "bysecond_zero_accepted",
+      "comment": "`BYSECOND=0` (seen in openai/codex#36256, #30439) accepted cleanly without rounding flag (§6.1).",
+      "kind": "cron",
+      "rrule": "FREQ=DAILY;BYHOUR=4;BYMINUTE=30;BYSECOND=0",
+      "timezone": "UTC",
+      "created_at": "2026-07-01T00:00:00Z",
+      "after": "2026-07-01T00:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-07-01T04:30:00Z",
+        "2026-07-02T04:30:00Z",
+        "2026-07-03T04:30:00Z"
+      ]
+    },
+    {
+      "name": "bysecond_nonzero_rounded_and_flagged",
+      "comment": "Non-zero `BYSECOND=45` (>= 30s) truncates to `:00` of that minute (`09:15:00`, never rolling into `09:16:00`) and sets `second_rounded = true` (§6.1).",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=15;BYSECOND=45",
+      "timezone": "UTC",
+      "created_at": "2026-07-01T00:00:00Z",
+      "after": "2026-07-01T00:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": true,
+      "expected_utc": [
+        "2026-07-01T09:15:00Z",
+        "2026-07-02T09:15:00Z",
+        "2026-07-03T09:15:00Z"
+      ]
+    },
+    {
+      "name": "hourly_interval_2_expand_byminute_non_aligned_anchor",
+      "comment": "RFC 5545 §3.3.10 `BYMINUTE` Expand under `FREQ=HOURLY` with non-`:00` `created_at` (08:17:42Z): anchor hour 08 expands to 08:00Z (< `created_at`, excluded) and 08:30Z (#1), then hour 10 expands to 10:00Z (#2) and 10:30Z (#3), then hour 12 expands to 12:00Z (#4).",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=HOURLY;INTERVAL=2;BYMINUTE=0,30",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T08:17:42Z",
+      "after": "2026-06-01T08:17:42Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T08:30:00Z",
+        "2026-06-01T10:00:00Z",
+        "2026-06-01T10:30:00Z",
+        "2026-06-01T12:00:00Z"
+      ]
+    },
+    {
+      "name": "daily_count_3_created_after_slot_with_seconds",
+      "comment": "`COUNT=3` when `created_at` has non-zero seconds past that day's slot (2026-05-01T09:00:30Z): 2026-05-01T09:00:00Z is before `created_at` and does not consume a `COUNT` occurrence, so all 3 occurrences land on May 2, May 3, May 4.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0;COUNT=3",
+      "timezone": "UTC",
+      "created_at": "2026-05-01T09:00:30Z",
+      "after": "2026-05-01T09:00:30Z",
+      "limit": 5,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-05-02T09:00:00Z",
+        "2026-05-03T09:00:00Z",
+        "2026-05-04T09:00:00Z"
+      ]
+    },
+    {
+      "name": "daily_count_3",
+      "comment": "`COUNT=3` anchored at `created_at` 2026-05-01T08:00:00Z (§6.1): stops after 3 firings (May 1, May 2, May 3) even though `limit` is 5.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0;COUNT=3",
+      "timezone": "UTC",
+      "created_at": "2026-05-01T08:00:00Z",
+      "after": "2026-05-01T08:00:00Z",
+      "limit": 5,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-05-01T09:00:00Z",
+        "2026-05-02T09:00:00Z",
+        "2026-05-03T09:00:00Z"
+      ]
+    },
+    {
+      "name": "hourly_until_inclusive_utc",
+      "comment": "`UNTIL=20260626T150000Z` (openai/codex#30248 shape, RFC 5545 §3.3.10 inclusive UNTIL): anchored at 09:00Z with `INTERVAL=3` and `BYHOUR=9,12,15,18` yields 09:00Z, 12:00Z, 15:00Z and stops before 18:00Z.",
+      "kind": "heartbeat",
+      "rrule": "FREQ=HOURLY;INTERVAL=3;BYHOUR=9,12,15,18;BYMINUTE=0;UNTIL=20260626T150000Z",
+      "timezone": "UTC",
+      "created_at": "2026-06-26T09:00:00Z",
+      "after": "2026-06-26T08:00:00Z",
+      "limit": 5,
+      "floor_minutes": 5,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-26T09:00:00Z",
+        "2026-06-26T12:00:00Z",
+        "2026-06-26T15:00:00Z"
+      ]
+    },
+    {
+      "name": "dst_spring_forward_0230_fires_at_0330",
+      "comment": "US spring-forward day 2026-03-08 in `America/New_York` (02:00 EST -> 03:00 EDT): Mar 7 02:30 EST (-05:00) = 07:30Z; Mar 8 02:30 falls in the 1-hour gap and shifts forward to 03:30 EDT (-04:00) = 07:30Z (RFC 5545 §3.3.5); Mar 9 02:30 EDT (-04:00) = 06:30Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=2;BYMINUTE=30",
+      "timezone": "America/New_York",
+      "created_at": "2026-03-07T00:00:00Z",
+      "after": "2026-03-07T00:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-03-07T07:30:00Z",
+        "2026-03-08T07:30:00Z",
+        "2026-03-09T06:30:00Z"
+      ]
+    },
+    {
+      "name": "dst_fall_back_0130_fires_once",
+      "comment": "US fall-back day 2026-11-01 in `America/New_York` (01:00..01:59 repeats in EDT -04:00 then EST -05:00): Oct 31 01:30 EDT = 05:30Z; Nov 1 01:30 fires once on the first pass (01:30 EDT = 05:30Z, RFC 5545 §3.3.5, skipping 06:30Z); Nov 2 01:30 EST = 06:30Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=1;BYMINUTE=30",
+      "timezone": "America/New_York",
+      "created_at": "2026-10-31T00:00:00Z",
+      "after": "2026-10-31T00:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-10-31T05:30:00Z",
+        "2026-11-01T05:30:00Z",
+        "2026-11-02T06:30:00Z"
+      ]
+    },
+    {
+      "name": "dst_fall_back_after_first_pass_no_duplicate",
+      "comment": "Immediately after the 2026-11-01T05:30:00Z (`01:30 EDT`) firing, querying `after = 2026-11-01T05:30:00Z` skips the second `01:30 EST` (`06:30Z`) hour and advances to 2026-11-02T06:30:00Z (§6.1, §6.2).",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=1;BYMINUTE=30",
+      "timezone": "America/New_York",
+      "created_at": "2026-10-31T00:00:00Z",
+      "after": "2026-11-01T05:30:00Z",
+      "limit": 2,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-11-02T06:30:00Z",
+        "2026-11-03T06:30:00Z"
+      ]
+    },
+    {
+      "name": "tz_change_between_runs_step1_berlin",
+      "comment": "Machine timezone change between two runs (§6.1), run 1 in `Europe/Berlin` (CEST, UTC+2): 09:00 CEST on 2026-06-01 = 2026-06-01T07:00:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "timezone": "Europe/Berlin",
+      "created_at": "2026-06-01T06:00:00Z",
+      "after": "2026-06-01T06:00:00Z",
+      "limit": 1,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T07:00:00Z"
+      ]
+    },
+    {
+      "name": "tz_change_between_runs_step2_tokyo",
+      "comment": "Machine timezone change between two runs (§6.1), run 2 after moving east from `Europe/Berlin` to `Asia/Tokyo` (JST, UTC+9) following run 1 at 2026-06-01T07:00:00Z (16:00 JST on Jun 1): next 09:00 JST is Jun 2 00:00:00Z, then Jun 3 00:00:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "timezone": "Asia/Tokyo",
+      "created_at": "2026-06-01T06:00:00Z",
+      "after": "2026-06-01T07:00:00Z",
+      "limit": 2,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-02T00:00:00Z",
+        "2026-06-03T00:00:00Z"
+      ]
+    },
+    {
+      "name": "tz_change_between_runs_step2_new_york",
+      "comment": "Machine timezone change between two runs (§6.1), run 2 after moving west from `Europe/Berlin` to `America/New_York` (EDT, UTC-4) following run 1 at 2026-06-01T07:00:00Z (03:00 EDT on Jun 1): 09:00 EDT on Jun 1 = 2026-06-01T13:00:00Z, then Jun 2 13:00:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+      "timezone": "America/New_York",
+      "created_at": "2026-06-01T06:00:00Z",
+      "after": "2026-06-01T07:00:00Z",
+      "limit": 2,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T13:00:00Z",
+        "2026-06-02T13:00:00Z"
+      ]
+    },
+    {
+      "name": "missing_dtstart_anchored_at_created_at_date",
+      "comment": "Missing `DTSTART` anchored at `created_at` (§6.1; upstream's rule unverified): `INTERVAL=3` anchored on 2026-04-01; Apr 1 09:00Z is before `created_at` (12:00Z), so runs fall on Apr 4, Apr 7, Apr 10 at 09:00:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;INTERVAL=3;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-04-01T12:00:00Z",
+      "after": "2026-04-01T12:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-04-04T09:00:00Z",
+        "2026-04-07T09:00:00Z",
+        "2026-04-10T09:00:00Z"
+      ]
+    },
+    {
+      "name": "missing_dtstart_inherits_clock_from_created_at",
+      "comment": "Missing `DTSTART` and omitted `BYHOUR`/`BYMINUTE` inherit hour and minute (`14:25`) from `created_at` (2026-04-01T14:25:00Z) under `INTERVAL=2`: strictly after 14:25Z yields Apr 3, Apr 5, Apr 7 at 14:25:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=DAILY;INTERVAL=2",
+      "timezone": "UTC",
+      "created_at": "2026-04-01T14:25:00Z",
+      "after": "2026-04-01T14:25:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-04-03T14:25:00Z",
+        "2026-04-05T14:25:00Z",
+        "2026-04-07T14:25:00Z"
+      ]
+    },
+    {
+      "name": "explicit_dtstart_with_tzid",
+      "comment": "Multi-line `DTSTART;TZID=...\\nRRULE:...` seen in openai/codex#48379, #41483, #26633: 2026-09-02 is Wednesday; 20:00 `Europe/Moscow` (UTC+3) = 17:00:00Z on Sep 2, Sep 9, Sep 16 regardless of machine `timezone`.",
+      "kind": "cron",
+      "rrule": "DTSTART;TZID=Europe/Moscow:20260902T200000\nRRULE:FREQ=WEEKLY;BYDAY=WE;BYHOUR=20;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-09-02T10:00:00Z",
+      "after": "2026-09-02T10:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-09-02T17:00:00Z",
+        "2026-09-09T17:00:00Z",
+        "2026-09-16T17:00:00Z"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "invalid_weekday_mon",
+      "comment": "Three-letter weekday `MON` instead of RFC 5545 `MO` crashes upstream desktop on launch (openai/codex#36225); Ragon refuses with a message naming the offending token (§1.3 row 45, §6.1).",
+      "rrule": "RRULE:FREQ=WEEKLY;BYDAY=MON;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T00:00:00Z",
+      "after": "2026-06-01T00:00:00Z",
+      "error_mentions": "MON"
+    },
+    {
+      "name": "missing_freq",
+      "comment": "`FREQ` part omitted entirely (§6.1); RFC 5545 §3.3.10 requires `FREQ`.",
+      "rrule": "RRULE:BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T00:00:00Z",
+      "after": "2026-06-01T00:00:00Z",
+      "error_mentions": "FREQ"
+    },
+    {
+      "name": "empty_freq_value",
+      "comment": "`FREQ=` present with an empty value (§6.1).",
+      "rrule": "RRULE:FREQ=;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T00:00:00Z",
+      "after": "2026-06-01T00:00:00Z",
+      "error_mentions": "FREQ"
+    },
+    {
+      "name": "unknown_rule_part",
+      "comment": "Unknown RRULE property `BYFOO=1` (§6.1).",
+      "rrule": "RRULE:FREQ=DAILY;BYFOO=1;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T00:00:00Z",
+      "after": "2026-06-01T00:00:00Z",
+      "error_mentions": "BYFOO"
+    },
+    {
+      "name": "zero_interval",
+      "comment": "`INTERVAL=0` (§6.1); RFC 5545 §3.3.10 requires a positive integer.",
+      "rrule": "RRULE:FREQ=DAILY;INTERVAL=0;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-06-01T00:00:00Z",
+      "after": "2026-06-01T00:00:00Z",
+      "error_mentions": "INTERVAL"
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "comment": "Phase 0 settlement of upstream `automation.toml` keys and open behaviour questions (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §0.4, §0.5 step 2, §1.2 rows 22-28). Owner step 2 sample files were not supplied; evidence comes from verbatim TOML and rollout excerpts in public `openai/codex` issue reports plus pinned open-source `codex/` code.",
+  "owner_step_2_supplied": false,
+  "keys": [
+    {
+      "key": "version",
+      "spec_row": 24,
+      "toml_type": "integer",
+      "values": [1],
+      "status": "settled_from_issues",
+      "issues": ["#30439", "#33626", "#36256", "#41748"],
+      "notes": "Verbatim `version = 1` in every complete `automation.toml` dump."
+    },
+    {
+      "key": "id",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["[A-Za-z0-9_-]{1,128}"],
+      "status": "settled_with_unverified_collision_rule",
+      "issues": ["#14742", "#24294", "#32067", "#33371", "#33626", "#36256", "#41748"],
+      "notes": "Character class enforced in open source (`codex-rs/history/src/heartbeat.rs:24-28`). Upstream creates lowercase kebab-case slugs of `name` without a random suffix when unique (e.g. `repro-probe-a-prompt-persistence-test` in #36256, `13-34` in #41748); upstream's collision suffix remains unverified. Ragon accepts any valid id and appends 6 hex chars on its own creates (§3.1)."
+    },
+    {
+      "key": "kind",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["cron", "heartbeat"],
+      "status": "settled_from_issues",
+      "issues": ["#17893", "#30248", "#30439", "#33371", "#33626", "#36256", "#41748", "#55809"],
+      "notes": "Verbatim `kind = \"cron\"` and `kind = \"heartbeat\"`."
+    },
+    {
+      "key": "name",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["non-empty UTF-8 string"],
+      "status": "settled_from_issues",
+      "issues": ["#30439", "#33626", "#36256", "#41748"],
+      "notes": "UTF-8 without BOM required upstream (#13967)."
+    },
+    {
+      "key": "prompt",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["UTF-8 string"],
+      "status": "settled_from_issues",
+      "issues": ["#33626", "#36256", "#39899", "#41748"],
+      "notes": "Task instructions."
+    },
+    {
+      "key": "status",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["ACTIVE", "PAUSED"],
+      "status": "settled_from_issues",
+      "issues": ["#21578", "#26641", "#30248", "#30439", "#33371", "#33626", "#36256", "#41748"],
+      "notes": "Uppercase `ACTIVE` or `PAUSED`."
+    },
+    {
+      "key": "rrule",
+      "spec_row": 25,
+      "toml_type": "string",
+      "values": ["RRULE:...", "FREQ=...", "DTSTART;TZID=...\\nRRULE:..."],
+      "status": "settled_with_unverified_missing_dtstart_anchor",
+      "issues": ["#21342", "#26633", "#28433", "#30248", "#30439", "#32304", "#33371", "#33626", "#36225", "#36256", "#36500", "#41483", "#41748", "#48379"],
+      "notes": "Seen both with and without `RRULE:`. No separate `dtstart` TOML key exists: when anchored explicitly, `DTSTART;TZID=...` is a leading newline-separated line inside `rrule` (#26633, #41483, #48379) and is rejected on immediate `mode = \"create\"` (#32304, #41483). Upstream's anchor when `DTSTART` is absent remains unverified and exhibits UTC/local inconsistencies across #26633, #28433, #32304, #36500; Ragon anchors missing `DTSTART` at `created_at` (§6.1)."
+    },
+    {
+      "key": "cwds",
+      "spec_row": 24,
+      "toml_type": "array<string>",
+      "values": ["[\"/x/project\"]"],
+      "status": "settled_from_issues",
+      "issues": ["#19960", "#24360", "#41748"],
+      "notes": "Array of workspace directory strings; omitted on some single-project or heartbeat files (#30439, #33371, #36256)."
+    },
+    {
+      "key": "model",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["model slug"],
+      "status": "settled_from_issues",
+      "issues": ["#23798", "#24007", "#30439", "#36256", "#41748"],
+      "notes": "Optional model identifier."
+    },
+    {
+      "key": "reasoning_effort",
+      "spec_row": 24,
+      "toml_type": "string",
+      "values": ["none", "low", "medium", "high", "xhigh"],
+      "status": "settled_from_issues",
+      "issues": ["#23798", "#30439", "#36256", "#41748"],
+      "notes": "Snake_case in `automation.toml` (`reasoningEffort` in `automation_update` JSON arguments, #23798, #36256)."
+    },
+    {
+      "key": "execution_environment",
+      "spec_row": 27,
+      "toml_type": "string",
+      "values": ["local", "worktree"],
+      "status": "settled_from_issues",
+      "issues": ["#16994", "#20507", "#26799", "#33626", "#36256", "#41748", "#48379"],
+      "notes": "Settles §1.2 row 27: `execution_environment = \"local\"` (#20507, #33626, #36256, #41748, #48379) or `execution_environment = \"worktree\"` (#16994, #26799); camelCase `executionEnvironment` in `automation_update` (#35601, #36256). Setup-capable worktree automations may also carry `local_environment_config_path` (#26799)."
+    },
+    {
+      "key": "created_at",
+      "spec_row": 24,
+      "toml_type": "integer",
+      "values": ["epoch milliseconds"],
+      "status": "settled_from_issues",
+      "issues": ["#33626", "#36256"],
+      "notes": "Unix epoch milliseconds (e.g. `1785467926206` in #36256)."
+    },
+    {
+      "key": "updated_at",
+      "spec_row": 24,
+      "toml_type": "integer",
+      "values": ["epoch milliseconds"],
+      "status": "settled_from_issues",
+      "issues": ["#33626", "#36256"],
+      "notes": "Unix epoch milliseconds."
+    },
+    {
+      "key": "target_thread_id",
+      "spec_row": 26,
+      "toml_type": "string",
+      "values": ["thread UUID"],
+      "status": "settled_from_issues",
+      "issues": ["#19563", "#23798", "#33371", "#35601", "#59400"],
+      "notes": "Persisted in `heartbeat` `automation.toml` (`targetThreadId` in `automation_update`, #33371, #44998, #59400)."
+    },
+    {
+      "key": "destination",
+      "spec_row": 26,
+      "toml_type": "string",
+      "values": ["thread", "local"],
+      "status": "unverified",
+      "issues": ["#23798", "#24294", "#33371", "#35601", "#44998"],
+      "notes": "Confirmed as an `automation_update` tool argument (`destination: \"thread\"` for current chat in #23798, #33371, #44998; `destination: \"local\"` for cron in #35601), but not present in the persisted heartbeat `automation.toml` excerpt in #33371. Unverified whether upstream ever persists `destination` to `automation.toml`."
+    }
+  ],
+  "open_behaviours": [
+    {
+      "id": "Q10",
+      "status": "unverified",
+      "issues": ["#25229"],
+      "notes": "No public issue shows fallback approval behaviour when `requirements.toml` forbids `approval_policy = \"never\"`; Ragon keeps Q10's recommended default (wait up to `max_minutes` and notify)."
+    },
+    {
+      "id": "Q14",
+      "status": "partially_observed_unverified",
+      "issues": ["#14742", "#21714", "#24360"],
+      "notes": "Issue #24360 reports from Windows rollout logs under `workspace-write` that scheduled automation sessions include the automation folder (`$CODEX_HOME/automations/<id>`) in writable roots alongside the workspace, `.git`, and `C:\\tmp`. Behaviour under `read-only` and without owner step 2 verification remains unverified."
+    }
+  ]
+}

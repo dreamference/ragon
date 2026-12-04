@@ -1,0 +1,33 @@
+# Upstream-shaped standalone `automation.toml` fixture for format-preserving round-trip tests
+# (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §1.2 rows 22-28, §3.1, §6.3).
+#
+# Phase 0 key status (public issue reports on openai/codex; owner step 2 files not supplied):
+# - Settled from verbatim TOML dumps (issue-report tier, unverified against closed desktop source):
+#   version, id, kind, name, prompt, status, rrule, cwds, model, reasoning_effort,
+#   execution_environment ("local" | "worktree"), created_at, updated_at
+#   (openai/codex#19960, #20507, #21342, #23798, #26799, #30439, #33626, #36256, #39899, #41748).
+# - Unverified items not guessed as separate keys:
+#   * `destination = "thread"` on disk in heartbeat files (confirmed in `automation_update` tool
+#     input in #23798, #33371, #44998; absent from persisted heartbeat TOML snippet in #33371);
+#   * missing-`DTSTART` anchor rule in upstream's closed scheduler (#26633, #28433, #32304,
+#     #33626, #36500; when `DTSTART` is present, it is a leading line inside `rrule` per #41483, #48379);
+#   * collision-disambiguation suffix on upstream-generated `id` slugs (#36256, #41748, #32067);
+#   * Q10 fallback approval wait/UI when `requirements.toml` forbids `approval_policy = "never"` (#25229);
+#   * Q14 `memory.md` writable-root handling under `read-only` / `workspace-write` (#14742, #21714, #24360).
+version = 1
+id = "nightly-dependency-audit"
+kind = "cron"
+name = "Nightly dependency audit"
+prompt = "Audit Cargo.lock and pyproject.toml for security advisories; end with NO_FINDINGS when clean."
+status = "ACTIVE"
+rrule = "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0"
+cwds = ["/x/project"]
+model = "gpt-5.5"
+reasoning_effort = "medium"
+execution_environment = "worktree"
+created_at = 1785467926206
+updated_at = 1785467926206
+
+# Two unknown keys that format-preserving TOML edits (name, then status) must keep byte for byte (§6.3).
+unknown_upstream_flag = true
+unknown_upstream_meta = { channel = "preview", max_retries = 2 }

@@ -1,0 +1,25 @@
+# Upstream-shaped in-chat (`heartbeat`) `automation.toml` fixture
+# (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §1.2 rows 24, 26, 28, §3.1, §6.3).
+#
+# `target_thread_id` is persisted in `automation.toml` (openai/codex#23798, #33371, #59400).
+# UNVERIFIED (openai/codex#23798, #24294, #33371, #35601, #44998): `destination = "thread"` is
+# confirmed as an `automation_update` input argument resolving the calling thread, whereas no
+# public persisted `automation.toml` dump shows `destination` written on disk; left commented
+# rather than guessed, and preserved intact if encountered as an unknown key.
+version = 1
+id = "monitor-pr-review"
+kind = "heartbeat"
+name = "Monitor PR review"
+prompt = "Check open review comments on the current branch and summarize actionable items."
+status = "ACTIVE"
+rrule = "FREQ=MINUTELY;INTERVAL=15"
+model = "gpt-5.5"
+reasoning_effort = "medium"
+target_thread_id = "019f5836-8afe-7091-956e-219f62f903b1"
+# destination = "thread"  # unverified on disk (openai/codex#23798, #24294, #33371, #35601, #44998)
+created_at = 1784127472246
+updated_at = 1784127472246
+
+# Unknown keys kept byte for byte across edits (§3.1, §6.3).
+unknown_upstream_flag = false
+unknown_upstream_meta = { delivery = "inline" }
