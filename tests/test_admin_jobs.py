@@ -433,29 +433,23 @@ def test_pruning_continues_after_a_job_directory_error(
     record = AdminJobs.read(job_id)
     assert record is not None
     directory = AdminJobs.job_dir(job_id)
-    original_iterdir = Path.iterdir
-
-    def iterdir(path):
-        children = original_iterdir(path)
-        if path == directory:
-            return iter(sorted(children, key=lambda child: child.name))
-        return children
-
-    monkeypatch.setattr(Path, "iterdir", iterdir)
     stray = directory / "stray"
     if obstacle == "subdirectory":
         stray.mkdir()
         (stray / "keep").touch()
     else:
         stray.touch()
-        original_unlink = Path.unlink
+        original_unlink = os.unlink
+        identity = directory.stat().st_ino
 
-        def unlink(path, *, missing_ok=False):
-            if path == stray:
+        def unlink(path, *, dir_fd=None):
+            if path == stray or (
+                dir_fd is not None and path == stray.name and os.fstat(dir_fd).st_ino == identity
+            ):
                 raise PermissionError("test obstruction")
-            original_unlink(path, missing_ok=missing_ok)
+            original_unlink(path, dir_fd=dir_fd)
 
-        monkeypatch.setattr(Path, "unlink", unlink)
+        monkeypatch.setattr(os, "unlink", unlink)
     clock["t"] += timedelta(days=91)
     if via_start:
         newest = start()
@@ -472,7 +466,7 @@ def test_pruning_continues_after_a_job_directory_error(
         stray.rmdir()
     else:
         assert stray.is_file()
-        monkeypatch.setattr(Path, "unlink", original_unlink)
+        monkeypatch.setattr(os, "unlink", original_unlink)
 
     assert AdminJobs.prune() == [job_id]
     assert not directory.exists()
@@ -483,14 +477,14 @@ def test_pruning_continues_after_concurrent_job_removal(manager, clock, monkeypa
     older = finished_job(clock)
     clock["t"] += timedelta(seconds=1)
     directory = AdminJobs.job_dir(finished_job(clock)["id"])
-    original_rmdir = Path.rmdir
+    original_rmdir = os.rmdir
 
-    def rmdir(path):
-        if path == directory:
-            original_rmdir(path)
-        original_rmdir(path)
+    def rmdir(path, *, dir_fd=None):
+        if path in (directory, directory.name):
+            original_rmdir(path, dir_fd=dir_fd)
+        original_rmdir(path, dir_fd=dir_fd)
 
-    monkeypatch.setattr(Path, "rmdir", rmdir)
+    monkeypatch.setattr(os, "rmdir", rmdir)
     clock["t"] += timedelta(days=91)
     if via_start:
         newest = start()
@@ -503,30 +497,91 @@ def test_pruning_continues_after_concurrent_job_removal(manager, clock, monkeypa
     assert not directory.exists()
 
 
-def test_pruning_retries_after_final_directory_removal_fails(manager, clock, monkeypatch):
+@pytest.mark.parametrize("fail_recovery", [False, True])
+def test_pruning_retries_after_final_directory_removal_fails(
+    manager, clock, monkeypatch, fail_recovery
+):
     job_id = finished_job(clock)["id"]
     record = AdminJobs.read(job_id)
     assert record is not None
     directory = AdminJobs.job_dir(job_id)
     stray = directory / "stray"
-    original_rmdir = Path.rmdir
+    original_rmdir = os.rmdir
+    original_replace = os.replace
 
-    def rmdir(path):
-        if path == directory:
+    def rmdir(path, *, dir_fd=None):
+        if path in (directory, directory.name):
             stray.touch()
-        original_rmdir(path)
+        original_rmdir(path, dir_fd=dir_fd)
+
+    def replace(src, dst, **kwargs):
+        if dst in (directory / "record.json", "record.json"):
+            raise PermissionError("test recovery failure")
+        original_replace(src, dst, **kwargs)
 
     clock["t"] += timedelta(days=91)
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "rmdir", rmdir)
+        patch.setattr(os, "rmdir", rmdir)
+        if fail_recovery:
+            patch.setattr(os, "replace", replace)
         assert AdminJobs.prune() == []
 
     assert stray.is_file()
     assert AdminJobs.records() == [record]
+    assert AdminJobs.status(job_id) == record
     stray.unlink()
 
     assert AdminJobs.prune() == [job_id]
     assert not directory.exists()
+    assert not list(AdminJobs.jobs_dir().iterdir())
+
+
+def test_pruning_does_not_follow_a_job_directory_substituted_during_removal(
+    manager, clock, monkeypatch, tmp_path
+):
+    job_id = finished_job(clock)["id"]
+    record = AdminJobs.read(job_id)
+    directory = AdminJobs.job_dir(job_id)
+    parked = tmp_path / "original"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = tmp_path / "target"
+    target.write_text("untouched")
+    target.chmod(0o644)
+    staging = outside / f".record.json.{os.getpid()}.tmp"
+    staging.symlink_to(target)
+    original_rmdir = os.rmdir
+
+    def rmdir(path, *, dir_fd=None):
+        if path in (directory, directory.name):
+            directory.rename(parked)
+            directory.symlink_to(outside, target_is_directory=True)
+        original_rmdir(path, dir_fd=dir_fd)
+
+    clock["t"] += timedelta(days=91)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rmdir", rmdir)
+        assert AdminJobs.prune() == []
+
+    assert target.read_text() == "untouched"
+    assert target.stat().st_mode & 0o777 == 0o644
+    assert list(outside.iterdir()) == [staging]
+    assert staging.is_symlink()
+    assert AdminJobs.records() == [record]
+    assert AdminJobs.prune() == []
+    assert directory.is_symlink()
+
+    directory.unlink()
+    directory.mkdir()
+    assert AdminJobs.prune() == []
+    assert directory.is_dir()
+    assert AdminJobs.records() == [record]
+    directory.rmdir()
+
+    parked.rename(directory)
+    assert AdminJobs.prune() == [job_id]
+    assert not directory.exists()
+    assert not list(AdminJobs.jobs_dir().iterdir())
 
 
 def test_the_log_keeps_its_end_under_the_cap(manager):

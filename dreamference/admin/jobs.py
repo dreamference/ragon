@@ -20,9 +20,10 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, TypeVar, cast
@@ -30,6 +31,7 @@ from typing import Any, Final, TypeVar, cast
 from dreamference.config.file_lock import FileLock
 
 JOB_ID: Final[re.Pattern] = re.compile(r"[0-9a-f]{16}")
+PRUNE_RECORD: Final[re.Pattern[str]] = re.compile(r"\.prune-([0-9a-f]{16})-[0-9]+-[0-9]+")
 NODE_ID: Final[re.Pattern] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 UNIT_PREFIX: Final[str] = "ragon-admin-job@"
 UNIT_TEMPLATE: Final[str] = "ragon-admin-job@.service"
@@ -306,11 +308,51 @@ class AdminJobs:
         Returns:
             Optional[Dict[str, Any]]: Its record, or None.
         """
+        if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+            return None
         try:
-            record = json.loads((cls.job_dir(job_id) / RECORD_FILE).read_text())
+            with cls._directory_fd(cls.jobs_dir()) as store_fd:
+                entry = cls._job_at(store_fd, job_id)
+                if entry is not None:
+                    return entry[0]
+                return cls._pending_record(store_fd, job_id)
+        except OSError:
+            return None
+
+    @classmethod
+    def _pending_record(cls, store_fd: int, job_id: str) -> dict[str, Any] | None:
+        for name in os.listdir(store_fd):
+            match = PRUNE_RECORD.fullmatch(name)
+            if match and match[1] == job_id:
+                record = cls._read_record_at(store_fd, name, job_id)
+                if record and record.get("state") in FINAL_STATES:
+                    return record
+        return None
+
+    @staticmethod
+    @contextmanager
+    def _directory_fd(path: Path | str, *, dir_fd: int | None = None) -> Iterator[int]:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        try:
+            yield descriptor
+        finally:
+            os.close(descriptor)
+
+    @staticmethod
+    def _read_record_at(directory: int, name: str, job_id: str) -> dict[str, Any] | None:
+        try:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            descriptor = os.open(name, flags, dir_fd=directory)
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    return None
+                with os.fdopen(descriptor, closefd=False) as handle:
+                    record = json.load(handle)
+            finally:
+                os.close(descriptor)
         except (OSError, ValueError):
             return None
-        return record if isinstance(record, dict) else None
+        return record if isinstance(record, dict) and record.get("id") == job_id else None
 
     @classmethod
     def write(cls, record: Mapping[str, Any]) -> None:
@@ -320,11 +362,6 @@ class AdminJobs:
             record: The job's record.
         """
         directory = cls.private_dir(cls.job_dir(record["id"]))
-        cls._write_record(directory, record)
-
-    @classmethod
-    def _write_record(cls, directory: Path, record: Mapping[str, Any]) -> None:
-        """Atomically writes the record in an existing job directory."""
         staging = directory / f".{RECORD_FILE}.{os.getpid()}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         with os.fdopen(cls.private_open(staging, flags), "w") as handle:
@@ -356,14 +393,49 @@ class AdminJobs:
     @classmethod
     def records(cls) -> list[dict[str, Any]]:
         """Returns: List[Dict[str, Any]]: Every readable record on this node, newest first."""
-        directory = cls.jobs_dir()
-        found = []
-        for child in directory.iterdir() if directory.is_dir() else []:
-            if JOB_ID.fullmatch(child.name):
-                record = cls.read(child.name)
+        try:
+            with cls._directory_fd(cls.jobs_dir()) as store_fd:
+                history, _ = cls._history_at(store_fd)
+                return [record for record, _ in history]
+        except OSError:
+            return []
+
+    @staticmethod
+    def _prune_name(job_id: str, identity: os.stat_result) -> str:
+        return f".prune-{job_id}-{identity.st_dev}-{identity.st_ino}"
+
+    @classmethod
+    def _job_at(cls, store_fd: int, job_id: str) -> tuple[dict[str, Any], str] | None:
+        try:
+            with cls._directory_fd(job_id, dir_fd=store_fd) as job_fd:
+                record = cls._read_record_at(job_fd, RECORD_FILE, job_id)
                 if record:
-                    found.append(record)
-        return sorted(found, key=lambda record: str(record.get("started", "")), reverse=True)
+                    return record, cls._prune_name(job_id, os.fstat(job_fd))
+        except OSError:
+            return None
+        return None
+
+    @classmethod
+    def _history_at(cls, store_fd: int) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
+        """Return the sorted history and each job's inode-bound prune record name."""
+        records: dict[str, tuple[dict[str, Any], str]] = {}
+        pending: dict[str, tuple[dict[str, Any], str]] = {}
+        for name in os.listdir(store_fd):
+            match = PRUNE_RECORD.fullmatch(name)
+            if match:
+                record = cls._read_record_at(store_fd, name, match[1])
+                if record and record.get("state") in FINAL_STATES:
+                    pending[match[1]] = (record, name)
+            elif JOB_ID.fullmatch(name):
+                entry = cls._job_at(store_fd, name)
+                if entry:
+                    records[name] = entry
+        # A pending record owns this ID until the original directory has been removed.
+        records.update(pending)
+        history = sorted(
+            records.values(), key=lambda entry: str(entry[0].get("started", "")), reverse=True
+        )
+        return history, set(pending)
 
     @staticmethod
     def redact(
@@ -869,26 +941,64 @@ class AdminJobs:
         Returns:
             List[str]: The ids removed.
         """
-        removed = []
-        for record in cls.expired(cls.records(), cls.now()):
-            directory = cls.job_dir(record["id"])
+        try:
+            with cls._directory_fd(cls.jobs_dir()) as store_fd:
+                history, pending = cls._history_at(store_fd)
+                records = [record for record, _ in history]
+                to_remove = {record["id"] for record in cls.expired(records, cls.now())} | pending
+                return [
+                    record["id"]
+                    for record, name in history
+                    if record["id"] in to_remove and cls._prune_job(store_fd, name, record)
+                ]
+        except OSError:
+            return []
+
+    @classmethod
+    def _prune_job(cls, store_fd: int, pending: str, record: Mapping[str, Any]) -> bool:
+        job_id = record["id"]
+        try:
             try:
-                children = (child for child in directory.iterdir() if child.name != RECORD_FILE)
-                for child in children:
-                    child.unlink(missing_ok=True)
-                # Keep the record readable so a later prune can retry a partial cleanup.
-                (directory / RECORD_FILE).unlink(missing_ok=True)
-                try:
-                    directory.rmdir()
-                except OSError:
-                    # Restore the record without recreating a directory removed concurrently.
-                    cls._write_record(directory, record)
-                    continue
-            except OSError:
-                # A stray directory or concurrent cleanup can prevent removal.
-                continue
-            removed.append(record["id"])
-        return removed
+                os.stat(job_id, dir_fd=store_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                # A previous prune may have removed the directory before dropping its record.
+                with suppress(FileNotFoundError):
+                    os.unlink(pending, dir_fd=store_fd)
+                return False
+            with cls._directory_fd(job_id, dir_fd=store_fd) as job_fd:
+                if cls._prune_name(job_id, os.fstat(job_fd)) != pending:
+                    return False
+                if not cls._stage_prune_at(store_fd, job_fd, pending, record):
+                    return False
+                current = os.stat(job_id, dir_fd=store_fd, follow_symlinks=False)
+                if cls._prune_name(job_id, current) != pending:
+                    return False
+                os.rmdir(job_id, dir_fd=store_fd)
+            with suppress(FileNotFoundError):
+                os.unlink(pending, dir_fd=store_fd)
+        except OSError:
+            # A stray directory, replacement or concurrent cleanup can prevent removal.
+            return False
+        return True
+
+    @classmethod
+    def _stage_prune_at(
+        cls, store_fd: int, job_fd: int, pending: str, record: Mapping[str, Any]
+    ) -> bool:
+        children = os.listdir(job_fd)
+        recorded = RECORD_FILE in children
+        directory, name = (job_fd, RECORD_FILE) if recorded else (store_fd, pending)
+        if cls._read_record_at(directory, name, record["id"]) != record:
+            return False
+        for child in children:
+            if child != RECORD_FILE:
+                with suppress(FileNotFoundError):
+                    os.unlink(child, dir_fd=job_fd)
+        # Move the existing record before rmdir. A failure leaves it readable through
+        # the store without rewriting through the job's name.
+        if recorded:
+            os.rename(RECORD_FILE, pending, src_dir_fd=job_fd, dst_dir_fd=store_fd)
+        return True
 
     # -- the primary's index ---------------------------------------------------------------------
 
