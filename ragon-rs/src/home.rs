@@ -46,15 +46,23 @@ const CARRY_OVER_DB_PREFIXES: &[&str] =
 ///
 /// An explicit `CODEX_HOME` is respected, so tests and users can still choose a folder.
 pub fn use_ragon_home(_command: clap::Command) {
-    use_ragon_home_with_guard(|| {
-        #[cfg(unix)]
-        crate::chat::exit_if_secondary_bridge_argv(_command, std::env::args_os());
-    });
+    #[cfg(unix)]
+    use_ragon_home_for_argv(_command, std::env::args_os(), &crate::chat::browse_primary_name);
+    #[cfg(not(unix))]
+    configure_ragon_home();
 }
 
-pub(crate) fn use_ragon_home_with_guard(guard: impl FnOnce()) {
-    // Refuse secondary bridges before home creation, migration, or helper setup.
-    guard();
+#[cfg(unix)]
+pub(crate) fn use_ragon_home_for_argv(
+    command: clap::Command,
+    argv: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) {
+    crate::chat::exit_if_secondary_bridge_argv(command, argv, browse);
+    configure_ragon_home();
+}
+
+fn configure_ragon_home() {
     // Refine mode's `--refine`/`--no-refine` become its variable here, for the same reason.
     crate::refine::export_flag();
     // The compatibility mode's `--compat` becomes its variable here too (compat.rs).
