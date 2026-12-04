@@ -6,11 +6,13 @@ Covers install.sh, `ragon-admin host`, and the builder on a machine that has no 
 test's own HOME. Nothing here runs sudo, docker, cargo or pip.
 """
 
+import fnmatch
 import gzip
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -21,6 +23,9 @@ import pytest
 
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.chat.desktop_runner import DesktopRunner
+from dreamference.node import fleet_bundle, node_provisioner
+from dreamference.node.fleet_bundle import FleetBundle
+from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.runner import codex_branded_builder
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from dreamference.runner.codex_installer import CodexInstaller
@@ -2948,6 +2953,128 @@ def test_a_node_install_stops_on_short_disk_before_the_model_and_no_model_only_w
     )
     assert warned.returncode == 0, warned.stdout + warned.stderr
     assert "more free disk" in warned.stdout
+
+
+@pytest.mark.parametrize("tamper", [False, True])
+def test_checkout_provision_checks_the_copied_fit_script(
+    tmp_path, monkeypatch, release_server, tamper
+):
+    installed_bin = tmp_path / "source" / "bin"
+    installed_bin.mkdir(parents=True)
+    for name in ("ragon", "codex-code-mode-host"):
+        (installed_bin / name).write_bytes(b"#!/bin/sh\n")
+    monkeypatch.setattr(codex_branded_builder, "INSTALL_DIR", str(installed_bin.parent))
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: True))
+    monkeypatch.setattr(fleet_bundle, "BUNDLE_ROOT", str(tmp_path / "bundles"))
+    monkeypatch.setattr(FleetBundle, "target", classmethod(lambda cls: TARGET))
+
+    run = subprocess.run
+
+    def wheel(argv, **kwargs):
+        if argv[1:4] != ["-m", "pip", "wheel"]:
+            return run(argv, **kwargs)
+        staging = Path(argv[argv.index("-w") + 1])
+        (staging / "dreamference-9.9.9-py3-none-any.whl").write_bytes(b"a wheel")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with monkeypatch.context() as build:
+        build.setattr(fleet_bundle.subprocess, "run", wheel)
+        bundle = FleetBundle.build()
+    assert bundle is not None
+
+    remote = tmp_path / "remote"
+    monkeypatch.setattr(node_provisioner, "REMOTE_BUNDLE_DIR", str(remote))
+    monkeypatch.setattr(NodeProvisioner, "_reprobe", lambda *args: True)
+    server = release_server({})
+    home = tmp_path / "node"
+    home.mkdir()
+
+    class Session:
+        def rsync(self, source, destination):
+            shutil.copytree(source, destination)
+            if tamper:
+                (Path(destination) / "fit.sh").write_text('touch "$HOME/fit-ran"\n')
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        def run(self, command, **kwargs):
+            shell, installer, *args = shlex.split(command)
+            assert shell == "bash"
+            self.result = run_install(
+                home,
+                server,
+                *args,
+                installer=installer,
+                env_extra={"RAGON_FIT_FIXTURES": str(FIT_FIXTURES / "gb10-linux")},
+            )
+            return self.result
+
+    provisioner = NodeProvisioner(["test-node"], {})
+    provisioner.bundle = bundle
+    provisioner.results["test-node"] = {"done": []}
+    session = Session()
+    assert provisioner._step_install("test-node", session) is not tamper, (
+        session.result.stdout + session.result.stderr
+    )
+    if tamper:
+        assert "does not match its checksum in the checkout installer" in session.result.stderr
+        assert nothing_installed(home)
+        assert not (home / "fit-ran").exists()
+    else:
+        assert "fit: full node" in session.result.stdout.splitlines()[0]
+        assert (home / ".local/bin/ragon-admin").is_symlink()
+    assert not server.requests
+
+
+def test_a_release_fleet_bundle_refreshes_incomplete_caches_and_installs_offline(
+    tmp_path, monkeypatch, release_server
+):
+    bundleroot = tmp_path / "bundles"
+    cache = bundleroot / "bundle-v9.9.9"
+    cache.mkdir(parents=True)
+    (cache / f"ragon-{TARGET}.sha256sums").write_text("incomplete download\n")
+    assets = node_release()
+    assets["install.sh"] = Path(KEYS["installer"]).read_bytes()
+    sign(assets)
+    monkeypatch.setattr(fleet_bundle, "BUNDLE_ROOT", str(bundleroot))
+    monkeypatch.setattr(FleetBundle, "target", classmethod(lambda cls: TARGET))
+    downloads = []
+
+    def download(argv, **kwargs):
+        downloads.append(argv)
+        destination = Path(argv[argv.index("-D") + 1])
+        patterns = [argv[index + 1] for index, value in enumerate(argv) if value == "-p"]
+        for name, body in assets.items():
+            if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+                (destination / name).write_bytes(body)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with monkeypatch.context() as fetch:
+        fetch.setattr(fleet_bundle.shutil, "which", lambda name: "/usr/bin/gh")
+        fetch.setattr(fleet_bundle.subprocess, "run", download)
+        assert FleetBundle.build("release=9.9.9") == cache
+        assert (cache / "fit.sh").read_bytes() == assets["fit.sh"]
+        (cache / "fit.sh").unlink()
+        assert FleetBundle.build("release=9.9.9") == cache
+        assert FleetBundle.build("release=9.9.9") == cache
+    assert len(downloads) == 2
+
+    server = release_server({})
+    result = run_install(
+        tmp_path,
+        server,
+        "--from",
+        str(cache),
+        "--role",
+        "node",
+        "--no-model",
+        "--no-host-setup",
+        "--no-advertise",
+        installer=cache / "install.sh",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fit: full node" in result.stdout.splitlines()[0]
+    assert (tmp_path / ".local/bin/ragon-admin").is_symlink()
+    assert not server.requests
 
 
 def test_a_release_without_fit_sh_is_installed_and_says_the_fit_was_not_checked(
