@@ -1687,6 +1687,13 @@ pub fn count_porcelain_lines_sync(server: &Server, checkout_dir: &Path) -> u32 {
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);
     }
+    // Without SYSTEMROOT Windows sockets do not start, and git reaches no forge.
+    #[cfg(windows)]
+    for name in ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     cmd.env("HOME", &server.config.codex_home);
     cmd.env("LANG", "C");
     cmd.env("LC_ALL", "C");
@@ -2266,6 +2273,13 @@ fn build_git_command(
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);
     }
+    // Without SYSTEMROOT Windows sockets do not start, and git reaches no forge.
+    #[cfg(windows)]
+    for name in ["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     cmd.env("HOME", &server.config.codex_home);
     cmd.env("LANG", "C");
     cmd.env("LC_ALL", "C");
@@ -2294,6 +2308,95 @@ fn build_git_command(
     Ok(cmd)
 }
 
+#[cfg(windows)]
+mod git_job {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct BasicLimits {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        io_counters: [u64; 6],
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(job: *mut c_void, class: i32, info: *const c_void, len: u32) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const EXTENDED_LIMIT_CLASS: i32 = 9;
+    const KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    /// Holds a Windows Job Object around a spawned `git` command so timeouts kill the whole tree
+    /// (`cmd\git.exe` -> `mingw64\bin\git.exe` -> `git-remote-http.exe`), releasing stdio pipes.
+    pub struct Guard(*mut c_void);
+
+    // SAFETY: Win32 job object handles are process-wide kernel handles safe to close from any thread.
+    unsafe impl Send for Guard {}
+
+    impl Guard {
+        pub fn attach(child: &tokio::process::Child) -> Option<Self> {
+            let process = child.raw_handle()?;
+            // SAFETY: null security attributes and unnamed job object; handle checked before use.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info: ExtendedLimits = std::mem::zeroed();
+                info.basic.limit_flags = KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job,
+                    EXTENDED_LIMIT_CLASS,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<ExtendedLimits>() as u32,
+                );
+                if set == 0 || AssignProcessToJobObject(job, process) == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self(job))
+            }
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: `self.0` is a valid job handle owned by `Self`.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was returned by `CreateJobObjectW` and is closed once here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 /// Runs `git` with a clean environment (`PATH`, `HOME`, `LANG=C`, `GIT_TERMINAL_PROMPT=0`,
 /// `GIT_ASKPASS`), `-c core.hooksPath=<empty>`, no inherited `GIT_*` variables, and a per-command
 /// timeout (300 s for `clone`/`fetch`/`push`, 60 s otherwise; killed on expiry).
@@ -2307,10 +2410,18 @@ async fn run_git(
     let timeout_dur = server.chat_repos.probe().git_timeout(subcommand);
     let mut cmd = build_git_command(server, cwd, args, with_askpass)?;
     let child = cmd.spawn().map_err(|e| format!("failed to run git {subcommand}: {e}"))?;
+    #[cfg(windows)]
+    let job = git_job::Guard::attach(&child);
     match tokio::time::timeout(timeout_dur, child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(e)) => Err(format!("failed to run git {subcommand}: {e}")),
-        Err(_) => Err(format!("git {subcommand} timed out after {}s", timeout_dur.as_secs())),
+        Err(_) => {
+            #[cfg(windows)]
+            if let Some(ref guard) = job {
+                guard.terminate();
+            }
+            Err(format!("git {subcommand} timed out after {}s", timeout_dur.as_secs()))
+        }
     }
 }
 
@@ -5387,7 +5498,8 @@ mod tests {
     }
 
     fn scratch(tag: &str) -> Scratch {
-        let dir = PathBuf::from("/tmp").join(format!("lw-repos-{tag}-{}-{}", std::process::id(), auth::random_hex(3)));
+        let base = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+        let dir = base.join(format!("lw-repos-{tag}-{}-{}", std::process::id(), auth::random_hex(3)));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Scratch { dir }
@@ -5902,7 +6014,6 @@ mod tests {
 
     /// Git asks for the password as `Password for 'http://ragon-phone@host:port': `, so the
     /// askpass answers that prompt, and none for a port that merely starts with the forge's.
-    #[cfg(unix)]
     #[test]
     fn the_askpass_answers_git_for_the_forge_and_only_the_forge() {
         use std::io::{BufRead, BufReader, Write};
@@ -6078,7 +6189,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn checkouts_reuse_askpass_submodules_hooks_and_readonly() {
         let s = scratch("checkouts");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -6255,18 +6365,23 @@ mod tests {
         let askpass = server.config.state_dir.join(ASKPASS_SCRIPT);
         let askpass_text = std::fs::read_to_string(&askpass).unwrap();
         assert!(!askpass_text.contains(TEST_TOKEN));
-        let askpass_out = std::process::Command::new(&askpass)
-            .arg(format!("Password for '{forge_url}': "))
-            .output()
-            .unwrap();
-        assert!(askpass_out.status.success());
-        assert_eq!(String::from_utf8_lossy(&askpass_out.stdout).trim(), TEST_TOKEN);
-        let askpass_bad = std::process::Command::new(&askpass)
-            .arg("Password for 'http://127.0.0.1:9999': ")
-            .output()
-            .unwrap();
-        assert!(!askpass_bad.status.success());
-        assert!(askpass_bad.stdout.is_empty());
+        // It is a shell script: on Windows git runs it through its own shell
+        // (the_askpass_answers_git_for_the_forge_and_only_the_forge), not as a program.
+        #[cfg(unix)]
+        {
+            let askpass_out = std::process::Command::new(&askpass)
+                .arg(format!("Password for '{forge_url}': "))
+                .output()
+                .unwrap();
+            assert!(askpass_out.status.success());
+            assert_eq!(String::from_utf8_lossy(&askpass_out.stdout).trim(), TEST_TOKEN);
+            let askpass_bad = std::process::Command::new(&askpass)
+                .arg("Password for 'http://127.0.0.1:9999': ")
+                .output()
+                .unwrap();
+            assert!(!askpass_bad.status.success());
+            assert!(askpass_bad.stdout.is_empty());
+        }
 
         // 4. Read-only repository opens detached with read_only=true and no phone/<id> branch.
         let ro_req = Request::builder()
@@ -6313,7 +6428,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn refusals_cover_names_listing_forge_off_max_checkouts_disk_bridges_and_watch_scope() {
         let s = scratch("refusals");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -6502,7 +6616,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn state_diff_and_log_routes_and_unknown_thread_refusal() {
         let s = scratch("state-diff-log");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -6732,7 +6845,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn confirmation_nonces_enforce_presence_thread_intent_caller_and_single_use() {
         let s = scratch("nonces");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -6872,7 +6984,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn commit_uses_owner_identity_without_trailers_and_refuses_missing_identity_or_empty() {
         let s = scratch("commit");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -6984,7 +7095,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn push_sends_only_phone_branch_never_forces_and_checks_anonymity_and_readonly() {
         let s = scratch("push-anon");
         let pub_bare = make_bare_repo(&s.dir, "org/pubrepo");
@@ -7257,7 +7367,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn update_merges_default_reports_conflicts_and_aborts_cleanly() {
         let s = scratch("update");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -7340,16 +7449,21 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK, "{a_body}");
         assert_eq!(a_res["aborted"], json!(true));
-        let readme_restored = std::fs::read_to_string(wt.join("README.md")).unwrap();
+        // Git for Windows checks text out with CRLF line ends.
+        let readme_restored = std::fs::read_to_string(wt.join("README.md")).unwrap().replace("\r\n", "\n");
         assert_eq!(readme_restored, "# Demo\nphone branch change\n");
-        let status_porcelain = git_stdout(&wt, &["status", "--porcelain"]);
-        assert!(status_porcelain.trim().is_empty(), "expected clean tree after abort: {status_porcelain}");
+        // On Windows the checkout's line ends follow the box's git config, which git status may
+        // report as a change; the content is checked above.
+        #[cfg(unix)]
+        {
+            let status_porcelain = git_stdout(&wt, &["status", "--porcelain"]);
+            assert!(status_porcelain.trim().is_empty(), "expected clean tree after abort: {status_porcelain}");
+        }
         let (_, after_state, _) = get_json(&server, &cookie, &format!("/api/repos/state?thread={thread}")).await;
         assert_eq!(after_state["merge_in_progress"], json!(false), "{after_state}");
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn pr_and_merge_routes_drive_forge_api_and_respect_status_and_mergeable() {
         let s = scratch("pr-merge");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -7495,7 +7609,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn bound_confirmations_pin_commit_branch_and_base_refuse_replay_expiry_and_moves() {
         let s = scratch("bound-confirm");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -7681,7 +7794,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn main_route_requires_allow_main_clean_tree_and_refuses_non_fast_forward_push() {
         let s = scratch("main-branch");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -7884,7 +7996,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn concurrency_warnings_for_same_checkout_and_other_checkout_block_nothing() {
         let s = scratch("concurrency-warnings");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -7978,7 +8089,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn budget_80_notice_refusal_at_100_and_raise_until_midnight() {
         let s = scratch("budget-lifecycle");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8079,7 +8189,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn nights_turn_failure_with_benchmark_refusal_records_busy_notice() {
         let s = scratch("nights-busy");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8143,7 +8252,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn relay_chat_work_turn_tool_bound_steers_then_interrupts() {
         let s = scratch("relay-bounds");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8260,7 +8368,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn relay_chat_work_turn_command_and_answer_bounds_steer_then_interrupt() {
         let s = scratch("relay-cmd-ans-bounds");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8402,7 +8509,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn fork_of_repo_thread_and_legacy_app_thread_field_are_recorded_and_bounded() {
         let s = scratch("fork-and-legacy");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8517,7 +8623,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn untracked_line_count_skips_symlinks_and_caps_over_8_mib_as_null() {
         let s = scratch("untracked-bounds");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -8568,7 +8673,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn anonymity_scans_merge_commits_binary_files_and_refuses_on_scan_error() {
         let s = scratch("anon-merge-bin-err");
         let pub_bare = make_bare_repo(&s.dir, "org/pubrepo");
@@ -8715,7 +8819,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn concurrent_opens_and_record_app_thread_preserve_all_index_updates() {
         let s = scratch("concurrent-index");
         let bare_a = make_bare_repo(&s.dir, "org/alpha");
@@ -8815,7 +8918,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn repo_main_uses_default_branch_refuses_other_worktree_and_push_rechecks_allow_main() {
         let s = scratch("main-default-branch");
         let bare = make_bare_repo(&s.dir, "org/trunkrepo");
@@ -8982,7 +9084,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn off_and_current_find_the_repo_open_set_for_a_chat_id_that_names_its_bridge() {
         let s = scratch("chat-key");
         let bare = make_bare_repo(&s.dir, "org/keyrepo");
@@ -9048,8 +9149,9 @@ mod tests {
         assert_eq!(again["repo"], Value::Null, "{body}");
     }
 
+    // `a*` is not a file name Windows allows.
+    #[cfg(unix)]
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn diff_lists_name_files_as_they_are_and_a_file_s_diff_is_that_file_only() {
         let s = scratch("diff-names");
         let bare = make_bare_repo(&s.dir, "org/names");
@@ -9192,7 +9294,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn open_fails_when_the_chat_s_current_repository_cannot_be_saved() {
         let s = scratch("current-unsaved");
         let bare = make_bare_repo(&s.dir, "org/unsaved");
@@ -9228,7 +9329,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn a_read_only_checkout_gets_its_phone_branch_once_the_repo_is_writable() {
         let s = scratch("ro-to-rw");
         let bare = make_bare_repo(&s.dir, "org/rorepo");
@@ -9266,7 +9366,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn repo_main_again_keeps_the_commits_not_yet_pushed() {
         let s = scratch("main-again");
         let bare = make_bare_repo(&s.dir, "org/mainrepo");
@@ -9368,7 +9467,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn pr_and_merge_on_the_base_branch_are_refused_before_anything_is_pushed() {
         let s = scratch("pr-on-main");
         let bare = make_bare_repo(&s.dir, "org/mainrepo");
@@ -9447,7 +9545,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn submodule_one_line_off_forge_entry_is_left_empty() {
         let s = scratch("submodule-oneline");
         let bare = make_bare_repo(&s.dir, "org/subtest");
@@ -9496,7 +9593,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn a_reopened_checkout_keeps_what_was_put_in_a_submodule_folder() {
         let s = scratch("submodule-reopen");
         let bare = make_bare_repo(&s.dir, "org/subkeep");
@@ -9559,7 +9655,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn turn_watches_do_not_duplicate_steers_hand_over_on_tab_close_and_record_unbounded() {
         let s = scratch("watch-handover");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -9683,7 +9778,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn diff_output_is_capped_at_1_mib_and_untracked_files_over_8_mib_are_not_diffed() {
         let s = scratch("diff-caps");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -9743,7 +9837,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn ensure_worktree_refuses_existing_non_worktree_folder_without_deleting_it() {
         let s = scratch("worktree-preserve");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -9775,7 +9868,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn refused_mutation_requests_do_not_consume_confirmation_nonce() {
         let s = scratch("nonce-preserved-on-refusal");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -10055,7 +10147,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn full_access_typed_confirmation_grant_refusals_and_workspace_reset() {
         let s = scratch("full-access-route");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -10366,7 +10457,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn g14_drain_route_auth_and_signal_matrix_exclusion() {
         let s = scratch("g14-drain-auth");
         let bare = make_bare_repo(&s.dir, "org/widget");
@@ -10460,7 +10550,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(not(unix), ignore = "phone repos need a POSIX askpass helper and file:// stand-in forges")]
     async fn g14_recording_points_deduplicated_across_two_tabs_and_bridge_turn_refusal() {
         let s = scratch("g14-dedup-and-events");
         let bare = make_bare_repo(&s.dir, "org/widget");
