@@ -4,20 +4,20 @@
 //! Each source runs the same checks in the same order and stops at the first red: the destination
 //! exists; it is a mount when it should be (first, because an unmounted mount point is an empty
 //! folder on the root disk); it is readable and not empty; the newest entry is young enough; it is
-//! larger than zero; there is room for two more. Only names, sizes and times are read: nothing is
-//! opened, no key or passphrase is touched and no backup tool runs. A destination on a network
-//! mount is read through a child process with a deadline.
+//! larger than zero; there is room for two more. The probe reads names, sizes and times without
+//! opening backup data, touching keys or running a backup tool. A worker probes each destination
+//! under a deadline so an uncertain path cannot block the monitor.
 
 use crate::child_probe::{DEADLINE, MountProbes};
 use crate::fleet_config::FleetConfig;
-use crate::host::{BackupEntries, Host};
+use crate::host::{BackupEntries, BackupTree, Host, PathStat};
 use crate::{Item, State, Weight};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::path::Path;
-use std::time::Instant;
+use std::path::{Component, Path};
+use std::time::Duration;
 
 const HOUR: u64 = 3600;
 /// The forge backs up nightly (`ragon-forge-backup.timer`).
@@ -209,11 +209,47 @@ pub fn mount_of<'a>(table: &'a [MountEntry], path: &str) -> Option<&'a MountEntr
         .max_by_key(|m| (m.point.len(), is_network_fs(&m.fstype)))
 }
 
-/// The network mount containing a source, decided without accessing the destination.
-fn network_mount<'a>(table: &'a [MountEntry], source: &Source) -> Option<&'a str> {
-    mount_of(table, &source.path)
-        .filter(|m| is_network_fs(&m.fstype))
+fn read_mount_table(host: &dyn Host) -> io::Result<Vec<MountEntry>> {
+    let table = parse_mountinfo(&host.read_file("/proc/self/mountinfo")?);
+    if table.iter().any(|entry| entry.point == "/") {
+        Ok(table)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+/// A mount key decided without filesystem I/O. Use the first network mount on the path,
+/// since reaching a mount nested below it may also need that share to answer.
+fn probe_mount<'a>(table: &'a [MountEntry], source: &Source) -> Option<&'a str> {
+    let path = Path::new(&source.path);
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    table
+        .iter()
+        .filter(|m| is_network_fs(&m.fstype) && path.starts_with(&m.point))
+        .min_by_key(|m| m.point.len())
+        .or_else(|| mount_of(table, &source.path))
         .map(|m| m.point.as_str())
+}
+
+fn unknown(source: &Source, detail: &str) -> Item {
+    Item::new(&item_name(source), State::Unknown, Weight::Item, detail)
+        .with_values(json!({"origin": source.origin, "path": source.path}))
+}
+
+pub(crate) fn probe_group(host: &dyn Host, mount: &str, sources: &[Source]) -> Vec<Item> {
+    let table = read_mount_table(host);
+    sources
+        .iter()
+        .map(|source| match table.as_deref() {
+            Ok(table) if probe_mount(table, source) == Some(mount) => {
+                probe_source(host, source, table)
+            }
+            Ok(_) => unknown(source, "the destination mount changed before the probe"),
+            Err(_) => unknown(source, "the mount table cannot be read"),
+        })
+        .collect()
 }
 
 fn red(source: &Source, why: impl Into<String>) -> Item {
@@ -240,10 +276,33 @@ pub fn allowed_age(every_secs: u64) -> u64 {
     every_secs + every_secs / 10 + 2 * HOUR
 }
 
+struct BackupWalk<'a> {
+    tree: &'a dyn BackupTree,
+    nested_mounts: Vec<&'a Path>,
+}
+
+impl BackupWalk<'_> {
+    fn contains(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        !self
+            .nested_mounts
+            .iter()
+            .any(|mount| path.starts_with(mount))
+    }
+
+    fn stat(&self, path: &str) -> io::Result<Option<PathStat>> {
+        if self.contains(path) {
+            self.tree.stat(path)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 /// Size of the regular files in a snapshot. Running out of budget or losing access leaves the
 /// size unknown, since reporting a partial sum could make the capacity check pass falsely.
 fn snapshot_size(
-    host: &dyn Host,
+    walk: &BackupWalk<'_>,
     path: &str,
     depth: usize,
     remaining: &mut usize,
@@ -253,8 +312,9 @@ fn snapshot_size(
             "snapshot exceeds the directory depth limit",
         ));
     }
-    let names = host
-        .backup_entries(path)?
+    let names = walk
+        .tree
+        .entries(path)?
         .take(*remaining + 1)
         .collect::<io::Result<Vec<_>>>()?;
     *remaining = remaining
@@ -262,8 +322,8 @@ fn snapshot_size(
         .ok_or_else(|| io::Error::other("snapshot exceeds the entry limit"))?;
     names.into_iter().try_fold(0_u64, |total, name| {
         let child = format!("{path}/{name}");
-        let bytes = match host.stat_path(&child)? {
-            Some(st) if st.is_dir => snapshot_size(host, &child, depth - 1, remaining)?,
+        let bytes = match walk.stat(&child)? {
+            Some(st) if st.is_dir => snapshot_size(walk, &child, depth - 1, remaining)?,
             Some(st) => st.size,
             None => 0,
         };
@@ -283,7 +343,7 @@ struct Newest {
 
 impl Newest {
     /// When timestamps match, use the larger backup.
-    fn size(self, host: &dyn Host, dir: &str) -> io::Result<u64> {
+    fn size(self, walk: &BackupWalk<'_>) -> io::Result<u64> {
         if self.too_many_snapshots {
             return Err(io::Error::other("newest snapshots exceed the entry limit"));
         }
@@ -291,8 +351,7 @@ impl Newest {
         self.snapshots
             .into_iter()
             .try_fold(self.largest_file, |largest, name| {
-                let bytes =
-                    snapshot_size(host, &format!("{dir}/{name}"), MAX_DEPTH, &mut remaining)?;
+                let bytes = snapshot_size(walk, &name, MAX_DEPTH, &mut remaining)?;
                 Ok(largest.max(bytes))
             })
     }
@@ -300,20 +359,21 @@ impl Newest {
 
 /// Find the newest timestamp before inspecting the contents of any snapshot.
 fn newest(
-    host: &dyn Host,
+    walk: &BackupWalk<'_>,
     source: &Source,
     names: BackupEntries<'_>,
 ) -> io::Result<(bool, Option<Newest>)> {
-    let dir = source.path.trim_end_matches('/');
     let mut has_entries = false;
     let mut newest: Option<Newest> = None;
     for name in names {
         let name = name?;
-        if source.origin == Origin::Forge && name.starts_with(".receiving-") {
+        if (source.origin == Origin::Forge && name.starts_with(".receiving-"))
+            || !walk.contains(&name)
+        {
             continue;
         }
         has_entries = true;
-        let Some(st) = host.stat_path(&format!("{dir}/{name}"))? else {
+        let Some(st) = walk.tree.stat(&name)? else {
             continue;
         };
         let latest = newest.get_or_insert_with(Newest::default);
@@ -348,28 +408,36 @@ fn no_receipts(source: &Source) -> Item {
 
 /// Probes one source: the six checks in order, stopping at the first red. A bare automount is
 /// checked before stat so the probe can report it without triggering the mount.
-pub(crate) fn probe_source(host: &dyn Host, source: &Source) -> Item {
+fn probe_source(host: &dyn Host, source: &Source, table: &[MountEntry]) -> Item {
     let dest = &source.path;
-    let mount = source.mount.then(|| {
-        let table = parse_mountinfo(&host.read_file("/proc/self/mountinfo")?);
-        let mounted = table
-            .iter()
-            .any(|m| Path::new(&m.point) == Path::new(dest) && m.fstype != "autofs");
-        let autofs = mount_of(&table, dest).is_some_and(|m| m.fstype == "autofs");
-        Ok::<_, io::Error>((mounted, autofs))
-    });
-    if matches!(&mount, Some(Ok((false, true)))) {
+    let mount = mount_of(table, dest);
+    let anchor = mount.map_or("/", |m| m.point.as_str());
+    let mounted = table
+        .iter()
+        .any(|m| Path::new(&m.point) == Path::new(dest) && m.fstype != "autofs");
+    if source.mount && !mounted && mount.is_some_and(|m| m.fstype == "autofs") {
         return red(source, format!("{dest} is not mounted"));
     }
-    // 1. The destination exists.
-    match host.stat_path(dest) {
-        Ok(Some(st)) if st.is_dir => {}
-        Ok(_) => return red(source, format!("{dest} is not a folder")),
+    // 1. The destination exists. Opening pins the directory for all subsequent reads.
+    let tree = match host.open_backup_tree(anchor, dest) {
+        Ok(tree) => tree,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if source.every_secs.is_none() {
                 return no_receipts(source);
             }
             return red(source, format!("destination {dest} is missing"));
+        }
+        Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) => {
+            return red(source, format!("{dest} is not a folder"));
+        }
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return unknown(source, "the destination path contains a symbolic link");
+        }
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            return unknown(
+                source,
+                "the destination mount changed before it could be opened",
+            );
         }
         Err(e) => {
             return red(
@@ -377,26 +445,25 @@ pub(crate) fn probe_source(host: &dyn Host, source: &Source) -> Item {
                 format!("destination {dest} unreadable: {}", e.kind()),
             );
         }
-    }
+    };
     // 2. A mount point is one. Check before reading any directory contents.
-    match mount {
-        Some(Ok((false, _))) => return red(source, format!("{dest} is not mounted")),
-        Some(Err(_)) => {
-            return Item::new(
-                &item_name(source),
-                State::Unknown,
-                Weight::Item,
-                "the mount table cannot be read",
-            );
-        }
-        _ => {}
+    if source.mount && !mounted {
+        return red(source, format!("{dest} is not mounted"));
     }
     // 3. Readable and not empty. A receive in progress is never a published copy.
-    let names = match host.backup_entries(dest) {
+    let walk = BackupWalk {
+        tree: tree.as_ref(),
+        nested_mounts: table
+            .iter()
+            .filter_map(|entry| Path::new(&entry.point).strip_prefix(dest).ok())
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .collect(),
+    };
+    let names = match tree.entries(".") {
         Ok(names) => names,
         Err(e) => return red(source, format!("{dest} unreadable: {}", e.kind())),
     };
-    let (has_entries, newest) = match newest(host, source, names) {
+    let (has_entries, newest) = match newest(&walk, source, names) {
         Ok(found) => found,
         Err(e) => {
             return red(
@@ -425,7 +492,7 @@ pub(crate) fn probe_source(host: &dyn Host, source: &Source) -> Item {
         );
     }
     // 5. Larger than zero.
-    let size = match newest.size(host, dest.trim_end_matches('/')) {
+    let size = match newest.size(&walk) {
         Ok(size) => size,
         Err(e) => {
             return Item::new(
@@ -446,15 +513,15 @@ pub(crate) fn probe_source(host: &dyn Host, source: &Source) -> Item {
         "age_secs": age,
         "newest_bytes": size,
     });
-    match host.statvfs(dest) {
-        Ok(fs) if size > fs.avail / 2 => {
+    match tree.available() {
+        Ok(avail) if size > avail / 2 => {
             return Item::new(
                 &item_name(source),
                 State::Degraded,
                 Weight::Item,
                 format!(
                     "room for fewer than two more backups ({} bytes free)",
-                    fs.avail
+                    avail
                 ),
             )
             .with_values(values);
@@ -487,37 +554,39 @@ pub fn probe(
     config: &FleetConfig,
     mounts: &mut MountProbes,
 ) -> Vec<Item> {
-    probe_until(host, node, admin, config, mounts, Instant::now() + DEADLINE)
+    probe_with_budget(host, node, admin, config, mounts, DEADLINE)
 }
 
-fn probe_until(
+fn probe_with_budget(
     host: &dyn Host,
     node: &str,
     admin: &[Source],
     config: &FleetConfig,
     mounts: &mut MountProbes,
-    deadline: Instant,
+    budget: Duration,
 ) -> Vec<Item> {
     let (sources, discovery_error) = sources(host, node, admin, config);
-    let table = host
-        .read_file("/proc/self/mountinfo")
-        .map(|text| parse_mountinfo(&text));
+    let table = read_mount_table(host);
     let mut groups = BTreeMap::<String, Vec<_>>::new();
     let mut items = vec![None; sources.len()];
     for (index, source) in sources.into_iter().enumerate() {
         match table.as_deref() {
-            Ok(table) => match network_mount(table, &source) {
+            Ok(table) => match probe_mount(table, &source) {
                 Some(mount) => groups
                     .entry(mount.into())
                     .or_default()
                     .push((index, source)),
-                None => items[index] = Some(probe_source(host, &source)),
+                None => {
+                    items[index] = Some(unknown(
+                        &source,
+                        "the destination mount cannot be classified",
+                    ))
+                }
             },
-            // Refuse to touch a destination in-process when its mount cannot be classified.
-            Err(_) => groups.entry("/".into()).or_default().push((index, source)),
+            Err(_) => items[index] = Some(unknown(&source, "the mount table cannot be read")),
         }
     }
-    mounts.round(host, groups, &mut items, deadline);
+    mounts.round(host, groups, &mut items, budget);
     discovery_error
         .into_iter()
         .chain(
@@ -536,6 +605,11 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
     const GIB: u64 = 1 << 30;
+
+    fn probe_source(host: &dyn Host, source: &Source) -> Item {
+        let table = host.read_file("/proc/self/mountinfo").unwrap_or_default();
+        super::probe_source(host, source, &parse_mountinfo(&table))
+    }
 
     fn src(mount: bool, every: u64) -> Source {
         Source {
@@ -600,7 +674,7 @@ mod tests {
         // No destination metadata is available: the probe can reject the stub without it.
         let h = FakeHost::default().file("/proc/self/mountinfo", stub);
         assert_eq!(
-            network_mount(&parse_mountinfo(stub), &source),
+            probe_mount(&parse_mountinfo(stub), &source),
             Some("/mnt/bk")
         );
         assert!(probe_source(&h, &source).detail.contains("not mounted"));
@@ -611,7 +685,7 @@ mod tests {
         ] {
             let h = tree(GIB, 60).file("/proc/self/mountinfo", &table);
             assert_eq!(
-                network_mount(&parse_mountinfo(&table), &source),
+                probe_mount(&parse_mountinfo(&table), &source),
                 Some("/mnt/bk")
             );
             assert_eq!(probe_source(&h, &source).state, State::Ok);
@@ -622,7 +696,15 @@ mod tests {
     fn an_unreadable_mount_table_is_unknown_not_red() {
         let mut h = tree(GIB, 60);
         h.files.clear();
-        assert_eq!(probe_source(&h, &src(true, 86400)).state, State::Unknown);
+        let items = probe(
+            &h,
+            "n1",
+            &[src(true, 86400)],
+            &FleetConfig::default(),
+            &mut MountProbes::default(),
+        );
+        assert_eq!(items[0].state, State::Unknown);
+        assert!(h.backup_starts.borrow().is_empty());
     }
 
     #[test]
@@ -773,6 +855,7 @@ mod tests {
             ..FakeHost::default()
         }
         .file(FORGE_STATE, &json!({"role": role}).to_string())
+        .file("/proc/self/mountinfo", &mounted())
     }
 
     fn forge_items(host: &FakeHost) -> Vec<Item> {
@@ -993,27 +1076,27 @@ enabled = false
     }
 
     #[test]
-    fn network_mounts_are_named_for_the_child_probe() {
+    fn local_and_network_mounts_are_named_for_the_child_probe() {
         let table = parse_mountinfo(&mounted());
-        assert_eq!(network_mount(&table, &src(true, 86400)), Some("/mnt/bk"));
-        assert_eq!(network_mount(&table[..1], &src(true, 86400)), None);
+        assert_eq!(probe_mount(&table, &src(true, 86400)), Some("/mnt/bk"));
+        assert_eq!(probe_mount(&table[..1], &src(true, 86400)), Some("/"));
         let nested = Source {
             path: "/mnt//./bk/nested".into(),
             ..src(false, 86400)
         };
-        assert_eq!(network_mount(&table, &nested), Some("/mnt/bk"));
+        assert_eq!(probe_mount(&table, &nested), Some("/mnt/bk"));
     }
 
     #[test]
     fn a_hung_mount_keeps_its_child_and_turns_red_after_three_rounds() {
-        use std::time::Duration;
+        use std::time::Instant;
 
         assert_eq!(DEADLINE, Duration::from_secs(20));
         let mut host = tree(GIB, 60).file(
             "/proc/self/mountinfo",
             &format!("{}41 36 0:51 / /mnt/other rw - nfs4 srv:/y rw\n", mounted()),
         );
-        host.hung_backup = Some("/mnt/bk".into());
+        host.hung_backups = vec!["/mnt/bk".into()];
         let sources = [
             src(true, 86400),
             Source {
@@ -1028,13 +1111,13 @@ enabled = false
         let mut mounts = MountProbes::default();
         let round = |host: &FakeHost, mounts: &mut MountProbes| {
             let start = Instant::now();
-            let items = probe_until(
+            let items = probe_with_budget(
                 host,
                 "n1",
                 &sources,
                 &FleetConfig::default(),
                 mounts,
-                start + Duration::from_millis(100),
+                Duration::from_millis(100),
             );
             assert!(start.elapsed() < Duration::from_secs(2));
             items
@@ -1061,11 +1144,74 @@ enabled = false
         assert_eq!(host.backup_kills.get(), 1);
 
         host.reap_backup.set(true);
-        host.hung_backup = None;
+        host.hung_backups.clear();
         assert_eq!(round(&host, &mut mounts)[0].state, State::Ok);
         host.reap_backup.set(false);
-        host.hung_backup = Some("/mnt/bk".into());
+        host.hung_backups = vec!["/mnt/bk".into()];
         assert_eq!(round(&host, &mut mounts)[0].state, State::Unknown);
+    }
+
+    #[test]
+    fn mount_table_failure_never_starts_an_unclassified_worker() {
+        let mut host = tree(GIB, 60);
+        host.hung_backups.push("/mnt/bk".into());
+        let mut mounts = MountProbes::default();
+        let round = |host: &FakeHost, mounts: &mut MountProbes| {
+            probe_with_budget(
+                host,
+                "n1",
+                &[src(true, 86400)],
+                &FleetConfig::default(),
+                mounts,
+                Duration::from_millis(30),
+            )
+            .remove(0)
+        };
+
+        host.files.remove("/proc/self/mountinfo");
+        assert!(round(&host, &mut mounts).detail.contains("mount table"));
+        assert!(host.backup_starts.borrow().is_empty());
+        assert!(host.backup_stats.borrow().is_empty());
+        host = host.file("/proc/self/mountinfo", &mounted());
+        assert!(round(&host, &mut mounts).detail.contains("timed out"));
+
+        host = host.file("/proc/self/mountinfo", "invalid");
+        assert!(round(&host, &mut mounts).detail.contains("mount table"));
+        host = host.file("/proc/self/mountinfo", &mounted());
+        assert!(round(&host, &mut mounts).detail.contains("timed out"));
+        assert_eq!(*host.backup_starts.borrow(), [vec!["/mnt/bk"]]);
+    }
+
+    #[test]
+    fn mounted_entries_and_nested_mounts_are_skipped_before_metadata() {
+        let table = concat!(
+            "36 1 8:1 / / rw - ext4 /dev/sda1 rw\n",
+            "40 36 0:50 / /mnt/bk/share rw - nfs4 srv:/x rw\n",
+            "41 36 0:51 / /mnt/bk/snap/share rw - nfs4 srv:/y rw\n",
+        );
+        let mut host = tree(GIB, 60)
+            .file("/proc/self/mountinfo", table)
+            .dir("/mnt/bk", &["share", "snap"])
+            .stat("/mnt/bk/snap", true, 0, NOW - 60)
+            .dir("/mnt/bk/snap", &["copy", "share"])
+            .stat("/mnt/bk/snap/copy", false, GIB, NOW - 60);
+        for path in ["/mnt/bk/share", "/mnt/bk/snap/share"] {
+            host.stat_errors
+                .insert(path.into(), ErrorKind::PermissionDenied);
+        }
+        let items = probe(
+            &host,
+            "n1",
+            &[src(false, 86400)],
+            &FleetConfig::default(),
+            &mut MountProbes::default(),
+        );
+        assert_eq!(items[0].state, State::Ok, "{}", items[0].detail);
+        assert_eq!(items[0].values["newest_bytes"], GIB);
+        assert_eq!(
+            *host.backup_stats.borrow(),
+            ["/mnt/bk", "/mnt/bk/snap", "/mnt/bk/snap/copy"]
+        );
     }
 
     #[test]

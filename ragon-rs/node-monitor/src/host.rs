@@ -3,9 +3,11 @@
 
 use crate::backup::Source;
 use crate::child_probe::{self, ProbeChild};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -43,6 +45,13 @@ pub struct PathStat {
 
 pub type BackupEntries<'a> = Box<dyn Iterator<Item = io::Result<String>> + 'a>;
 
+/// A backup destination pinned inside its classified mount. Paths are relative to the destination.
+pub trait BackupTree {
+    fn stat(&self, path: &str) -> io::Result<Option<PathStat>>;
+    fn entries(&self, path: &str) -> io::Result<BackupEntries<'_>>;
+    fn available(&self) -> io::Result<u64>;
+}
+
 pub trait Host {
     fn read_file(&self, path: &str) -> io::Result<String>;
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput>;
@@ -63,18 +72,17 @@ pub trait Host {
     fn env(&self, _name: &str) -> Option<String> {
         None
     }
-    /// Metadata for a regular file or directory. Symlinks and special files return None.
-    fn stat_path(&self, _path: &str) -> io::Result<Option<PathStat>> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
     /// The first `n` bytes of a file and the file's size.
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)>;
     /// The names (not paths) in a directory, sorted.
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>>;
-    /// Stream unsorted backup names, reporting errors that make the listing incomplete.
-    fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>>;
-    /// Starts one worker for all backup sources on a network mount.
-    fn start_backup_probe(&self, _sources: &[Source]) -> io::Result<Box<dyn ProbeChild>> {
+    fn open_backup_tree(&self, mount: &str, path: &str) -> io::Result<Box<dyn BackupTree + '_>>;
+    /// Starts one worker for the destinations assigned to this mount.
+    fn start_backup_probe(
+        &self,
+        _mount: &str,
+        _sources: &[Source],
+    ) -> io::Result<Box<dyn ProbeChild>> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// Seconds since the Unix epoch.
@@ -141,8 +149,12 @@ pub struct RealHost {
 }
 
 impl Host for RealHost {
-    fn start_backup_probe(&self, sources: &[Source]) -> io::Result<Box<dyn ProbeChild>> {
-        child_probe::spawn(self, sources)
+    fn start_backup_probe(
+        &self,
+        mount: &str,
+        sources: &[Source],
+    ) -> io::Result<Box<dyn ProbeChild>> {
+        child_probe::spawn(self, mount, sources)
     }
 
     fn read_file(&self, path: &str) -> io::Result<String> {
@@ -218,20 +230,18 @@ impl Host for RealHost {
         std::env::var(name).ok()
     }
 
-    fn stat_path(&self, path: &str) -> io::Result<Option<PathStat>> {
-        let meta = std::fs::symlink_metadata(path)?;
-        if !meta.is_file() && !meta.is_dir() {
-            return Ok(None);
-        }
-        let mtime = meta
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        Ok(Some(PathStat {
-            is_dir: meta.is_dir(),
-            size: meta.len(),
-            mtime,
-        }))
+    fn open_backup_tree(&self, mount: &str, path: &str) -> io::Result<Box<dyn BackupTree + '_>> {
+        let relative = Path::new(path)
+            .strip_prefix(mount)
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        let anchor = backup_open(libc::AT_FDCWD, Path::new(mount), libc::O_DIRECTORY, 0)?;
+        let dir = backup_open(
+            anchor.as_raw_fd(),
+            relative,
+            libc::O_DIRECTORY,
+            libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV,
+        )?;
+        Ok(Box::new(RealBackupTree(dir)))
     }
 
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)> {
@@ -248,18 +258,6 @@ impl Host for RealHost {
             .collect();
         names.sort();
         Ok(names)
-    }
-
-    fn backup_entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
-        let entries = std::fs::read_dir(path)?.map(|entry| {
-            entry?.file_name().into_string().map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "directory entry name is not UTF-8",
-                )
-            })
-        });
-        Ok(Box::new(entries))
     }
 
     fn now_unix(&self) -> u64 {
@@ -300,5 +298,94 @@ mod tests {
     fn refuses_a_truncated_answer() {
         assert!(parse_http_response(b"HTTP/1.0 200 OK\r\n", Duration::ZERO).is_err());
         assert!(parse_http_response(b"garbage\r\n\r\n", Duration::ZERO).is_err());
+    }
+}
+
+// O_PATH pins a name without opening its data. Reject symlinks before following them, and
+// apply NO_XDEV below the mount anchor even if the mount table has changed since classification.
+fn backup_open(parent: RawFd, path: &Path, flags: i32, resolve: u64) -> io::Result<File> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_CLOEXEC | flags) as u64;
+    how.resolve = resolve | libc::RESOLVE_NO_SYMLINKS;
+    // SAFETY: name and how are valid for the duration of the syscall. On success it returns
+    // a new file descriptor, which File takes ownership of.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            parent,
+            name.as_ptr(),
+            &how,
+            std::mem::size_of_val(&how),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd as RawFd) })
+}
+
+struct RealBackupTree(File);
+
+impl RealBackupTree {
+    fn open(&self, path: &str, flags: i32) -> io::Result<File> {
+        backup_open(
+            self.0.as_raw_fd(),
+            Path::new(path),
+            flags,
+            libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV,
+        )
+    }
+}
+
+impl BackupTree for RealBackupTree {
+    fn stat(&self, path: &str) -> io::Result<Option<PathStat>> {
+        let file = match self.open(path, libc::O_NOFOLLOW) {
+            Ok(file) => file,
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() && !meta.is_dir() {
+            return Ok(None);
+        }
+        let mtime = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Ok(Some(PathStat {
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+            mtime,
+        }))
+    }
+
+    fn entries(&self, path: &str) -> io::Result<BackupEntries<'_>> {
+        let dir = self.open(path, libc::O_DIRECTORY)?;
+        let entries =
+            std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))?.map(|entry| {
+                entry?.file_name().into_string().map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "directory entry name is not UTF-8",
+                    )
+                })
+            });
+        Ok(Box::new(entries))
+    }
+
+    fn available(&self) -> io::Result<u64> {
+        // SAFETY: fstatvfs fills the plain-data struct on success. The directory fd is held
+        // throughout the call.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatvfs(self.0.as_raw_fd(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
     }
 }
