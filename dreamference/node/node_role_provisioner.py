@@ -32,7 +32,11 @@ from dreamference.node.fleet_session import (
     FleetSession,
 )
 from dreamference.node.node_pairing import NodePairing
-from dreamference.vllm_server.host_root_helper import HELPER_PATH, HostRootHelper
+from dreamference.vllm_server.host_root_helper import (
+    DESKTOP_RELEASE_PROFILE,
+    HELPER_PATH,
+    HostRootHelper,
+)
 
 if TYPE_CHECKING:
     from dreamference.node.node_provisioner import NodeProvisioner
@@ -338,8 +342,9 @@ class NodeRoleProvisioner:
         """Render the helper with the pins the node's safe, installed copy carries.
 
         As `HostRootHelper.install` does for the ticket key (and `status` for the desktop
-        profile): a role run must not drop what A6 pinned. A node with no safe helper, or one
-        whose pins no longer render, gets the unpinned helper.
+        profile): a role run must not drop what A6 pinned, while any non-release desktop
+        profile pin is cleared. A node with no safe helper, or one whose pins no longer render,
+        gets the unpinned helper.
 
         Args:
             session: The open session.
@@ -352,9 +357,11 @@ class NodeRoleProvisioner:
         if text is None:
             return HostRootHelper.render()
         pinned = HostRootHelper.installed_pins(text)
+        desktop_profile = pinned.get("desktop_profile", "")
         try:
             return HostRootHelper.render(
-                pinned.get("ticket_key", "").strip() or None, pinned.get("desktop_profile", "")
+                pinned.get("ticket_key", "").strip() or None,
+                desktop_profile if desktop_profile == DESKTOP_RELEASE_PROFILE else "",
             )
         except ValueError:
             return HostRootHelper.render()

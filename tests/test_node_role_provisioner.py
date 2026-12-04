@@ -24,7 +24,11 @@ from dreamference.node.node_role_provisioner import (
     SUDOERS_PATH,
     NodeRoleProvisioner,
 )
-from dreamference.vllm_server.host_root_helper import HELPER_PATH, HostRootHelper
+from dreamference.vllm_server.host_root_helper import (
+    DESKTOP_RELEASE_PROFILE,
+    HELPER_PATH,
+    HostRootHelper,
+)
 from tests.test_fleet_provision import SECRET, FakeSession, StandIn, fleet  # noqa: F401
 
 PUBLIC_KEY = "ssh-ed25519 AAAAmainkey <user>@<main>"
@@ -469,8 +473,7 @@ def test_trusted_folders_leave_the_helper_and_dropin_to_the_file_checks(role_fle
 
 def test_a_pinned_node_keeps_its_pins_after_a_role_run(role_fleet):
     ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
-    profile = "profile desktop {\n}\n"
-    pinned = HostRootHelper.render(ticket, profile)
+    pinned = HostRootHelper.render(ticket, DESKTOP_RELEASE_PROFILE)
     machine = FakeSession.machines["new-node"] = StandIn()
     machine.files = {HELPER_PATH: pinned}
     assert provision() == 0
@@ -480,10 +483,33 @@ def test_a_pinned_node_keeps_its_pins_after_a_role_run(role_fleet):
 
 def test_a_stale_pinned_helper_is_rewritten_with_its_pins(role_fleet):
     ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
-    stale = HostRootHelper.render(ticket, "profile desktop {\n}\n").replace("set -", "set -e\n#", 1)
+    stale = HostRootHelper.render(ticket, DESKTOP_RELEASE_PROFILE).replace("set -", "set -e\n#", 1)
     machine = FakeSession.machines["new-node"] = StandIn()
     machine.files = {HELPER_PATH: stale}
     assert provision() == 0
     now = HostRootHelper.installed_pins(machine.files[HELPER_PATH])
     assert now["ticket_key"].strip() == ticket
-    assert now["desktop_profile"] == "profile desktop {\n}\n"
+    assert now["desktop_profile"] == DESKTOP_RELEASE_PROFILE
+
+
+@pytest.mark.parametrize(
+    ("pinned_profile", "expected_profile"),
+    [
+        (
+            'profile ragon-desktop-dev "/opt/checkout/electron" flags=(unconfined) {\n  userns,\n}\n',
+            "",
+        ),
+        (DESKTOP_RELEASE_PROFILE, DESKTOP_RELEASE_PROFILE),
+    ],
+)
+def test_a_role_run_keeps_only_the_release_desktop_profile_pin(
+    role_fleet, pinned_profile, expected_profile
+):
+    ticket = "ssh-ed25519 AAAAticketkeyticketkeyticketkey admin-ticket"
+    machine = FakeSession.machines["new-node"] = StandIn()
+    machine.files = {HELPER_PATH: HostRootHelper.render(ticket, pinned_profile)}
+    assert provision() == 0
+    assert machine.files[HELPER_PATH] == HostRootHelper.render(ticket, expected_profile)
+    now = HostRootHelper.installed_pins(machine.files[HELPER_PATH])
+    assert now["ticket_key"].strip() == ticket
+    assert now["desktop_profile"] == expected_profile
