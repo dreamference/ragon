@@ -1,6 +1,13 @@
 //! `ragon login`, `login status`, `sessions` and `logout --all` against a stub primary
 //! (specs/DREAMFERENCE_AUTH.md §11).
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -143,7 +150,7 @@ fn the_forms_are_parsed_and_the_codex_ones_forwarded() {
     assert_eq!(commands::parse_logout(&[]), Cmd::Forward(args(&["logout"])));
 }
 
-#[tokio::test]
+#[test]
 async fn password_stdin_signs_in_and_status_names_the_user() {
     let (stub, home) = (stub(&[]), tempdir("signin"));
     let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
@@ -171,7 +178,7 @@ fn edit_tokens(home: &PathBuf, fields: Value) {
     switcher::save_entry(home, "p1", entry).unwrap();
 }
 
-#[tokio::test]
+#[test]
 async fn an_rc_entry_without_account_id_is_repaired_and_a_refresh_keeps_it() {
     let (stub, home) = (stub(&[]), tempdir("repair"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
@@ -196,7 +203,7 @@ async fn an_rc_entry_without_account_id_is_repaired_and_a_refresh_keeps_it() {
     assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), old);
 }
 
-#[tokio::test]
+#[test]
 async fn status_of_a_session_that_cannot_be_refreshed_says_it_expired() {
     let (stub, home) = (stub(&[]), tempdir("expired"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
@@ -209,7 +216,7 @@ async fn status_of_a_session_that_cannot_be_refreshed_says_it_expired() {
     assert_eq!((status.code, line.trim()), (0, "Signed in as ann (user) at box (accounts kept by main-box)"));
 }
 
-#[tokio::test]
+#[test]
 async fn status_on_a_secondary_with_the_primary_down_is_signed_in_and_unreachable() {
     let (stub, home) = (stub(&[]), tempdir("down"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
@@ -223,7 +230,7 @@ fn doctor(home: &PathBuf) -> String {
     commands::doctor_line(home, None)
 }
 
-#[tokio::test]
+#[test]
 async fn a_wrong_password_writes_nothing_and_status_exits_one() {
     let (stub, home) = (stub(&[]), tempdir("wrong"));
     let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "nope\n").await;
@@ -236,7 +243,7 @@ async fn a_wrong_password_writes_nothing_and_status_exits_one() {
     assert_eq!(doctor(&home), "not signed in (run ragon login)");
 }
 
-#[tokio::test]
+#[test]
 async fn create_names_the_first_admin_and_a_taken_name_is_refused() {
     let (stub, home) = (stub(&["bob"]), tempdir("create"));
     let (outcome, out) = run("login", &["--create", "--username", "ann", "--password-stdin"], &stub, &home, "pw\n").await;
@@ -248,7 +255,7 @@ async fn create_names_the_first_admin_and_a_taken_name_is_refused() {
     assert!(out.contains("That username is taken."), "{out}");
 }
 
-#[tokio::test]
+#[test]
 async fn the_screen_reads_the_choice_then_the_form() {
     let (stub, home) = (stub(&[]), tempdir("screen"));
     let (outcome, out) = run("login", &[], &stub, &home, "1\nann\nright\n").await;
@@ -261,7 +268,7 @@ async fn the_screen_reads_the_choice_then_the_form() {
     );
 }
 
-#[tokio::test]
+#[test]
 async fn forwarded_forms_carry_the_issuer_and_stay_unhandled() {
     let (stub, home) = (stub(&[]), tempdir("forward"));
     let (outcome, _) = run("login", &["--device-auth"], &stub, &home, "").await;
@@ -272,7 +279,7 @@ async fn forwarded_forms_carry_the_issuer_and_stay_unhandled() {
     assert_eq!(outcome.forward, Some(vec!["logout".to_string()]));
 }
 
-#[tokio::test]
+#[test]
 async fn sessions_list_and_revoke_use_the_bearer() {
     let (stub, home) = (stub(&[]), tempdir("sessions"));
     let (outcome, out) = run("sessions", &[], &stub, &home, "").await;
@@ -285,7 +292,7 @@ async fn sessions_list_and_revoke_use_the_bearer() {
     assert!(stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE /ragon/v1/users/me/sessions/s1 ") && r.ends_with("Bearer at")));
 }
 
-#[tokio::test]
+#[test]
 async fn logout_all_deletes_the_sessions_then_hands_the_logout_to_codex() {
     let (stub, home) = (stub(&[]), tempdir("logoutall"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
@@ -308,7 +315,7 @@ async fn pair(args: &[&str], stub: &Stub, home: &PathBuf) -> (i32, String) {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[test]
 async fn pair_prints_a_code_for_the_signed_in_user_and_leaves_the_bridge_its_primary() {
     let (stub, home) = (stub(&[]), tempdir("pair"));
     let (code, out) = pair(&["telegram"], &stub, &home).await;
@@ -340,7 +347,7 @@ async fn pair_in(args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (i3
 /// minted for that user is redeemed with the node's service key, and the binding goes to a 0600
 /// file for the bridge, never to the output.
 #[cfg(unix)]
-#[tokio::test]
+#[test]
 async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_bridge() {
     use std::os::unix::fs::PermissionsExt;
     let stub = stub(&[]);
@@ -395,7 +402,7 @@ fn no_accounts_gate() -> String {
 /// Against a node without accounts, `ragon pair` names the 0.9.7 way to pair instead of a sign-in
 /// that cannot happen; a gate that does not answer at all still gets the sign-in line.
 #[cfg(unix)]
-#[tokio::test]
+#[test]
 async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     let home = tempdir("pair-off");
     let stub = Stub { gate: no_accounts_gate(), seen: Arc::new(Mutex::new(Vec::new())) };
@@ -419,7 +426,7 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
 }
 
 #[cfg(not(unix))]
-#[tokio::test]
+#[test]
 async fn pair_says_it_is_not_available_on_windows_and_exits_two() {
     let (stub, home) = (stub(&[]), tempdir("pair"));
     let args = vec!["telegram".to_string()];
@@ -437,7 +444,7 @@ async fn pair_says_it_is_not_available_on_windows_and_exits_two() {
 /// `ragon login status --json` against a node that needs its first account, after it is made, and
 /// in another language: the three states of the desktop app's account window
 /// (docs/dev/desktop.md, "Accounts").
-#[tokio::test]
+#[test]
 async fn status_json_draws_the_desktop_account_window() {
     let (stub, home) = (stub(&[]), tempdir("status-json"));
     let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
@@ -462,7 +469,7 @@ async fn status_json_draws_the_desktop_account_window() {
 
 /// A gate that does not answer still gives a document and status 0; the desktop app draws "not
 /// reachable" from it instead of failing.
-#[tokio::test]
+#[test]
 async fn status_json_of_an_unreachable_gate_is_still_a_document() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let stub = Stub { gate: format!("http://{}", listener.local_addr().unwrap()), seen: Arc::new(Mutex::new(Vec::new())) };
@@ -477,7 +484,7 @@ async fn status_json_of_an_unreachable_gate_is_still_a_document() {
 
 /// A node without accounts (every route 404): `accounts` false, so the window shows nothing.
 #[cfg(unix)]
-#[tokio::test]
+#[test]
 async fn status_json_of_a_node_without_accounts_says_so() {
     let home = tempdir("status-json-off");
     let doc = commands::status_json(&no_accounts_gate(), &home, Lang::En).await;

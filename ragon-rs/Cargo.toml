@@ -129,6 +129,7 @@ ferrisetw = "1.2"
 ragon-supervisor = { path = "supervisor" }
 
 [dev-dependencies]
+ragon-test-home-macros = { path = "test-home-macros" }
 clap = { workspace = true, features = ["derive"] }
 # Exercise both Codex MCP runtime projections of the written launcher config.
 codex-core = { workspace = true }

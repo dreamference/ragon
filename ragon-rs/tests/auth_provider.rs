@@ -1,5 +1,12 @@
 //! The launcher's account-system half (specs/DREAMFERENCE_AUTH.md §5.1, §6, §11, §15), with no network.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::path::Path;
 
 use ragon_launcher::auth::{self, pin, switcher};
@@ -109,7 +116,7 @@ fn set_active_writes_the_file_under_a_lock_and_leaves_no_lock() {
     }
 }
 
-#[tokio::test]
+#[test]
 async fn a_plain_http_node_is_served_as_before() {
     let dir = tempdir("start");
     auth::start("http://127.0.0.1:9", &dir, false).await.unwrap();

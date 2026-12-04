@@ -228,6 +228,19 @@ def _third_party_dependencies(manifest):
             yield spec.get("package", name)
 
 
+def test_all_launcher_test_binaries_use_the_private_home_harness():
+    crate = Path(RAGON_CRATE_DIR)
+    integration = crate / "tests"
+    targets = [crate / "src/lib.rs", *integration.glob("*.rs"), *integration.glob("*/main.rs")]
+    for target in targets:
+        assert "extern crate ragon_test_home_macros;" in target.read_text(), target
+    for folder in (crate / "src", integration):
+        for source in folder.rglob("*.rs"):
+            assert "#[tokio::test" not in source.read_text(), (
+                f"{source}: use #[test] on async tests to run them in a private home"
+            )
+
+
 def test_the_lockfile_pins_every_third_party_crate_of_ragon_rs():
     # Cargo builds without --locked, so a crate the lock does not name is resolved to whatever is
     # newest on crates.io that day. A new dependency in ragon-rs/ means refreshing the lock.

@@ -6,6 +6,13 @@
 //! that records every byte), a plain-HTTP listener and a node whose certificate lacks the overlay
 //! name. The overlay name reaches them through the resolver seam, never through DNS.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -186,7 +193,7 @@ fn resolves_to(addr: SocketAddr) -> impl Fn(&str, u16) -> Vec<SocketAddr> + Sync
     }
 }
 
-#[tokio::test]
+#[test]
 async fn a_node_that_proves_itself_under_the_pin_is_used_at_its_overlay_name() {
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let gate = ca("gate");
@@ -206,7 +213,7 @@ async fn a_node_that_proves_itself_under_the_pin_is_used_at_its_overlay_name() {
     proxy::bind_overlay(None);
 }
 
-#[tokio::test]
+#[test]
 async fn without_a_pin_nothing_is_resolved_or_sent() {
     // T5, T20: the listener fails the test on any connection, the resolver on any call.
     let gate = ca("gate");
@@ -221,7 +228,7 @@ async fn without_a_pin_nothing_is_resolved_or_sent() {
     assert!(auth::NO_PIN_OVERLAY.contains("cannot check your node's identity over the VPN"));
 }
 
-#[tokio::test]
+#[test]
 async fn a_squatter_with_the_name_under_another_ca_is_refused_without_advising_a_reset() {
     // T3: the same name and the same id, signed by a CA this machine does not hold.
     let gate = ca("gate");
@@ -233,7 +240,7 @@ async fn a_squatter_with_the_name_under_another_ca_is_refused_without_advising_a
     assert!(seen.lock().unwrap().is_empty(), "the squatter never completed a request");
 }
 
-#[tokio::test]
+#[test]
 async fn a_node_that_answers_as_another_node_is_refused() {
     let gate = ca("gate");
     let (addr, _) = node(&gate, &[OVERLAY], "22222222-bbbb", Info::Answer).await;
@@ -242,7 +249,7 @@ async fn a_node_that_answers_as_another_node_is_refused() {
     assert!(matches!(&refused, OverlayProof::Failed(why) if why.contains("22222222-bbbb")), "{refused:?}");
 }
 
-#[tokio::test]
+#[test]
 async fn a_relay_in_front_of_the_node_sees_ciphertext_only() {
     // T4: the session completes through a plain TCP forwarder and the forwarder never sees the prompt.
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -262,7 +269,7 @@ async fn a_relay_in_front_of_the_node_sees_ciphertext_only() {
     assert!(!seen.windows(PROMPT.len()).any(|window| window == PROMPT.as_bytes()), "the relay saw the prompt");
 }
 
-#[tokio::test]
+#[test]
 async fn a_peer_that_answers_plain_http_only_gets_no_plain_request() {
     // T16: a pin is held, a plain-HTTP listener sits at the name; only TLS bytes reach it.
     let gate = ca("gate");
@@ -275,7 +282,7 @@ async fn a_peer_that_answers_plain_http_only_gets_no_plain_request() {
     assert!(!read.starts_with(b"GET ") && !read.starts_with(b"POST "), "a plain request was sent");
 }
 
-#[tokio::test]
+#[test]
 async fn a_node_whose_certificate_lacks_the_overlay_name_must_be_updated() {
     // T17: it holds the key (the proof by id passes by its label) but not the name.
     let gate = ca("gate");
@@ -285,7 +292,7 @@ async fn a_node_whose_certificate_lacks_the_overlay_name_must_be_updated() {
     assert_eq!(refused, OverlayProof::Outdated);
 }
 
-#[tokio::test]
+#[test]
 async fn a_redirect_from_the_peer_is_not_followed() {
     // T22: the answer to the info request redirects to a plain listener, which must stay untouched.
     let gate = ca("gate");
@@ -298,7 +305,7 @@ async fn a_redirect_from_the_peer_is_not_followed() {
     assert_eq!(count.load(Ordering::SeqCst), 0, "the redirect target was contacted");
 }
 
-#[tokio::test]
+#[test]
 async fn a_name_that_does_not_resolve_is_said_so_and_a_swapped_in_squatter_is_refused_at_the_next_start() {
     // T19: the proof is made again at every start, nothing proven is carried over.
     let gate = ca("gate");
@@ -313,7 +320,7 @@ async fn a_name_that_does_not_resolve_is_said_so_and_a_swapped_in_squatter_is_re
     assert_eq!(auth::prove_overlay(&silent, OVERLAY, real.port(), &home, NODE).await.unwrap_err(), OverlayProof::Unresolved);
 }
 
-#[tokio::test]
+#[test]
 async fn a_host_on_the_overlay_without_a_proven_binding_is_refused_before_any_connection() {
     // T20 and T25 (the name half): `secure_gate` and `ragon login` take no first-use pin over the overlay.
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -373,7 +380,7 @@ fn codex_client(pin: &std::path::Path, native_roots: Option<&std::path::Path>) -
     codex_http_client::build_reqwest_client_with_custom_ca(reqwest::Client::builder().timeout(Duration::from_secs(3))).expect("codex client")
 }
 
-#[tokio::test]
+#[test]
 async fn codexs_own_client_reaches_the_overlay_name_under_the_pin_alone() {
     // T1 (Codex's builder), T9, T18, T22: bound name, no resolver, pin-only roots, no redirect.
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -409,7 +416,7 @@ fn remembered(addr: SocketAddr) -> ragon_node_locator::Node {
     ragon_node_locator::Node { node: NODE.into(), remote: OVERLAY.into(), model_port: addr.port(), ..ragon_node_locator::Node::default() }
 }
 
-#[tokio::test]
+#[test]
 async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
     // §16.5: "no answer" and "busy" are not the proof's failure.
     let gate = ca("gate");
@@ -419,7 +426,7 @@ async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
     assert!(matches!(refused, OverlayProof::NoAnswer(_)), "{refused:?}");
 }
 
-#[tokio::test]
+#[test]
 async fn the_session_url_is_https_at_the_overlay_name_and_a_failed_proof_leaves_nothing_bound() {
     // T1 (launcher half), T3, T19 through `overlay_session`, the function every start calls.
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -438,7 +445,7 @@ async fn the_session_url_is_https_at_the_overlay_name_and_a_failed_proof_leaves_
     assert!(proxy::overlay_binding().is_none());
 }
 
-#[tokio::test]
+#[test]
 async fn a_configured_overlay_host_is_proven_or_refused_never_used_as_it_is() {
     // T25: DREAMFERENCE_VLLM_HOST, `vllm_host` and a child process's inherited host all arrive here.
     let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -465,7 +472,7 @@ async fn a_configured_overlay_host_is_proven_or_refused_never_used_as_it_is() {
     proxy::bind_overlay(None);
 }
 
-#[tokio::test]
+#[test]
 async fn sign_in_start_refuses_an_overlay_gate_nobody_proved() {
     // auth::start fetched /ragon/v1/ca.pem and took a first-use pin from any HTTPS gate; at an overlay
     // name with no binding it now sends nothing.
@@ -481,7 +488,7 @@ async fn sign_in_start_refuses_an_overlay_gate_nobody_proved() {
     assert!(!auth::pin::path(&home, NODE).exists());
 }
 
-#[tokio::test]
+#[test]
 async fn a_helper_process_is_given_the_https_url_of_the_proven_node() {
     // The code index's session process reads the host from the environment and speaks plain HTTP to
     // what it finds there; it must not be handed the overlay name as it was configured.

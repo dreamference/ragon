@@ -116,14 +116,14 @@ fn secure_server(dir: &Path, node_id: &str) -> Option<(Child, String, PathBuf)> 
     None
 }
 
-#[tokio::test]
+#[test]
 async fn the_wait_ends_at_once_on_the_plain_local_address() {
     let host = plain_server();
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100)).await.unwrap();
     assert_eq!(model.id, "t-model");
 }
 
-#[tokio::test]
+#[test]
 async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_without_it() {
     let Some(dir) = in_child("the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_without_it", "secure") else {
         return;
@@ -150,7 +150,7 @@ async fn the_wait_by_the_secure_name_needs_the_nodes_ca_and_gives_up_in_time_wit
 /// A gate whose id has no pin, on a machine that is not a node, gets no CA and the wait fails as
 /// before; once the id is pinned the same start trusts the pin from the first request and hands it
 /// to Codex. In 0.9.9 the pin was read only after the wait (`auth::start`).
-#[tokio::test]
+#[test]
 async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     let Some(dir) = in_child("the_start_trusts_the_pinned_ca_before_the_readiness_wait", "pinned") else {
         return;
@@ -183,7 +183,7 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
 /// A node's own machine before its first pin (the first account was just made through the form):
 /// the start trusts the CA the node's gate made (`~/.local/share/dreamference/tls/ca.pem`) and the
 /// wait by the secure address answers.
-#[tokio::test]
+#[test]
 async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() {
     let Some(dir) = in_child("on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait", "own") else {
         return;
@@ -210,7 +210,7 @@ async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() 
 }
 
 /// A plain HTTP host trusts no CA at all.
-#[tokio::test]
+#[test]
 async fn a_plain_host_trusts_no_ca() {
     let home = scratch("plain-ca");
     assert_eq!(super::auth::trust_pinned_ca("http://localhost:1", &home).await, None);

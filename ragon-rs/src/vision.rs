@@ -66,7 +66,7 @@ mod tests {
         assert_eq!(input_modalities(None), None);
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_launcher_asks_model_info_then_its_older_name() {
         use std::io::BufRead;
         use std::io::BufReader;

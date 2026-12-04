@@ -10282,6 +10282,7 @@ dependencies = [
  "ragon-skills",
  "ragon-supervisor",
  "ragon-sync",
+ "ragon-test-home-macros",
  "ragon-tools",
  "ragon-web-server",
  "mdns-sd",
@@ -10398,6 +10399,14 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "toml_edit 0.24.0+spec-1.1.0",
  "zstd",
+]
+
+[[package]]
+name = "ragon-test-home-macros"
+version = "0.1.0"
+dependencies = [
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]

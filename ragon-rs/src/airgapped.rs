@@ -270,6 +270,25 @@ fn prune_older_than(dir: &Path, max_age: Duration, now: SystemTime) {
     }
 }
 
+/// Unit tests link this module with cfg(test); integration tests link the ordinary library.
+fn test_write_refused() -> bool {
+    let case = std::env::var_os("RAGON_TEST_CASE_FILE").map(std::path::PathBuf::from);
+    if !cfg!(test) && case.is_none() {
+        return false;
+    }
+    let Some(root) = case.as_deref().and_then(Path::parent).filter(|path| path.is_absolute()) else {
+        return true;
+    };
+    let config = root.join(".config/dreamference/config.toml");
+    let (runtime_key, runtime) = if cfg!(windows) { ("LOCALAPPDATA", "local") } else { ("XDG_RUNTIME_DIR", "run") };
+    let runtime = root.join(runtime);
+    std::env::var_os("RAGON_TEST_CONFIG_FILE").as_deref() != Some(config.as_os_str())
+        || ragon_airgapped::user_config_file().as_ref() != Some(&config)
+        || ragon_airgapped::codex_home() != Some(root.join(".ragon"))
+        || std::env::var_os(runtime_key).as_deref() != Some(runtime.as_os_str())
+        || !runtime.is_dir()
+}
+
 /// Runs `/airgapped [args]` and returns the lines to print. It never calls the model. Generic over
 /// the thread id so the TUI's hook can pass its `Option<ThreadId>` as it is.
 pub fn command<T: std::fmt::Display>(thread_id: Option<T>, args: &str) -> Vec<String> {
@@ -282,6 +301,9 @@ pub fn command<T: std::fmt::Display>(thread_id: Option<T>, args: &str) -> Vec<St
         [default, name] if default.eq_ignore_ascii_case("default") => Level::parse(name),
         _ => None,
     };
+    if wanted.is_some() && test_write_refused() {
+        return vec!["Airgapped not changed: test requires explicit temporary config and state paths.".into()];
+    }
     if cfg!(windows)
         && wanted == Some(Level::On)
         && let Some(lines) = windows_on_refusal(windows_sandbox_of(&[], &config_layers()), windows_sandbox_set_up_now())
@@ -1024,6 +1046,63 @@ mod tests {
 
     fn known(text: &str) -> Value {
         serde_json::from_str(text).unwrap_or_default()
+    }
+
+    #[test]
+    fn default_and_session_writes_use_the_isolated_home() {
+        let home = ragon_airgapped::home_dir().unwrap();
+        for key in ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_SANDBOX", "DREAMFERENCE_CONFIG_PATH"] {
+            assert!(std::env::var_os(key).is_none(), "{key}");
+        }
+        let reply = command(None::<String>, "default off");
+        let text = std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
+            .unwrap_or_else(|err| panic!("{reply:?}: {err}"));
+        assert_eq!(ragon_airgapped::config_value(&text), Some(Some("off".into())));
+        if !LEVEL_FIXED_AT_LAUNCH {
+            command(Some("test-session"), "off");
+            assert_eq!(std::fs::read_to_string(home.join(".ragon/airgapped/test-session")).unwrap(), "off\n");
+        }
+    }
+
+    #[test]
+    fn test_writes_require_an_explicit_temporary_config() {
+        if std::env::var_os("RAGON_TEST_CONFIG_FILE").is_none() {
+            for args in ["default off", "off"] {
+                assert!(command(Some("test-session"), args)[0].contains("test requires explicit"));
+            }
+            assert!(!ragon_airgapped::user_config_file().unwrap().exists());
+            assert!(!ragon_airgapped::session_file("test-session").unwrap().exists());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "airgapped::tests::test_writes_require_an_explicit_temporary_config", "--nocapture"])
+            .env_remove("RAGON_TEST_CONFIG_FILE").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[test]
+    fn a_launcher_test_leaves_the_callers_config_and_state_untouched() {
+        let owner = tempfile::tempdir().unwrap();
+        let config = owner.path().join(".config/dreamference");
+        let state = owner.path().join(".ragon");
+        for dir in [&config, &state] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("config.toml"), "# caller settings\n").unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "airgapped::tests::default_and_session_writes_use_the_isolated_home", "--nocapture"])
+            .env("HOME", owner.path()).env("USERPROFILE", owner.path()).env("CODEX_HOME", &state)
+            .env("XDG_CONFIG_HOME", config.parent().unwrap())
+            .env("CODEX_THREAD_ID", "outer-thread").env("CODEX_SESSION_ID", "outer-session")
+            .env("CODEX_SANDBOX", "outer-sandbox").env("DREAMFERENCE_CONFIG_PATH", config.join("config.toml"))
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        for dir in [&config, &state] {
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+            assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), "# caller settings\n");
+        }
     }
 
     #[test]

@@ -1,5 +1,12 @@
 //! The local tools read the bearer from the active entry of auth.json (AUTH §14.5).
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use ragon_launcher::auth::{bearer, bearer_from_text};
 
 const V2: &str = r#"{"version":2,"active":"b","entries":{

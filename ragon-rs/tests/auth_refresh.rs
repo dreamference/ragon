@@ -2,6 +2,13 @@
 //! launcher wrote and refreshes it at the gate (G3, 0.9.9). Its own binary, because the refresh
 //! URL is process-wide environment.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -143,7 +150,7 @@ fn refreshes(user: &str) -> usize {
     stub().seen.lock().unwrap().iter().filter(|r| r["grant_type"] == "refresh_token" && r["refresh_token"] == token.as_str()).count()
 }
 
-#[tokio::test]
+#[test]
 async fn codex_refreshes_an_expired_password_sign_in() {
     let home = tempdir("expired");
     sign_in("ann", &home).await;
@@ -167,7 +174,7 @@ async fn codex_refreshes_an_expired_password_sign_in() {
     assert_eq!(refreshes("ann"), 2);
 }
 
-#[tokio::test]
+#[test]
 async fn an_rc_sign_in_without_account_id_is_refreshed_once_repaired() {
     let home = tempdir("repair");
     sign_in("bob", &home).await;

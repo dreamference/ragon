@@ -3,6 +3,13 @@
 //! answers in Codex's shape (user code, 403 while pending, approval, exchange) and a reader of
 //! that shape follows it; the launcher's part is the forward with the issuer named.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -90,7 +97,7 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
     (gate, seen)
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[test]
 async fn the_device_form_is_forwarded_with_the_issuer_and_the_stub_answers_in_codexs_shape() {
     let (gate, seen) = start_stub(2);
     let args: Vec<String> = vec!["--device-auth".into()];
@@ -122,7 +129,7 @@ async fn the_device_form_is_forwarded_with_the_issuer_and_the_stub_answers_in_co
     assert!(seen.lock().unwrap().iter().any(|line| line.contains("/deviceauth/callback")));
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[test]
 async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (gate, seen) = start_stub(0);
@@ -144,7 +151,7 @@ async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
     assert_eq!(signin_rpc::sign_in(&home, true, "newbie", "x").await.unwrap().username, "newbie");
 }
 
-#[tokio::test(flavor = "current_thread")]
+#[test]
 async fn the_signin_rpc_names_an_unreachable_primary() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let free = TcpListener::bind("127.0.0.1:0").unwrap();

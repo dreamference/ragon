@@ -1,6 +1,13 @@
 //! The sign-in step's screen (specs/DREAMFERENCE_AUTH.md §8): keys, forms, the grant and the token
 //! answer, with no network and no terminal.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use base64::Engine as _;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ragon_launcher::auth::screen::{self, Grant, Kind, Node, Outcome, Screen, Step, View};

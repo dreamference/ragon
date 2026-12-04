@@ -260,7 +260,7 @@ mod tests {
         (base, receive)
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_node_is_asked_with_thinking_off_and_its_answer_text_comes_back() {
         let answer = r#"{"choices":[{"message":{"role":"assistant","content":"LINES: 12\nSUMMARY: It failed."}}]}"#;
         let (base, request) = stand_in("200 OK", answer, Duration::ZERO);
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(body["messages"][0]["content"], "which lines?");
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_refusal_or_a_slow_node_is_an_error_so_stage_a_stands() {
         let (base, _request) = stand_in("401 Unauthorized", "{}", Duration::ZERO);
         let node = NodeModel::new(&base, "m", None, MODEL_TIMEOUT).unwrap();

@@ -6,6 +6,13 @@
 //! `https_required`. Before this, the launcher read that 403 as "no accounts (0.9.8 or older)" and
 //! `ragon login` printed "answered 403".
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -55,7 +62,7 @@ fn a_plain_answer_is_one_of_three() {
     assert_eq!(auth::plain_answer(404, "{}"), PlainAnswer::NoAccounts);
 }
 
-#[tokio::test]
+#[test]
 async fn a_refusal_of_plain_http_is_not_an_answer_about_accounts() {
     let gate = serve("403 Forbidden", REFUSAL);
     assert!(!auth::gate_has_accounts(&gate).await);
@@ -99,7 +106,7 @@ fn host_labels() {
     }
 }
 
-#[tokio::test]
+#[test]
 async fn a_host_on_this_machine_stays_plain() {
     let gate = serve("403 Forbidden", REFUSAL);
     let home = home("loopback");
@@ -115,7 +122,7 @@ fn unresponsive_gate() -> (TcpListener, String) {
     (listener, format!("http://[::ffff:127.0.0.1]:{port}"))
 }
 
-#[tokio::test]
+#[test]
 async fn a_node_never_pinned_that_gives_no_tls_answer_stays_plain() {
     let home = home("unpinned");
     let (_listener, gate) = unresponsive_gate();
@@ -134,7 +141,7 @@ async fn a_node_never_pinned_that_gives_no_tls_answer_stays_plain() {
     }
 }
 
-#[tokio::test]
+#[test]
 async fn a_pinned_node_is_never_used_over_plain_http() {
     let home = home("pinned");
     let (_listener, gate) = unresponsive_gate();
@@ -161,7 +168,7 @@ fn the_lines_say_what_happened() {
     assert!(auth::no_downgrade_line("box", None).contains("box.local resolve"));
 }
 
-#[tokio::test]
+#[test]
 async fn a_sign_in_refused_over_plain_http_says_so() {
     let gate = serve("403 Forbidden", REFUSAL);
     let home = home("signin");
@@ -172,7 +179,7 @@ async fn a_sign_in_refused_over_plain_http_says_so() {
 }
 
 /// B1: a pinned node whose advert gives no usable name is refused, never used over plain HTTP.
-#[tokio::test]
+#[test]
 async fn a_pinned_node_without_a_usable_name_is_refused_not_downgraded() {
     let home = home("pinned-noname");
     let (_listener, gate) = unresponsive_gate();

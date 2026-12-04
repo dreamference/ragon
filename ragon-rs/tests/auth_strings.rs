@@ -1,3 +1,10 @@
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use ragon_launcher::auth::strings::{Key, Lang, fmt_in, text};
 
 const VENDORS: &[&str] = &["openai", "chatgpt", "codex", "anthropic", "claude", "gemini", "google", "microsoft", "github", "copilot"];

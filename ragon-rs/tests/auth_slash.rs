@@ -1,3 +1,10 @@
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use base64::Engine;
 use ragon_launcher::auth::slash::{self, Plan};
 

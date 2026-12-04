@@ -17,6 +17,13 @@
 //!
 //! Everything after that is Codex, so every Codex flag and subcommand works unchanged.
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -1950,7 +1957,7 @@ mod tests {
         assert_eq!(&out[1..3], &strings(&["-c", "model=\"mine\""])[..]);
     }
 
-    #[tokio::test]
+    #[test]
     async fn under_codex_tests_a_model_command_line_is_left_as_it_is() {
         // Without the switch this would wait for a model server and rewrite the arguments.
         // SAFETY: this test is the only reader or writer of RAGON_UPSTREAM_TESTS.
@@ -2242,7 +2249,7 @@ mod tests {
     const LLAMA_CPP_MODELS: &str = r#"{"object": "list", "data": [{"id": "q.gguf", "meta": {"n_ctx_train": 262144}}]}"#;
     const LLAMA_CPP_PROPS: &str = r#"{"default_generation_settings": {"n_ctx": 16384}}"#;
 
-    #[tokio::test]
+    #[test]
     async fn the_setting_wins_over_the_server_and_llama_cpp_is_asked_for_props() {
         let base = stand_in(&[("/v1/models", "200 OK", LLAMA_CPP_MODELS), ("/props", "200 OK", LLAMA_CPP_PROPS)]);
         let client = reqwest::Client::new();
@@ -2256,7 +2263,7 @@ mod tests {
         assert_eq!(served.max_model_len, 16_384);
     }
 
-    #[tokio::test]
+    #[test]
     async fn an_error_status_is_no_answer_and_only_llama_cpp_is_asked_for_props() {
         let client = reqwest::Client::new();
         let window = |base: String| {
@@ -2317,7 +2324,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_listing_brings_the_adapters_on_the_base() {
         let base = stand_in(&[("/v1/models", "200 OK", &gate_models().to_string())]);
         let (served, adapters) = served_listing(&reqwest::Client::new(), &base, None).await.unwrap();
@@ -2636,7 +2643,7 @@ mod tests {
         assert!(!text.lines().any(|line| line == "[model_providers]"), "{text}");
     }
 
-    #[tokio::test]
+    #[test]
     async fn ps_mcp_stays_disabled_with_chatgpt_auth() -> anyhow::Result<()> {
         use codex_core::config::ConfigBuilder;
         use codex_core::{CodexAppsToolsCache, McpManager, plugins_manager_for_config};
@@ -2747,7 +2754,7 @@ args = ["apps", "serve", "gmail"]
     /// request: with the launcher's veto taken out of the file it is asked there (the control, so
     /// the request path really runs), and with the file as the launcher writes it, starting from a
     /// 0.9.9 home that had no `codex_apps` table, it is never asked.
-    #[tokio::test]
+    #[test]
     async fn the_apps_listing_never_asks_the_gate_for_its_hosted_mcp_server() -> anyhow::Result<()> {
         use base64::Engine as _;
         use codex_core::config::ConfigBuilder;
@@ -2943,7 +2950,7 @@ args = ["apps", "serve", "gmail"]
         assert!(progress_line("h", Duration::from_secs(20), Duration::from_secs(600), &anyhow::anyhow!("offline")).contains("20s of up to 600s"));
     }
 
-    #[tokio::test]
+    #[test]
     async fn slow_resolution_precedes_the_short_probe_and_is_reused() {
         let base = stand_in(&[("/v1/models", "200 OK", r#"{"data":[{"id":"stub"}]}"#)]);
         let address: std::net::SocketAddr = base.strip_prefix("http://").unwrap().parse().unwrap();
@@ -2960,14 +2967,14 @@ args = ["apps", "serve", "gmail"]
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_stalled_lookup_names_the_host_and_deadline() {
         let stalled = std::future::pending::<std::io::Result<std::vec::IntoIter<std::net::SocketAddr>>>();
         let error = resolved_probe_client("model.invalid", Duration::ZERO, stalled).await.unwrap_err();
         assert_eq!(error.to_string(), "could not resolve model.invalid in 0 s");
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_probe_reports_the_http_status() {
         let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
         let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO).await.unwrap_err();
@@ -2977,7 +2984,7 @@ args = ["apps", "serve", "gmail"]
     // Exercise the production resolver and HTTPS clients in a separate process: the
     // pinned CA, startup environment and ten-second DNS stub are private to the test.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[tokio::test]
+    #[test]
     async fn slow_local_lookup_reaches_models_and_by_name_sign_in() {
         let Ok(port) = std::env::var("RAGON_TEST_GATE_PORT") else {
             let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/slow_lookup.py");
@@ -3005,7 +3012,7 @@ args = ["apps", "serve", "gmail"]
         assert!(auth::gate_has_accounts(&format!("http://fixture.local:{plain_port}")).await);
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_probe_reports_the_loading_message_from_the_gate() {
         let base = stand_in(&[("/v1/models", "502 Bad Gateway",
             r#"{"error":{"code":"engine_unavailable","message":"The model server may still be loading."}}"#)]);
@@ -3013,7 +3020,7 @@ args = ["apps", "serve", "gmail"]
         assert!(error.to_string().contains("HTTP 502 Bad Gateway: The model server may still be loading."));
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_server_that_stays_unavailable_ends_the_wait_with_an_error() {
         let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
         let started = Instant::now();
@@ -3027,7 +3034,7 @@ args = ["apps", "serve", "gmail"]
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_server_that_comes_up_during_the_wait_is_used() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

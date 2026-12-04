@@ -1,5 +1,12 @@
 //! The launcher against a gate with and without an accounts service (specs/DREAMFERENCE_AUTH.md §7, §15).
 
+#[cfg(test)]
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -29,27 +36,27 @@ fn provider_needs_sign_in(accounts: bool) -> Option<bool> {
     parsed["model_providers"]["ragon"].get("requires_openai_auth").and_then(toml::Value::as_bool)
 }
 
-#[tokio::test]
+#[test]
 async fn info_with_accounts_is_account_mode() {
     let gate = serve("200 OK", r#"{"node_id":"n1","node_name":"Box","accounts":true}"#);
     assert!(auth::gate_has_accounts(&gate).await);
     assert_eq!(provider_needs_sign_in(true), Some(true));
 }
 
-#[tokio::test]
+#[test]
 async fn info_without_accounts_is_unauthenticated() {
     let gate = serve("200 OK", r#"{"node_id":"n1","node_name":"Box"}"#);
     assert!(!auth::gate_has_accounts(&gate).await);
     assert_eq!(provider_needs_sign_in(false), None);
 }
 
-#[tokio::test]
+#[test]
 async fn a_404_is_unauthenticated() {
     let gate = serve("404 Not Found", "{}");
     assert!(!auth::gate_has_accounts(&gate).await);
 }
 
-#[tokio::test]
+#[test]
 async fn a_refused_connection_is_unauthenticated() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     assert!(!auth::gate_has_accounts(&format!("http://127.0.0.1:{port}")).await);
@@ -90,7 +97,7 @@ fn only_an_interactive_start_on_a_node_with_no_account_is_asked_about_its_first(
 
 const NO_ACCOUNT_YET_ELSEWHERE: &str = r#"{"node_id":"n1","name":"box","accounts":true,"setup":true,"local":false,"node":"box"}"#;
 
-#[tokio::test]
+#[test]
 async fn an_interactive_start_against_another_node_with_no_account_runs_without_sign_in() {
     let gate = serve("200 OK", NO_ACCOUNT_YET_ELSEWHERE);
     let dir = std::env::temp_dir().join(format!("ragon-first-remote-{}", std::process::id()));
@@ -99,7 +106,7 @@ async fn an_interactive_start_against_another_node_with_no_account_runs_without_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
+#[test]
 async fn an_unattended_start_against_a_node_with_no_account_is_unchanged() {
     let gate = serve("200 OK", NO_ACCOUNT_YET_ELSEWHERE);
     let dir = std::env::temp_dir().join(format!("ragon-first-unattended-{}", std::process::id()));

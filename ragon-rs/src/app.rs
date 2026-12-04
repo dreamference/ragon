@@ -616,7 +616,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn the_helper_reaches_the_app() {
         let (script, log) = stand_in("helper", "echo \"helper=$CHROME_DEVEL_SANDBOX\"");
         let (program, args) = sh(&script, &[]);
@@ -655,7 +655,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn an_app_that_dies_at_start_is_caught_with_its_output() {
         let (script, log) = stand_in("dies", "echo 'No usable sandbox!' >&2; exit 1");
         let (program, args) = sh(&script, &[]);
@@ -666,7 +666,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn an_app_still_running_after_the_watch_is_a_window() {
         let (script, log) = stand_in("runs", "echo started; sleep 2");
         let (program, args) = sh(&script, &["--work"]);
@@ -678,7 +678,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn a_second_instance_handing_off_and_exiting_zero_is_success() {
         let (script, log) = stand_in("hands-off", "exit 0");
         let (program, args) = sh(&script, &[]);

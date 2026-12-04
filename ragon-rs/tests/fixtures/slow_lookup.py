@@ -53,7 +53,7 @@ def fixture(directory):
         gate.socket = tls.wrap_socket(gate.socket, server_side=True)
         for server in (gate, plain):
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = dict(HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
+        env = dict(RAGON_TEST_CASE_FILE=os.environ["RAGON_TEST_CASE_FILE"], HOME=directory, CODEX_HOME=directory, PATH=os.defpath,
                    LD_PRELOAD=str(Path("resolver.so").resolve()),
                    RAGON_TEST_GATE_PORT=str(gate.server_port),
                    RAGON_TEST_PLAIN_PORT=str(plain.server_port))

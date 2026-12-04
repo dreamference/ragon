@@ -693,7 +693,7 @@ mod tests {
         Request::parse(&words.iter().map(|word| word.to_string()).collect::<Vec<_>>())
     }
 
-    #[tokio::test]
+    #[test]
     async fn add_downloads_one_folder_records_the_commit_and_the_model_is_offered_it() {
         let (github, asked) = stand_in(anthropic);
         let machine = scratch_machine("add");
@@ -723,7 +723,7 @@ mod tests {
         assert!(missing.is_err_and(|(_, error)| error.contains("no such folder in the repository")));
     }
 
-    #[tokio::test]
+    #[test]
     async fn at_airgapped_on_nothing_is_requested() {
         let (github, asked) = stand_in(anthropic);
         let machine = scratch_machine("sealed");
@@ -743,7 +743,7 @@ mod tests {
         assert!(run(&machine, request(&["add", "anthropic/internal-comms", "--yes"]), &github, Level::Off).await.is_ok());
     }
 
-    #[tokio::test]
+    #[test]
     async fn search_reads_every_catalogue() {
         let (github, _) = stand_in(anthropic);
         let machine = scratch_machine("search");
@@ -762,7 +762,7 @@ mod tests {
         assert!(papers[0].starts_with("hermes/research/arxiv"), "{papers:?}");
     }
 
-    #[tokio::test]
+    #[test]
     async fn without_yes_and_without_a_terminal_nothing_is_installed() {
         let (github, _) = stand_in(anthropic);
         let machine = scratch_machine("unconfirmed");
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(machine.skills_root().join(".staging")).map(Iterator::count).unwrap_or(0), 0);
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_local_commands_answer_without_github() {
         let github = GitHub {
             api: "http://127.0.0.1:9".into(),
@@ -799,7 +799,7 @@ mod tests {
         assert!(usage.is_err_and(|(code, error)| code == 2 && error.contains("Usage: ragon skill")));
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_hermes_skill_is_found_in_its_optional_skills_and_installed() {
         let (github, asked) = stand_in(anthropic);
         let machine = scratch_machine("hermes");
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(asked.lock().map(|asked| asked.len()).unwrap_or(0), 2);
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_clawhub_skill_is_installed_only_as_far_as_its_verdict_allows() {
         let (github, asked) = stand_in_with_status(clawhub);
         let machine = scratch_machine("clawhub");
@@ -922,7 +922,7 @@ mod tests {
         assert!(refuse_when_sealed(Level::Off, "search").is_ok());
     }
 
-    #[tokio::test]
+    #[test]
     async fn commands_naming_a_skill_that_is_not_there_fail_with_code_1() {
         let (github, _) = stand_in(|_| None);
         let machine = scratch_machine("missing-skill");
@@ -932,7 +932,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn adding_a_local_folder_that_does_not_exist_fails_even_when_sealed() {
         let (github, log) = stand_in(|_| None);
         let machine = scratch_machine("no-folder");
@@ -941,7 +941,7 @@ mod tests {
         assert!(log.lock().unwrap().is_empty(), "nothing is requested for a local folder");
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_help_request_prints_the_usage_and_changes_nothing() {
         let (github, _) = stand_in(|_| None);
         let machine = scratch_machine("help");

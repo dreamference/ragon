@@ -1592,7 +1592,7 @@ mod tests {
         format!("http://{}", listener.local_addr().unwrap())
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_node_id_with_nothing_on_the_port_stops_with_what_to_do() {
         let host = nothing_listens();
         let started = Instant::now();
@@ -1613,14 +1613,14 @@ mod tests {
 
     /// A port that accepts and never answers, as a gate can while its engine loads: not a machine
     /// that serves nothing, so the wait is left to `wait_for_model`.
-    #[tokio::test]
+    #[test]
     async fn a_listener_that_does_not_answer_yet_is_not_a_missing_server() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
         wait_for_own_port(&host, Duration::ZERO).await.unwrap();
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_server_that_comes_up_during_the_wait_ends_it() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
