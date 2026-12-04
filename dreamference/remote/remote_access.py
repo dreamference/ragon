@@ -618,7 +618,9 @@ class RemoteAccess:
         # under another name is another box, and the rest is still to be done for it.
         record: dict[str, Any] = (
             dict(existing)
-            if existing and existing.get("node_peer") and existing.get("dns_name") == dns_name
+            if existing
+            and (existing.get("node_peer") or existing.get("peer_check_pending"))
+            and existing.get("dns_name") == dns_name
             else {
                 "dns_name": dns_name,
                 "overlay_name": overlay_name,
