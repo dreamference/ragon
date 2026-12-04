@@ -206,6 +206,62 @@ def test_stop_regular_key_binds_one_account_and_excludes_secrets(fx: Fixture) ->
     assert all(secret not in public for secret in (key, key_hash, other_key, key_ref))
 
 
+def import_account_with_key(store: AccountsStore, user_id: str) -> str:
+    key = "fixture-key"
+    entry = {
+        "user_id": user_id,
+        "username": "imported",
+        "password_hash": "",
+        "role": "user",
+        "service": False,
+        "must_change": False,
+        "created": 1.0,
+        "keys": [
+            {
+                "key_hash": hashlib.sha256(key.encode()).hexdigest(),
+                "key_name": "laptop",
+                "created": 1.0,
+            }
+        ],
+    }
+    assert store.import_json(json.dumps({"version": 1, "users": [entry]})) == 1
+    return key
+
+
+def test_regular_key_selector_preserves_canonical_imported_identity(fx: Fixture) -> None:
+    user_id = "0123456789ab4def8123456789abcdef"
+    key = import_account_with_key(fx.store, user_id)
+    [picked] = [row for row in fx.store.regular_key_inventory() if row["username"] == "imported"]
+    assert picked["user_id"] == user_id
+    assert fx.life.stop_regular_key(picked["user_id"], picked["key_ref"], "root") == {
+        "name": "laptop",
+        "last_use": None,
+    }
+    assert fx.store.verify_key(key) is None
+    assert fx.life.notices(user_id) == ["An admin revoked the key laptop."]
+    assert fx.store.keys(fx.uid)[0]["name"] == "laptop"
+
+
+@pytest.mark.parametrize("user_id", ["legacy-account-1", "0123456789AB4DEF8123456789ABCDEF"])
+def test_regular_key_selector_preserves_unrepresentable_import(fx: Fixture, user_id: str) -> None:
+    key = import_account_with_key(fx.store, user_id)
+    key_ref = fx.store.db.execute(
+        "SELECT key_ref FROM key_references JOIN keys USING (key_hash) WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()[0]
+    before = list(fx.lines)
+    with pytest.raises(AccountsError) as inventory_error:
+        fx.store.regular_key_inventory()
+    assert str(inventory_error.value) == "The primary API key store is unavailable."
+    with pytest.raises(AccountsError) as stop_error:
+        fx.life.stop_regular_key(user_id, key_ref, "root")
+    assert str(stop_error.value) == "This account's API key is no longer available."
+    assert fx.lines == before
+    assert fx.life.notices(user_id) == []
+    assert fx.store.verify_key(key)["user_id"] == user_id
+    assert fx.store.keys(fx.uid)[0]["name"] == "laptop"
+
+
 def test_stop_regular_key_rejects_replacement_from_another_connection(fx: Fixture) -> None:
     [picked] = fx.store.regular_key_inventory()
     other = AccountsStore(fx.store.path, audit_sink=fx.lines.append)

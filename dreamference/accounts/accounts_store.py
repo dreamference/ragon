@@ -564,7 +564,7 @@ class AccountsStore:
             list[dict[str, Any]]: Account id, username, key reference, name and last use.
 
         Raises:
-            AccountsError: When the store cannot be read.
+            AccountsError: When the store cannot be read or an account id cannot be represented.
         """
         try:
             rows = self.db.execute(
@@ -575,7 +575,14 @@ class AccountsStore:
         return [self._regular_key_metadata(row) for row in rows]
 
     @staticmethod
-    def _regular_key_metadata(row: sqlite3.Row) -> dict[str, Any]:
+    def _selectable_account_id(user_id: object) -> bool:
+        # Locally created account ids use UUID.hex. Imports retain their original spelling.
+        return isinstance(user_id, str) and re.fullmatch(r"[0-9a-f]{32}", user_id) is not None
+
+    @classmethod
+    def _regular_key_metadata(cls, row: sqlite3.Row) -> dict[str, Any]:
+        if not cls._selectable_account_id(row["user_id"]):
+            raise AccountsError(KEY_STORE_UNAVAILABLE)
         metadata = dict(row)
         # A caller can use a credential or hash as a display name.
         metadata["name"] = KEY_SECRET_IN_LABEL.sub("[redacted]", metadata["name"])
@@ -583,6 +590,8 @@ class AccountsStore:
 
     def _revoke_regular_key(self, user_id: str, key_ref: str) -> dict[str, Any]:
         # The lifecycle holds a write transaction through the revoke and notice.
+        if not self._selectable_account_id(user_id):
+            raise AccountsError(KEY_UNAVAILABLE)
         if not isinstance(key_ref, str) or not KEY_REFERENCE.fullmatch(key_ref):
             raise AccountsError(KEY_UNAVAILABLE)
         row = self.db.execute(
