@@ -2,7 +2,7 @@ name = "ragon-rs-automations"
 version = 1
 owner_row = "P1-c"
 impl_row = "P1"
-implemented = false
+implemented = true
 impl_paths = ["ragon-rs/automations/"]
 test = "PATH=\"$PATH:$HOME/.cargo/bin\" cargo test --manifest-path contracts/ragon-rs-automations/v1/Cargo.toml"
 

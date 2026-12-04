@@ -1,0 +1,1025 @@
+//! Tests of `ragon-automations` through its public API: the same cases as the contract tests of
+//! `ragon-rs-automations@1` (`contracts/ragon-rs-automations/v1/tests/contract.rs`), run here
+//! against the crate itself.
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use chrono::{TimeZone, Utc};
+use ragon_automations::{
+    ADDITIONAL_CONTEXT_KEY, AutomationCreate, AutomationFile, AutomationInfo, AutomationKind,
+    AutomationPatch, AutomationStatus, AutomationStore, CatchUpPolicy, DEFAULT_CATCH_UP_HOURS,
+    DEFAULT_HEARTBEAT_FLOOR_MINUTES, DEFAULT_MAX_MINUTES, HEARTBEAT_ENVELOPE_LIMIT,
+    MEMORY_WARN_BYTES, NO_FINDINGS_SENTINEL, NightRole, NotifyPolicy, RUN_RETENTION_DAYS,
+    RruleFreq, RruleWeekday, RunMode, RunRecord, RunState, SchedulerState, Sidecar, SidecarKind,
+    THREAD_SOURCE_AUTOMATION, TRASH_RETENTION_DAYS, TURN_TRIGGER_CRON, TURN_TRIGGER_HEARTBEAT,
+    due_between, format_automation_info, format_heartbeat_envelope, has_findings, make_run_id,
+    next_due_time, next_occurrences, parse_rrule, validate_automation_id,
+    validate_heartbeat_prompt,
+};
+use tempfile::TempDir;
+
+#[test]
+fn protocol_constants_match_spec() {
+    assert_eq!(THREAD_SOURCE_AUTOMATION, "automation");
+    assert_eq!(TURN_TRIGGER_CRON, "automation_cron_scheduled");
+    assert_eq!(TURN_TRIGGER_HEARTBEAT, "automation_heartbeat_scheduled");
+    assert_eq!(ADDITIONAL_CONTEXT_KEY, "automation_info");
+    assert_eq!(NO_FINDINGS_SENTINEL, "NO_FINDINGS");
+    assert_eq!(HEARTBEAT_ENVELOPE_LIMIT, 3_600);
+}
+
+#[test]
+fn format_preserving_round_trip_keeps_comments_order_and_unknown_keys() {
+    let fixture = "\
+# Upstream desktop scheduled task fixture
+version = 1
+id = \"morning-triage-a1b2c3\"
+kind = \"cron\"
+name = \"Morning triage\" # inline comment on name
+prompt = \"Check failing nightly jobs.\"
+status = \"ACTIVE\"
+rrule = \"FREQ=DAILY;BYHOUR=9;BYMINUTE=0\"
+cwds = [\"/workspace/project\"]
+model = \"custom-local-qwen\"
+reasoning_effort = \"medium\"
+upstream_future_flag = true
+upstream_ui_color = \"amber\"
+created_at = 1764000000000
+updated_at = 1764000000000
+";
+
+    let mut file = AutomationFile::parse(fixture).expect("valid upstream fixture");
+    assert_eq!(
+        file.extra.get("upstream_future_flag"),
+        Some(&toml::Value::Boolean(true))
+    );
+    assert_eq!(
+        file.extra.get("upstream_ui_color"),
+        Some(&toml::Value::String("amber".to_owned()))
+    );
+
+    // Edit name, then status (§6.3): comments, order, model, rrule prefix style and unknown keys survive.
+    file.apply_patch(
+        &AutomationPatch {
+            name: Some("Updated triage".to_owned()),
+            ..AutomationPatch::default()
+        },
+        1_764_000_060_000,
+    )
+    .expect("patch name");
+
+    file.apply_patch(
+        &AutomationPatch {
+            status: Some(AutomationStatus::Paused),
+            ..AutomationPatch::default()
+        },
+        1_764_000_120_000,
+    )
+    .expect("patch status");
+
+    let out = file.to_toml_string().expect("render edited TOML");
+    let expected = fixture
+        .replace(
+            "name = \"Morning triage\" # inline comment on name",
+            "name = \"Updated triage\" # inline comment on name",
+        )
+        .replace("status = \"ACTIVE\"", "status = \"PAUSED\"")
+        .replace("updated_at = 1764000000000", "updated_at = 1764000120000");
+    assert_eq!(out, expected);
+
+    // Direct mutation of pub fields on AutomationFile also reconciles into to_toml_string / save_file
+    // while preserving comments, order, and unknown keys.
+    file.status = AutomationStatus::Active;
+    file.prompt = "Check nightly + canary jobs.".to_owned();
+    file.updated_at = 1_764_000_180_000;
+    let direct_out = file.to_toml_string().expect("render direct field mutation");
+    let direct_expected = fixture
+        .replace(
+            "name = \"Morning triage\" # inline comment on name",
+            "name = \"Updated triage\" # inline comment on name",
+        )
+        .replace(
+            "prompt = \"Check failing nightly jobs.\"",
+            "prompt = \"Check nightly + canary jobs.\"",
+        )
+        .replace("updated_at = 1764000000000", "updated_at = 1764000180000");
+    assert_eq!(direct_out, direct_expected);
+}
+
+#[test]
+fn reported_upstream_bugs_stay_fixed() {
+    let tmp = TempDir::new().expect("tempdir");
+    let store = AutomationStore::new(tmp.path());
+
+    // PAUSED stays PAUSED (#36256) and custom model survives create + update without model (#24007, #23798).
+    let created = AutomationFile::new(
+        AutomationCreate {
+            id: Some("paused-custom-000001".to_owned()),
+            kind: AutomationKind::Cron,
+            name: "Audit check".to_owned(),
+            prompt: "Run lint.".to_owned(),
+            status: AutomationStatus::Paused,
+            rrule: "FREQ=DAILY;BYHOUR=8;BYMINUTE=30".to_owned(),
+            cwds: vec!["/repo/one".to_owned()],
+            model: Some("custom/qwen3.8-special".to_owned()),
+            reasoning_effort: Some("high".to_owned()),
+            target_thread_id: None,
+            destination: None,
+            extra: BTreeMap::from([(
+                "vendor_hint".to_owned(),
+                toml::Value::String("keep".to_owned()),
+            )]),
+        },
+        1_764_100_000_000,
+    )
+    .expect("new automation");
+    // New files carry the prefixed RRULE form (§1.2 row 25).
+    assert!(created.rrule.starts_with("RRULE:"));
+    assert_eq!(created.status, AutomationStatus::Paused);
+
+    store.create(&created, None).expect("store create");
+    let loaded = store.load("paused-custom-000001").expect("store load");
+    let loaded_file = loaded.file.expect("valid file");
+    assert_eq!(loaded_file.status, AutomationStatus::Paused);
+    assert_eq!(loaded_file.model.as_deref(), Some("custom/qwen3.8-special"));
+
+    // Update prompt without passing model or status (#39899, #24007, #23798):
+    // prompt updates for the next run, PAUSED stays PAUSED, custom model and unknown key survive.
+    let updated = store
+        .update(
+            "paused-custom-000001",
+            &AutomationPatch {
+                prompt: Some("Run lint and security checks.".to_owned()),
+                ..AutomationPatch::default()
+            },
+            None,
+            1_764_100_500_000,
+        )
+        .expect("store update");
+    let updated_file = updated.file.expect("valid updated file");
+    assert_eq!(updated_file.status, AutomationStatus::Paused);
+    assert_eq!(updated_file.prompt, "Run lint and security checks.");
+    assert_eq!(
+        updated_file.model.as_deref(),
+        Some("custom/qwen3.8-special")
+    );
+    assert_eq!(
+        updated_file.extra.get("vendor_hint"),
+        Some(&toml::Value::String("keep".to_owned()))
+    );
+}
+
+#[test]
+fn heartbeat_envelope_and_validation_rules() {
+    assert!(validate_automation_id("valid_id-123").is_ok());
+    assert!(validate_automation_id("").is_err());
+    assert!(validate_automation_id("bad space").is_err());
+    assert!(validate_automation_id(&"a".repeat(129)).is_err());
+
+    let env =
+        format_heartbeat_envelope("hb-check-01", "2026-12-03T15:00:00Z", "Watch build health.")
+            .expect("heartbeat envelope");
+    assert_eq!(
+        env,
+        "<heartbeat>\n  <automation_id>hb-check-01</automation_id>\n  <current_time_iso>2026-12-03T15:00:00Z</current_time_iso>\n  <instructions>\nWatch build health.\n  </instructions>\n</heartbeat>\n"
+    );
+
+    // Exact byte match with upstream's vector in history/src/heartbeat_tests.rs (§6.3).
+    let upstream_env =
+        format_heartbeat_envelope("monitor", "2026-09-23T00:00:00Z", "\n  Monitor only.\n\n")
+            .expect("upstream vector");
+    assert_eq!(
+        upstream_env,
+        "<heartbeat>\n  <automation_id>monitor</automation_id>\n  <current_time_iso>2026-09-23T00:00:00Z</current_time_iso>\n  <instructions>\n\n  Monitor only.\n\n\n  </instructions>\n</heartbeat>\n"
+    );
+
+    // Oversized heartbeat prompt is refused on save (§1.3 row 36).
+    let huge = "x".repeat(3_600);
+    assert!(validate_heartbeat_prompt("hb-check-01", &huge).is_err());
+    let hb_create = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-check-01".to_owned()),
+            kind: AutomationKind::Heartbeat,
+            name: "Oversized heartbeat".to_owned(),
+            prompt: huge,
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=15".to_owned(),
+            cwds: vec![],
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thread-1".to_owned()),
+            destination: Some("thread".to_owned()),
+            extra: BTreeMap::new(),
+        },
+        1_764_000_000_000,
+    );
+    assert!(hb_create.is_err());
+}
+
+#[test]
+fn rrule_parsing_validation_and_due_times() {
+    // Both prefixed and unprefixed forms parse (§6.1).
+    let r1 = parse_rrule("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0").expect("prefixed");
+    assert!(r1.had_prefix);
+    assert_eq!(r1.freq, RruleFreq::Daily);
+
+    let r2 = parse_rrule("FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=10;BYMINUTE=30").expect("unprefixed");
+    assert!(!r2.had_prefix);
+    assert_eq!(r2.freq, RruleFreq::Weekly);
+    assert_eq!(r2.by_day.len(), 3);
+    assert_eq!(r2.by_day[0].weekday, RruleWeekday::Mo);
+
+    // BYSECOND=0 accepted without flag; non-zero BYSECOND rounded and flagged (§6.1).
+    let s0 = parse_rrule("FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0").expect("bysecond 0");
+    assert!(!s0.rounded_bysecond);
+    let s30 = parse_rrule("FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=30").expect("bysecond 30");
+    assert!(s30.rounded_bysecond);
+
+    // Invalid rules refused with no crash (§1.3 row 45, §6.1).
+    let err_mon = parse_rrule("FREQ=WEEKLY;BYDAY=MON").expect_err("MON must be rejected");
+    assert!(!err_mon.to_string().is_empty());
+    assert!(parse_rrule("BYHOUR=9;BYMINUTE=0").is_err());
+    assert!(parse_rrule("FREQ=DAILY;UNKNOWN=1").is_err());
+    assert!(parse_rrule("FREQ=DAILY;INTERVAL=0").is_err());
+    assert!(parse_rrule("FREQ=DAILY;COUNT=2;UNTIL=20270101T000000Z").is_err());
+    assert!(parse_rrule("FREQ=WEEKLY;BYDAY=1MO").is_err());
+    assert!(parse_rrule("FREQ=WEEKLY;BYMONTHDAY=15").is_err());
+    // Non-ASCII invalid RRULE and timezone strings must return Err and never panic (§1.3 row 45, §6.1).
+    assert!(parse_rrule("FREQ=WEEKLY;BYDAY=月").is_err());
+    assert!(parse_rrule("FREQ=WEEKLY;BYDAY=LÜN").is_err());
+    assert!(next_due_time("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "+12—0", 0, 0, None).is_err());
+    assert!(next_due_time("FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "Mars/Olympus", 0, 0, None).is_err());
+
+    // Extreme INTERVAL, impossible dates (Feb 30), and wide anchor/after deltas must never panic or wrap.
+    assert_eq!(
+        next_due_time("FREQ=DAILY;INTERVAL=200000000", "UTC", 0, 0, None)
+            .expect("extreme daily interval"),
+        None
+    );
+    assert_eq!(
+        next_occurrences("FREQ=DAILY;INTERVAL=2000000", "UTC", 0, 0, 5, None)
+            .expect("daily past year 9999"),
+        vec![172_800_000_000_000]
+    );
+    assert_eq!(
+        next_due_time(
+            "FREQ=DAILY;INTERVAL=1000;BYMONTH=2;BYMONTHDAY=30",
+            "UTC",
+            0,
+            0,
+            None
+        )
+        .expect("impossible feb 30"),
+        None
+    );
+    assert_eq!(
+        next_due_time("FREQ=MONTHLY;INTERVAL=3000000000", "UTC", 0, 0, None)
+            .expect("monthly interval > i32::MAX"),
+        None
+    );
+    assert_eq!(
+        next_due_time("FREQ=YEARLY;INTERVAL=3000000000", "UTC", 0, 0, None)
+            .expect("yearly interval > i32::MAX"),
+        None
+    );
+    assert_eq!(
+        next_due_time(
+            "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+            "UTC",
+            -1_000_000,
+            i64::MAX,
+            None
+        )
+        .expect("wide after - anchor"),
+        None
+    );
+
+    // Multi-year anchor in the past on MINUTELY with BY* filter + heartbeat floor still finds next occurrence,
+    // and multi-week due_between window (>10,000 occurrences) retains recent occurrences up to up_to_ms.
+    let two_years_ago = Utc
+        .with_ymd_and_hms(2024, 1, 1, 9, 0, 0)
+        .single()
+        .expect("2024")
+        .timestamp_millis();
+    let now_2026 = Utc
+        .with_ymd_and_hms(2026, 12, 1, 8, 59, 0)
+        .single()
+        .expect("2026")
+        .timestamp_millis();
+    let min_byhour_due = next_due_time(
+        "FREQ=MINUTELY;INTERVAL=1;BYHOUR=9",
+        "UTC",
+        two_years_ago,
+        now_2026,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("minutely byhour after 2y");
+    assert_eq!(
+        min_byhour_due,
+        Some(
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("09:00")
+                .timestamp_millis()
+        )
+    );
+    let ten_days_ms = 10 * 24 * 60 * 60_000_i64; // 14,400 1-minute ticks (> 10,000)
+    let long_window = due_between(
+        "FREQ=MINUTELY;INTERVAL=1",
+        "UTC",
+        now_2026,
+        now_2026,
+        now_2026 + ten_days_ms,
+        None,
+    )
+    .expect("10d minutely due_between");
+    assert_eq!(long_window.len(), 14_400);
+    assert_eq!(long_window.last().copied(), Some(now_2026 + ten_days_ms));
+
+    // Daily 09:00 UTC occurrences.
+    let anchor = Utc
+        .with_ymd_and_hms(2026, 12, 1, 8, 0, 0)
+        .single()
+        .expect("ts")
+        .timestamp_millis();
+    let next3 = next_occurrences(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("daily next 3");
+    assert_eq!(
+        next3,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("d1")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0)
+                .single()
+                .expect("d2")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0)
+                .single()
+                .expect("d3")
+                .timestamp_millis(),
+        ]
+    );
+
+    // Minutely INTERVAL=15 for heartbeats and INTERVAL=1 raised to 5-minute floor (§6.1, Q5).
+    let hb15 = next_occurrences(
+        "FREQ=MINUTELY;INTERVAL=15",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("minutely 15");
+    assert_eq!(
+        hb15,
+        vec![
+            anchor + 15 * 60_000,
+            anchor + 30 * 60_000,
+            anchor + 45 * 60_000
+        ]
+    );
+
+    let hb_times = next_occurrences(
+        "RRULE:FREQ=MINUTELY;INTERVAL=1",
+        "UTC",
+        anchor,
+        anchor,
+        2,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("minutely with floor");
+    assert_eq!(hb_times[0] - anchor, 5 * 60_000);
+    assert_eq!(hb_times[1] - anchor, 10 * 60_000);
+
+    // 5-minute floor also applies to non-MINUTELY sub-5m rules like FREQ=HOURLY;BYMINUTE=0,1,2,3,4,5.
+    let hb_hourly_sub5 = next_occurrences(
+        "FREQ=HOURLY;BYMINUTE=0,1,2,3,4,5",
+        "UTC",
+        anchor,
+        anchor,
+        2,
+        Some(DEFAULT_HEARTBEAT_FLOOR_MINUTES),
+    )
+    .expect("hourly sub-5m with floor");
+    assert_eq!(hb_hourly_sub5[0] - anchor, 5 * 60_000);
+    assert_eq!(hb_hourly_sub5[1] - anchor, 60 * 60_000);
+
+    // Non-zero BYSECOND rounds occurrences to the minute (:00) (§6.1).
+    let anchor_with_sec = Utc
+        .with_ymd_and_hms(2026, 12, 1, 8, 0, 45)
+        .single()
+        .expect("ts with sec")
+        .timestamp_millis();
+    let rounded_due = next_due_time(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=30",
+        "UTC",
+        anchor_with_sec,
+        anchor_with_sec,
+        None,
+    )
+    .expect("rounded bysecond due");
+    assert_eq!(
+        rounded_due,
+        Some(
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("rounded to 09:00:00")
+                .timestamp_millis()
+        )
+    );
+
+    // Weekly MO,WE,FR due times (§6.1): 2026-12-01 is Tuesday -> Wed Dec 2, Fri Dec 4, Mon Dec 7.
+    let weekly_mwf = next_occurrences(
+        "FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=10;BYMINUTE=30",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("weekly MO,WE,FR");
+    assert_eq!(
+        weekly_mwf,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 2, 10, 30, 0)
+                .single()
+                .expect("wed")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 12, 4, 10, 30, 0)
+                .single()
+                .expect("fri")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 12, 7, 10, 30, 0)
+                .single()
+                .expect("mon")
+                .timestamp_millis(),
+        ]
+    );
+
+    // Docs' monthly 1st example and BYMONTHDAY=-1 (§6.1).
+    let monthly_first = next_occurrences(
+        "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("monthly 1st");
+    assert_eq!(
+        monthly_first,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+                .single()
+                .expect("dec 1")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 1, 1, 9, 0, 0)
+                .single()
+                .expect("jan 1")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 2, 1, 9, 0, 0)
+                .single()
+                .expect("feb 1")
+                .timestamp_millis(),
+        ]
+    );
+
+    let monthly_last = next_occurrences(
+        "FREQ=MONTHLY;BYMONTHDAY=-1;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        anchor,
+        anchor,
+        3,
+        None,
+    )
+    .expect("monthly -1");
+    assert_eq!(
+        monthly_last,
+        vec![
+            Utc.with_ymd_and_hms(2026, 12, 31, 9, 0, 0)
+                .single()
+                .expect("dec 31")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 1, 31, 9, 0, 0)
+                .single()
+                .expect("jan 31")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2027, 2, 28, 9, 0, 0)
+                .single()
+                .expect("feb 28")
+                .timestamp_millis(),
+        ]
+    );
+
+    // RFC 5545 §3.3.10 WKST=MO vs WKST=SU on biweekly TU,SU starting Tue 1997-08-05 09:00 UTC.
+    let wkst_anchor = Utc
+        .with_ymd_and_hms(1997, 8, 5, 9, 0, 0)
+        .single()
+        .expect("1997-08-05")
+        .timestamp_millis();
+    let parsed_su =
+        parse_rrule("FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU").expect("parse wkst=su");
+    assert_eq!(parsed_su.wkst, RruleWeekday::Su);
+    let wkst_mo = next_occurrences(
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO",
+        "UTC",
+        wkst_anchor,
+        wkst_anchor - 1,
+        4,
+        None,
+    )
+    .expect("wkst=mo");
+    assert_eq!(
+        wkst_mo,
+        vec![
+            Utc.with_ymd_and_hms(1997, 8, 5, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 10, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 19, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 24, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+        ]
+    );
+    let wkst_su = next_occurrences(
+        "FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU",
+        "UTC",
+        wkst_anchor,
+        wkst_anchor - 1,
+        4,
+        None,
+    )
+    .expect("wkst=su");
+    assert_eq!(
+        wkst_su,
+        vec![
+            Utc.with_ymd_and_hms(1997, 8, 5, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 17, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 19, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(1997, 8, 31, 9, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+        ]
+    );
+
+    // RFC 5545 YEARLY with BYDAY=20MO (20th Monday of the year, no BYMONTH).
+    let y1997 = Utc
+        .with_ymd_and_hms(1997, 1, 1, 9, 0, 0)
+        .single()
+        .expect("1997-01-01")
+        .timestamp_millis();
+    let monday_20th = next_due_time(
+        "FREQ=YEARLY;BYDAY=20MO;BYHOUR=9;BYMINUTE=0",
+        "UTC",
+        y1997,
+        y1997,
+        None,
+    )
+    .expect("yearly 20MO");
+    assert_eq!(
+        monday_20th,
+        Some(
+            Utc.with_ymd_and_hms(1997, 5, 19, 9, 0, 0)
+                .single()
+                .expect("1997-05-19")
+                .timestamp_millis()
+        )
+    );
+
+    // Night Shift monthly D=31 via BYMONTHDAY=28,29,30,31;BYSETPOS=-1 hits Feb 28 (2027) and Feb 29 (2028) (§4.8, §6.1).
+    let jan_anchor = Utc
+        .with_ymd_and_hms(2027, 1, 1, 2, 0, 0)
+        .single()
+        .expect("jan 2027")
+        .timestamp_millis();
+    let feb_non_leap = next_due_time(
+        "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1;BYHOUR=2;BYMINUTE=0",
+        "UTC",
+        jan_anchor,
+        Utc.with_ymd_and_hms(2027, 2, 1, 0, 0, 0)
+            .single()
+            .expect("feb 2027")
+            .timestamp_millis(),
+        None,
+    )
+    .expect("feb 2027 last day");
+    assert_eq!(
+        feb_non_leap,
+        Some(
+            Utc.with_ymd_and_hms(2027, 2, 28, 2, 0, 0)
+                .single()
+                .expect("feb 28")
+                .timestamp_millis()
+        )
+    );
+    let feb_leap = next_due_time(
+        "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1;BYHOUR=2;BYMINUTE=0",
+        "UTC",
+        jan_anchor,
+        Utc.with_ymd_and_hms(2028, 2, 1, 0, 0, 0)
+            .single()
+            .expect("feb 2028")
+            .timestamp_millis(),
+        None,
+    )
+    .expect("feb 2028 last day");
+    assert_eq!(
+        feb_leap,
+        Some(
+            Utc.with_ymd_and_hms(2028, 2, 29, 2, 0, 0)
+                .single()
+                .expect("feb 29")
+                .timestamp_millis()
+        )
+    );
+
+    // due_between returns occurrences in (after_ms, up_to_ms].
+    let window = due_between(
+        "FREQ=HOURLY;INTERVAL=2",
+        "UTC",
+        anchor,
+        anchor,
+        anchor + 4 * 3_600_000,
+        None,
+    )
+    .expect("hourly interval 2");
+    assert_eq!(window, vec![anchor + 2 * 3_600_000, anchor + 4 * 3_600_000]);
+
+    // COUNT and UNTIL (§6.1).
+    let counted = next_occurrences(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;COUNT=2",
+        "UTC",
+        anchor,
+        anchor,
+        5,
+        None,
+    )
+    .expect("count=2");
+    assert_eq!(counted.len(), 2);
+
+    let until_res = next_occurrences(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;UNTIL=20261202T090000Z",
+        "UTC",
+        anchor,
+        anchor,
+        5,
+        None,
+    )
+    .expect("until");
+    assert_eq!(until_res.len(), 2);
+
+    // Local time and DST (§6.1):
+    // 1. Spring forward in America/New_York (2026-03-08: 02:00 EST jumps to 03:00 EDT):
+    //    a 02:30 rule on the change day fires at 03:30 EDT == 07:30 UTC (RFC 5545 §3.3.5).
+    let spring_anchor = Utc
+        .with_ymd_and_hms(2026, 3, 7, 12, 0, 0)
+        .single()
+        .expect("mar 7")
+        .timestamp_millis();
+    let spring_due = next_due_time(
+        "FREQ=DAILY;BYHOUR=2;BYMINUTE=30",
+        "America/New_York",
+        spring_anchor,
+        spring_anchor,
+        None,
+    )
+    .expect("spring forward due");
+    assert_eq!(
+        spring_due,
+        Some(
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 30, 0)
+                .single()
+                .expect("03:30 EDT == 07:30 UTC")
+                .timestamp_millis()
+        )
+    );
+
+    // Spring-forward deduplication: BYHOUR=2,3;BYMINUTE=30 on 2026-03-08 maps both civil 02:30 and
+    // 03:30 to 07:30 UTC; must emit 07:30 UTC once and not double-count COUNT=2.
+    let spring_dedup = next_occurrences(
+        "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=30;COUNT=2",
+        "America/New_York",
+        spring_anchor,
+        spring_anchor,
+        5,
+        None,
+    )
+    .expect("spring forward dedup");
+    assert_eq!(
+        spring_dedup,
+        vec![
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 30, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 3, 9, 6, 30, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis(),
+        ]
+    );
+
+    // 2. Fall back in America/New_York (2026-11-01: 01:00..02:00 repeats):
+    //    a 01:30 rule fires once on 2026-11-01 (01:30 EDT == 05:30 UTC), then next on 2026-11-02 (01:30 EST == 06:30 UTC).
+    let fall_anchor = Utc
+        .with_ymd_and_hms(2026, 10, 31, 12, 0, 0)
+        .single()
+        .expect("oct 31")
+        .timestamp_millis();
+    let fall_next2 = next_occurrences(
+        "FREQ=DAILY;BYHOUR=1;BYMINUTE=30",
+        "America/New_York",
+        fall_anchor,
+        fall_anchor,
+        2,
+        None,
+    )
+    .expect("fall back next 2");
+    assert_eq!(
+        fall_next2,
+        vec![
+            Utc.with_ymd_and_hms(2026, 11, 1, 5, 30, 0)
+                .single()
+                .expect("nov 1 01:30 EDT")
+                .timestamp_millis(),
+            Utc.with_ymd_and_hms(2026, 11, 2, 6, 30, 0)
+                .single()
+                .expect("nov 2 01:30 EST")
+                .timestamp_millis(),
+        ]
+    );
+
+    // 3. Machine time zone change between two runs (§6.1):
+    //    09:00 local in America/New_York (14:00 UTC in Dec) vs Europe/London (09:00 UTC in Dec).
+    let run1_ny = next_due_time(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        "America/New_York",
+        anchor,
+        anchor,
+        None,
+    )
+    .expect("ny run")
+    .expect("ny some");
+    assert_eq!(
+        run1_ny,
+        Utc.with_ymd_and_hms(2026, 12, 1, 14, 0, 0)
+            .single()
+            .expect("dec 1 14:00 UTC")
+            .timestamp_millis()
+    );
+    let run2_lon = next_due_time(
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        "Europe/London",
+        anchor,
+        run1_ny,
+        None,
+    )
+    .expect("london run")
+    .expect("london some");
+    assert_eq!(
+        run2_lon,
+        Utc.with_ymd_and_hms(2026, 12, 2, 9, 0, 0)
+            .single()
+            .expect("dec 2 09:00 UTC")
+            .timestamp_millis()
+    );
+}
+
+#[test]
+fn sidecar_defaults_invalid_files_import_runs_and_trash() {
+    let tmp = TempDir::new().expect("tempdir");
+    let store = AutomationStore::new(tmp.path().join("ragon-home"));
+
+    // Default sidecar values when ragon.toml is absent (§3.2).
+    let def_sc = Sidecar::default();
+    assert_eq!(def_sc.effective_run_in(), RunMode::Worktree);
+    assert_eq!(def_sc.effective_catch_up(), CatchUpPolicy::Once);
+    assert_eq!(def_sc.effective_catch_up_hours(), DEFAULT_CATCH_UP_HOURS);
+    assert_eq!(def_sc.effective_notify(), NotifyPolicy::Findings);
+    assert_eq!(def_sc.effective_max_minutes(), DEFAULT_MAX_MINUTES);
+    assert!(!def_sc.is_night());
+
+    // max_minutes outside 1..=90 rejected (§3.2, §4.9).
+    let bad_sc = Sidecar {
+        max_minutes: Some(95),
+        ..Sidecar::default()
+    };
+    assert!(bad_sc.validate().is_err());
+
+    // Night kind sidecar round-trips (§3.2, §4.8).
+    let night_sc = Sidecar {
+        kind: Some(SidecarKind::Night),
+        role: Some(NightRole::Window),
+        window_end: Some("07:00".to_owned()),
+        ..Sidecar::default()
+    };
+    let sc_toml = night_sc.to_toml_string().expect("sidecar toml");
+    let parsed_sc = Sidecar::parse(&sc_toml).expect("parse sidecar");
+    assert_eq!(parsed_sc, night_sc);
+    assert!(parsed_sc.is_night());
+
+    // Invalid file on disk (including non-ASCII BYDAY) is surfaced with validation_error and never crashes (§1.3 row 45, §3.1).
+    let broken_dir = store.automation_dir("broken-mon-000001");
+    fs::create_dir_all(&broken_dir).expect("mkdir broken");
+    fs::write(
+        broken_dir.join("automation.toml"),
+        "version = 1\nid = \"broken-mon-000001\"\nkind = \"cron\"\nname = \"Bad day\"\nprompt = \"hi\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=WEEKLY;BYDAY=月\"\ncwds = [\"/x\"]\ncreated_at = 1000\nupdated_at = 1000\n",
+    )
+    .expect("write broken");
+    let listed = store.list().expect("list with invalid entry");
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].is_valid());
+    assert!(!listed[0].is_active());
+    assert!(listed[0].validation_error.is_some());
+
+    // Import from ~/.codex/automations copies as PAUSED, leaves original untouched, is idempotent,
+    // and an invalid upstream file (e.g. BYDAY=MON) does not abort importing valid siblings (§6.3, Q3, §1.3 row 45).
+    let upstream_home = tmp.path().join("codex-home");
+    let up_auto_dir = upstream_home.join("automations").join("imported-000001");
+    fs::create_dir_all(&up_auto_dir).expect("mkdir upstream");
+    let orig_toml = "version = 1\nid = \"imported-000001\"\nkind = \"cron\"\nname = \"Upstream job\"\nprompt = \"Check status.\"\nstatus = \"ACTIVE\"\nrrule = \"RRULE:FREQ=DAILY;BYHOUR=7;BYMINUTE=0\"\ncwds = [\"/x\"]\ncreated_at = 2000\nupdated_at = 2000\n";
+    fs::write(up_auto_dir.join("automation.toml"), orig_toml).expect("write upstream toml");
+    fs::write(up_auto_dir.join("memory.md"), "prior note\n").expect("write upstream memory");
+
+    let up_bad_dir = upstream_home.join("automations").join("imported-bad-mon");
+    fs::create_dir_all(&up_bad_dir).expect("mkdir upstream bad");
+    fs::write(
+        up_bad_dir.join("automation.toml"),
+        "version = 1\nid = \"imported-bad-mon\"\nkind = \"cron\"\nname = \"Broken upstream\"\nprompt = \"hi\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=WEEKLY;BYDAY=MON\"\ncwds = [\"/x\"]\ncreated_at = 2000\nupdated_at = 2000\n",
+    )
+    .expect("write upstream bad toml");
+
+    let first_import = store
+        .import_from_upstream(&upstream_home, 3_000)
+        .expect("first import");
+    assert_eq!(
+        first_import,
+        vec!["imported-000001".to_owned(), "imported-bad-mon".to_owned(),]
+    );
+    assert_eq!(
+        fs::read_to_string(up_auto_dir.join("automation.toml")).expect("orig intact"),
+        orig_toml
+    );
+    let imported_entry = store.load("imported-000001").expect("load imported");
+    assert_eq!(
+        imported_entry.file.expect("imported file").status,
+        AutomationStatus::Paused
+    );
+    let imported_bad = store.load("imported-bad-mon").expect("load imported bad");
+    assert!(!imported_bad.is_valid());
+    assert!(!imported_bad.is_active());
+    assert_eq!(
+        imported_bad.file.expect("lenient parsed bad").status,
+        AutomationStatus::Paused
+    );
+    assert_eq!(
+        fs::read_to_string(store.memory_md_path("imported-000001")).expect("imported memory"),
+        "prior note\n"
+    );
+    let second_import = store
+        .import_from_upstream(&upstream_home, 4_000)
+        .expect("second import");
+    assert!(second_import.is_empty());
+
+    // Run records, after_ms filter, and 90-day pruning with pinned retention (§3.2, §4.4, §4.9).
+    let old_unpinned = RunRecord {
+        ended_at_ms: Some(1_000_000),
+        state: RunState::Done,
+        findings: true,
+        final_message: Some("Found 1 regression.".to_owned()),
+        ..RunRecord::starting(
+            "run-old-unpinned",
+            "imported-000001",
+            900_000,
+            900_100,
+            None,
+        )
+    };
+    let mut old_pinned = RunRecord::starting(
+        "run-old-pinned",
+        "imported-000001",
+        950_000,
+        950_100,
+        Some("node-a".to_owned()),
+    );
+    old_pinned.ended_at_ms = Some(1_100_000);
+    old_pinned.state = RunState::Done;
+    old_pinned.pinned = true;
+
+    let now_ms = 1_100_000 + i64::from(RUN_RETENTION_DAYS + 1) * 86_400_000;
+    let recent_skip = RunRecord::skipped(
+        "run-recent-skip",
+        "imported-000001",
+        now_ms - 60_000,
+        now_ms - 59_000,
+        None,
+        "benchmark running",
+    );
+    assert!(recent_skip.archived);
+
+    store.save_run(&old_unpinned).expect("save old unpinned");
+    store.save_run(&old_pinned).expect("save old pinned");
+    store.save_run(&recent_skip).expect("save recent skip");
+
+    let recent_only = store
+        .list_runs(None, Some(now_ms - 120_000))
+        .expect("list runs after");
+    assert_eq!(recent_only.len(), 1);
+    assert_eq!(recent_only[0].run_id, "run-recent-skip");
+
+    let pruned = store.prune_runs(now_ms).expect("prune old runs");
+    assert_eq!(pruned, 1);
+    assert!(
+        store
+            .load_run("imported-000001", "run-old-unpinned")
+            .is_err()
+    );
+    assert!(store.load_run("imported-000001", "run-old-pinned").is_ok());
+
+    // Scheduler state round-trip (§3.2).
+    let mut sched = SchedulerState {
+        last_tick_ms: Some(now_ms),
+        next_due_ms: BTreeMap::new(),
+    };
+    sched
+        .next_due_ms
+        .insert("imported-000001".to_owned(), Some(now_ms + 3_600_000));
+    store
+        .save_scheduler_state(&sched)
+        .expect("save scheduler.json");
+    assert_eq!(
+        store.load_scheduler_state().expect("load scheduler.json"),
+        sched
+    );
+
+    // Findings & automation_info helpers (§1.3 row 40, §4.4 step 8, §4.9).
+    assert!(!has_findings(false, ""));
+    assert!(!has_findings(false, "Checked everything.\nNO_FINDINGS\n"));
+    assert!(has_findings(true, "NO_FINDINGS"));
+    assert!(has_findings(false, "Found broken link in docs."));
+
+    let mem_path = store
+        .ensure_memory_file("imported-000001")
+        .expect("ensure memory");
+    let info_text = format_automation_info(&AutomationInfo {
+        automation_id: "imported-000001",
+        name: "Upstream job",
+        run_id: "run-1",
+        scheduled_time_iso: "2026-12-03T07:00:00Z",
+        memory_path: &mem_path,
+        memory_bytes: MEMORY_WARN_BYTES + 10,
+    });
+    assert!(info_text.contains("imported-000001"));
+    assert!(info_text.contains("NO_FINDINGS"));
+    assert!(info_text.contains("memory.md"));
+
+    let gen_run_id = make_run_id(now_ms);
+    validate_automation_id(&gen_run_id).expect("generated run id is valid");
+    let found_pinned = store
+        .find_run("run-old-pinned")
+        .expect("find run by run_id alone");
+    assert_eq!(found_pinned.automation_id, "imported-000001");
+
+    // Trash removal moves both folders and prunes after 30 days (§3.2).
+    let trash_entry = store
+        .remove_to_trash("imported-000001", now_ms)
+        .expect("remove to trash");
+    assert!(trash_entry.exists());
+    assert!(store.load("imported-000001").is_err());
+    assert_eq!(
+        store.prune_trash(now_ms + 86_400_000).expect("keep <30d"),
+        0
+    );
+    let after_31d = now_ms + i64::from(TRASH_RETENTION_DAYS + 1) * 86_400_000;
+    assert_eq!(store.prune_trash(after_31d).expect("prune >30d"), 1);
+    assert!(!trash_entry.exists());
+}
