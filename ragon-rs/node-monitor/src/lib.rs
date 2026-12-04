@@ -4,6 +4,7 @@
 //! `metrics` keeps the 30-day numbers of Admin mode (row A7).
 
 pub mod alerts;
+pub mod backup;
 pub mod disk;
 pub mod fleet_alerts;
 pub mod fleet_config;

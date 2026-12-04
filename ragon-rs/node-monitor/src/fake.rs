@@ -1,7 +1,7 @@
 //! A scripted `Host` for the tests: files, commands, HTTP answers and filesystems are tables, and
 //! anything not in a table fails like a missing thing on a real machine.
 
-use crate::host::{CmdOutput, FsStat, Host, HttpResponse};
+use crate::host::{CmdOutput, FsStat, Host, HttpResponse, PathStat};
 use std::collections::HashMap;
 use std::io;
 use std::time::Duration;
@@ -26,6 +26,7 @@ pub struct FakeHost {
     /// Keyed by path: the file's bytes (read_head cuts them) and its reported size.
     pub heads: HashMap<String, (Vec<u8>, u64)>,
     pub dirs: HashMap<String, Vec<String>>,
+    pub stats: HashMap<String, PathStat>,
     pub now: u64,
     /// `Some(true)` arms, `Some(false)` is refused, `None` has no PSI.
     pub psi_trigger: Option<bool>,
@@ -34,6 +35,17 @@ pub struct FakeHost {
 }
 
 impl FakeHost {
+    pub fn stat(mut self, path: &str, is_dir: bool, size: u64, mtime: u64) -> Self {
+        self.stats.insert(
+            path.into(),
+            PathStat {
+                is_dir,
+                size,
+                mtime,
+            },
+        );
+        self
+    }
     pub fn head(mut self, path: &str, bytes: Vec<u8>, size: u64) -> Self {
         self.heads.insert(path.into(), (bytes, size));
         self
@@ -140,6 +152,12 @@ impl Host for FakeHost {
     }
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>> {
         self.dirs
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+    fn stat_path(&self, path: &str) -> io::Result<PathStat> {
+        self.stats
             .get(path)
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())

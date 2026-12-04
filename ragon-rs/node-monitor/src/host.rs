@@ -30,6 +30,15 @@ pub struct FsStat {
     pub avail: u64,
 }
 
+/// What a path's metadata says: names, sizes and times only (§5.1 never opens a backup).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathStat {
+    pub is_dir: bool,
+    pub size: u64,
+    /// Modification time, seconds since the Unix epoch.
+    pub mtime: u64,
+}
+
 pub trait Host {
     fn read_file(&self, path: &str) -> io::Result<String>;
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput>;
@@ -47,6 +56,10 @@ pub trait Host {
     }
     fn statvfs(&self, path: &str) -> io::Result<FsStat>;
     fn home(&self) -> Option<String>;
+    /// Size, kind and modification time of a path.
+    fn stat_path(&self, _path: &str) -> io::Result<PathStat> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// The first `n` bytes of a file and the file's size.
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)>;
     /// The names (not paths) in a directory, sorted.
@@ -182,6 +195,19 @@ impl Host for RealHost {
 
     fn home(&self) -> Option<String> {
         std::env::var("HOME").ok()
+    }
+
+    fn stat_path(&self, path: &str) -> io::Result<PathStat> {
+        let meta = std::fs::metadata(path)?;
+        let mtime = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Ok(PathStat {
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+            mtime,
+        })
     }
 
     fn read_head(&self, path: &str, n: usize) -> io::Result<(Vec<u8>, u64)> {
