@@ -200,6 +200,14 @@ _HTTP_OK: Final[int] = 200
 _MIN_FENCE_PARTS: Final[int] = 2
 
 
+def _matrix_start_words(argv: list[str]) -> list[str]:
+    """Return the bridge command words without global options that can carry credentials."""
+    for index, word in enumerate(argv[:-1]):
+        if word == _ARG_MATRIX and argv[index + 1] == _ARG_START:
+            return argv[index:]
+    return []
+
+
 class DreamferenceCLIController:
     """Controller class for ragon-admin operations, Rich status panels, and subcommand routing."""
 
@@ -4557,14 +4565,11 @@ class DreamferenceCLIController:
     def _exit_if_secondary_matrix_start(cls, raw_argv: list[str], args: argparse.Namespace) -> None:
         """Refuses a parsed Matrix start before logging or sandbox checks."""
         if args.command == _ARG_MATRIX and getattr(args, "matrix_command", None) == _ARG_START:
-            from dreamference.chat.matrix_homeserver import MatrixHomeserver
+            from dreamference.chat.matrix_homeserver import refuse_matrix_start_on_secondary
 
-            typed = (
-                shlex.join(["ragon-admin", *raw_argv])
-                if raw_argv[:2] == [_ARG_MATRIX, _ARG_START]
-                else None
-            )
-            if MatrixHomeserver._refuse_if_secondary(
+            words = _matrix_start_words(raw_argv)
+            typed = shlex.join(["ragon-admin", *words]) if words else None
+            if refuse_matrix_start_on_secondary(
                 getattr(args, "network", None), typed_command=typed
             ):
                 sys.exit(2)
@@ -5419,7 +5424,7 @@ def main(argv: list[str] | None = None) -> None:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    matrix_start = raw_argv[:2] == [_ARG_MATRIX, _ARG_START]
+    matrix_start = bool(_matrix_start_words(raw_argv))
     if not matrix_start:
         setup_logging("admin")
     try:
