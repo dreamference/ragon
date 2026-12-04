@@ -475,6 +475,19 @@ ragon</code></pre>
 </ul></div>
 </section>
 </div>
+<section id="fit" class="fit">
+<header class="section-intro"><h2>我的机器能运行吗？</h2><p>按芯片系列与内存容量列出发布实测数据，并提供只读检查命令。本页面不会从浏览器读取任何信息，也不会发送任何数据。</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">macOS 和 Linux</span><pre class="fit-pre"><code>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">Windows（通过 PowerShell）</span><pre class="fit-pre"><code>irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">芯片与内存</th><th scope="col">级别</th><th scope="col">读取</th><th scope="col">生成</th><th scope="col">并发会话</th><th scope="col">实测日期</th></tr></thead>
+<tbody><tr><th scope="row"><span class="fit-chip">NVIDIA GB10</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">完整节点</td><td><span class="fit-val">2190 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">68.2 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">10</span> <span class="fit-kind">实测</span></td><td class="fit-source">2026-11-21, 2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">128 GB &middot; macOS 26+</span><p class="fit-note">长提示读取速度接近最快的通用本地运行器，生成速度也与其中最快者相当（2026-11-30 实测）。</p></th><td class="fit-tier">完整节点</td><td><span class="fit-val">934 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">80.6 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">14</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M5</span><span class="fit-meta">64 GB &middot; macOS 26+</span></th><td class="fit-tier">入门节点</td><td><span class="fit-val">434 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">45.6 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">4</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Windows</span><p class="fit-note">读写速度约为最佳配置下通用本地运行器的 1.6 倍（2026-11-30 实测）。</p></th><td class="fit-tier">完整节点</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-na">尚未实测</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">128 GB &middot; Linux</span></th><td class="fit-tier">完整节点</td><td><span class="fit-val">333 tok/s</span> <span class="fit-kind">实测</span></td><td><span class="fit-na">尚未实测</span></td><td><span class="fit-na">尚未实测</span></td><td class="fit-source">2026-11-23</td></tr><tr><th scope="row"><span class="fit-chip">AMD Ryzen AI Max+ 395</span><span class="fit-meta">64 GB &middot; Windows 或 Linux</span></th><td class="fit-tier">入门节点</td><td><span class="fit-val">508 tok/s</span> <span class="fit-kind fit-est">估算</span></td><td><span class="fit-val">38 tok/s</span> <span class="fit-kind fit-est">估算</span></td><td><span class="fit-val">2</span> <span class="fit-kind fit-est">估算</span></td><td class="fit-source">2026-11-30</td></tr><tr><th scope="row"><span class="fit-chip">Apple M2</span><span class="fit-meta">128 GB &middot; macOS</span></th><td class="fit-tier">仅客户端</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td class="fit-source">2026-11-30</td></tr></tbody>
+</table>
+</div>
+</section>
 <!-- Data: docs/rbrb.json -->
 <section id="rbrb" class="rbrb">
 <h2 class="rbrb-headline">Ragon 为自身开发生成了多少内容</h2>

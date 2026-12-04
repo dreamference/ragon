@@ -1,0 +1,13 @@
+<section id="fit" class="fit">
+<header class="section-intro"><h2>{{fc.heading}}</h2><p>{{fc.lead}}</p></header>
+<div class="fit-cmds">
+<div class="fit-cmd"><span class="fit-cmd-os">{{fc.cmd.unix_label}}</span><pre class="fit-pre"><code>[[fit:cmd_unix]]</code></pre></div>
+<div class="fit-cmd"><span class="fit-cmd-os">{{fc.cmd.windows_label}}</span><pre class="fit-pre"><code>[[fit:cmd_windows]]</code></pre></div>
+</div>
+<div class="fit-scroll">
+<table class="fit-table">
+<thead><tr><th scope="col">{{fc.col.machine}}</th><th scope="col">{{fc.col.tier}}</th><th scope="col">{{fc.col.reading}}</th><th scope="col">{{fc.col.writing}}</th><th scope="col">{{fc.col.conversations}}</th><th scope="col">{{fc.col.source}}</th></tr></thead>
+<tbody>[[fit:rows]]</tbody>
+</table>
+</div>
+</section>
