@@ -4,7 +4,7 @@ diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 @@ -1019,2 +1019,7 @@ fn stage_str(stage: Stage) -> &'static str {
  fn main() -> anyhow::Result<()> {
 +    // Ragon: its own ~/.ragon, never upstream's ~/.codex with its ChatGPT login.
-+    ragon_launcher::home::use_ragon_home();
++    ragon_launcher::home::use_ragon_home(MultitoolCli::command());
 +    // Ragon: no tool reaches `sudo`; set before the runtime builds its worker threads, which inherit it.
 +    ragon_launcher::no_new_privs::set_for_command_line(std::env::args_os())
 +        .map_err(anyhow::Error::msg)?;
