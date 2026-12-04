@@ -447,7 +447,7 @@ class RemoteAccess:
         Returns:
             bool: Whether the node is a peer under its own name.
         """
-        dns_name, overlay_name, token = run["dns_name"], run["overlay_name"], run["token"]
+        dns_name, overlay_name = run["dns_name"], run["overlay_name"]
         record: dict[str, Any] = {
             "dns_name": dns_name, "overlay_name": overlay_name, "overlay_domain": OVERLAY_DOMAIN,
             "netbird_version": NETBIRD_VERSION, "ca_scope": run["scope"],
@@ -472,11 +472,11 @@ class RemoteAccess:
             )
             return False
         expected = enrolled or overlay_name
-        label = cls.node_label(dns_name, token, expected.split(".", 1)[0])
+        label, absent = cls._confirm_peer_name(run, expected, recover=enrolled is not None)
         if label != expected:
             # A missing or ambiguous management response gives no new ownership evidence.
             # A definite mismatch withdraws the advert and SAN but never renames the peer.
-            if label is not None or not enrolled:
+            if label is not None or absent or not enrolled:
                 record.update(
                     overlay_name=expected,
                     overlay_domain=expected.split(".", 1)[1],
@@ -505,11 +505,31 @@ class RemoteAccess:
         return True
 
     @classmethod
-    def _join_node(cls, run: dict[str, Any]) -> bool:
+    def _confirm_peer_name(
+        cls, run: dict[str, Any], expected: str, *, recover: bool
+    ) -> tuple[str | None, bool]:
+        """Check management's assignment and recover a deleted peer under its original name."""
+        peer_name = expected.split(".", 1)[0]
+        label = cls.node_label(run["dns_name"], run["token"], peer_name)
+        absent = False
+        if recover and label != expected:
+            peers = RemoteControlPlane.peers(run["dns_name"], run["token"])
+            # A successful listing distinguishes a deleted peer from a failed or ambiguous check.
+            absent = peers is not None and not any(
+                str(p.get("name", "")).lower() == peer_name for p in peers
+            )
+            pending = (run["existing"] or {}).get("peer_check_pending") is True
+            if (absent or (pending and label is not None)) and cls._join_node(run, peer_name):
+                label = cls.node_label(run["dns_name"], run["token"], peer_name)
+        return label, absent
+
+    @classmethod
+    def _join_node(cls, run: dict[str, Any], peer_name: str | None = None) -> bool:
         """Mints the node's one-time key and brings its client up with it.
 
         Args:
             run: The run's facts.
+            peer_name: Existing peer label to retain on re-enrolment.
 
         Returns:
             bool: Whether `netbird up` succeeded.
@@ -522,6 +542,7 @@ class RemoteAccess:
             key,
             run["node_id"],
             run["yes"],
+            peer_name=peer_name,
         )
 
     @classmethod
