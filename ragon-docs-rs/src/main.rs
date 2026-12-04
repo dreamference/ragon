@@ -732,7 +732,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 /// `ragon-docs extract` (PDF_SEARCH §4): the extractor in a capped scope and bwrap where the user's
 /// systemd is reachable, else (inside the agent's sandbox) a plain child under `RLIMIT_AS`.
 /// Units shown by `extract`: the page (a PDF) and the text.
-type Shown = Vec<(Option<u32>, String)>;
+type Shown<'a> = Vec<&'a ragon_docs::extract::Unit>;
 
 /// The units `extract` prints, by page (a PDF) or the file's sections (text): the requested ones
 /// only, in order. Returns them, the page to go on from, and whether any was left out.
@@ -740,7 +740,7 @@ fn select_units(
     units: &[ragon_docs::extract::Unit],
     range: Option<(u32, u32)>,
     max_chars: usize,
-) -> (Shown, Option<u32>, bool) {
+) -> (Shown<'_>, Option<u32>, bool) {
     let mut shown: Shown = Vec::new();
     let mut used = 0;
     let mut next = None;
@@ -756,7 +756,7 @@ fn select_units(
             return (shown, next, true);
         }
         used += unit.text.chars().count();
-        shown.push((unit.page, unit.text.clone()));
+        shown.push(unit);
     }
     (shown, next, false)
 }
@@ -816,8 +816,8 @@ fn extract_command(
         .filter(|p| range.is_none_or(|(a, b)| *p >= a && *p <= b))
         .collect();
     let returned = match (
-        shown.first().and_then(|s| s.0),
-        shown.last().and_then(|s| s.0),
+        shown.first().and_then(|unit| unit.page),
+        shown.last().and_then(|unit| unit.page),
     ) {
         (Some(a), Some(b)) if a == b => format!("p.{a}"),
         (Some(a), Some(b)) => format!("pp.{a}-{b}"),
@@ -826,7 +826,9 @@ fn extract_command(
     if json {
         let pages: Vec<serde_json::Value> = shown
             .iter()
-            .map(|(p, t)| serde_json::json!({ "page": p, "text": t }))
+            .map(|unit| {
+                serde_json::json!({ "page": unit.page, "text": unit.text, "location": unit.loc })
+            })
             .collect();
         writeln!(
             out,
@@ -859,9 +861,9 @@ fn extract_command(
                 "No page has a text layer (a scan, or only images): OCR is not offered here."
             )?;
         }
-        for (page, text) in &shown {
-            writeln!(out, "--- page {} of {count} ---", page.unwrap_or(0))?;
-            writeln!(out, "{}", text.trim_end())?;
+        for unit in &shown {
+            writeln!(out, "--- page {} of {count} ---", unit.page.unwrap_or(0))?;
+            writeln!(out, "{}", unit.text.trim_end())?;
         }
         for p in scans {
             writeln!(
@@ -878,8 +880,8 @@ fn extract_command(
             )?;
         }
     } else {
-        for (_, text) in &shown {
-            writeln!(out, "{}", text.trim_end())?;
+        for unit in &shown {
+            writeln!(out, "{}", unit.text.trim_end())?;
         }
         if cut {
             writeln!(
