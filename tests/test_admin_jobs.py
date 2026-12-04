@@ -171,6 +171,42 @@ def test_a_failed_create_leaves_no_job_directory(monkeypatch, failed_file):
     assert not list(AdminJobs.jobs_dir().iterdir())
 
 
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_failed_job_directory_chmod_preserves_setup_error(monkeypatch, cleanup_fails):
+    chmod = Path.chmod
+    rmdir = Path.rmdir
+    store = AdminJobs.private_dir(AdminJobs.jobs_dir())
+    setup_error = PermissionError("job directory chmod failed")
+
+    def fail_chmod(path, mode):
+        if path.parent == store:
+            raise setup_error
+        chmod(path, mode)
+
+    def remove_empty(path):
+        assert path.stat().st_mode & 0o777 == 0
+        if cleanup_fails:
+            raise PermissionError("job directory removal failed")
+        rmdir(path)
+
+    def fail_rmtree(path):
+        raise PermissionError("cannot read the job directory")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "chmod", fail_chmod)
+        patch.setattr(Path, "rmdir", remove_empty)
+        patch.setattr(jobs_module.shutil, "rmtree", fail_rmtree)
+        previous = os.umask(0o777)
+        try:
+            with pytest.raises(PermissionError) as caught:
+                AdminJobs.create("node-1", "models.download", {}, ADMIN)
+        finally:
+            os.umask(previous)
+
+    assert caught.value is setup_error
+    assert len(list(store.iterdir())) == int(cleanup_fails)
+
+
 def test_secrets_never_reach_the_record_but_reach_the_function(manager):
     record = start(inputs={"model": "m1", "token": "s3cret"}, secret_fields=("token",))
     directory = AdminJobs.job_dir(record["id"])

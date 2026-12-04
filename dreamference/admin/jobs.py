@@ -555,10 +555,17 @@ class AdminJobs:
         directory.mkdir(mode=PRIVATE_DIR_MODE)
         try:
             directory.chmod(PRIVATE_DIR_MODE)
+        except Exception:
+            # The umask may have made this empty directory unreadable.
+            with suppress(OSError):
+                directory.rmdir()
+            raise
+        try:
             os.close(cls.private_open(directory / LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
             cls.write(record)
         except Exception:
-            shutil.rmtree(directory)
+            with suppress(OSError):
+                shutil.rmtree(directory)
             raise
         # Publish the record before persisting secrets so the job can be found for cleanup.
         if hidden:
