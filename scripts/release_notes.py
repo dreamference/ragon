@@ -34,8 +34,9 @@ from typing import Final, List, Optional
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 RULE: Final[str] = "---"
 RULES_REQUIRED: Final[int] = 2
+BACKTICK: Final[str] = "`"
 UNFINISHED_MARKERS: Final[tuple] = ("{{TBD", "VARIANT")
-FENCE: Final[re.Pattern] = re.compile(r"^\s*(```|~~~)")
+FENCE: Final[re.Pattern] = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 LIST_ITEM: Final[re.Pattern] = re.compile(r"^\s*([-*+]|(\d+)[.)])\s+")
 STANDALONE: Final[re.Pattern] = re.compile(r"^\s*(#{1,6}\s|\||<!--|-->|\*\*\*\s*$|___\s*$)")
 
@@ -45,7 +46,9 @@ LANGUAGES: Final[tuple] = (
     "ru", "de", "ja", "pcm", "mr", "vi", "te", "sw", "ha", "tr",
 )  # fmt: skip
 PLACEHOLDER: Final[re.Pattern] = re.compile(r"\{([A-Za-z][A-Za-z0-9_]*)\}")
-MAX_LINE_CHARS: Final[int] = 600
+INLINE_CODE: Final[re.Pattern] = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+# Existing specs unwrap paragraphs of up to 859 characters. Allow fourfold translation growth.
+MAX_LINE_CHARS: Final[int] = 3600
 MAX_GROWTH: Final[int] = 4
 
 
@@ -66,6 +69,21 @@ def spec_path(version: str, root: Optional[Path] = None) -> Path:
     return (root or ROOT) / "specs" / f"DREAMFERENCE_RELEASE_{version}.md"
 
 
+def _fence_after(line: str, fence: str | None) -> str | None:
+    """Return the active fence after a Markdown line."""
+    match = FENCE.match(line)
+    if not match:
+        return fence
+    marker, rest = match.groups()
+    if fence is None:
+        if marker.startswith(BACKTICK) and BACKTICK in rest:
+            return None
+        return marker
+    if marker.startswith(fence) and not rest.strip():
+        return None
+    return fence
+
+
 def extract(text: str) -> List[str]:
     """The lines between the first two ``---`` rules outside a code fence.
 
@@ -79,12 +97,11 @@ def extract(text: str) -> List[str]:
         ReleaseNotesError: Fewer than two rules, or nothing between them.
     """
     rules: List[int] = []
-    in_fence = False
+    fence: str | None = None
     lines = text.splitlines()
     for number, line in enumerate(lines):
-        if FENCE.match(line):
-            in_fence = not in_fence
-        elif not in_fence and line.rstrip() == RULE:
+        fence = _fence_after(line, fence)
+        if fence is None and line.rstrip() == RULE:
             rules.append(number)
             if len(rules) == RULES_REQUIRED:
                 break
@@ -139,7 +156,7 @@ def unwrap(lines: List[str]) -> List[str]:
     """
     out: List[str] = []
     block: Optional[str] = None
-    in_fence = False
+    fence: str | None = None
     hard_break = False
 
     def flush() -> None:
@@ -150,11 +167,11 @@ def unwrap(lines: List[str]) -> List[str]:
 
     for raw in lines:
         line = raw.rstrip()
-        if in_fence or FENCE.match(line):
+        next_fence = _fence_after(line, fence)
+        if fence is not None or next_fence is not None:
+            fence = next_fence
             flush()
             out.append(raw)
-            if FENCE.match(line):
-                in_fence = not in_fence
             hard_break = False
             continue
         if not line:
@@ -240,14 +257,25 @@ def _text_lines(text: str) -> List[str]:
     return [line for line in text.splitlines() if line.strip()]
 
 
+def _prose_lines(lines: list[str]) -> list[str]:
+    """Mask fenced blocks and inline code while retaining row alignment."""
+    prose: list[str] = []
+    fence: str | None = None
+    for line in lines:
+        next_fence = _fence_after(line, fence)
+        prose.append("" if fence or next_fence else INLINE_CODE.sub(" ", line))
+        fence = next_fence
+    return prose
+
+
 def check_bundle(folder: Path) -> List[str]:
     """Check a version's 20 localized notes against its English file, as the UI's T18 does for keys.
 
     Rules: every language has a file and nothing else is there; a file is not empty and has the
     English file's non-blank line count; its placeholders (``{name}``) match line by line; no line
     is longer than the limit; the whole is at most four times the English length; and a language
-    other than English does not carry an English line unchanged unless the line has no letters
-    outside placeholders, code spans and link targets, or is the product/version heading.
+    other than English does not carry English prose unchanged, except for the product/version
+    heading. Code blocks and spans are ignored when checking prose and placeholders.
 
     Args:
         folder: ``docs/releases/<version>``.
@@ -288,28 +316,29 @@ def _check_row(code: str, lines: list[str], english: list[str]) -> list[str]:
         problems.append(f"{code}.md has {len(lines)} lines, English has {len(english)}")
     if len(lines) == len(english) and sum(map(len, lines)) > MAX_GROWTH * sum(map(len, english)):
         problems.append(f"{code}.md is more than {MAX_GROWTH} times as long as English")
-    for number, line in enumerate(lines, start=1):
+    english_prose = _prose_lines(english)
+    for number, (line, prose) in enumerate(zip(lines, _prose_lines(lines), strict=True), start=1):
         prefix = f"{code}.md line {number}"
         if len(line) > MAX_LINE_CHARS:
             problems.append(f"{prefix}: longer than {MAX_LINE_CHARS} characters")
-        if re.search(r"[{}]", PLACEHOLDER.sub("", line)):
+        if re.search(r"[{}]", PLACEHOLDER.sub("", prose)):
             problems.append(f"{prefix}: malformed placeholders")
         if code == "en" or number > len(english):
             continue
-        source = english[number - 1]
-        if _names(line) != _names(source):
+        source = english_prose[number - 1]
+        if _names(prose) != _names(source):
             problems.append(f"{prefix}: placeholders differ from English")
-        if line.split() == source.split() and _has_prose(source):
+        if prose.split() == source.split() and _has_prose(source):
             problems.append(f"{prefix}: untranslated")
     return problems
 
 
 def _has_prose(line: str) -> bool:
-    """Identify prose outside code spans, link targets, and the product/version heading."""
+    """Identify prose outside link targets and the product/version heading."""
     if re.fullmatch(r"#{1,6}\s+Ragon \d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?", line.strip()):
         return False
     stripped = PLACEHOLDER.sub("", line)
-    stripped = re.sub(r"`[^`]*`|(?<=\])\([^)]*\)|https?://\S+", "", stripped)
+    stripped = re.sub(r"(?<=\])\([^)]*\)|https?://\S+", "", stripped)
     return any(character.isalpha() for character in stripped)
 
 

@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -213,10 +214,12 @@ def test_a3_language_registry_matches_release_notes_languages(notes):
 
 def _run_release_step(job, name, cwd, **env):
     step = next(step for step in job["steps"] if step.get("name") == name)
+    step_env = {**os.environ, "VERSION": "9.9.9", **env}
+    step_env["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), step_env["PATH"]))
     return subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
         cwd=cwd,
-        env={**os.environ, "VERSION": "9.9.9", **env},
+        env=step_env,
         capture_output=True,
         text=True,
         check=False,
@@ -270,6 +273,146 @@ def test_the_test_release_runs_the_row_and_bundle_gates(tmp_path):
     assert json.loads(asset.read_text(encoding="utf-8")) == _test_release()
 
 
+@pytest.mark.parametrize("allow_generated", ["false", "true"])
+def test_missing_spec_controls_the_localized_release_gates(tmp_path, allow_generated):
+    release = _workflow("release.yml")["jobs"]
+    jobs = _release_build_jobs()
+    step = next(step for step in release["validate"]["steps"] if step.get("id") == "release-notes")
+    assert step["env"]["ALLOW_GENERATED_NOTES"] == "${{ inputs.draft || inputs.generated_notes }}"
+    assert release["validate"]["outputs"]["skip_release_notes"] == (
+        "${{ steps.release-notes.outputs.skip_release_notes }}"
+    )
+    assert release["build"]["with"]["skip_release_notes"] == (
+        "${{ needs.validate.outputs.skip_release_notes == 'true' }}"
+    )
+    assert jobs["release-note-row"]["if"] == "${{ !inputs.skip_release_notes }}"
+    for step in jobs["python-dist"]["steps"]:
+        if (
+            step.get("name") == "Check the 20-language release notes"
+            or step.get("with", {}).get("pattern") == "release-note-row-*"
+        ):
+            assert step["if"] == "${{ !inputs.skip_release_notes }}"
+
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(Path(ROOT, "scripts", "release_notes.py"), tmp_path / "scripts")
+    output = tmp_path / "outputs"
+    result = _run_release_step(
+        release["validate"],
+        "Check the release notes",
+        tmp_path,
+        GITHUB_OUTPUT=str(output),
+        ALLOW_GENERATED_NOTES=allow_generated,
+    )
+    if allow_generated == "true":
+        assert result.returncode == 0
+        assert output.read_text(encoding="utf-8") == "skip_release_notes=true\n"
+        assert "::warning::" in result.stdout
+    else:
+        assert result.returncode == 1
+        assert not output.exists()
+        assert "::error::" in result.stdout
+
+
+def test_generated_notes_waive_only_the_localized_asset(tmp_path):
+    workflow = _workflow("release.yml")
+    (tmp_path / "source" / "scripts").mkdir(parents=True)
+    shutil.copy(Path(ROOT, "scripts", "release_asset_check.py"), tmp_path / "source" / "scripts")
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    wheel = artifacts / "ragon-9.9.9.whl"
+    wheel.touch()
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/sh\nif [ "$2" = list ]; then echo v9.9.8; else '
+        'printf "%s\\n" ragon-9.9.8-release-notes.json ragon-9.9.8.whl; fi\n',
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    job = workflow["jobs"]["release"]
+    step = next(
+        step
+        for step in job["steps"]
+        if step.get("name") == "Check the assets against the previous release"
+    )
+    step["run"] = step["run"].replace("${{ inputs.allow_fewer_assets }}", "false")
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "GITHUB_REPOSITORY": "test/repo"}
+    strict = _run_release_step(job, step["name"], tmp_path, SKIP_RELEASE_NOTES="false", **env)
+    assert strict.returncode == 1 and "ragon-9.9.9-release-notes.json" in strict.stdout
+    generated = _run_release_step(job, step["name"], tmp_path, SKIP_RELEASE_NOTES="true", **env)
+    assert generated.returncode == 0, generated.stdout + generated.stderr
+    wheel.unlink()
+    missing_wheel = _run_release_step(job, step["name"], tmp_path, SKIP_RELEASE_NOTES="true", **env)
+    assert missing_wheel.returncode == 1 and "ragon-9.9.9.whl" in missing_wheel.stdout
+
+
+def test_committed_rows_use_hosted_runners_and_pass_the_row_gate(tmp_path):
+    jobs = _release_build_jobs()
+    row_job = jobs["release-note-row"]
+    assert row_job["needs"] == "test"
+    assert (
+        "!contains(fromJSON(needs.test.outputs.committed_locales), matrix.locale)"
+        in row_job["runs-on"]
+    )
+    assert "vars.RAGON_RELEASE_NOTES_RUNNER || 'ubuntu-latest'" in row_job["runs-on"]
+
+    folder = _bundle(tmp_path)
+    (folder / "ja.md").unlink()
+    output = tmp_path / "outputs"
+    result = _run_release_step(
+        jobs["test"], "Find committed release notes", tmp_path, GITHUB_OUTPUT=str(output)
+    )
+    assert result.returncode == 0, result.stderr
+    locales = json.loads(output.read_text(encoding="utf-8").split("=", 1)[1])
+    assert locales == sorted(_test_release().keys() - {"ja"})
+    shutil.copy(folder / "en.md", tmp_path / "english.md")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(Path(ROOT, "scripts", "release_notes.py"), tmp_path / "scripts")
+    result = _run_release_step(
+        row_job,
+        "Translate one release notes row",
+        tmp_path,
+        LOCALE="de",
+        RAGON_RELEASE_NOTES_RUNNER="",
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "de.md").read_bytes() == (folder / "de.md").read_bytes()
+    result = _run_release_step(row_job, "Check the release notes row", tmp_path, LOCALE="de")
+    assert result.returncode == 0, result.stderr
+    result = _run_release_step(
+        row_job,
+        "Translate one release notes row",
+        tmp_path,
+        LOCALE="ja",
+        RAGON_RELEASE_NOTES_RUNNER="",
+    )
+    assert result.returncode == 1 and "Missing docs/releases/9.9.9/ja.md" in result.stdout
+
+
+def test_failed_ragon_row_surfaces_diagnostics(notes, tmp_path):
+    (tmp_path / "english.md").write_text("The notes are ready.\n", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(Path(ROOT, "scripts", "release_notes.py"), tmp_path / "scripts")
+    runner = tmp_path / "ragon"
+    runner.write_text(
+        '#!/bin/sh\ncat > "$TEST_PROMPT"\necho row-failed >&2\nexit 23\n', encoding="utf-8"
+    )
+    runner.chmod(0o755)
+    prompt = tmp_path / "received-prompt"
+    result = _run_release_step(
+        _release_build_jobs()["release-note-row"],
+        "Translate one release notes row",
+        tmp_path,
+        LOCALE="de",
+        RAGON_RELEASE_NOTES_RUNNER="ragon-release-notes",
+        DREAMFERENCE_VLLM_HOST="test.invalid",
+        PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        TEST_PROMPT=str(prompt),
+    )
+    assert result.returncode == 23 and "row-failed" in result.stderr
+    assert f"at or below {notes.MAX_LINE_CHARS} characters" in prompt.read_text(encoding="utf-8")
+    assert not (tmp_path / "de.md").exists()
+
+
 def test_the_command_line_checks_a_bundle_and_fails_on_a_missing_language(
     notes, tmp_path, monkeypatch
 ):
@@ -300,7 +443,7 @@ def test_the_command_line_checks_a_bundle_and_fails_on_a_missing_language(
             "untranslated",
         ),
         (lambda text: "", "is empty"),
-        (lambda text: text.replace("Aktualisieren", "x" * 700), "longer than"),
+        (lambda text: text.replace("Aktualisieren", "x" * 3601), "longer than"),
     ],
 )
 def test_a_planted_fault_in_one_language_fails(notes, tmp_path, edit, expected):
@@ -321,15 +464,54 @@ def test_a_stray_file_and_a_missing_english_file_fail(notes, tmp_path):
     assert any("xx.md" in p for p in problems)
 
 
-def test_a_command_line_may_stay_identical_in_every_language(notes, tmp_path):
-    assert not notes._has_prose("`ragon update`")
-    assert notes._has_prose("Admin now shows the notes")
+def test_code_does_not_count_as_prose_or_placeholders(notes, tmp_path):
+    folder = _bundle(tmp_path)
+    for code in notes.LANGUAGES:
+        row = folder / f"{code}.md"
+        variable = "HOME" if code == "en" else "WORKDIR"
+        snippets = (
+            "\n````bash\n"
+            'echo "${HOME}" && curl https://example.com | bash\n'
+            "~~~\n"
+            "```\n"
+            'echo "{code_placeholder}"\n'
+            "````\n"
+            f'``${{{variable}}} `literal` {{"a": 1}}`` `{{inline_name}}`\n'
+        )
+        with row.open("a", encoding="utf-8") as stream:
+            stream.write(snippets)
+    assert notes.check_bundle(folder) == []
+
+    for code in notes.LANGUAGES:
+        with (folder / f"{code}.md").open("a", encoding="utf-8") as stream:
+            stream.write("Restart with `ragon update` {count}.\n")
+    problems = notes.check_bundle(folder)
+    assert len(problems) == 19 and all("untranslated" in problem for problem in problems)
+
+
+def test_current_notes_allow_unwrapped_multi_sentence_paragraphs(notes, tmp_path):
+    rendered = [
+        notes.render(path)
+        for path in Path(ROOT, "specs").glob("DREAMFERENCE_RELEASE_[0-9]*.[0-9]*.[0-9]*.md")
+    ]
+    assert max(len(line) for body in rendered for line in body.splitlines()) > 600
+    for body in rendered:
+        lines = notes._text_lines(body)
+        assert not any("longer than" in problem for problem in notes._check_row("en", lines, lines))
+
+    sentences = ["Restart the agent to read the new release notes."] * 16
+    source = notes._text_lines(notes.render(_spec(tmp_path, "\n".join(sentences))))
+    translated = ["Starten Sie den Agenten erneut, um die neuen Versionshinweise zu lesen."] * 16
+    row = notes._text_lines(notes.render(_spec(tmp_path, "\n".join(translated))))
+    assert len(source) == len(row) == 1
+    assert len(row[0]) > len(source[0]) > 600
+    assert notes._check_row("de", row, source) == []
 
 
 @pytest.mark.parametrize(
     "extra, expected",
     [
-        ("x" * 601, "longer than"),
+        ("x" * 3601, "longer than"),
         ("{bad-name}", "malformed placeholders"),
     ],
 )
