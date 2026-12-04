@@ -410,3 +410,78 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
         "matrix.add-user",
     }
     assert printed_secrets <= SECRET_OUTPUT
+
+
+# ---- row A50: the Indexes page's actions ----------------------------------------------------
+
+
+def _run_index(action, inputs=None):
+    return AdminRunner.run(
+        {"action": action, "inputs": inputs or {}}, platform="linux", airgapped=False
+    )
+
+
+@pytest.fixture
+def index_node(tmp_path, monkeypatch):
+    from dreamference.admin.index_actions import IndexActions
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".ragon"))
+    monkeypatch.setattr(IndexActions, "night_active", classmethod(lambda cls: False))
+    return IndexActions
+
+
+def test_a50_status_reports_known_stores_only(index_node, tmp_path):
+    docs = tmp_path / ".ragon" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "notes.sqlite").write_bytes(b"x" * 10)
+    result = _run_index("index.status")
+    assert result["ok"] is True
+    fields = result["fields"]
+    assert fields["indexes"] == [{"name": "Documents: notes", "sizeBytes": 10}]
+    assert fields["memoryMb"] == 8192 and fields["paused"] is False
+
+
+def test_a50_pause_resume_and_budget_persist(index_node, tmp_path):
+    assert _run_index("index.pause")["fields"]["paused"] is True
+    assert _run_index("index.status")["fields"]["paused"] is True
+    assert _run_index("index.resume")["fields"]["paused"] is False
+    assert _run_index("index.budget", {"memory": 4096})["ok"] is True
+    assert _run_index("index.status")["fields"]["memoryMb"] == 4096
+    assert (
+        "code_index_memory_ceiling_mb"
+        in (tmp_path / ".config/dreamference/config.toml").read_text()
+    )
+    assert _run_index("index.budget", {"memory": 100})["ok"] is False
+    assert not (tmp_path / "state").exists()
+
+
+def test_a50_folderless_index_never_uses_the_cwd(index_node, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        index_node, "reindex_one", classmethod(lambda cls, p, force: seen.append((p, force)))
+    )
+    monkeypatch.setattr(index_node, "reindex_docs", classmethod(lambda cls: 0))
+    monkeypatch.chdir(tmp_path)
+    assert _run_index("index", {"force": True})["ok"] is False
+    assert seen == []
+    work = tmp_path / "work"
+    work.mkdir()
+    index_node.write_state({"workspaces": [str(work)]})
+    assert _run_index("index", {"force": True})["ok"] is True
+    assert seen == [(work, True)]
+
+
+def test_a50_index_refuses_when_paused_or_during_night(index_node, tmp_path, monkeypatch):
+    seen = []
+    work = tmp_path / "work"
+    work.mkdir()
+    index_node.write_state({"workspaces": [str(work)], "paused": True})
+    monkeypatch.setattr(
+        index_node, "reindex_one", classmethod(lambda cls, p, force: seen.append(p))
+    )
+    assert _run_index("index", {"force": False})["ok"] is False
+    index_node.write_state({"workspaces": [str(work)]})
+    monkeypatch.setattr(index_node, "night_active", classmethod(lambda cls: True))
+    assert _run_index("index", {"force": False})["ok"] is False
+    assert seen == []

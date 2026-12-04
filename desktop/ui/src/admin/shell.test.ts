@@ -28,11 +28,11 @@ describe("T15 shared renderer", () => {
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
         expect(html).toContain(`<h1>${label} on ${node.name}</h1>`);
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
-        for (const action of entries) {
+        for (const action of area === "indexes" ? [] : entries) {
           expect(html).toContain(action.label);
           expect(html).toContain("Show command");
         }
-        if (!entries.length && area !== "jobs" && area !== "audit") expect(html).toContain("This node offers no actions in this area.");
+        if (!entries.length && area !== "jobs" && area !== "audit" && area !== "indexes") expect(html).toContain("This node offers no actions in this area.");
       }
     }
   });
@@ -134,5 +134,30 @@ describe("A21 audit area wiring", () => {
     await expect(odd([{ when: "x" }]).exportLines("2026-12-01", "2026-12-01")).rejects.toThrow();
     const extra = { when: "w", who: "a", what: "b", node: "primary", result: "ok", via: "page", secret: "s" };
     expect(await odd([extra]).exportLines("2026-12-01", "2026-12-01")).toEqual([{ when: "w", who: "a", what: "b", node: "primary", result: "ok", via: "page" }]);
+  });
+});
+
+describe("A50 indexes area wiring", () => {
+  const transport = mockPrimary();
+  const node = transport.nodes[0];
+  it("mounts the Indexes page through AdminShell's page with no folder choice", () => {
+    const html = render(h(AdminPage, { area: "indexes", node, session: admin, transport, openJob: noop }));
+    expect(html).toContain("<h1>Indexes on Primary</h1>");
+    expect(html).toContain("Loading indexes…");
+    expect(html).not.toMatch(/folder|directory|type="file"|name="dir"/i);
+    expect(render(h(AdminPage, { area: "server", node, session: admin, transport, openJob: noop }))).not.toContain("Loading indexes");
+  });
+  it("answers the five index actions per node and starts the folderless re-index as a job", async () => {
+    const member = transport.nodes[1].id;
+    await transport.run({ node: member, action: "index.pause", inputs: {} });
+    await transport.run({ node: member, action: "index.budget", inputs: { memory: 1024 } });
+    const status = await transport.run({ node: member, action: "index.status", inputs: {} }) as unknown as { fields: unknown };
+    expect(status.fields).toMatchObject({ paused: true, memoryMb: 1024 });
+    await expect(transport.run({ node: member, action: "index", inputs: { force: true } })).rejects.toThrow();
+    await transport.run({ node: member, action: "index.resume", inputs: {} });
+    const answer = await transport.run({ node: member, action: "index", inputs: { force: true } });
+    expect((answer as { job?: string }).job).toBeTruthy();
+    expect((await transport.run({ node: node.id, action: "index.status", inputs: {} }) as unknown as { fields: unknown }).fields)
+      .toMatchObject({ paused: false, memoryMb: 8192 });
   });
 });

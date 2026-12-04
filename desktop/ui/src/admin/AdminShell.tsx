@@ -4,6 +4,7 @@ import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
+import { IndexesPage } from "./pages/indexes/IndexesPage";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -35,6 +36,7 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
+    : area === "indexes" ? <IndexesPage key={node.id} node={node} transport={transport} openJob={openJob} />
     : actions.length ? actions.map(action =>
       <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;

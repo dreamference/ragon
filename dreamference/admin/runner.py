@@ -28,6 +28,7 @@ from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
+from dreamference.admin.index_actions import IndexActions
 
 # English source of every sentence the page shows; the keys are what A3's table will take over.
 TEXT: Final[dict[str, str]] = {
@@ -119,6 +120,7 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).
 ARGV_SECRETS: Final[frozenset[tuple[str, str]]] = frozenset({("server.start", "apiKey")})
+INDEX_ACTIONS: Final[frozenset[str]] = frozenset(IndexActions.handlers())
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -140,6 +142,8 @@ class AdminRunner:
         """The result function of an action that has one of its own."""
         if action == DASHBOARD:
             return cls.dashboard_summary
+        if action in INDEX_ACTIONS:
+            return IndexActions.handlers()[action]
         return cls.HANDLERS.get(action)
 
     # ---- the result side -------------------------------------------------------------------
@@ -566,6 +570,8 @@ class AdminRunner:
             try:
                 with cls._captured(sink):
                     result, summary = cls._invoke(action, inputs, namespace)
+            except AdminRefusalError as refusal:
+                ok, summary = False, str(refusal)
             except SystemExit as stop:
                 if stop.code not in (0, None):
                     ok, summary = False, cls._text("exited", code=str(stop.code))
@@ -594,6 +600,8 @@ class AdminRunner:
         handler = cls.handler(action)
         if handler is not None:
             result = handler(inputs)
+            if result.get("ok") is False:
+                raise AdminRefusalError(str(result.get("summary", "")))
             return result, str(result.get("summary", ""))
         assert namespace is not None
         cls._call_command(namespace)
