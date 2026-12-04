@@ -163,12 +163,17 @@ NEEDS: Final[dict[str, tuple[str, ...]]] = {
 }
 # The hop's refusal that proves a seal took: the node holds no primary key any more.
 SEALED_REFUSAL: Final[str] = "no_primary_key"
-# The messenger bridges a move carries, each a user unit the old primary stops and the new one
-# starts where it is set up. Signal is a system unit whose linked device stays on the node it was
-# linked on, so a move leaves it running there.
+# The messenger bridges a move carries, each a user unit the old primary turns off and the new one
+# turns on where it is set up, with the verbs of the bridge's own `stop` and `start` (`ragon chat
+# stop` is `disable --now`), so the old node's unit does not come back at its next boot. Signal is
+# a system unit whose linked device stays on the node it was linked on, and the Matrix homeserver
+# is a container holding its own database on its node; a move leaves both where they are.
 BRIDGE_UNITS: Final[dict[str, str]] = {
     "chat": "ragon-chat.service",
-    "matrix": "ragon-matrix-proxy.socket",
+}
+BRIDGE_VERBS: Final[dict[str, tuple[str, ...]]] = {
+    "stop": ("disable", "--now"),
+    "start": ("enable", "--now"),
 }
 BRIDGES_FILE: Final[str] = "bridges.json"
 SYSTEMCTL_TIMEOUT_S: Final[int] = 60
@@ -269,9 +274,12 @@ class MovePrimary:
             """Runs one node step on `node` and answers what the node answered.
 
             Raises:
+                ValueError: The action is no node step (the wire signs nothing else).
                 LookupError: The node is not paired or not on the network.
                 ConnectionError: The call ended with no answer.
             """
+            if action not in NODE_STEPS:
+                raise ValueError(action)
             if node == self.own:
                 MovePrimary.wire_here()
                 return MovePrimary.node_step(action, dict(inputs))
@@ -395,9 +403,9 @@ class MovePrimary:
         finally:
             if len(out) > MAX_STEP_BYTES + 1:  # an answer too long is not read to its end
                 process.kill()
-            timer.cancel()
             stdout.close()
-            process.wait()
+            process.wait()  # the timer still kills a child that closed its output and lingers
+            timer.cancel()
             writer.join(timeout=5)
         if process.returncode != 0 or len(out) > MAX_STEP_BYTES + 1:
             raise ConnectionError(command[-1])
@@ -1300,12 +1308,15 @@ class MovePrimary:
 
     @classmethod
     def switch(cls, names: Sequence[str], verb: str, back: str) -> str | None:
-        """Runs `verb` on each bridge; on a failure runs `back` on the done ones and names it."""
+        """Runs `verb` on each bridge; on a failure runs `back` on the done ones and names it.
+
+        `verb` and `back` are keys of BRIDGE_VERBS.
+        """
         done: list[str] = []
         for name in names:
-            if not cls.systemctl(verb, BRIDGE_UNITS[name]):
+            if not cls.systemctl(*BRIDGE_VERBS[verb], BRIDGE_UNITS[name]):
                 for undone in reversed(done):
-                    cls.systemctl(back, BRIDGE_UNITS[undone])
+                    cls.systemctl(*BRIDGE_VERBS[back], BRIDGE_UNITS[undone])
                 return TEXT["bridge_failed"].format(bridge=name, verb=verb)
             done.append(name)
         return None
@@ -1316,8 +1327,8 @@ class MovePrimary:
 
         `{move}` is the old primary's step: what it stops is written to the move's folder first,
         so `bridges-start {move}` starts exactly that again even after a lost answer. `{bridges}`
-        undoes the new primary's start. A bridge is stopped, never disabled: a roll back or the
-        next start brings it back.
+        undoes the new primary's start. A bridge is turned off as `ragon chat stop` does (stopped
+        and disabled, so it stays off at the next boot); a roll back or the next start turns it on.
         """
         if set(inputs) == {"move"}:
             folder = cls.copy_dir(inputs)
