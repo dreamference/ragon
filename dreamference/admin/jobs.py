@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import selectors
+import shutil
 import stat
 import subprocess
 import sys
@@ -568,9 +569,20 @@ class AdminJobs:
         directory = cls.job_dir(job_id)
         cls.private_dir(cls.jobs_dir())
         directory.mkdir(mode=PRIVATE_DIR_MODE)
-        directory.chmod(PRIVATE_DIR_MODE)
-        os.close(cls.private_open(directory / LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
-        cls.write(record)
+        try:
+            directory.chmod(PRIVATE_DIR_MODE)
+        except Exception:
+            # The umask may have made this empty directory unreadable.
+            with suppress(OSError):
+                directory.rmdir()
+            raise
+        try:
+            os.close(cls.private_open(directory / LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+            cls.write(record)
+        except Exception:
+            with suppress(OSError):
+                shutil.rmtree(directory)
+            raise
         # Publish the record before persisting secrets so the job can be found for cleanup.
         if hidden:
             return cls._persist_secrets(directory, record, hidden)
