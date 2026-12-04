@@ -39,7 +39,7 @@ import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
-import { signIn } from "./login";
+import { signIn } from "../../shared/login";
 import { accountState, signOut } from "./account";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
