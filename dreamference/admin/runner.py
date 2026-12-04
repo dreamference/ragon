@@ -142,6 +142,48 @@ class AdminRunner:
             return cls.dashboard_summary
         return cls.HANDLERS.get(action)
 
+    @classmethod
+    def node_step(cls, action: str) -> Handler | None:
+        """The function of a node step the primary carries here through the hop, or None.
+
+        Node steps (`move-primary.*`, row A30) are no catalogue actions: the page cannot ask for
+        one, only an envelope signed by this node's primary reaches them (`NodeAdminHop`), and
+        each checks its own inputs. Their answers can hold the accounts database, so they run
+        with no captured log, no record and no audit line.
+
+        Args:
+            action: The requested action's name.
+
+        Returns:
+            Handler | None: `function(inputs)`, None for any other action.
+        """
+        from dreamference.node.move_primary import NODE_STEPS, MovePrimary
+
+        if action not in NODE_STEPS:
+            return None
+        return lambda inputs: MovePrimary.node_step(action, inputs)
+
+    @classmethod
+    def _unlisted(cls, action: str, inputs: Mapping[str, Any], op: object) -> dict[str, Any]:
+        """The answer for an action the catalogue does not list: a node step runs, the rest is refused."""
+        step = cls.node_step(action)
+        if step is None:
+            return cls._refused(cls._text("unknown_action"), refused="unknown_action")
+        if op == OP_SHOW:
+            return cls._refused(cls._text("bad_request"), refused="request")
+        return cls._step(step, inputs)
+
+    @classmethod
+    def _step(cls, step: Handler, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Runs a node step; an exception (a full disk, a permission) is an answer with `ok` false."""
+        try:
+            answer = step(inputs)
+        except Exception:  # noqa: BLE001 - a failure is an answer, and names no message
+            return {"ok": False, "summary": cls._text("failed")}
+        if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
+            return {"ok": False, "summary": cls._text("failed")}
+        return answer
+
     # ---- the result side -------------------------------------------------------------------
 
     @classmethod
@@ -460,7 +502,7 @@ class AdminRunner:
             return cls._refused(cls._text("bad_request"), refused="request")
         section = catalogue.load_catalogue()
         if action not in section["actions"]:
-            return cls._refused(cls._text("unknown_action"), refused="unknown_action")
+            return cls._unlisted(action, inputs, request.get("op"))
         try:
             catalogue.vet_action_inputs(action, inputs, dict(lists or {}), section)
         except AdminRefusalError as error:
@@ -684,20 +726,24 @@ class AdminRunner:
         Returns:
             0 whenever an answer was written (a refusal is an answer), 1 when none could be.
         """
+        from dreamference.node.move_primary import MAX_STEP_BYTES
+
         source, sink = stdin or sys.stdin, stdout or sys.stdout
-        raw = source.read(MAX_REQUEST_BYTES + 1)
-        if len(raw) > MAX_REQUEST_BYTES:
-            answer = cls._refused(cls._text("too_large"), refused="request")
-        else:
+        # Only a node step may pass the usual cap (the accounts database of a move-primary).
+        raw = source.read(MAX_STEP_BYTES + 1)
+        request: object = None
+        if len(raw) <= MAX_STEP_BYTES:
             try:
                 request = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
                 request = None
-            answer = (
-                cls.run(request)
-                if isinstance(request, dict)
-                else cls._refused(cls._text("bad_request"), refused="request")
-            )
+        step = isinstance(request, dict) and cls.node_step(str(request.get("action"))) is not None
+        if len(raw) > MAX_STEP_BYTES or (len(raw) > MAX_REQUEST_BYTES and not step):
+            answer = cls._refused(cls._text("too_large"), refused="request")
+        elif isinstance(request, dict):
+            answer = cls.run(request)
+        else:
+            answer = cls._refused(cls._text("bad_request"), refused="request")
         sink.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sink.flush()
         return 0

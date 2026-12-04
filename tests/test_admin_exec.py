@@ -410,3 +410,67 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
         "matrix.add-user",
     }
     assert printed_secrets <= SECRET_OUTPUT
+
+
+# ---- node steps (row A30 wiring): carried by the hop, never paged
+
+
+def test_node_steps_are_not_catalogue_actions():
+    from dreamference.node.move_primary import NODE_STEPS
+
+    actions = catalogue.load_catalogue()["actions"]
+    assert not [step for step in NODE_STEPS if step in actions]
+    assert AdminRunner.node_step("node.primary") is None
+
+
+def test_a_node_step_runs_its_move_primary_function(monkeypatch):
+    seen = []
+
+    def fake(cls, action, inputs):
+        seen.append((action, dict(inputs)))
+        return {"ok": False, "summary": "no", "refused": "kept"}
+
+    monkeypatch.setattr("dreamference.node.move_primary.MovePrimary.node_step", classmethod(fake))
+    answer = AdminRunner.run({"action": "move-primary.check", "inputs": {"jwtKey": "k"}})
+    assert answer == {"ok": False, "summary": "no", "refused": "kept"}
+    assert seen == [("move-primary.check", {"jwtKey": "k"})]
+
+
+@pytest.mark.parametrize("raised", [OSError(28, "No space left"), PermissionError("x")])
+def test_a_node_step_that_raises_answers_failed(monkeypatch, raised):
+    def fake(cls, action, inputs):
+        raise raised
+
+    monkeypatch.setattr("dreamference.node.move_primary.MovePrimary.node_step", classmethod(fake))
+    answer = AdminRunner.run({"action": "move-primary.snapshot", "inputs": {}})
+    assert answer == {"ok": False, "summary": "The action failed."}
+
+
+def test_a_node_step_has_no_show_command():
+    answer = AdminRunner.run({"op": "show", "action": "move-primary.check", "inputs": {}})
+    assert answer["ok"] is False and answer["refused"] == "request"
+
+
+def test_only_a_node_step_may_pass_one_mib(monkeypatch):
+    monkeypatch.setattr(
+        "dreamference.node.move_primary.MovePrimary.node_step",
+        classmethod(lambda cls, action, inputs: {"ok": True, "size": len(inputs["accounts"])}),
+    )
+    big = "A" * (2 * 1024 * 1024)
+    sink = io.StringIO()
+    request = {"action": "move-primary.accounts-take", "inputs": {"accounts": big}}
+    AdminRunner.main(io.StringIO(json.dumps(request)), sink)
+    assert json.loads(sink.getvalue()) == {"ok": True, "size": len(big)}
+    sink = io.StringIO()
+    request = {"action": "dashboard.summary", "inputs": {"x": big}}
+    AdminRunner.main(io.StringIO(json.dumps(request)), sink)
+    assert json.loads(sink.getvalue())["refused"] == "request"
+
+
+def test_a_request_past_the_step_cap_is_refused_unread(monkeypatch):
+    monkeypatch.setattr("dreamference.node.move_primary.MAX_STEP_BYTES", 64)
+    sink = io.StringIO()
+    request = {"action": "move-primary.accounts-take", "inputs": {"accounts": "A" * 100}}
+    AdminRunner.main(io.StringIO(json.dumps(request)), sink)
+    answer = json.loads(sink.getvalue())
+    assert answer["ok"] is False and answer["refused"] == "request"
