@@ -284,6 +284,7 @@ class EgressAudit:
         problems += trace.local_resolver_problems()
         for command in trace.networked_git:
             problems.append(f"ran a git command that reaches a network: {command}")
+        problems += cls.secondary_bridge_problems()
         if problems:
             return EgressVerdict(FAIL, problems)
         if not replied:
@@ -837,11 +838,14 @@ class EgressAudit:
         """The host names the Discord bridge may resolve: `DISCORD_HOSTS` while it is on, else none.
 
         Returns:
-            Tuple[str, ...]: The allowed names; empty when the chat unit is not enabled or no
-                Discord token is set up.
+            Tuple[str, ...]: The allowed names; empty on a secondary node, when the chat unit is
+                not enabled, or when no Discord token is set up.
         """
+        from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+
         if (
-            shutil.which("systemctl") is not None
+            NodeSettings.role() != ROLE_SECONDARY
+            and shutil.which("systemctl") is not None
             and cls._unit_enabled(CHAT_UNIT, user=True)
             and cls._chat_file("discord.json").get("token")
         ):
@@ -849,29 +853,42 @@ class EgressAudit:
         return ()
 
     @classmethod
-    def declared_exceptions(cls) -> list[str]:
-        """Name what the user turned on that reaches outside this machine by design.
-
-        No traced session shows it: the messenger bridges, each off until its own command turns it on
-        (SIGNAL §10, CHAT §10). Off, none of them is named and none adds a destination to the trace.
-
-        - Signal: the system unit `ragon-signal.service` (`ragon signal setup`), and one line
-          for each further bridge, `ragon-signal@<name>.service` (`ragon signal setup --name`,
-          SIGNAL §18); signal-cli connects to Signal's servers.
-        - The chat bridge: the user unit `ragon-chat.service` (`ragon chat start`) with a
-          Telegram bot set up (`ragon chat telegram setup`) connects to Telegram's Bot API; with a
-          Discord bot set up (`ragon chat discord setup`), to Discord's Gateway and API.
-        - The Matrix homeserver (`ragon-admin matrix start`): its loopback proxy socket is enabled
-          and `tailscale serve` offers it to the user's tailnet; with push on, push notifications
-          can leave the machine.
-        - Remote access (`ragon-admin remote setup`, REMOTE_ACCESS §6): the user unit
-          `ragon-remote-tunnel.service` keeps an SSH tunnel to the box, and NetBird's client
-          reaches the box's relay and the peers.
+    def secondary_bridge_problems(cls) -> list[str]:
+        """Failure lines for phone bridge units enabled on a secondary node (BRIDGES_ON_PRIMARY §7.1).
 
         Returns:
-            List[str]: One line per enabled exception; empty when there is none.
+            list[str]: One failure line per enabled bridge unit on a secondary; empty otherwise.
         """
-        if shutil.which("systemctl") is None:
+        from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+
+        if NodeSettings.role() != ROLE_SECONDARY or shutil.which("systemctl") is None:
+            return []
+        units: list[str] = []
+        if cls._unit_enabled(SIGNAL_UNIT, user=False):
+            units.append(SIGNAL_UNIT)
+        for name in cls._signal_instances():
+            unit = f"{SIGNAL_INSTANCE_PREFIX}{name}{SIGNAL_INSTANCE_SUFFIX}"
+            if cls._unit_enabled(unit, user=False):
+                units.append(unit)
+        if cls._unit_enabled(CHAT_UNIT, user=True):
+            units.append(CHAT_UNIT)
+        if cls._unit_enabled(MATRIX_PROXY_UNIT, user=True):
+            units.append(MATRIX_PROXY_UNIT)
+        if not units:
+            return []
+        primary = NodeSettings.primary_name()
+        return [
+            f"Phone bridge {unit} is on, but this node is a secondary; "
+            f"phone bridges run only on the primary {primary}."
+            for unit in units
+        ]
+
+    @classmethod
+    def _bridge_exceptions(cls) -> list[str]:
+        """Declared exceptions for phone bridges enabled on a primary or single node."""
+        from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+
+        if NodeSettings.role() == ROLE_SECONDARY:
             return []
         lines: list[str] = []
         if cls._unit_enabled(SIGNAL_UNIT, user=False):
@@ -911,6 +928,34 @@ class EgressAudit:
                 )
                 + ". `ragon-admin matrix stop` turns it off."
             )
+        return lines
+
+    @classmethod
+    def declared_exceptions(cls) -> list[str]:
+        """Name what the user turned on that reaches outside this machine by design.
+
+        No traced session shows it: the messenger bridges, each off until its own command turns it on
+        (SIGNAL §10, CHAT §10). Off, none of them is named and none adds a destination to the trace.
+
+        - Signal: the system unit `ragon-signal.service` (`ragon signal setup`), and one line
+          for each further bridge, `ragon-signal@<name>.service` (`ragon signal setup --name`,
+          SIGNAL §18); signal-cli connects to Signal's servers.
+        - The chat bridge: the user unit `ragon-chat.service` (`ragon chat start`) with a
+          Telegram bot set up (`ragon chat telegram setup`) connects to Telegram's Bot API; with a
+          Discord bot set up (`ragon chat discord setup`), to Discord's Gateway and API.
+        - The Matrix homeserver (`ragon-admin matrix start`): its loopback proxy socket is enabled
+          and `tailscale serve` offers it to the user's tailnet; with push on, push notifications
+          can leave the machine.
+        - Remote access (`ragon-admin remote setup`, REMOTE_ACCESS §6): the user unit
+          `ragon-remote-tunnel.service` keeps an SSH tunnel to the box, and NetBird's client
+          reaches the box's relay and the peers.
+
+        Returns:
+            List[str]: One line per enabled exception; empty when there is none.
+        """
+        if shutil.which("systemctl") is None:
+            return []
+        lines = cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
 
