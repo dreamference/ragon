@@ -395,6 +395,8 @@ jobs:
           gzip -9 -c "$bin/ragon-delegate" > "dist/ragon-delegate-$target.gz"
           # Scheduled automations' standalone runner, invoked beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1).
           gzip -9 -c "$bin/ragon-automation-run-one" > "dist/ragon-automation-run-one-$target.gz"
+          # Scheduled automations' CLI, dispatched beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §6.3).
+          gzip -9 -c "$bin/ragon-automations" > "dist/ragon-automations-$target.gz"
           # Ragon began as a fork of the Codex CLI (Apache 2.0), whose licence and notice must
           # travel with the binaries (Apache 2.0 section 4); the names say what they belong to.
           cp codex/LICENSE dist/THIRD-PARTY-LICENSE-codex-cli.txt
@@ -403,7 +405,7 @@ jobs:
           (cd dist && sha256sum "ragon-$target.gz" "codex-code-mode-host-$target.gz" \
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
-            "ragon-automation-run-one-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
