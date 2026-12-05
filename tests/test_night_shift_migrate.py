@@ -107,6 +107,7 @@ def test_linux_enable_disable_and_status_manage_night_shift_automation(
 
     assert NightShiftScheduler.enable(WINDOW_CUSTOM) is True
     out = capsys.readouterr().out
+    assert "⚠️" in out and "ragon web" in out and "ragon automations enable" in out
     assert "Lingering is off" in out and "sudo loginctl enable-linger" in out
     assert not (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").exists()
     assert commands == []
@@ -138,6 +139,97 @@ def test_linux_enable_disable_and_status_manage_night_shift_automation(
     paused = NightShiftAutomations.read_automation(codex_home, "night-shift")
     assert paused is not None and paused[0]["status"] == "PAUSED"
     assert "not enabled" in NightShiftScheduler.status()
+
+
+def test_linux_enable_cuts_over_legacy_timer_when_scheduler_is_ready(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    codex_home = tmp_path / "ragon-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr("sys.platform", "linux")
+    commands = _mock_systemctl(monkeypatch)
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    unit_dir = NightShiftScheduler.unit_dir()
+    timer_path = _install_legacy_timer(unit_dir, WINDOW_CUSTOM)
+    service_path = unit_dir / f"{UNIT}.service"
+
+    with _live_scheduler_standin(codex_home, fresh=True):
+        assert NightShiftScheduler.enable(WINDOW_RETIMED) is True
+
+    out = capsys.readouterr().out
+    assert "✅ Night Shift enabled" in out
+    assert "Automation scheduler is not running" not in out
+    assert not timer_path.exists()
+    assert not service_path.exists()
+    assert commands == [["disable", "--now", f"{UNIT}.timer"], ["daemon-reload"]]
+    win = NightShiftAutomations.window_from_automation(codex_home)
+    assert win == ("ACTIVE", WINDOW_RETIMED)
+
+
+def test_linux_enable_refuses_legacy_timer_coexistence_when_locked_unready_or_stop_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    unit_dir = NightShiftScheduler.unit_dir()
+    timer_path = _install_legacy_timer(unit_dir, WINDOW_CUSTOM)
+    service_path = unit_dir / f"{UNIT}.service"
+
+    # 1. runner.lock held: refuses before touching night-shift or legacy timer.
+    commands = _mock_systemctl(monkeypatch)
+    with (
+        _live_scheduler_standin(codex_home, fresh=True),
+        NightShiftQueue.runner_lock(night_dir, holder="a Night Shift run") as held,
+    ):
+        assert held is True
+        assert NightShiftScheduler.enable(WINDOW_RETIMED) is False
+    err_lock = capsys.readouterr().out
+    assert "❌" in err_lock and "ragon-admin night migrate" in err_lock
+    assert timer_path.is_file() and service_path.is_file()
+    assert NightShiftAutomations.read_automation(codex_home, "night-shift") is None
+    assert commands == []
+
+    # 2. scheduler_ready False: restores night-shift to PAUSED and keeps legacy timer.
+    assert NightShiftScheduler.enable(WINDOW_RETIMED) is False
+    err_unready = capsys.readouterr().out
+    assert "❌" in err_unready
+    assert "scheduler" in err_unready.lower() and "ragon-admin night migrate" in err_unready
+    assert timer_path.is_file() and service_path.is_file()
+    win_unready = NightShiftAutomations.window_from_automation(codex_home)
+    assert win_unready is not None and win_unready[0] == "PAUSED"
+
+    # 3. systemctl disable --now failure: restores prior PAUSED window and keeps legacy timer.
+    NightShiftAutomations.write_window(codex_home, WINDOW_CUSTOM, active=False)
+    _mock_systemctl(monkeypatch, fail_verb="disable")
+    with _live_scheduler_standin(codex_home, fresh=True):
+        assert NightShiftScheduler.enable(WINDOW_RETIMED) is False
+    err_stop = capsys.readouterr().out
+    assert "❌" in err_stop and "ragon-admin night migrate" in err_stop
+    assert timer_path.is_file() and service_path.is_file()
+    assert NightShiftAutomations.window_from_automation(codex_home) == ("PAUSED", WINDOW_CUSTOM)
+
+    # 4. Persistence verification failure at cutover: restores PAUSED and keeps legacy timer.
+    _mock_systemctl(monkeypatch)
+    orig_verify = NightShiftAutomations.verify_window_persisted
+    checks = iter([True, False, True])
+    monkeypatch.setattr(
+        NightShiftAutomations,
+        "verify_window_persisted",
+        classmethod(lambda cls, *a, **kw: next(checks, True)),
+    )
+    with _live_scheduler_standin(codex_home, fresh=True):
+        assert NightShiftScheduler.enable(WINDOW_RETIMED) is False
+    monkeypatch.setattr(NightShiftAutomations, "verify_window_persisted", orig_verify)
+    assert "❌" in capsys.readouterr().out
+    assert timer_path.is_file() and service_path.is_file()
+    assert NightShiftAutomations.window_from_automation(codex_home) == ("PAUSED", WINDOW_CUSTOM)
 
 
 def test_windows_platform_keeps_legacy_scheduler_path_until_phase_12(
@@ -345,6 +437,88 @@ def test_migrate_gates_timer_removal_on_scheduler_readiness_and_write_persistenc
         assert timer_path.is_file()
         assert (night_dir / "recurring" / f"{tmpl['id']}.json").is_file()
         monkeypatch.setattr(NightShiftAutomations, "write_window", orig_write)
+
+
+def test_migrate_cutover_drop_preserves_timer_pauses_window_and_leaves_templates_queueable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    _mock_systemctl(monkeypatch)
+    timer_path = _install_legacy_timer(NightShiftScheduler.unit_dir(), WINDOW_CUSTOM)
+    tmpl = NightShiftRecurring.add(night_dir, repo, "Refresh nightly digest", "daily")
+
+    readiness = iter([True, False])
+    monkeypatch.setattr(
+        NightShiftMigrate,
+        "scheduler_ready",
+        classmethod(lambda cls, _home: next(readiness)),
+    )
+
+    result = NightShiftMigrate.migrate(night_dir, codex_home)
+    assert result["ok"] is False
+    assert result["status"] == "failed"
+    assert timer_path.is_file()
+
+    win = NightShiftAutomations.read_automation(codex_home, "night-shift")
+    assert win is not None and win[0]["status"] == "PAUSED"
+    assert (night_dir / "recurring" / f"{tmpl['id']}.json").is_file()
+    assert not (night_dir / "recurring" / "migrated").exists()
+    assert NightShiftAutomations.read_automation(codex_home, tmpl["id"]) is None
+    assert [p.name for p in (codex_home / "automations").iterdir()] == ["night-shift"]
+
+    queued_invocations: list[list[str]] = []
+
+    def fake_add(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        queued_invocations.append(args)
+        return subprocess.CompletedProcess(args, 0, "Queued 20261206-0130-a1b for repo.\n", "")
+
+    notes = NightShiftRecurring.queue_due(
+        night_dir,
+        "/usr/bin/ragon",
+        date(2026, 12, 6),
+        run=fake_add,
+    )
+    assert len(queued_invocations) == 1
+    assert queued_invocations[0] == ["/usr/bin/ragon", "night", "add", "Refresh nightly digest"]
+    assert f"Repeating task {tmpl['id']} queued for tonight" in notes[0]
+
+
+def test_migrate_rolls_back_converted_templates_on_post_cutover_write_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    _mock_systemctl(monkeypatch)
+    _install_legacy_timer(NightShiftScheduler.unit_dir(), WINDOW_CUSTOM)
+    first_tmpl = NightShiftRecurring.add(night_dir, repo, "Audit cache keys", "daily")
+    second_tmpl = NightShiftRecurring.add(night_dir, repo, "Prune stale logs", "weekly", "fri")
+
+    # Corrupt second template after sorting order by forcing _write_manifest to fail once both convert.
+    orig_manifest = NightShiftMigrate._write_manifest
+    monkeypatch.setattr(
+        NightShiftMigrate,
+        "_write_manifest",
+        classmethod(lambda cls, *a, **kw: (_ for _ in ()).throw(OSError("manifest disk full"))),
+    )
+    with _live_scheduler_standin(codex_home, fresh=True):
+        failed = NightShiftMigrate.migrate(night_dir, codex_home)
+    monkeypatch.setattr(NightShiftMigrate, "_write_manifest", orig_manifest)
+
+    assert failed["ok"] is False
+    assert failed["status"] == "failed"
+    for item in (first_tmpl, second_tmpl):
+        assert (night_dir / "recurring" / f"{item['id']}.json").is_file()
+        assert NightShiftAutomations.read_automation(codex_home, item["id"]) is None
+    assert not (night_dir / "recurring" / "migrated").exists()
 
 
 def test_migrate_preserves_queue_bytes_records_last_queued_is_idempotent_and_undoes_losslessly(

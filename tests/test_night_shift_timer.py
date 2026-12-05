@@ -28,6 +28,7 @@ def test_enable_without_lingering_warns_that_the_timer_needs_a_login(monkeypatch
     # Night Shift is still enabled: the warning says how to make it fire after logout.
     assert NightShiftScheduler.enable("01:30-06:15")
     out = capsys.readouterr().out
+    assert "Automation scheduler is not running" in out
     assert "Lingering is off" in out and "sudo loginctl enable-linger" in out
     codex_home = NightShiftAutomations.codex_home()
     assert (codex_home / "automations" / "night-shift" / "automation.toml").is_file()

@@ -2584,6 +2584,8 @@ def test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it(monke
     ok = staticmethod(lambda args: subprocess.CompletedProcess(args, 0, "", ""))
     monkeypatch.setattr(NightShiftScheduler, "systemctl", ok)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    assert NightShiftScheduler.enable("01:30-06:15")
+    capsys.readouterr()
     unit_dir = NightShiftScheduler.unit_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
     timer_txt, service_txt = NightShiftScheduler.render_units(
@@ -2591,7 +2593,6 @@ def test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it(monke
     )
     (unit_dir / "ragon-night.timer").write_text(timer_txt)
     (unit_dir / "ragon-night.service").write_text(service_txt)
-    assert NightShiftScheduler.enable("01:30-06:15")
     monkeypatch.setattr(
         NightShiftScheduler,
         "systemctl",
