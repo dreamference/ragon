@@ -48,6 +48,7 @@ pub mod app;
 pub mod apps;
 pub mod audit;
 pub mod auth;
+pub mod automations;
 #[cfg(unix)]
 pub mod chat;
 pub mod code_index;
@@ -603,6 +604,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             &user_args[index + 1..],
             ragon_node_locator::codex_home().as_deref(),
         ));
+    }
+    if let Some(index) = subcommand
+        && user_args[index] == "automations"
+    {
+        std::process::exit(automations::run_cli(&user_args[index + 1..]));
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
@@ -2073,6 +2079,13 @@ mod tests {
         assert!(LAUNCHER_SUBCOMMANDS.contains(&"desk"));
         assert_eq!(first(&["-c", "x=1", "desk", "unknown"]), Some(2));
         assert!(!model_needed(&["desk", "unknown"]));
+    }
+
+    #[test]
+    fn automations_is_a_launcher_command_without_a_model() {
+        assert!(LAUNCHER_SUBCOMMANDS.contains(&"automations"));
+        assert_eq!(first(&["-c", "x=1", "automations", "list"]), Some(2));
+        assert!(!model_needed(&["automations", "list"]));
     }
 
     #[test]

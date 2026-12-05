@@ -1,0 +1,40 @@
+# The `ragon automations` CLI (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §1.4, §3.3, §4.1, §4.2, §5,
+# §6.3): `list|show|add|edit|pause|resume|run|rm|import|doctor`, plus `serve` and `run-one`.
+# A standalone workspace leaf crate like `automations-sched` and `automations-runner`: builds
+# against `ragon-rs-automations@1` (contracts/ragon-rs-automations/v1) with dependency versions
+# matching `codex/codex-rs/Cargo.toml` and `codex-patches/Cargo.lock`.
+[workspace]
+
+[package]
+name = "ragon-automations-cli"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_automations_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ragon-automations"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4.43", default-features = false, features = ["std", "clock"] }
+ragon-airgapped = { path = "../airgapped" }
+ragon-automations = { path = "../../contracts/ragon-rs-automations/v1" }
+ragon-automations-sched = { path = "../automations-sched" }
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+toml = "0.9.5"
+toml_edit = "0.24.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+
+[dev-dependencies]
+tempfile = "3.23.0"
