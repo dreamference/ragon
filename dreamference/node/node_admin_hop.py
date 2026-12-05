@@ -12,10 +12,11 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -44,6 +45,9 @@ ENVELOPE_ISSUER: Final[str] = "ragon-primary"
 PRIMARY_KEY_FILE: Final[str] = "primary-jwt.pub.pem"
 NONCE_FILE: Final[str] = "admin-hop-nonces"
 JOB_ID_FORMAT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16}")
+# The caller's request key the primary signs into a job start (`rk`): the digest of the user and
+# the run nonce, the same on every retry of one request, unlike the envelope's own nonce.
+REQUEST_KEY_FORMAT: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 # The risk of an action that never takes a node's change lock (§5.2).
 READ_RISK: Final[str] = "read"
 # User-facing text of the hop, in one place and keyed so the translation table can take it in one step.
@@ -54,6 +58,7 @@ HOP_TEXT: Final[dict[str, str]] = {
     "hop.expired": "The action envelope has expired.",
     "hop.used": "The action envelope was already used.",
     "hop.nonce_unavailable": "This node could not record the action envelope. Try again.",
+    "hop.receipt_unavailable": "This node could not record the job request. Try again.",
     "hop.changed": "The request does not match the signed action envelope.",
     "hop.pair_again": "Pair this node again from its current primary.",
     "hop.no_primary_key": "This node holds no key of its primary; pair it from the primary first.",
@@ -257,6 +262,8 @@ class NodeAdminHop:
             if admin.get("id") != subject or admin.get("username") != name:
                 return False
         ticket_hash = hashlib.sha256(ticket.encode("utf-8")).hexdigest() if ticket else ""
+        if verb == START and not cls.hop_request_key_bound(envelope, claims):
+            return False
         return (
             claims.get("op") == operation
             and claims.get("act") == (operation if verb and verb != START else action)
@@ -330,7 +337,68 @@ class NodeAdminHop:
             return refusal or cls.hop_refused("bad_envelope")
         if scope:
             return cls.hop_job_read(scope, job_id, checked)
-        return cls.hop_exclusive(checked, cls.hop_job_start if verb == START else cls.hop_run)
+        if verb == START:
+            return cls.hop_start_once(checked)
+        return cls.hop_exclusive(checked, cls.hop_run)
+
+    @staticmethod
+    def hop_request_key_bound(envelope: dict, claims: dict) -> bool:
+        """Whether a job start carries the signed request key (`rk`) and names the same one.
+
+        An envelope without one (a primary from before request receipts) is refused: without
+        it a retried start could not find the job the first try started.
+        """
+        signed, given = claims.get("rk"), envelope.get("requestKey")
+        return (
+            isinstance(signed, str)
+            and isinstance(given, str)
+            and REQUEST_KEY_FORMAT.fullmatch(signed) is not None
+            and hmac.compare_digest(signed, given)
+        )
+
+    @classmethod
+    def hop_start_once(cls, envelope: dict) -> dict:
+        """Starts a job at most once per request key (§10.2), whatever happened to earlier replies.
+
+        The receipt is read and the start is claimed in one SQLite transaction, before the busy
+        check (a retry while the first job runs gets that job, not "busy"), and the receipt is
+        committed before the unit starts. A retry of the same request, with a fresh envelope
+        nonce, after a lost reply, a failed index write on the primary or a restart of `ragon
+        web`, answers the first job: `ok`, `job`, `node` and `action`, without a record.
+        """
+        from dreamference.admin.jobs import AdminJobs
+
+        # A member without Linux user units stores nothing: its change lock and grey answer stand.
+        if not NodeServe.admin_jobs_supported():
+            return cls.hop_exclusive(envelope, cls.hop_job_start)
+        refusal = cls.hop_start_vet(envelope["action"])
+        if refusal is not None:
+            return refusal
+        key = envelope["requestKey"]
+        try:
+            with AdminJobs.request_receipts() as db:
+                found = cls.hop_receipt_hit(AdminJobs.receipt(db, key))
+                if found is not None:
+                    return found
+
+                def bind(record: Mapping[str, Any]) -> None:
+                    AdminJobs.bind_receipt(db, key, record)
+
+                return cls.hop_exclusive(
+                    envelope, lambda checked: cls.hop_job_start(checked, before_unit=bind)
+                )
+        except (OSError, ValueError, sqlite3.Error):
+            return cls.hop_refused("receipt_unavailable")
+
+    @classmethod
+    def hop_receipt_hit(cls, found: dict | None) -> dict | None:
+        """The answer to a retried start from its receipt: the first job, without a record."""
+        if found is None:
+            return None
+        own = NodeIdentity.read()
+        if found["node"] != own:
+            return cls.hop_refused("changed")
+        return {"ok": True, "job": found["job"], "node": own, "action": found["action"]}
 
     @staticmethod
     def hop_changing(action: object, inputs: object) -> bool:
@@ -455,18 +523,33 @@ class NodeAdminHop:
         return admin if isinstance(admin, dict) else {}
 
     @classmethod
-    def hop_job_start(cls, envelope: dict) -> dict:
-        """Starts the action's user unit and answers its record at once (the job outlives the SSH call)."""
+    def hop_start_vet(cls, action: str) -> dict | None:
+        """The refusal of a job start before anything is stored: no long action, or greyed here."""
+        from dreamference.admin import catalogue
+
+        entry = catalogue.load_catalogue()["actions"].get(action)
+        if entry is None or not (entry.get("long") or entry.get("cuts")):
+            return cls.hop_refused("not_long")
+        return NodeServe.admin_platform_answer(action, job=True)
+
+    @classmethod
+    def hop_job_start(
+        cls, envelope: dict, before_unit: Callable[[Mapping[str, Any]], None] | None = None
+    ) -> dict:
+        """Starts the action's user unit and answers its record at once (the job outlives the SSH call).
+
+        Args:
+            envelope: The checked envelope.
+            before_unit: Commits the request's receipt once the record exists, before the unit.
+        """
         from dreamference.admin import catalogue
         from dreamference.admin.jobs import NO_CANCEL_ACTIONS, AdminJobs
 
         action = envelope["action"]
-        entry = catalogue.load_catalogue()["actions"].get(action)
-        if entry is None or not (entry.get("long") or entry.get("cuts")):
-            return cls.hop_refused("not_long")
-        grey = NodeServe.admin_platform_answer(action, job=True)
-        if grey is not None:
-            return grey
+        refusal = cls.hop_start_vet(action)
+        if refusal is not None:
+            return refusal
+        entry = catalogue.load_catalogue()["actions"][action]
         admin = cls.hop_admin(envelope)
         record = AdminJobs.start(
             {
@@ -483,8 +566,14 @@ class NodeAdminHop:
                 "cancellable": action not in NO_CANCEL_ACTIONS,
             },
             NodeServe.admin_executable(),
+            before_unit=before_unit,
         )
-        return {"ok": True, "job": record.get("id"), "record": AdminJobs.present(record)}
+        return {
+            "ok": True,
+            "job": record.get("id"),
+            "node": record.get("node"),
+            "record": AdminJobs.present(record),
+        }
 
     @classmethod
     def hop_job_read(cls, verb: str, job_id: str, envelope: dict) -> dict:

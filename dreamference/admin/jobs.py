@@ -517,52 +517,92 @@ class AdminJobs:
         return shown, hidden
 
     @staticmethod
-    def _secret_needles(hidden: Mapping[str, Any]) -> list[str]:
+    def secret_values(value: object) -> list[object]:
+        """The scalar secrets inside a value: a mapping's values and a collection's elements.
+
+        `None` and empty text hold no secret; every other scalar (text, a number, a boolean)
+        is kept as it is, so a typed field can be compared with it as well as its text.
+        """
+        if value is None or (isinstance(value, str) and not value):
+            return []
+        if isinstance(value, Mapping):
+            return [part for item in value.values() for part in AdminJobs.secret_values(item)]
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [part for item in value for part in AdminJobs.secret_values(item)]
+        if isinstance(value, bytes):
+            return AdminJobs.secret_values(value.decode("utf-8", "replace"))
+        return [value]
+
+    @staticmethod
+    def secret_texts(value: object) -> list[str]:
+        """How a scalar secret can appear in text: as Python prints it and as JSON writes it."""
+        if isinstance(value, bool):
+            return []  # `True` and `true` are words of ordinary text; a boolean matches by type
+        if isinstance(value, (int, float)):
+            return [str(value), json.dumps(value)]
+        return [str(value)]
+
+    @classmethod
+    def _secret_needles(cls, hidden: Mapping[str, Any]) -> list[str]:
         """Non-empty secret strings to redact, longest first, with LF and CRLF variants."""
         variants: set[str] = set()
-        for secret in hidden.values():
-            if secret is None:
-                continue
-            text = str(secret)
-            if not text:
-                continue
-            variants.add(text)
-            if _CRLF in text:
-                variants.add(text.replace(_CRLF, _LF))
-            elif _LF in text:
-                variants.add(text.replace(_LF, _CRLF))
+        for secret in cls.secret_values(dict(hidden)):
+            for text in cls.secret_texts(secret):
+                if not text:
+                    continue
+                variants.add(text)
+                if _CRLF in text:
+                    variants.add(text.replace(_CRLF, _LF))
+                elif _LF in text:
+                    variants.add(text.replace(_LF, _CRLF))
         return sorted(variants, key=len, reverse=True)
 
     @classmethod
     def scrub(cls, value: Scrubbed, hidden: Mapping[str, Any]) -> Scrubbed:
-        """Replaces every secret input's value inside text with `"<secret>"`.
+        """Replaces every secret's value with `"<secret>"`, in text and in typed fields.
 
         What the function writes (log lines, the stage, the error, the result) may quote its own
         arguments, for example a failed command's argv; none of it reaches a file unscrubbed.
+        A secret that is a mapping or a collection counts each value or element on its own. A
+        number whose text holds a secret, and a boolean equal to a secret boolean, become
+        `"<secret>"` too.
 
         Args:
-            value: Text, or a mapping or list holding text, at any depth (a tuple comes back as
-                a list).
-            hidden: The job's secret inputs.
+            value: Text, a number, or a mapping or list holding them, at any depth (a tuple or a
+                set comes back as a list).
+            hidden: The job's secrets, by name.
 
         Returns:
             Scrubbed: The value with each secret replaced; other types as they were.
         """
         needles = cls._secret_needles(hidden)
-        if not needles:
+        flags = {item for item in cls.secret_values(dict(hidden)) if isinstance(item, bool)}
+        if not needles and not flags:
             return value
+        return cast(Scrubbed, cls._scrub_with(value, needles, flags))
+
+    @classmethod
+    def _scrub_with(cls, value: object, needles: Sequence[str], flags: set[bool]) -> object:
+        """`scrub` with its needles and secret booleans worked out once."""
         if isinstance(value, str):
-            text: str = value
             for needle in needles:
-                text = text.replace(needle, SECRET_PLACEHOLDER)
-            return cast(Scrubbed, text)
+                value = value.replace(needle, SECRET_PLACEHOLDER)
+            return value
+        if isinstance(value, bool):
+            return SECRET_PLACEHOLDER if value in flags else value
+        if isinstance(value, (int, float)):
+            texts = cls.secret_texts(value)
+            hit = any(needle in text for text in texts for needle in needles)
+            return SECRET_PLACEHOLDER if hit else value
         if isinstance(value, Mapping):
-            return cast(
-                Scrubbed,
-                {cls.scrub(key, hidden): cls.scrub(item, hidden) for key, item in value.items()},
-            )
-        if isinstance(value, (list, tuple)):
-            return cast(Scrubbed, [cls.scrub(item, hidden) for item in value])
+            return {
+                (cls._scrub_with(key, needles, flags) if isinstance(key, str) else key): (
+                    cls._scrub_with(item, needles, flags)
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return [cls._scrub_with(item, needles, flags) for item in value]
         return value
 
     @classmethod
@@ -710,19 +750,53 @@ class AdminJobs:
     @classmethod
     @contextmanager
     def request_receipts(cls) -> Iterator[sqlite3.Connection]:
-        """Serializes local nonce claims and retains durable receipts across history pruning."""
+        """Serializes start claims and retains durable receipts across history pruning.
+
+        One row binds a caller's request (the digest of the user and the run nonce) to the job
+        it started, for ten minutes: the primary's own jobs and member bindings on the primary,
+        and the jobs a member started for a signed request on the member.
+        """
         directory = cls.private_dir(cls.jobs_dir())
         path = directory / ".requests.sqlite"
         os.close(cls.private_open(path, os.O_CREAT | os.O_RDWR))
         with closing(sqlite3.connect(path)) as db:
             db.execute(
-                "CREATE TABLE IF NOT EXISTS receipts "
-                "(request TEXT PRIMARY KEY, node TEXT, job TEXT, expires INTEGER)"
+                "CREATE TABLE IF NOT EXISTS start_receipts "
+                "(request TEXT PRIMARY KEY, node TEXT, job TEXT, action TEXT, expires INTEGER)"
             )
             db.execute("BEGIN IMMEDIATE")
-            db.execute("DELETE FROM receipts WHERE expires <= ?", (int(cls.now().timestamp()),))
+            db.execute(
+                "DELETE FROM start_receipts WHERE expires <= ?", (int(cls.now().timestamp()),)
+            )
             yield db
             db.commit()
+
+    @staticmethod
+    def receipt(db: sqlite3.Connection, key: str) -> dict[str, str] | None:
+        """The live receipt of a request: the `node`, `job` and `action` it started, or None."""
+        row = db.execute(
+            "SELECT node, job, action FROM start_receipts WHERE request = ?", (key,)
+        ).fetchone()
+        return None if row is None else {"node": row[0], "job": row[1], "action": row[2]}
+
+    @classmethod
+    def bind_receipt(cls, db: sqlite3.Connection, key: str, record: Mapping[str, Any]) -> None:
+        """Commits a request's receipt for a job (before its unit starts), ten minutes long.
+
+        Raises:
+            ValueError: When the request already names another job.
+        """
+        bound = (str(record["node"]), str(record["id"]), str(record["action"]))
+        previous = cls.receipt(db, key)
+        if previous is not None:
+            if (previous["node"], previous["job"], previous["action"]) != bound:
+                raise ValueError("request bound to another job")
+            return
+        db.execute(
+            "INSERT INTO start_receipts VALUES (?, ?, ?, ?, ?)",
+            (key, *bound, int((cls.now() + RECEIPT_LIFE).timestamp())),
+        )
+        db.commit()
 
     @classmethod
     def start(
@@ -1689,11 +1763,15 @@ class AdminJobs:
         return next(iter(candidates), None)
 
     @classmethod
-    def index_record(cls, record: Mapping[str, Any], *, refresh: bool = False) -> dict[str, Any]:
+    def index_record(
+        cls, record: Mapping[str, Any], *, refresh: bool = False, keep: bool = False
+    ) -> dict[str, Any]:
         """Adds or refreshes one job in the primary's index, then prunes that node's history.
 
         Args:
             refresh: Only update an existing binding, so a late reply cannot restore pruned history.
+            keep: Leave an existing entry for the same node and job as it is (a start binding that
+                a retry recovers never turns a later state back to `queued`).
             record: A record (or `admin-job status` answer) from any node.
 
         Returns:
@@ -1712,6 +1790,16 @@ class AdminJobs:
                 raise ValueError("ambiguous job owner")
             if refresh and not any(old.get("id") == entry["id"] for old in entries):
                 raise ValueError("job expired")
+            bound = next(
+                (
+                    old
+                    for old in entries
+                    if (old.get("node"), old.get("id")) == (entry["node"], entry["id"])
+                ),
+                None,
+            )
+            if keep and bound is not None:
+                return dict(bound)
             entries[:] = [
                 old
                 for old in entries

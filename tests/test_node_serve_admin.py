@@ -49,9 +49,13 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
     act=None,
     op="admin-action",
     now=None,
+    request_key=None,
 ):
     inputs = inputs or {}
     now = time.time() if now is None else now
+    # A job start binds the caller's request key; by default one per envelope nonce.
+    if request_key is None and (act or op) == "admin-job.start":
+        request_key = __import__("hashlib").sha256(f"request:{nonce}".encode()).hexdigest()
     claims = {
         "iss": "ragon-primary",
         "sub": "admin-1",
@@ -65,13 +69,18 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
         "iat": int(now),
         "exp": int(now) + ttl,
     }
-    return {
+    if request_key is not None:
+        claims["rk"] = request_key
+    envelope = {
         "token": _token(claims, key),
         "action": action,
         "inputs": inputs,
         "admin": {"id": "admin-1", "username": "a"},
         "ticket": ticket,
     }
+    if request_key is not None:
+        envelope["requestKey"] = request_key
+    return envelope
 
 
 @pytest.fixture(autouse=True)
@@ -118,14 +127,28 @@ def test_member_requires_the_signed_operation_and_account(verb):
         "name": "operator",
         "act": operation if verb and verb != "start" else action,
         "ih": Hop.hop_hash(action, {}),
+        "rk": "a" * 64,
     }
-    envelope = {"action": action, "admin": {"id": "account", "username": "operator"}}
+    envelope = {
+        "action": action,
+        "admin": {"id": "account", "username": "operator"},
+        "requestKey": "a" * 64,
+    }
     assert Hop.hop_bound(envelope, claims, verb)
     other_verb = "" if verb else "start"
     assert not Hop.hop_bound(envelope, claims, other_verb)
     for field in ("op", "name", "sub"):
         assert not Hop.hop_bound(envelope, {**claims, field: "different"}, verb)
     assert Hop.hop_bound({"action": action}, claims, verb) == (verb not in ("start", "cancel"))
+    # A start must carry the signed request key, well formed, and name the same one.
+    for changed_claims, changed_envelope in (
+        ({**claims, "rk": "b" * 64}, envelope),
+        (claims, {**envelope, "requestKey": "b" * 64}),
+        ({**claims, "rk": "A" * 64}, {**envelope, "requestKey": "A" * 64}),
+        ({k: v for k, v in claims.items() if k != "rk"}, envelope),
+        (claims, {k: v for k, v in envelope.items() if k != "requestKey"}),
+    ):
+        assert Hop.hop_bound(changed_envelope, changed_claims, verb) == (verb != "start")
 
 
 def test_catalogue_authority_requires_the_current_membership(member):
@@ -544,9 +567,12 @@ def test_t9_production_signs_for_a_member_enrolled_over_node_authorize(monkeypat
     assert _answer(wrong_node)["refused"] == "wrong_node"
     starts = []
 
-    def start(cls, request, executable):
+    def start(cls, request, executable, *, before_unit=None):
+        record = {"id": "0123456789abcdef", "node": request["node"], "action": request["action"]}
+        if before_unit is not None:
+            before_unit(record)
         starts.append(request)
-        return {"id": "0123456789abcdef"}
+        return record
 
     monkeypatch.setattr("dreamference.admin.jobs.AdminJobs.start", classmethod(start))
     assert _answer(job, verb="start")["job"] == "0123456789abcdef"
@@ -772,6 +798,8 @@ class _Units:
         self.answer = None  # what `is-active` prints when set (a manager that answers oddly)
         self.raises = False  # the manager cannot be reached at all
         self.failed = set()  # units that ran and failed (`--job` refused, a crash at start)
+        self.started = []  # every unit `start` asked for, in order
+        self.on_start = None  # called with the unit before it starts
 
     def __call__(self, arguments):
         import subprocess
@@ -781,6 +809,9 @@ class _Units:
         if self.raises:
             raise FileNotFoundError("systemctl")
         if verb == "start":
+            if self.on_start is not None:
+                self.on_start(unit)
+            self.started.append(unit)
             self.active.add(unit)
         if verb == "is-active":
             said = (
@@ -841,6 +872,65 @@ def test_a_member_job_holds_the_node_until_it_ends(member, units):
     AdminJobs.finish(job, "done")
     assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
     assert member == ["status", "chat.start"]
+
+
+def test_a_retried_member_start_answers_the_first_job_and_starts_one_unit(member, units):
+    """§10.2: a retried request finds the first job and never starts a second.
+
+    The same request comes in fresh envelopes after a lost reply, a failed index write on the
+    primary or a restart of `ragon web`.
+    """
+    import sqlite3
+
+    from dreamference.admin.jobs import AdminJobs
+
+    key = "e" * 64
+    seen = []
+
+    def receipt_is_committed(unit):
+        path = AdminJobs.jobs_dir() / ".requests.sqlite"
+        with sqlite3.connect(path, timeout=0) as other:
+            seen.append(other.execute("SELECT job FROM start_receipts").fetchall())
+
+    units.on_start = receipt_is_committed
+
+    def start(nonce):
+        envelope = _envelope("server.stop", nonce=nonce, op="admin-job.start", request_key=key)
+        return _answer(envelope, verb="start"), envelope
+
+    first, sent = start("retry-1")
+    job = first["job"]
+    assert first["record"]["id"] == job and first["node"] == NODE
+    # The receipt was committed, and readable by another connection, before the unit started.
+    assert seen == [[(job,)]]
+    # The reply was lost: the same request in a new envelope, while the job still runs.
+    hit = {"ok": True, "job": job, "node": NODE, "action": "server.stop"}
+    assert start("retry-2")[0] == hit
+    # The envelope's own nonce stays single use.
+    assert _answer(sent, verb="start")["refused"] == "used"
+    AdminJobs.finish(job, "done")
+    assert start("retry-3")[0] == hit
+    assert units.started == [AdminJobs.unit_name(job)]
+    # Another request is another job, started now that the first one has ended.
+    other = _envelope("server.stop", nonce="retry-4", op="admin-job.start", request_key="f" * 64)
+    second = _answer(other, verb="start")
+    assert second["ok"] is True and second["job"] != job
+    assert len(units.started) == 2
+    # The receipt still binds the first request to its job.
+    with AdminJobs.request_receipts() as db:
+        assert AdminJobs.receipt(db, key)["job"] == job
+
+
+def test_a_member_start_without_a_receipt_store_starts_nothing(member, units, monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    def unreadable(cls):
+        raise OSError("read-only store")
+
+    monkeypatch.setattr(AdminJobs, "request_receipts", classmethod(unreadable))
+    envelope = _envelope("server.stop", nonce="no-store", op="admin-job.start")
+    assert _answer(envelope, verb="start")["refused"] == "receipt_unavailable"
+    assert units.started == [] and AdminJobs.records() == []
 
 
 @pytest.mark.parametrize("end", ["failed", "interrupted"])
