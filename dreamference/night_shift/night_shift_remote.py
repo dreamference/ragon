@@ -519,7 +519,7 @@ class NightShiftRemote:
 
         # Reached through a forced command, which has no session: the user's bus is found as a
         # job's unit finds it.
-        if (NightShiftScheduler.unit_dir() / f"{UNIT}.service").exists():
+        if (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").exists():
             cmd = ["systemctl", "--user", "start", "--no-block", f"{UNIT}.service"]
         else:
             cmd = [
