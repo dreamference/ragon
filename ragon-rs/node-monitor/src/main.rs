@@ -373,7 +373,7 @@ fn now() -> i64 {
 /// `~/.local/share/dreamference/monitor/node/monitor.sqlite` (section 5.2).
 fn default_db() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".local/share/dreamference/monitor/node/monitor.sqlite"))
+    Some(PathBuf::from(home).join(ragon_node_monitor::store::DB_PATH))
 }
 
 #[cfg(test)]
