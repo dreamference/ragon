@@ -950,19 +950,19 @@ class AdminRunner:
         own_node = NodeIdentity.read()
         locals_ = AdminJobs.records()
         try:
-            index = AdminJobs.index_entries(strict=True)
-            owners: dict[str, str] = {}
-            for item in [*index, *locals_]:
-                if owners.setdefault(item["id"], item["node"]) != item["node"]:
-                    raise ValueError("ambiguous job owner")
+            index = cls._checked_job_list(own_node, locals_)
+            for local_record in locals_:
+                settled = AdminJobs.status(str(local_record["id"])) or local_record
+                with contextlib.suppress(ValueError, OSError):
+                    AdminJobs.index_record(settled)
+            if locals_:
+                index = cls._checked_job_list(own_node, locals_)
         except (KeyError, TypeError, ValueError, OSError):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
-        for local_record in locals_:
-            settled = AdminJobs.status(str(local_record["id"])) or local_record
-            with contextlib.suppress(ValueError, OSError):
-                AdminJobs.index_record(settled)
         entries: list[dict[str, Any]] = []
-        for item in AdminJobs.index_list(node=node):
+        for item in index:
+            if node is not None and item["node"] != node:
+                continue
             projected = dict(item)
             if projected.get("unknown") is True and projected.get("state") in OPEN_STATES:
                 projected["state"] = STATE_UNKNOWN
@@ -972,6 +972,25 @@ class AdminRunner:
                     projected["state"] = STATE_RUNNING
             entries.append(projected)
         return {"ok": True, "jobs": entries}
+
+    @staticmethod
+    def _checked_job_list(
+        own_node: str | None, locals_: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Checks the same index snapshot that the board will project."""
+        entries = AdminJobs.index_list(strict=True)
+        owners: dict[str, str] = {}
+        for entry in entries:
+            job, owner = entry["id"], entry["node"]
+            if job in owners:
+                raise ValueError("ambiguous job binding")
+            if owner != own_node and not AdminJobs.valid_admin(entry.get("admin")):
+                raise ValueError("unreadable job starter")
+            owners[job] = owner
+        for record in locals_:
+            if owners.setdefault(record["id"], record["node"]) != record["node"]:
+                raise ValueError("ambiguous job owner")
+        return entries
 
     @classmethod
     def _job_status(cls, job_id: object) -> dict[str, Any]:
@@ -1089,7 +1108,7 @@ class AdminRunner:
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             marked = AdminJobs.index_unknown(node)
-        except OSError:
+        except (OSError, ValueError):
             return cls._refused(cls._text("bad_request"), refused="request")
         return {"ok": True, "marked": marked}
 

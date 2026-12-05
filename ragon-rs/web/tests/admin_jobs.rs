@@ -1168,7 +1168,7 @@ req = json.loads(sys.stdin.read())
 if sys.argv[1:] == ["node", "admin-hop"]:
     if req.get("op") == "resolve" and req.get("node") in ({n2:?}, {n3:?}):
         mode = (store / "mode").read_text().strip()
-        print("null" if mode == "offline" else json.dumps([{ssh:?}]))
+        print("null" if mode.startswith("offline") else json.dumps([{ssh:?}]))
         sys.exit(0)
     if req.get("op") == "sign":
         print(json.dumps(json.dumps(req["claims"], sort_keys=True)))
@@ -1210,7 +1210,11 @@ if sys.argv[1:] == ["admin-exec"]:
             if not old or (proj["admin"] and proj["admin"].get("id") != old["admin"]["id"]):
                 print(json.dumps({{"ok": False}}))
                 sys.exit(0)
+            if "action" in rec and rec["action"] != old["action"]:
+                print(vec_reply("bind-other-action"))
+                sys.exit(0)
             proj["admin"] = old["admin"]
+            proj["action"] = old["action"]
         items = [i for i in items if (i["node"], i["id"]) != (proj["node"], proj["id"])]
         items.insert(0, proj)
         idx_path.write_text(json.dumps(items))
@@ -1239,6 +1243,11 @@ if sys.argv[1:] == ["admin-exec"]:
             starts.write(req["action"] + "\n")
         sys.exit(1)
     elif op == "job.unknown":
+        if mode == "offline-refused":
+            print(json.dumps({{"ok": False}}))
+            sys.exit(0)
+        if mode == "offline-helper-unavailable":
+            sys.exit(1)
         for i in items:
             if i["node"] == req["node"] and i["state"] in ("queued", "running"):
                 i["unknown"] = True
@@ -1357,7 +1366,10 @@ elif op == f"admin-job status {{jid}}":
         }}
         if mode == "partial":
             del rec["admin"]
+            del rec["action"]
             rec["state"] = "running"
+        if mode == "action-conflict":
+            rec["action"] = "server.start"
         print(json.dumps({{"ok": True, "record": rec}}))
 else:
     sys.exit(2)
@@ -1465,6 +1477,30 @@ else:
     assert_eq!(json_of(&list_raw)["jobs"][0]["state"], "unknown");
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
 
+    let index_path = store.join("index.json");
+    let stored = std::fs::read(&index_path).unwrap();
+    let mut invalid = index[0].clone();
+    invalid.as_object_mut().unwrap().remove("admin");
+    let mut completed = index[0].clone();
+    completed["state"] = json!("done");
+    completed["admin"] = json!({"id": "u1", "username": " "});
+    for entries in [json!([invalid]), json!([completed]), json!([index[0], index[0]])] {
+        let bytes = serde_json::to_vec(&entries).unwrap();
+        std::fs::write(&index_path, &bytes).unwrap();
+        assert_eq!(send(&env, &Spec::get("jobs")).await.0, StatusCode::BAD_GATEWAY);
+        assert_eq!(std::fs::read(&index_path).unwrap(), bytes);
+    }
+    std::fs::write(&index_path, &stored).unwrap();
+    for (mode, expected) in [
+        ("offline-refused", StatusCode::BAD_GATEWAY),
+        ("offline-helper-unavailable", StatusCode::NOT_IMPLEMENTED),
+    ] {
+        std::fs::write(&mode_file, mode).unwrap();
+        assert_eq!(send(&env, &Spec::get("jobs")).await.0, expected);
+        assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, expected);
+        assert_eq!(std::fs::read(&index_path).unwrap(), stored);
+    }
+
     // Spoofed member status naming primary N1 is rejected as unreadable and releases nothing.
     std::fs::write(&mode_file, "spoof").unwrap();
     assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY);
@@ -1477,6 +1513,23 @@ else:
     let (status, detail) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(json_of(&detail)["job"]["admin"], index[0]["admin"]);
+
+    assert_eq!(json_of(&list)["jobs"][0]["action"], "server.stop");
+    assert_eq!(json_of(&detail)["job"]["action"], "server.stop");
+
+    let stored = std::fs::read(&index_path).unwrap();
+    std::fs::write(&mode_file, "action-conflict").unwrap();
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(std::fs::read(&index_path).unwrap(), stored);
+
+    let cold = crate::env("prod-member-partial-replay", true, &[]).await;
+    ragon_web_server::admin::runtime::install(&cold.server, &home);
+    let calls = member_calls();
+    for server in [&env, &cold] {
+        let replay = send(server, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+        assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())));
+    }
+    assert_eq!(member_calls(), calls);
 
     std::fs::write(&mode_file, "claim-unreadable").unwrap();
     let cancel_body = Spec::post("cancel", json!({ "job": job_id, "nonce": uuid(14) }));

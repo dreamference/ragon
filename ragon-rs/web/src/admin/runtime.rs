@@ -540,11 +540,14 @@ impl LocalRuntime {
         let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
         let entry = &answer["entry"];
         let starter = starter_id(entry).ok_or(JobError::Unreadable)?;
+        let action = entry["action"].as_str().filter(|s| !s.trim().is_empty()).ok_or(JobError::Unreadable)?;
         if answer["ok"] != true || entry["node"] != clean["node"] || entry["id"] != clean["id"]
+            || clean.get("action").is_some_and(|given| given != action)
             || clean["admin"].get("id").is_some_and(|id| id != starter)
         {
             return Err(JobError::Unreadable);
         }
+        clean["action"] = entry["action"].clone();
         clean["admin"] = entry["admin"].clone();
         Ok(clean)
     }
@@ -651,6 +654,15 @@ impl LocalRuntime {
         }
     }
 
+    async fn mark_member_unknown(&self, node: &str) -> Result<(), JobError> {
+        let reply = self.exec_json(json!({ "op": "job.unknown", "node": node }), CONTROL_CAP)
+            .await.map_err(|_| JobError::Unavailable)?;
+        if reply["ok"] != true || reply["marked"].as_u64().is_none() {
+            return Err(JobError::Unreadable);
+        }
+        Ok(())
+    }
+
     async fn board_list(&self, node: Option<&str>) -> Result<Vec<Value>, JobError> {
         let local = self.ready()?;
         let answer = self.exec_json(json!({ "op": "job.list", "node": node }), RESPONSE_CAP)
@@ -659,11 +671,11 @@ impl LocalRuntime {
             return Err(JobError::Unreadable);
         }
         let mut entries = answer["jobs"].as_array().cloned().ok_or(JobError::Unreadable)?;
-        let mut owners = std::collections::HashMap::new();
+        let mut ids = std::collections::HashSet::new();
         for entry in &entries {
             let id = entry["id"].as_str().ok_or(JobError::Unreadable)?;
             let node = entry["node"].as_str().ok_or(JobError::Unreadable)?;
-            if owners.insert(id, node).is_some_and(|owner| owner != node) {
+            if !ids.insert(id) || (node != local.id && starter_id(entry).is_none()) {
                 return Err(JobError::Unreadable);
             }
         }
@@ -698,9 +710,7 @@ impl LocalRuntime {
                         *entry = index_projection(&clean);
                     }
                     _ => {
-                        let _ = self
-                            .exec_json(json!({ "op": "job.unknown", "node": entry_node }), CONTROL_CAP)
-                            .await;
+                        self.mark_member_unknown(&entry_node).await?;
                         entry["state"] = json!("unknown");
                     }
                 }
@@ -742,9 +752,7 @@ impl LocalRuntime {
             Ok(reply) => reply,
             Err(error) => {
                 if error == JobError::Unreadable {
-                    let _ = self
-                        .exec_json(json!({ "op": "job.unknown", "node": target }), CONTROL_CAP)
-                        .await;
+                    self.mark_member_unknown(&target).await?;
                 }
                 return Err(error);
             }
