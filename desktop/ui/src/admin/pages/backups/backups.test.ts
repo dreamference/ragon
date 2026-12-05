@@ -20,6 +20,7 @@ import {
 import { backupsText } from "./english";
 
 const FILE = "ragon-backup-20261204T100000Z.bak";
+const SUFFIXED_FILE = "ragon-backup-20261204T100000Z-a1b2c3d4e5f6.bak";
 const CREATED_AT = "2026-12-04T10:00:00Z";
 
 /** A mocked node: enforces catalogue shapes (e.g. `nodes` as a list on `backup.now`) and step-up on danger. */
@@ -156,8 +157,11 @@ describe("T15 backups", () => {
     expect(() => nowRequest("primary", ["primary", "primary"])).toThrow();
     expect(() => nowRequest("primary", ["bad/node"])).toThrow();
     expect(restoreRequest("n", FILE, [FILE]).inputs).toEqual({ backup: FILE });
+    expect(restoreRequest("n", SUFFIXED_FILE, [FILE, SUFFIXED_FILE]).inputs).toEqual({ backup: SUFFIXED_FILE });
     expect(restoreRequest("n", FILE, [FILE], "pass").inputs).toEqual({ backup: FILE, passphrase: "pass" });
-    for (const bad of ["../../etc/passwd", "/tmp/x.bak", "ragon-backup-x.bak"]) expect(() => restoreRequest("n", bad, [bad])).toThrow();
+    for (const bad of ["../../etc/passwd", "/tmp/x.bak", "ragon-backup-x.bak", "ragon-backup-20261204T100000Z-UPPER.bak"]) {
+      expect(() => restoreRequest("n", bad, [bad])).toThrow();
+    }
     expect(() => restoreRequest("n", FILE, [])).toThrow();
   });
 
@@ -200,8 +204,9 @@ describe("T15 backups", () => {
     expect(backupNeedsPassphrase(parsed!.backups![0], "abcd")).toBe(false);
     expect(backupNeedsPassphrase(parsed!.backups![1], "abcd")).toBe(false);
     expect(backupNeedsPassphrase(parsed!.backups![2], "abcd")).toBe(true);
-    expect(resolvePickerEntries({ destination: "nas", next: "", fingerprint: "" }, [FILE])).toEqual([
+    expect(resolvePickerEntries({ destination: "nas", next: "", fingerprint: "" }, [FILE, SUFFIXED_FILE])).toEqual([
       { file: FILE, createdAt: "", verified: false, needsPassphrase: true },
+      { file: SUFFIXED_FILE, createdAt: "", verified: false, needsPassphrase: true },
     ]);
     expect(parseNames({ summary: "", fields: { items: ["a/b"] } } as Result)).toBeUndefined();
     expect(parseNames({ summary: "", fields: { items: ["a", "b"] } } as Result)).toEqual(["a", "b"]);

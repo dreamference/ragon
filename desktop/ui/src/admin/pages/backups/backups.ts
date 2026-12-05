@@ -4,7 +4,7 @@ export const everyChoices = ["day", "week"] as const;
 export type Every = typeof everyChoices[number];
 export const MIN_PASSPHRASE = 8;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-const FILE = /^ragon-backup-\d{8}T\d{6}Z\.bak$/;
+const FILE = /^ragon-backup-\d{8}T\d{6}Z(?:-[0-9a-f]{8,32})?\.bak$/;
 
 export interface LastResult { at: string; ok: boolean; message: string; scheduled?: boolean }
 export interface BackupEntry { file: string; createdAt: string; verified?: boolean; needsPassphrase?: boolean }
