@@ -718,11 +718,11 @@ async fn monitor_json(State(server): State<Arc<Server>>) -> Response {
 
 /// The bound admin's outbox after an exclusive delivery id, independent of sync.
 async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, method: Method, uri: axum::http::Uri) -> Response {
-    let identity = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !same_owner_token(&server, token) => server.login.verify(token).await,
+    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
+        Some(token) if !same_owner_token(&server, token) => server.login.verify_live_binding(token).await,
         _ => None,
     };
-    let Some(identity) = identity.filter(|identity| server.policy.monitor_notices.permits(uri.path(), identity)) else {
+    let Some(binding) = binding.filter(|binding| server.policy.monitor_notices.permits(uri.path(), binding)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "an admin phone bridge's binding key is needed" }));
     };
     if !matches!(method, Method::GET | Method::HEAD) {
@@ -740,7 +740,7 @@ async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, 
     let Some(after) = after else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "after must be a non-negative delivery id" }));
     };
-    read_monitor_notices(&server, after, identity.user_id).await
+    read_monitor_notices(&server, after, binding.user_id).await
 }
 
 #[cfg(target_os = "linux")]
@@ -758,7 +758,14 @@ async fn read_monitor_notices(server: &Server, after: i64, recipient: String) ->
         ragon_node_monitor::store::Store::read_recipient_notices(&path, after, &recipient)
     });
     match read.await {
-        Ok(Ok(batch)) => json_response(StatusCode::OK, json!(batch)),
+        Ok(Ok((batch, last_sample))) => {
+            let heartbeat_age_secs = last_sample.map(|ts| now_secs().saturating_sub(ts));
+            json_response(StatusCode::OK, json!({
+                "notices": batch.notices,
+                "latest": batch.latest,
+                "heartbeat_age_secs": heartbeat_age_secs,
+            }))
+        }
         _ => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the monitor outbox is unavailable" })),
     }
 }

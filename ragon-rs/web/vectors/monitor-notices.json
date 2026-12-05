@@ -5,6 +5,8 @@
     {"name": "paired device", "method": "GET", "uri": "/api/monitor/notices", "credential": "device", "status": 401},
     {"name": "admin JWT", "method": "GET", "uri": "/api/monitor/notices", "credential": "at1", "status": 401},
     {"name": "ordinary admin API key", "method": "GET", "uri": "/api/monitor/notices", "credential": "sk-ragon-own", "status": 401},
+    {"name": "ordinary admin API key with a binding-style name", "method": "GET", "uri": "/api/monitor/notices", "credential": "sk-ragon-reserved-name", "status": 401},
+    {"name": "explicitly unbound admin credential", "method": "GET", "uri": "/api/monitor/notices", "credential": "sk-ragon-unbound", "status": 401},
     {"name": "non-admin binding", "method": "GET", "uri": "/api/monitor/notices", "credential": "sk-ragon-bk-user", "status": 401},
     {"name": "another admin's binding", "method": "GET", "uri": "/api/monitor/notices", "credential": "sk-ragon-bk-other", "status": 200, "ids": [2, 4], "latest": 4, "recipient": "8"},
     {"name": "anonymous cannot write", "method": "POST", "uri": "/api/monitor/notices", "credential": "none", "status": 401},

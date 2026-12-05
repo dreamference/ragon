@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::http::Request;
@@ -38,8 +39,10 @@ async fn accounts() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
+        let binding_active = Arc::new(AtomicBool::new(true));
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
+            let binding_active = binding_active.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -75,12 +78,18 @@ async fn accounts() -> String {
                 } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok {
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin" }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
-                    // A phone bridge's binding key for ann (AUTH §14.1): the service names the key.
-                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "bridge-0123456789abcdef" }))
+                    (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-reserved-name") {
+                    (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef" }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-unbound") {
+                    (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": false }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-revocable") {
+                    let verified = binding_active.swap(false, Ordering::Relaxed);
+                    (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "binding_verified": verified }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk-user") {
-                    (200, json!({ "username": "fixture-user", "user_id": 7, "role": "user", "key_name": "bridge-0123456789abcdef" }))
+                    (200, json!({ "username": "fixture-user", "user_id": "7", "role": "user", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk-other") {
-                    (200, json!({ "username": "fixture-admin", "user_id": 8, "role": "admin", "key_name": "bridge-fedcba9876543210" }))
+                    (200, json!({ "username": "fixture-admin", "user_id": "8", "role": "admin", "key_name": "bridge-fedcba9876543210", "binding_verified": true }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-own") {
                     // ann's own API key: not a binding.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "laptop" }))
@@ -258,6 +267,52 @@ async fn monitor_notices_are_absent_without_a_supported_store() {
     assert_eq!(call(&server, request).await.0, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn monitor_notices_rechecks_binding_on_each_poll() {
+    let (server, _dir) = server_without_account("monitor-notices-unbound").await;
+    let poll = || {
+        Request::builder()
+            .uri("/api/monitor/notices")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, "Bearer sk-ragon-revocable")
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(call(&server, poll()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&server, poll()).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn monitor_notices_reports_heartbeat_age_without_new_notices() {
+    use ragon_node_monitor::{Item, State, Weight, store::Store};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let (mut server, dir) = server_without_account("monitor-notices-heartbeat").await;
+    let db = dir.0.join("fixture.sqlite");
+    Arc::get_mut(&mut server).unwrap().config.monitor_store = Some(db.clone());
+    let mut store = Store::open(&db).unwrap();
+    let sample = Item::new("memory", State::Ok, Weight::Node, "fixture");
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    for age in [900, 2] {
+        let before = now();
+        store.record((before - age) as i64, std::slice::from_ref(&sample)).unwrap();
+        let request = Request::builder()
+            .uri("/api/monitor/notices?after=0")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&server, request).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["notices"], json!([]));
+        assert_eq!(value["latest"], Value::Null);
+        let reported = value["heartbeat_age_secs"].as_u64().unwrap();
+        assert!((age..=age + now().saturating_sub(before)).contains(&reported), "{value}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_outbox() {
@@ -282,7 +337,7 @@ async fn monitor_notices_follow_the_http_policy_and_read_only_the_bound_admins_o
 
     let (status, body) = call(&server, response("GET", "/api/monitor/notices", "sk-ragon-bk1")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "notices": [], "latest": null }));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "notices": [], "latest": null, "heartbeat_age_secs": null }));
     assert!(!db.exists(), "a poll does not create the outbox");
 
     let event = Event {

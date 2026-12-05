@@ -215,7 +215,7 @@
     }
   },
   "monitorNotices": {
-    "comment": "Read-only HTTP feed for an admin's bound phone bridge. The verified account id selects its outbox rows. Cases: vectors/monitor-notices.json.",
+    "comment": "Read-only HTTP feed for an admin's bound phone bridge. Accounts must attest a live binding for the presented credential. Its account id selects the outbox rows. Cases: vectors/monitor-notices.json.",
     "path": "/api/monitor/notices",
     "role": "admin"
   },

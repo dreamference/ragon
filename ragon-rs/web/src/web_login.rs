@@ -69,6 +69,12 @@ impl Identity {
     }
 }
 
+/// A live bridge binding attested by Accounts for the presented credential.
+pub struct LiveBridgeBinding {
+    pub user_id: String,
+    pub role: String,
+}
+
 /// The tokens of the browser session the app-server works under.
 #[derive(Clone, Debug)]
 struct Handoff {
@@ -182,6 +188,18 @@ impl Login {
         let identity = Identity::from_profile(&profile)?;
         self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (Instant::now(), identity.clone()));
         Some(identity)
+    }
+
+    /// Ask Accounts on every poll so an unbound or revoked credential cannot use cached identity.
+    /// The attestation must describe this credential, independently of its name.
+    pub async fn verify_live_binding(&self, token: &str) -> Option<LiveBridgeBinding> {
+        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
+        if status != 200 || profile.get("binding_verified")?.as_bool() != Some(true) {
+            return None;
+        }
+        let user_id = profile.get("user_id")?.as_str().filter(|id| !id.is_empty())?.to_string();
+        let role = profile.get("role")?.as_str()?.to_string();
+        Some(LiveBridgeBinding { user_id, role })
     }
 
     /// The `account/login/start` request that gives the app-server the session's tokens.

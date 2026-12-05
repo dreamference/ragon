@@ -167,8 +167,8 @@ pub struct MonitorNotices {
 }
 
 impl MonitorNotices {
-    pub fn permits(&self, path: &str, identity: &crate::web_login::Identity) -> bool {
-        path == self.path && identity.is_binding() && identity.role == self.role
+    pub fn permits(&self, path: &str, binding: &crate::web_login::LiveBridgeBinding) -> bool {
+        path == self.path && binding.role == self.role
     }
 }
 
