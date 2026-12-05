@@ -23,6 +23,22 @@
    "expect": "miss"
   },
   {
+   "name": "inline-miss",
+   "request": {
+    "op": "job.receipt",
+    "node": "11111111-1111-4111-8111-111111111111",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "labs.list",
+    "inline": true
+   },
+   "reply": {
+    "ok": true,
+    "node": "11111111-1111-4111-8111-111111111111",
+    "job": null
+   },
+   "expect": "miss"
+  },
+  {
    "name": "receipt-without-action",
    "request": {
     "op": "job.receipt",
@@ -153,6 +169,44 @@
      "id": "u1",
      "username": "ana"
     }
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "inline-reserved-primary",
+   "request": {
+    "op": "job.receipt",
+    "node": "11111111-1111-4111-8111-111111111111",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "chat.stop",
+    "inline": true
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "inline-reserved-same-tuple",
+   "request": {
+    "op": "job.receipt",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop",
+    "inline": true
    },
    "reply": {
     "ok": false,
@@ -299,6 +353,25 @@
     "node": "22222222-2222-4222-8222-222222222222",
     "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
     "action": "adapter.install"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "inline-bound",
+   "request": {
+    "op": "job.receipt",
+    "node": "33333333-3333-4333-8333-333333333333",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "chat.stop",
+    "inline": true
    },
    "reply": {
     "ok": false,

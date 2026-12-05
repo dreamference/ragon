@@ -51,6 +51,16 @@ pub trait Runner: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// Reconciles an in-memory cached job answer against durable receipt and index state.
+    fn reconcile_cached_job(&self, _request: &RunRequest, _job: &str) -> Boxed<Result<(), ()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Verifies that an inline request's key is not reserved for or bound to a queued job start.
+    fn allow_inline(&self, _request: &RunRequest) -> Boxed<Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer>;
 }
 

@@ -833,6 +833,13 @@ async fn a_repeated_nonce_returns_the_first_job() {
     assert_eq!(again.0, StatusCode::OK);
     assert_eq!(json_of(&again.1)["job"], "0123456789abcdef");
     assert_eq!(runs(&env), 1);
+    // Reusing an answered nonce for another node or action is refused without running anything.
+    for wrong in [run_body(N2, "chat.stop", json!({}), 9), run_body(N1, "dashboard.summary", json!({}), 9)] {
+        let (status, body) = send(&env, &Spec::post("run", wrong)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(json_of(&body).get("job").is_none());
+    }
+    assert_eq!(runs(&env), 1);
     // The nonce belongs to the user: another admin's identical nonce is a new request.
     env.server.admin.finished(N1, "0123456789abcdef");
     let other = send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 9)).as_token(BO)).await;
@@ -860,6 +867,36 @@ async fn t12_once_output_from_the_runner_is_omitted_from_nonce_replies_and_audit
     assert_eq!(json_of(&replay)["result"], json!({ "ok": true, "summary": "done" }));
     assert!(!last_audit(&env).to_string().contains("fixture-once-value"));
     assert_eq!(runs(&env), 1);
+
+    // Explicit `ok: false` reports failure on both first delivery and cached replay and withholds `once`,
+    // while omitted `ok` retains the `true` default.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": false, "summary": "handler failed", "once": { "code": "withheld-once-value" } }),
+    };
+    let failed_req = Spec::post("run", run_body(N1, "chat.stop", json!({}), 2));
+    let (f_status, f_first) = send(&env, &failed_req).await;
+    assert_eq!(f_status, StatusCode::OK);
+    let f_json = json_of(&f_first);
+    assert_eq!(f_json["ok"], false);
+    assert!(f_json["result"].get("once").is_none());
+    assert!(!f_first.contains("withheld-once-value"));
+    assert_eq!(last_audit(&env)["result"], "failed");
+    let (r_status, f_replay) = send(&env, &failed_req).await;
+    assert_eq!(r_status, StatusCode::OK);
+    assert_eq!(json_of(&f_replay)["ok"], false);
+    assert!(!f_replay.contains("withheld-once-value"));
+    assert_eq!(last_audit(&env)["result"], "failed");
+    assert_eq!(runs(&env), 2);
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "summary": "omitted ok defaults true", "once": { "code": "shown-once" } }),
+    };
+    let omitted_req = Spec::post("run", run_body(N1, "chat.stop", json!({}), 3));
+    let (_, o_first) = send(&env, &omitted_req).await;
+    let o_json = json_of(&o_first);
+    assert_eq!(o_json["ok"], true);
+    assert_eq!(o_json["result"]["once"]["code"], "shown-once");
+    assert_eq!(last_audit(&env)["result"], "ok");
 }
 
 #[tokio::test]

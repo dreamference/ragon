@@ -11,6 +11,7 @@ pub const NOT_READY: &str = "admin.notReady";
 pub const BAD_REQUEST: &str = "admin.badRequest";
 pub const UNKNOWN_NODE: &str = "admin.unknownNode";
 pub const SAME_NONCE_RUNNING: &str = "admin.sameNonceRunning";
+pub const NONCE_USED: &str = "admin.nonceUsed";
 pub const WRONG_TYPE: &str = "admin.wrongContentType";
 pub const WRONG_ORIGIN: &str = "admin.wrongOrigin";
 pub const NO_SUCH_JOB: &str = "admin.noSuchJob";
@@ -31,6 +32,7 @@ pub fn english(key: &str) -> &'static str {
         BAD_REQUEST => "The request is not one Admin mode accepts.",
         UNKNOWN_NODE => "No such node.",
         SAME_NONCE_RUNNING => "That request is still running.",
+        NONCE_USED => "That request nonce was already used for another action.",
         WRONG_TYPE => "Admin requests are JSON.",
         WRONG_ORIGIN => "Requests from other sites are refused.",
         NO_SUCH_JOB => "No such job.",

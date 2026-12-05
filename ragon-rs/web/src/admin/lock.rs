@@ -58,16 +58,27 @@ pub struct Holder {
 pub enum Claim {
     /// First sight: the request may run.
     Fresh,
-    /// Seen before and answered: the first answer.
+    /// Seen before and answered for this target and action: the first answer.
     Answered(Value),
+    /// Seen before for another target or action.
+    Conflict,
     /// Seen before and still running.
     Running,
+}
+
+struct NonceEntry {
+    at: u64,
+    nonce: String,
+    node: String,
+    action: String,
+    job: bool,
+    answer: Option<Value>,
 }
 
 #[derive(Default)]
 pub struct State {
     locks: HashMap<String, Holder>,
-    nonces: HashMap<String, Vec<(u64, String, Option<Value>)>>,
+    nonces: HashMap<String, Vec<NonceEntry>>,
     presence: HashMap<String, (String, u64)>,
     /// The last admin activity of each user, in seconds.
     active: HashMap<String, u64>,
@@ -105,22 +116,32 @@ impl State {
         names
     }
 
-    /// The first answer to a nonce already used by this user, without using it.
-    pub fn peek(&mut self, user_id: &str, nonce: &str, now: u64) -> Claim {
+    /// The first answer to a nonce already used by this user for `node`, `action` and `job`.
+    pub fn peek(&mut self, user_id: &str, nonce: &str, node: &str, action: &str, job: bool, now: u64) -> Claim {
         let list = self.nonces.entry(user_id.to_string()).or_default();
-        list.retain(|(at, _, _)| now.saturating_sub(*at) < NONCE_KEEP);
-        match list.iter().find(|(_, seen, _)| seen == nonce) {
+        list.retain(|entry| now.saturating_sub(entry.at) < NONCE_KEEP);
+        match list.iter().find(|entry| entry.nonce == nonce) {
             None => Claim::Fresh,
-            Some((_, _, Some(answer))) => Claim::Answered(answer.clone()),
-            Some((_, _, None)) => Claim::Running,
+            Some(entry) if entry.node != node || entry.action != action || entry.job != job => Claim::Conflict,
+            Some(entry) => match &entry.answer {
+                Some(answer) => Claim::Answered(answer.clone()),
+                None => Claim::Running,
+            },
         }
     }
 
     /// Uses a nonce: `Fresh` only the first time, atomically.
-    pub fn claim(&mut self, user_id: &str, nonce: &str, now: u64) -> Claim {
-        match self.peek(user_id, nonce, now) {
+    pub fn claim(&mut self, user_id: &str, nonce: &str, node: &str, action: &str, job: bool, now: u64) -> Claim {
+        match self.peek(user_id, nonce, node, action, job, now) {
             Claim::Fresh => {
-                self.nonces.entry(user_id.to_string()).or_default().push((now, nonce.to_string(), None));
+                self.nonces.entry(user_id.to_string()).or_default().push(NonceEntry {
+                    at: now,
+                    nonce: nonce.to_string(),
+                    node: node.to_string(),
+                    action: action.to_string(),
+                    job,
+                    answer: None,
+                });
                 Claim::Fresh
             }
             seen => seen,
@@ -129,15 +150,15 @@ impl State {
 
     /// Keeps the answer a claimed nonce gets.
     pub fn answer(&mut self, user_id: &str, nonce: &str, answer: Value) {
-        if let Some(entry) = self.nonces.get_mut(user_id).and_then(|list| list.iter_mut().find(|(_, seen, _)| seen == nonce)) {
-            entry.2 = Some(answer);
+        if let Some(entry) = self.nonces.get_mut(user_id).and_then(|list| list.iter_mut().find(|entry| entry.nonce == nonce)) {
+            entry.answer = Some(answer);
         }
     }
 
     /// Gives a claimed nonce back (the request ran nothing).
     pub fn forget(&mut self, user_id: &str, nonce: &str) {
         if let Some(list) = self.nonces.get_mut(user_id) {
-            list.retain(|(_, seen, _)| seen != nonce);
+            list.retain(|entry| entry.nonce != nonce);
         }
     }
 

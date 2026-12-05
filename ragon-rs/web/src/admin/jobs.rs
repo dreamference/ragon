@@ -359,8 +359,10 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
     let nonce = body.get("nonce").and_then(Value::as_str).unwrap_or_default().to_string();
     let now = admin.clock.now();
     let record = |node: &str, result: &str| admin.write(caller, Record { node, action: "admin/cancel", inputs: json!({}), risk: "change", step_up: false, result: result.to_string(), job: Some(&id) });
-    match admin.state().peek(&caller.user_id, &nonce, now) {
+    let claimed = admin.state().peek(&caller.user_id, &nonce, &id, "admin/cancel", false, now);
+    match claimed {
         lock::Claim::Answered(first) => return super::answer(StatusCode::OK, first),
+        lock::Claim::Conflict => return super::failure(StatusCode::CONFLICT, text::NONCE_USED, json!({})),
         lock::Claim::Running => return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({})),
         lock::Claim::Fresh => {}
     }
@@ -375,8 +377,13 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
         return board_failure(&JobError::Refused("This job cannot be cancelled: it must not stop half-way.".to_string()));
     }
     let Some(owner) = found["node"].as_str() else { return board_failure(&JobError::Unreadable) };
-    if !matches!(admin.state().claim(&caller.user_id, &nonce, now), lock::Claim::Fresh) {
-        return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
+    let claimed = admin.state().claim(&caller.user_id, &nonce, &id, "admin/cancel", false, now);
+    match claimed {
+        lock::Claim::Fresh => {}
+        lock::Claim::Conflict => return super::failure(StatusCode::CONFLICT, text::NONCE_USED, json!({})),
+        lock::Claim::Running | lock::Claim::Answered(_) => {
+            return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
+        }
     }
     match admin.jobs.board().cancel(owner, &id, &caller.user_id, &caller.username).await {
         Ok(updated) if updated["node"] == owner && updated["id"] == id => {

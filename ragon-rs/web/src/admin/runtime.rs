@@ -106,6 +106,32 @@ impl Runner for LocalRuntime {
         })
     }
 
+    fn reconcile_cached_job(&self, request: &RunRequest, job: &str) -> Boxed<Result<(), ()>> {
+        let runtime = self.clone();
+        let request = request.clone();
+        let job = job.to_owned();
+        Box::pin(async move {
+            if runtime.catalogue.effective(&request.action, &request.inputs).root != "none" {
+                return Err(());
+            }
+            let found = runtime.local_receipt(&request).await.ok_or(())?;
+            if found == job { Ok(()) } else { Err(()) }
+        })
+    }
+
+    fn allow_inline(&self, request: &RunRequest) -> Boxed<Result<(), String>> {
+        let runtime = self.clone();
+        let request = request.clone();
+        Box::pin(async move {
+            let local = runtime
+                .ready()
+                .map_err(|_| "Could not read the primary's job receipts.".to_string())?;
+            let mut local_check = request;
+            local_check.node = local.id;
+            runtime.check_inline_key(&local_check).await
+        })
+    }
+
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
         let runtime = self.clone();
         Box::pin(async move {
@@ -124,6 +150,11 @@ impl Runner for LocalRuntime {
                 if !runtime.owns_local() {
                     return RunAnswer::Unavailable;
                 }
+                if !request.job
+                    && let Err(reason) = runtime.check_inline_key(&request).await
+                {
+                    return RunAnswer::Failed { reason };
+                }
                 return if request.job {
                     runtime.local_job(request).await
                 } else {
@@ -138,7 +169,8 @@ impl Runner for LocalRuntime {
             };
             // The request's destination is committed on the primary before anything is sent: a
             // request already bound to this member's job is settled here (its index entry bound
-            // again), and one bound or reserved for another node or action reaches no member.
+            // again), and one bound or reserved for another node or action (or for a job when
+            // this request is inline) reaches no member.
             if request.job {
                 match runtime.request_receipt(&request, "job.reserve").await {
                     Ok(Some(job)) => {
@@ -150,6 +182,8 @@ impl Runner for LocalRuntime {
                     Ok(None) => {}
                     Err(()) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
                 }
+            } else if let Err(reason) = runtime.check_inline_key(&request).await {
+                return RunAnswer::Failed { reason };
             }
             let hop_runtime = Arc::new(runtime.clone());
             let names_runtime = hop_runtime.clone();
@@ -312,7 +346,11 @@ impl LocalRuntime {
     }
 
     async fn short_action(&self, request: RunRequest) -> RunAnswer {
-        let payload = json!({ "action": request.action, "inputs": request.inputs }).to_string();
+        let payload = if request.request_key.is_empty() {
+            json!({ "action": request.action, "inputs": request.inputs }).to_string()
+        } else {
+            json!({ "action": request.action, "inputs": request.inputs, "requestKey": request.request_key }).to_string()
+        };
         let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
             return RunAnswer::Unavailable;
         };
@@ -323,6 +361,14 @@ impl LocalRuntime {
             Ok::<_, ()>(result)
         };
         match tokio::time::timeout(ACTION_TIMEOUT, collect).await {
+            Ok(Ok(result)) if result["ok"] == false && result["refused"] == "ownership" => {
+                let reason = result["summary"]
+                    .as_str()
+                    .filter(|summary| !summary.trim().is_empty())
+                    .unwrap_or("Could not read the primary's job receipts.")
+                    .to_string();
+                RunAnswer::Failed { reason }
+            }
             Ok(Ok(result)) => RunAnswer::Done { result },
             _ => {
                 // A child that started may already have applied the action. Keep the nonce answer.
@@ -409,6 +455,27 @@ impl LocalRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .release_job(node, id);
+        }
+    }
+
+    async fn check_inline_key(&self, request: &RunRequest) -> Result<(), String> {
+        if request.request_key.is_empty() {
+            return Ok(());
+        }
+        let payload = json!({
+            "op": "job.receipt",
+            "node": request.node,
+            "action": request.action,
+            "requestKey": request.request_key,
+            "inline": true,
+        });
+        match self
+            .exec_json(payload, CONTROL_CAP)
+            .await
+            .and_then(|answer| receipt_job(&answer, &request.node, &request.action))
+        {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) | Err(()) => Err("Could not read the primary's job receipts.".into()),
         }
     }
 
@@ -815,11 +882,11 @@ impl LocalRuntime {
 /// job for a hit, `{"ok": true, "job": <id>, "node": <node>, "action": <action>}`. A refusal, a
 /// record, another node or action, or an absent `job` is an error: nothing is dispatched then.
 fn receipt_job(answer: &Value, node: &str, action: &str) -> Result<Option<String>, ()> {
-    if answer["ok"] != true || answer["node"] != node || answer.get("record").is_some() {
+    if action.is_empty() || answer["ok"] != true || answer["node"] != node || answer.get("record").is_some() {
         return Err(());
     }
     match answer.get("job") {
-        Some(Value::Null) => Ok(None),
+        Some(Value::Null) if answer.get("action").map_or(true, |given| given == action) => Ok(None),
         Some(Value::String(job)) if super::jobs::is_job_id(job) && answer["action"] == action => Ok(Some(job.clone())),
         _ => Err(()),
     }
@@ -1006,6 +1073,16 @@ mod tests {
             assert_eq!(receipt_job(&cut, node, action), Err(()), "{field}");
         }
         assert_eq!(receipt_job(&miss, vector["other"].as_str().unwrap(), action), Err(()));
+        // A miss carrying a conflicting or non-string `action`, or checked with an empty action, fails closed.
+        let mut matching_miss = miss.clone();
+        matching_miss["action"] = json!(action);
+        assert_eq!(receipt_job(&matching_miss, node, action), Ok(None));
+        for bad_action in [json!("adapter.install"), json!(null), json!(7), json!({})] {
+            let mut wrong_miss = miss.clone();
+            wrong_miss["action"] = bad_action.clone();
+            assert_eq!(receipt_job(&wrong_miss, node, action), Err(()), "{bad_action}");
+        }
+        assert_eq!(receipt_job(&miss, node, ""), Err(()));
         // A hit for another action, or one carrying a record, starts nothing.
         assert_eq!(receipt_job(&hit, node, "adapter.install"), Err(()));
         let mut with_record = hit.clone();

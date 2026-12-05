@@ -156,10 +156,10 @@ impl Hop {
             "admin": { "id": request.admin_id, "username": request.admin_name },
             "ticket": ticket,
         });
-        // A job start also binds the caller's request key: the same on every retry of one
-        // request, while each envelope keeps its own single-use nonce. The member keeps the key's
-        // receipt, so a retry finds the job the first try started (§10.2).
-        if request.job {
+        // Each request from Web binds the caller's request key: the same on every retry of one
+        // request, while each envelope keeps its own single-use nonce. The member keeps a job
+        // start's receipt and refuses any retargeted inline reuse of that key (§10.2).
+        if !request.request_key.is_empty() {
             claims["rk"] = json!(request.request_key);
             body["requestKey"] = json!(request.request_key);
         }
@@ -405,13 +405,9 @@ mod tests {
             assert_eq!(claims["act"], sent["action"]);
             assert_eq!(claims["sub"], sent["admin"]["id"]);
             assert_eq!(claims["name"], sent["admin"]["username"]);
-            // Only a job start binds the caller's request key, the same as the body names.
-            if job {
-                assert_eq!(claims["rk"], "ab".repeat(32));
-                assert_eq!(sent["requestKey"], claims["rk"]);
-            } else {
-                assert!(claims.get("rk").is_none() && sent.get("requestKey").is_none());
-            }
+            // Both operations sign the caller's request key, the same as the body names.
+            assert_eq!(claims["rk"], "ab".repeat(32));
+            assert_eq!(sent["requestKey"], claims["rk"]);
         }
     }
 }

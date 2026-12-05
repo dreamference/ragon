@@ -810,15 +810,26 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().recovers_group_locks() {
         return refuse(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
     }
-    // A repeated nonce does not run the action again. Its cached answer omits once-only output.
+    // A repeated nonce does not run the action again. Its cached answer omits once-only output,
+    // and a cached job answer is reconciled against durable receipt and index state first.
+    let request_key = crate::auth::sha256_hex(&json!([caller.user_id, nonce]).to_string());
+    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
-    match admin.state().peek(&caller.user_id, &nonce, now) {
-        lock::Claim::Answered(first) => return answer(StatusCode::OK, first),
+    let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);
+    match claimed {
+        lock::Claim::Answered(first) => {
+            if let Some(job) = first.get("job").and_then(Value::as_str)
+                && parts.runner.reconcile_cached_job(&request, job).await.is_err()
+            {
+                admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "failed".to_string(), job: None });
+                return answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "Could not reconcile the job receipt on the primary." }));
+            }
+            return answer(StatusCode::OK, first);
+        }
+        lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
     }
-    let request_key = crate::auth::sha256_hex(&json!([caller.user_id, nonce]).to_string());
-    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     if effective.root == "none" && request.job
         && let Some(job) = parts.runner.local_receipt(&request).await
     {
@@ -851,8 +862,13 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
         stepped = true;
     }
-    if !matches!(admin.state().claim(&caller.user_id, &nonce, now), lock::Claim::Fresh) {
-        return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({}));
+    let claimed = admin.state().claim(&caller.user_id, &nonce, &node, &action, request.job, now);
+    match claimed {
+        lock::Claim::Fresh => {}
+        lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
+        lock::Claim::Running | lock::Claim::Answered(_) => {
+            return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({}));
+        }
     }
     // One changing action per node at a time; reads never wait for it and never take it (RQ-24.1, RQ-24.2).
     let changing = risk != "read";
@@ -892,7 +908,10 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
     }
     let outcome = if action.starts_with("admin.key.") {
-        key_actions::run(server, caller, headers, &action, &inputs).await
+        match parts.runner.allow_inline(&request).await {
+            Ok(()) => key_actions::run(server, caller, headers, &action, &inputs).await,
+            Err(reason) => RunAnswer::Failed { reason },
+        }
     } else {
         parts.runner.run(request).await
     };
@@ -921,13 +940,17 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         }
         RunAnswer::Done { result } => {
             release();
-            let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            let ok = match result.get("ok") {
+                None => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => false,
+            };
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &result);
             let once = result.as_object_mut().and_then(|fields| fields.remove("once"));
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
-            if let Some(once) = once {
+            if ok && let Some(once) = once {
                 first["result"]["once"] = once;
             }
             answer(StatusCode::OK, first)

@@ -919,6 +919,8 @@ elif op == "job.receipt":
     receipt = store / req["requestKey"]
     if not receipt.exists():
         print(vec_reply("receipt-miss", node=req["node"]))
+    elif req.get("inline"):
+        print(vec_reply("reserve-other-node"))
     else:
         jid, act = json.loads(receipt.read_text())
         if act != req.get("action"):
@@ -1158,7 +1160,7 @@ idx_path = store / "index.json"
 req = json.loads(sys.stdin.read())
 {replies}
 if sys.argv[1:] == ["node", "admin-hop"]:
-    if req.get("op") == "resolve" and req.get("node") == {n2:?}:
+    if req.get("op") == "resolve" and req.get("node") in ({n2:?}, {n3:?}):
         mode = (store / "mode").read_text().strip()
         print("null" if mode == "offline" else json.dumps([{ssh:?}]))
         sys.exit(0)
@@ -1200,7 +1202,7 @@ if sys.argv[1:] == ["admin-exec"]:
         idx_path.write_text(json.dumps(items))
         print(json.dumps({{"ok": True, "entry": proj}}))
     elif op in ("job.receipt", "job.reserve"):
-        if mode == "receipts-refused" or (bound and (bound["node"], bound["action"]) != (req["node"], req.get("action"))):
+        if mode == "receipts-refused" or (bound and (req.get("inline") or (bound["node"], bound["action"]) != (req["node"], req.get("action")))):
             print(vec_reply("reserve-other-node"))
         elif bound and bound["job"]:
             print(vec_reply("receipt-hit", node=req["node"], job=bound["job"], action=bound["action"]))
@@ -1238,6 +1240,13 @@ if sys.argv[1:] == ["admin-exec"]:
             print(json.dumps({{"ok": True, "local": False, "memberNode": found}}))
         else:
             print(json.dumps({{"ok": False, "local": False, "refused": "no_job", "summary": "No such job."}}))
+    elif op is None and "action" in req:
+        if bound:
+            print(vec_reply("reserve-other-node"))
+        else:
+            with (store / "local-inline.log").open("a") as inline_log:
+                inline_log.write(req["action"] + "\n")
+            print(json.dumps({{"ok": True, "summary": "done", "fields": {{}}, "log": [], "once": {{}}}}))
     else:
         sys.exit(1)
     sys.exit(0)
@@ -1247,6 +1256,7 @@ sys.exit(1)
             ssh = ssh.display().to_string(),
             n1 = N1,
             n2 = N2,
+            n3 = N3,
             replies = receipt_replies(),
         ),
     )
@@ -1262,7 +1272,7 @@ store = Path({store:?})
 op = sys.argv[1]
 env = json.loads(sys.stdin.read())
 claims = json.loads(env["token"])
-assert claims["iss"] == "ragon-primary" and claims["node"] == {n2:?}
+assert claims["iss"] == "ragon-primary" and claims["node"] in ({n2:?}, {n3:?})
 jid = "abcdef0123456789"
 mode = (store / "mode").read_text().strip()
 with (store / "member-calls.log").open("a") as calls:
@@ -1272,6 +1282,7 @@ if mode == "receipts-refused":
 
 if op == "admin-job start":
     assert claims["op"] == "admin-job.start" and claims["sub"] == "u1" and claims["name"] == "ana"
+    assert claims["node"] == {n2:?}
     # The member's receipt is keyed on the signed request key, never on the envelope's nonce.
     key = claims["rk"]
     assert len(key) == 64 and env["requestKey"] == key
@@ -1289,6 +1300,16 @@ if op == "admin-job start":
     if mode == "lost-ack":
         sys.exit(1)  # the unit started; the reply never reaches the primary
     print(json.dumps({{"ok": True, "job": started, "node": {n2:?}, "record": {{"node": {n2:?}, "id": started, "action": claims["act"]}}}}))
+elif op == "admin-action":
+    assert claims["op"] == "admin-action" and len(claims["rk"]) == 64 and env["requestKey"] == claims["rk"]
+    receipts_path = store / "member-receipts.json"
+    receipts = json.loads(receipts_path.read_text()) if receipts_path.exists() else {{}}
+    if claims["node"] == {n2:?} and claims["rk"] in receipts:
+        print(json.dumps({{"ok": False, "refused": "changed", "summary": "The envelope did not match the command."}}))
+    else:
+        with (store / "member-inline.log").open("a") as inline_log:
+            inline_log.write(json.dumps([claims["node"], env["action"]]) + "\n")
+        print(json.dumps({{"ok": True, "summary": "done", "fields": {{}}, "log": [], "once": {{}}}}))
 elif op == f"admin-job log {{jid}}":
     assert claims["op"] == "admin-job.log" and env["inputs"] == {{"job": jid, "offset": 0}}
     print(json.dumps({{"ok": True, "job": jid, "node": {n2:?}, "text": "finished", "offset": 8}}))
@@ -1319,6 +1340,7 @@ else:
             store = store,
             n1 = N1,
             n2 = N2,
+            n3 = N3,
         ),
     )
     .unwrap();
@@ -1377,15 +1399,22 @@ else:
     assert_eq!(nonces.len(), 3);
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop", "member lock is held until terminal state");
     // After a restart of `ragon web`, the same request answers the first job from the primary's
-    // receipt, before any step-up, and nothing reaches the member.
+    // receipt, before any step-up, and nothing reaches the member; retargeted inline actions
+    // reusing nonce 8 are refused with zero inline side effects, while fresh nonces succeed.
     let restarted = crate::env("prod-member-replay", true, &[]).await;
     ragon_web_server::admin::runtime::install(&restarted.server, &home);
     let calls_before = member_calls();
+    retargeted_retries_start_nothing(&restarted, &store, "settled restart").await;
     let replay = send(&restarted, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())), "{}", replay.1);
     assert_eq!(member_calls(), calls_before);
     assert_eq!(member_starts(), [job_id.clone()]);
+    assert_eq!(send(&restarted, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 41))).await.0, StatusCode::OK);
+    assert_eq!(send(&restarted, &Spec::post("run", run_body(N3, "chat.stop", json!({}), 42))).await.0, StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(store.join("local-inline.log")).unwrap().lines().count(), 1);
+    assert_eq!(std::fs::read_to_string(store.join("member-inline.log")).unwrap().lines().count(), 1);
     // A request whose receipt the primary cannot read, or binds to another node, never reaches a member.
+    let calls_before = member_calls();
     std::fs::write(&mode_file, "receipts-refused").unwrap();
     let refused = send(&restarted, &Spec::post("run", run_body(N2, "server.stop", json!({}), 30))).await;
     assert_eq!(refused.0, StatusCode::BAD_GATEWAY, "{}", refused.1);
@@ -1420,11 +1449,14 @@ else:
     assert_eq!(done_job["state"], "done");
     assert!(done_job["result"].get("once").is_none());
     assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
-    // After the job ended, a restarted primary that lost its own receipt retries through the
-    // member: its receipt answers the first job, and the index entry keeps its end.
+    // After the job ended, a restarted primary that lost its own receipt refuses an inline
+    // retry on N2 via the member's signed receipt, and a matching job retry recovers the first job.
     std::fs::remove_file(store.join("primary-receipts.json")).unwrap();
     let after = crate::env("prod-member-after", true, &[]).await;
     ragon_web_server::admin::runtime::install(&after.server, &home);
+    let inline_on_member = send(&after, &Spec::post("run", run_body(N2, "chat.stop", json!({}), 8))).await;
+    assert_eq!(inline_on_member.0, StatusCode::BAD_GATEWAY, "{}", inline_on_member.1);
+    assert_eq!(std::fs::read_to_string(store.join("member-inline.log")).unwrap().lines().count(), 1);
     let calls_before = member_calls();
     let late = send(&after, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!((late.0, json_of(&late.1)["job"].as_str()), (StatusCode::ACCEPTED, Some(job_id.as_str())), "{}", late.1);
@@ -1441,8 +1473,43 @@ else:
     let (_, pruned) = send(&env, &Spec::get("jobs")).await;
     assert_eq!(json_of(&pruned)["jobs"], json!([]));
     assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::NOT_FOUND);
-    // The primary's receipt outlives the pruned entry: a replay of the request (after a restart)
-    // answers the first job before any step-up and binds its entry again, so lookups find it.
+    // In the SAME running Web server (`env`), reusing nonce 8 for a conflicting node or action is
+    // refused without starting anything or returning the cached 200, and index-write failure fails closed.
+    let calls_before = member_calls();
+    let adapter = json!({ "repo": "sample-org/sample-adapter", "thirdParty": false });
+    for wrong in [
+        run_body(N3, "server.stop", json!({}), 8),
+        run_body(N1, "server.stop", json!({}), 8),
+        run_body(N2, "adapter.install", adapter, 8),
+        run_body(N2, "chat.stop", json!({}), 8),
+        run_body(N1, "chat.stop", json!({}), 8),
+    ] {
+        let (wrong_status, wrong_body) = send(&env, &Spec::post("run", wrong)).await;
+        assert_eq!(wrong_status, StatusCode::CONFLICT, "{wrong_body}");
+        assert!(json_of(&wrong_body).get("job").is_none(), "{wrong_body}");
+    }
+    assert_eq!(member_calls(), calls_before);
+    assert_eq!(member_starts(), [job_id.clone()]);
+    assert_eq!(std::fs::read_to_string(store.join("local-inline.log")).unwrap().lines().count(), 1);
+    assert_eq!(std::fs::read_to_string(store.join("member-inline.log")).unwrap().lines().count(), 1);
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::NOT_FOUND);
+
+    std::fs::write(&mode_file, "index-failure").unwrap();
+    let unbindable = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!(unbindable.0, StatusCode::BAD_GATEWAY, "{}", unbindable.1);
+    std::fs::write(&mode_file, "done").unwrap();
+
+    // Matching retry in the SAME running Web server restores the pruned index entry so job lookup returns 200.
+    let same_replay = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!((same_replay.0, json_of(&same_replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())), "{}", same_replay.1);
+    assert_eq!(member_calls(), calls_before);
+    let (same_found, same_found_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
+    assert_eq!(same_found, StatusCode::OK, "{same_found_raw}");
+    assert_eq!(json_of(&same_found_raw)["job"]["id"], job_id.as_str());
+
+    // Prune again and verify cold replay after a Web restart also restores the entry.
+    std::fs::write(store.join("index.json"), "[]").unwrap();
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::NOT_FOUND);
     let replayed = crate::env("prod-member-pruned-replay", true, &[]).await;
     ragon_web_server::admin::runtime::install(&replayed.server, &home);
     let calls_before = member_calls();
@@ -1457,20 +1524,31 @@ else:
     assert_eq!(member_starts(), [job_id.clone()]);
 }
 
-/// Retries of nonce 8 (first sent to N2 as `server.stop`, its outcome unknown) aimed at another
-/// member, at the primary or at another action: each refused by the primary's reservation before
-/// anything is sent or started, and none takes or keeps a lock.
+/// Retries of nonce 8 (first sent to N2 as `server.stop`) aimed at another member, at the primary,
+/// at another queued action, or at inline actions on local or member targets: each refused by the
+/// primary's reservation/receipt before anything is sent or executed, and none takes or keeps a lock.
 async fn retargeted_retries_start_nothing(env: &Env, store: &std::path::Path, window: &str) {
     let calls = || std::fs::read_to_string(store.join("member-calls.log")).unwrap_or_default().lines().count();
-    let before = calls();
+    let local_inline = || std::fs::read_to_string(store.join("local-inline.log")).unwrap_or_default().lines().count();
+    let member_inline = || std::fs::read_to_string(store.join("member-inline.log")).unwrap_or_default().lines().count();
+    let (before_calls, before_local_inline, before_member_inline) = (calls(), local_inline(), member_inline());
     let adapter = json!({ "repo": "sample-org/sample-adapter", "thirdParty": false });
-    for (node, action, inputs) in [(N3, "server.stop", json!({})), (N1, "server.stop", json!({})), (N2, "adapter.install", adapter)] {
+    for (node, action, inputs) in [
+        (N3, "server.stop", json!({})),
+        (N1, "server.stop", json!({})),
+        (N2, "adapter.install", adapter),
+        (N1, "chat.stop", json!({})),
+        (N2, "chat.stop", json!({})),
+        (N3, "chat.stop", json!({})),
+    ] {
         let (status, body) = send(env, &Spec::post("run", run_body(node, action, inputs, 8))).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{window}: {node} {action}: {body}");
         assert!(json_of(&body).get("job").is_none(), "{window}: {body}");
         assert!(lock_of(env, node).await.is_null(), "{window}: {node}");
     }
-    assert_eq!(calls(), before, "{window}: nothing reaches a member");
+    assert_eq!(calls(), before_calls, "{window}: nothing reaches a member");
+    assert_eq!(local_inline(), before_local_inline, "{window}: zero primary inline side effects");
+    assert_eq!(member_inline(), before_member_inline, "{window}: zero member inline side effects");
     assert!(!store.join("local-starts.log").exists(), "{window}: nothing starts on the primary");
     let starts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(store.join("member-starts.json")).unwrap()).unwrap();
     assert_eq!(starts, ["abcdef0123456789"], "{window}");

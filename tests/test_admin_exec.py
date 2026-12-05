@@ -1308,16 +1308,53 @@ def test_inline_handler_fields_hide_every_once_value_and_once_is_still_delivered
         assert secret not in cached
 
 
-def test_a_key_json_cannot_write_never_stops_a_result_with_nothing_hidden(monkeypatch):
+def test_a_key_json_cannot_write_never_stops_a_result_with_nothing_hidden(monkeypatch, tmp_path):
     from dreamference.admin.jobs import AdminJobs
+    from dreamference.config.config_path_resolver import ConfigPathResolver
 
-    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    monkeypatch.setattr(
+        ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
+    )
+    node, states, _ = _fake_job_units(monkeypatch, Path.home())
     record = AdminJobs.create(node, "server.stop", {}, {"id": "u1", "username": "ana"})
     work = {"fields": {("t", 1): "f", 2: "g"}}
     assert AdminJobs.execute(record["id"], lambda inputs, **_: work) == 0
     ended = AdminJobs.read(record["id"])
     assert ended["state"] == "done"
     assert ended["result"]["fields"] == {"('t', 1)": "f", "2": "g"}
+
+    # Real queued CLI execution with zero secret inputs and zero emitted `once` values.
+    def nested_handler(inputs):
+        return {
+            "ok": True,
+            "fields": {
+                "nested": [{("tuple", 1): "ok", True: "flag", None: "empty", 9: "nine"}],
+                ("top", 2): "done",
+            },
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "server.stop", nested_handler)
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node,
+            "action": "server.stop",
+            "inputs": {},
+            "admin": {"id": "u1", "username": "ana"},
+        }
+    )
+    job_id = started["job"]
+    assert not (AdminJobs.job_dir(job_id) / ".secrets.json").exists()
+    with pytest.raises(SystemExit) as stop:
+        DreamferenceCLIController.run_cli(["admin-exec", "--job", job_id])
+    assert stop.value.code == 0
+    states[AdminJobs.unit_name(job_id)] = "inactive"
+    disk = json.loads((AdminJobs.job_dir(job_id) / "record.json").read_text())
+    assert disk["state"] == "done"
+    assert disk["result"]["fields"] == {
+        "nested": [{"('tuple', 1)": "ok", "true": "flag", "null": "empty", "9": "nine"}],
+        "('top', 2)": "done",
+    }
 
 
 def test_a_local_start_binds_its_request_so_no_retry_goes_elsewhere(monkeypatch):
@@ -1345,3 +1382,89 @@ def test_a_local_start_binds_its_request_so_no_retry_goes_elsewhere(monkeypatch)
         "action": "server.stop",
     }
     assert sum(args[0] == "start" for args in calls) == 1
+
+
+def test_inline_action_is_refused_when_request_key_is_reserved_or_bound_to_a_job(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, states, calls = _fake_job_units(monkeypatch, Path.home())
+    member = "22222222-2222-4222-8222-222222222222"
+    reserved_key, settled_key, fresh_key = "3" * 64, "4" * 64, "5" * 64
+    inline_effects: list[str] = []
+
+    def inline_change(inputs):
+        inline_effects.append("ran")
+        return {"ok": True, "summary": "changed", "fields": {"ran": 1}}
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "chat.stop", inline_change)
+    assert _exec_json(
+        {"op": "job.reserve", "node": member, "action": "server.stop", "requestKey": reserved_key}
+    ) == {"ok": True, "node": member, "job": None}
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node,
+            "requestKey": settled_key,
+            "action": "server.stop",
+            "inputs": {},
+            "admin": {"id": "u1", "username": "ana"},
+        }
+    )
+    assert started["ok"] is True
+    states[AdminJobs.unit_name(started["job"])] = "inactive"
+    AdminJobs.finish(started["job"], "done")
+    for key in (reserved_key, settled_key):
+        assert _exec_json({"action": "chat.stop", "inputs": {}, "requestKey": key})["refused"] == (
+            "ownership"
+        )
+        assert (
+            _exec_json(
+                {
+                    "op": "job.receipt",
+                    "node": node,
+                    "action": "chat.stop",
+                    "requestKey": key,
+                    "inline": True,
+                }
+            )["refused"]
+            == "ownership"
+        )
+    assert inline_effects == []
+    assert sum(args[0] == "start" for args in calls) == 1
+    fresh = _exec_json({"action": "chat.stop", "inputs": {}, "requestKey": fresh_key})
+    assert fresh["ok"] is True
+    assert inline_effects == ["ran"]
+
+
+def test_inline_handler_explicit_false_ok_reports_failure_and_withholds_once(monkeypatch):
+    def explicit_failure(inputs):
+        print("step printed private_inline_once_99")
+        AdminRunner.emit_once("code", "private_inline_once_99")
+        return {
+            "ok": False,
+            "summary": "refused private_inline_once_99",
+            "fields": {"leaked": 1},
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "chat.stop", explicit_failure)
+    failed = AdminRunner.run(
+        {"action": "chat.stop", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert failed["ok"] is False
+    assert failed["once"] == {}
+    assert failed["fields"] == {}
+    assert failed["summary"] == "refused <secret>"
+    assert failed["log"] == ["step printed <secret>"]
+    assert "private_inline_once_99" not in json.dumps(failed)
+
+    def omitted_ok(inputs):
+        AdminRunner.emit_once("code", "delivered_once_42")
+        return {"fields": {"kept": 7}}
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "chat.stop", omitted_ok)
+    succeeded = AdminRunner.run(
+        {"action": "chat.stop", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert succeeded["ok"] is True
+    assert succeeded["once"] == {"code": "delivered_once_42"}
+    assert succeeded["fields"] == {"kept": 7}

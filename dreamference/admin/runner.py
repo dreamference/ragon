@@ -596,7 +596,23 @@ class AdminRunner:
             return cls._show(action, inputs)
         blocked = cls._blocked(action, inputs, section, platform, airgapped)
         blocked = blocked or cls._unsafe_inputs(action, inputs, picker_lists, section)
+        blocked = blocked or cls._inline_request_checked(request.get("requestKey"))
         return blocked or cls._execute_checked(action, inputs, section, platform)
+
+    @classmethod
+    def _inline_request_checked(cls, request_key: object) -> dict[str, Any] | None:
+        """Refuses an inline request whose key is reserved for or bound to a queued job start."""
+        if request_key is None:
+            return None
+        if not cls._valid_request_key(request_key):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        try:
+            with AdminJobs.request_receipts() as db:
+                if AdminJobs.has_job_claim(db, request_key):
+                    return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+        except (OSError, ValueError, sqlite3.Error):
+            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+        return None
 
     @classmethod
     def _execute_checked(
@@ -897,17 +913,26 @@ class AdminRunner:
         committed first, so a retry of it can never go anywhere else.
         """
         key, node, action = request.get("requestKey"), request.get("node"), request.get("action")
+        inline = request.get("inline")
         if (
             not cls._valid_request_key(key)
             or not isinstance(node, str)
             or not NODE_ID.fullmatch(node)
             or not isinstance(action, str)
             or not action
+            or (inline is not None and not isinstance(inline, bool))
+            or (reserve and inline is True)
         ):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             with AdminJobs.request_receipts() as db:
-                found = cls._read_receipt(db, key, node, action, reserve=reserve)
+                if inline is True and AdminJobs.has_job_claim(db, key):
+                    raise ValueError("request belongs to a job")
+                found = (
+                    None
+                    if inline is True
+                    else cls._read_receipt(db, key, node, action, reserve=reserve)
+                )
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
         return found or {"ok": True, "node": node, "job": None}
@@ -1256,7 +1281,7 @@ class AdminRunner:
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as sink:
             try:
                 with cls._captured(sink):
-                    result, summary = cls._invoke(action, inputs, namespace)
+                    result, ok, summary = cls._invoke(action, inputs, namespace)
             except SystemExit as stop:
                 if stop.code not in (0, None):
                     ok, summary = False, cls._text("exited", code=str(stop.code))
@@ -1269,7 +1294,9 @@ class AdminRunner:
             text = sink.read()
         hidden = [*secrets, *[t for v in registered for t in AdminJobs.secret_texts(v)]]
         log = cls._clean(text, hidden)
-        summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
+        summary = summary or (
+            log[-1][:200] if log and ok else cls._text("done") if ok else cls._text("failed")
+        )
         # Fields are cached with the answer once `once` is gone, so every value registered
         # during the call is hidden in them too, by type, as a queued job's result is.
         typed = {str(number): value for number, value in enumerate(registered)}
@@ -1284,14 +1311,14 @@ class AdminRunner:
     @classmethod
     def _invoke(
         cls, action: str, inputs: Mapping[str, Any], namespace: argparse.Namespace | None
-    ) -> tuple[dict[str, Any], str]:
+    ) -> tuple[dict[str, Any], bool, str]:
         handler = cls.handler(action)
         if handler is not None:
             result = handler(inputs)
-            return result, str(result.get("summary", ""))
+            return result, result.get("ok", True) is True, str(result.get("summary", ""))
         assert namespace is not None
         cls._call_command(namespace)
-        return {"fields": {}}, ""
+        return {"fields": {}}, True, ""
 
     @classmethod
     @contextlib.contextmanager
