@@ -23,6 +23,18 @@
    "expect": "miss"
   },
   {
+   "name": "cancel-fresh",
+   "request": {
+    "op": "job.claimed",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+   },
+   "reply": {
+    "ok": true,
+    "claimed": false
+   },
+   "expect": "fresh"
+  },
+  {
    "name": "inline-miss",
    "request": {
     "op": "job.receipt",
@@ -69,6 +81,18 @@
     "job": null
    },
    "expect": "miss"
+  },
+  {
+   "name": "cancel-pending",
+   "request": {
+    "op": "job.claimed",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+   },
+   "reply": {
+    "ok": true,
+    "claimed": true
+   },
+   "expect": "claimed"
   },
   {
    "name": "reserve-again",
@@ -311,6 +335,18 @@
     "action": "server.stop"
    },
    "expect": "hit"
+  },
+  {
+   "name": "cancel-settled",
+   "request": {
+    "op": "job.claimed",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+   },
+   "reply": {
+    "ok": true,
+    "claimed": true
+   },
+   "expect": "claimed"
   },
   {
    "name": "reserve-hit",

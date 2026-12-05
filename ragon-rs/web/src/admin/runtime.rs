@@ -90,20 +90,7 @@ impl Runner for LocalRuntime {
     fn local_receipt(&self, request: &RunRequest) -> Boxed<Option<String>> {
         let runtime = self.clone();
         let request = request.clone();
-        Box::pin(async move {
-            // The primary also keeps the receipts of the member jobs it bound in its index.
-            let own = runtime.ready().ok()?.id == request.node;
-            if !own && !(runtime.is_primary() && runtime.member(&request.node).is_some()) {
-                return None;
-            }
-            let job = runtime.request_receipt(&request, "job.receipt").await.ok()??;
-            // A replay after the index lost the member's entry binds it again, so the job's
-            // lookups find it; a binding that cannot be written answers nothing here.
-            if !own && runtime.record_member_start(&request, &job).await.is_err() {
-                return None;
-            }
-            Some(job)
-        })
+        Box::pin(async move { runtime.recover_receipt(&request, None).await })
     }
 
     fn reconcile_cached_job(&self, request: &RunRequest, job: &str) -> Boxed<Result<(), ()>> {
@@ -114,8 +101,7 @@ impl Runner for LocalRuntime {
             if runtime.catalogue.effective(&request.action, &request.inputs).root != "none" {
                 return Err(());
             }
-            let found = runtime.local_receipt(&request).await.ok_or(())?;
-            if found == job { Ok(()) } else { Err(()) }
+            runtime.recover_receipt(&request, Some(&job)).await.map(|_| ()).ok_or(())
         })
     }
 
@@ -174,7 +160,7 @@ impl Runner for LocalRuntime {
             if request.job {
                 match runtime.request_receipt(&request, "job.reserve").await {
                     Ok(Some(job)) => {
-                        return match runtime.record_member_start(&request, &job).await {
+                        return match runtime.record_member_start(&request, &job, "job.repair").await {
                             Ok(()) => RunAnswer::Started { job, member: true },
                             Err(_) => RunAnswer::Failed { reason: "Could not record the member job on the primary.".into() },
                         };
@@ -204,7 +190,7 @@ impl Runner for LocalRuntime {
             // The member committed the request's receipt before it started the unit, so a retry of
             // this request after a failure here recovers the same job and binds it then.
             if let RunAnswer::Started { ref job, member: true } = answer
-                && runtime.record_member_start(&request, job).await.is_err()
+                && runtime.record_member_start(&request, job, "job.index").await.is_err()
             {
                 return RunAnswer::Failed { reason: "Could not record the member job on the primary.".into() };
             }
@@ -228,6 +214,21 @@ impl JobBoard for LocalRuntime {
         let runtime = self.clone();
         let id = id.to_owned();
         Box::pin(async move { runtime.board_job(&id).await })
+    }
+
+    fn allow_cancel(&self, request_key: &str) -> Boxed<Result<(), JobError>> {
+        let runtime = self.clone();
+        let key = request_key.to_owned();
+        Box::pin(async move {
+            runtime.ready()?;
+            let payload = json!({ "op": "job.claimed", "requestKey": key });
+            let answer = runtime.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unreadable)?;
+            match (answer["ok"].as_bool(), answer["claimed"].as_bool()) {
+                (Some(true), Some(false)) => Ok(()),
+                (Some(true), Some(true)) => Err(JobError::Refused(super::text::say(super::text::NONCE_USED, &[]))),
+                _ => Err(JobError::Unreadable),
+            }
+        })
     }
 
     fn cancel(&self, node: &str, id: &str, by_id: &str, by_name: &str) -> Boxed<Result<Value, JobError>> {
@@ -490,10 +491,27 @@ impl LocalRuntime {
         receipt_job(&answer, &request.node, &request.action)
     }
 
+    /// Finds the caller's durable job and restores its member index entry. A cached answer
+    /// constrains the lookup to the job Web already acknowledged.
+    async fn recover_receipt(&self, request: &RunRequest, expected: Option<&str>) -> Option<String> {
+        let own = self.ready().ok()?.id == request.node;
+        if !own && !(self.is_primary() && self.member(&request.node).is_some()) {
+            return None;
+        }
+        let job = self.request_receipt(request, "job.receipt").await.ok()??;
+        if expected.is_some_and(|id| id != job) {
+            return None;
+        }
+        if !own {
+            self.record_member_start(request, &job, "job.repair").await.ok()?;
+        }
+        Some(job)
+    }
+
     /// Binds a member start in the primary's index with the request's receipt, in one claim: an
     /// existing entry (a recovered start) is kept as it is, and the receipt lets the same request
     /// find the job before its step-up after a restart of `ragon web`.
-    async fn record_member_start(&self, request: &RunRequest, job: &str) -> Result<(), JobError> {
+    async fn record_member_start(&self, request: &RunRequest, job: &str, op: &str) -> Result<(), JobError> {
         let entry = json!({
             "id": job,
             "node": request.node,
@@ -503,7 +521,7 @@ impl LocalRuntime {
             "ended": Value::Null,
             "state": "queued",
         });
-        let payload = json!({ "op": "job.index", "record": entry, "requestKey": request.request_key });
+        let payload = json!({ "op": op, "record": entry, "requestKey": request.request_key });
         let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
         if answer["ok"] != true
             || answer["entry"]["node"] != entry["node"]

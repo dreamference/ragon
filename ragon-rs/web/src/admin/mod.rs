@@ -208,6 +208,10 @@ struct Caller {
 }
 
 impl Caller {
+    fn request_key(&self, nonce: &str) -> String {
+        crate::auth::sha256_hex(&json!([self.user_id, nonce]).to_string())
+    }
+
     fn via(&self) -> &'static str {
         if self.key.is_some() { "apiKey" } else { "page" }
     }
@@ -812,7 +816,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     }
     // A repeated nonce does not run the action again. Its cached answer omits once-only output,
     // and a cached job answer is reconciled against durable receipt and index state first.
-    let request_key = crate::auth::sha256_hex(&json!([caller.user_id, nonce]).to_string());
+    let request_key = caller.request_key(&nonce);
     let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
     let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);

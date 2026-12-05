@@ -90,6 +90,10 @@ pub trait JobBoard: Send + Sync {
     fn list(&self, node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>>;
     /// One job's record: secrets already replaced.
     fn job(&self, id: &str) -> Boxed<Result<Value, JobError>>;
+    /// Checks the caller's cancel key against live start reservations and receipts on the primary.
+    fn allow_cancel(&self, _request_key: &str) -> Boxed<Result<(), JobError>> {
+        Box::pin(async { Err(JobError::Unavailable) })
+    }
     /// Stops the job's unit; the record after it, with its `node` and `state`.
     fn cancel(&self, node: &str, id: &str, by_id: &str, by_name: &str) -> Boxed<Result<Value, JobError>>;
     /// The log's lines from line `from` (zero-based).
@@ -368,7 +372,8 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
     }
     // Fail closed: the job's action must be readable and not one that cannot stop half-way, whatever
     // the board would answer to a cancel.
-    let found = match admin.jobs.board().job(&id).await {
+    let board = admin.jobs.board();
+    let found = match board.job(&id).await {
         Ok(found) => found,
         Err(error) => return board_failure(&error),
     };
@@ -385,7 +390,12 @@ pub(super) async fn cancel(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) 
             return super::failure(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, json!({}));
         }
     }
-    match admin.jobs.board().cancel(owner, &id, &caller.user_id, &caller.username).await {
+    if let Err(error) = board.allow_cancel(&caller.request_key(&nonce)).await {
+        admin.state().forget(&caller.user_id, &nonce);
+        record(owner, "refused: cancel nonce");
+        return board_failure(&error);
+    }
+    match board.cancel(owner, &id, &caller.user_id, &caller.username).await {
         Ok(updated) if updated["node"] == owner && updated["id"] == id => {
             // A cancel that has not ended the job yet keeps its lock: the next read lets it go.
             release_ended(server, std::slice::from_ref(&updated));

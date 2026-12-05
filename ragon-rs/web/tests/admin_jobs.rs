@@ -345,6 +345,10 @@ struct Board {
 }
 
 impl JobBoard for Board {
+    fn allow_cancel(&self, _request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), JobError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn recovers_group_locks(&self) -> bool { true }
 
     fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, JobError>> {
@@ -915,6 +919,8 @@ if op == "job.start":
         print(json.dumps({{"ok": True, "job": claimed, "node": req["node"], "record": {{"id": claimed, "node": {n3:?}, "action": req["action"]}}}}))
         sys.exit(0)
     print(json.dumps({{"ok": True, "job": jid, "node": req["node"], "record": shown}}))
+elif op == "job.claimed":
+    print(vec_reply("cancel-settled" if (store / req["requestKey"]).exists() else "cancel-fresh"))
 elif op == "job.receipt":
     receipt = store / req["requestKey"]
     if not receipt.exists():
@@ -1074,8 +1080,8 @@ else:
     let job3 = json_of(&third.1)["job"].as_str().unwrap().to_string();
     assert_eq!(lock_of(&env, N1).await["admin"], "bo");
 
-    // Cancel transitions the third job to `cancelled` and releases the lock.
-    let cancelled = send(&env, &Spec::post("cancel", json!({ "job": job3, "nonce": uuid(10) })).as_token(BO)).await;
+    // The same nonce used by another caller's start is fresh for this cancellation.
+    let cancelled = send(&env, &Spec::post("cancel", json!({ "job": job3, "nonce": uuid(5) })).as_token(BO)).await;
     assert_eq!(cancelled.0, StatusCode::OK, "{}", cancelled.1);
     assert_eq!(json_of(&cancelled.1)["state"], "cancelled");
     assert!(lock_of(&env, N1).await.is_null());
@@ -1177,7 +1183,10 @@ if sys.argv[1:] == ["admin-exec"]:
     mode = (store / "mode").read_text().strip()
     key = req.get("requestKey")
     bound = receipts.get(key) if key is not None else None
-    if op == "job.index":
+    if op in ("job.index", "job.repair"):
+        if op == "job.repair" and (not bound or bound["job"] is None):
+            print(vec_reply("bind-other-action"))
+            sys.exit(0)
         if mode == "index-failure":
             print(json.dumps({{"ok": False}}))
             sys.exit(0)
@@ -1201,6 +1210,11 @@ if sys.argv[1:] == ["admin-exec"]:
         items.insert(0, proj)
         idx_path.write_text(json.dumps(items))
         print(json.dumps({{"ok": True, "entry": proj}}))
+    elif op == "job.claimed":
+        if mode == "claim-unreadable":
+            print(vec_reply("reserve-other-node"))
+        else:
+            print(vec_reply("cancel-fresh" if not bound else "cancel-settled" if bound["job"] else "cancel-pending"))
     elif op in ("job.receipt", "job.reserve"):
         if mode == "receipts-refused" or (bound and (req.get("inline") or (bound["node"], bound["action"]) != (req["node"], req.get("action")))):
             print(vec_reply("reserve-other-node"))
@@ -1235,6 +1249,9 @@ if sys.argv[1:] == ["admin-exec"]:
                 out.append(c)
         print(json.dumps({{"ok": True, "jobs": out}}))
     elif op in ("job.status", "job.cancel", "job.log"):
+        if op == "job.cancel":
+            with (store / "cancel.log").open("a") as calls:
+                calls.write(req["job"] + "\n")
         found = next((i["node"] for i in items if i["id"] == req.get("job") and i["node"] != {n1:?}), None)
         if found:
             print(json.dumps({{"ok": True, "local": False, "memberNode": found}}))
@@ -1330,7 +1347,7 @@ elif op == f"admin-job status {{jid}}":
             "admin": {{"id": "u1", "username": "ana"}},
             "started": "2026-12-05T00:00:00Z",
             "ended": "2026-12-05T00:01:00Z" if mode == "done" else None,
-            "state": mode,
+            "state": "running" if mode == "claim-unreadable" else mode,
             "result": {{"ok": True, "once": {{"secret": "strip-me"}}}},
         }}
         print(json.dumps({{"ok": True, "record": rec}}))
@@ -1403,6 +1420,16 @@ else:
     // reusing nonce 8 are refused with zero inline side effects, while fresh nonces succeed.
     let restarted = crate::env("prod-member-replay", true, &[]).await;
     ragon_web_server::admin::runtime::install(&restarted.server, &home);
+    let receipt_path = store.join("primary-receipts.json");
+    let mut pending = receipts.clone();
+    pending.as_object_mut().unwrap().values_mut().next().unwrap()["job"] = Value::Null;
+    let cancel_request = Spec::post("cancel", json!({ "job": job_id, "nonce": uuid(8) }));
+    for claim in [&pending, &receipts] {
+        std::fs::write(&receipt_path, claim.to_string()).unwrap();
+        let refused = send(&restarted, &cancel_request).await;
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+        assert!(!store.join("cancel.log").exists());
+    }
     let calls_before = member_calls();
     retargeted_retries_start_nothing(&restarted, &store, "settled restart").await;
     let replay = send(&restarted, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
@@ -1435,11 +1462,17 @@ else:
     assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY);
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
 
+    std::fs::write(&mode_file, "claim-unreadable").unwrap();
+    let cancel_body = Spec::post("cancel", json!({ "job": job_id, "nonce": uuid(14) }));
+    assert_eq!(send(&env, &cancel_body).await.0, StatusCode::BAD_GATEWAY);
+    assert!(!store.join("cancel.log").exists());
     std::fs::write(&mode_file, "running").unwrap();
-    let cancel = send(&env, &Spec::post("cancel", json!({ "job": job_id, "nonce": uuid(14) }))).await;
+    let cancel = send(&env, &cancel_body).await;
     assert_eq!(cancel.0, StatusCode::OK, "{}", cancel.1);
     assert_eq!(json_of(&cancel.1)["state"], "running");
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
+
+    assert_eq!(std::fs::read_to_string(store.join("cancel.log")).unwrap().lines().collect::<Vec<_>>(), [job_id.as_str()]);
 
     // Authentic member `done` status strips `once` and releases N2's lock.
     std::fs::write(&mode_file, "done").unwrap();
@@ -1498,6 +1531,16 @@ else:
     let unbindable = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!(unbindable.0, StatusCode::BAD_GATEWAY, "{}", unbindable.1);
     std::fs::write(&mode_file, "done").unwrap();
+
+    let index_path = store.join("index.json");
+    let before = std::fs::read(&index_path).unwrap();
+    let mut different_job = receipts.clone();
+    different_job.as_object_mut().unwrap().values_mut().next().unwrap()["job"] = json!("1111222233334444");
+    std::fs::write(&receipt_path, different_job.to_string()).unwrap();
+    let mismatch = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!(mismatch.0, StatusCode::BAD_GATEWAY, "{}", mismatch.1);
+    assert_eq!(std::fs::read(&index_path).unwrap(), before);
+    std::fs::write(&receipt_path, receipts.to_string()).unwrap();
 
     // Matching retry in the SAME running Web server restores the pruned index entry so job lookup returns 200.
     let same_replay = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;

@@ -85,6 +85,8 @@ OP_JOB_STATUS: Final[str] = "job.status"
 OP_JOB_CANCEL: Final[str] = "job.cancel"
 OP_JOB_LOG: Final[str] = "job.log"
 OP_JOB_INDEX: Final[str] = "job.index"
+OP_JOB_CLAIMED: Final[str] = "job.claimed"
+OP_JOB_REPAIR: Final[str] = "job.repair"
 OP_JOB_UNKNOWN: Final[str] = "job.unknown"
 JOB_OPS: Final[frozenset[str]] = frozenset(
     {
@@ -96,6 +98,8 @@ JOB_OPS: Final[frozenset[str]] = frozenset(
         OP_JOB_CANCEL,
         OP_JOB_LOG,
         OP_JOB_INDEX,
+        OP_JOB_REPAIR,
+        OP_JOB_CLAIMED,
         OP_JOB_UNKNOWN,
     }
 )
@@ -604,15 +608,23 @@ class AdminRunner:
         """Refuses an inline request whose key is reserved for or bound to a queued job start."""
         if request_key is None:
             return None
+        answer = cls._job_claimed(request_key)
+        if not answer["ok"]:
+            return answer
+        if answer["claimed"]:
+            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+        return None
+
+    @classmethod
+    def _job_claimed(cls, request_key: object) -> dict[str, Any]:
+        """Checks both durable start tables for a caller's key before another action runs."""
         if not cls._valid_request_key(request_key):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             with AdminJobs.request_receipts() as db:
-                if AdminJobs.has_job_claim(db, request_key):
-                    return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+                return {"ok": True, "claimed": AdminJobs.has_job_claim(db, request_key)}
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
-        return None
 
     @classmethod
     def _execute_checked(
@@ -717,16 +729,19 @@ class AdminRunner:
             route = cls._job_route(request.get("job"), request.get("owner"))
             if route is not None:
                 return route
+        if op in (OP_JOB_INDEX, OP_JOB_REPAIR):
+            return cls._job_index(
+                request.get("record"),
+                refresh=request.get("refresh") is True,
+                request_key=request.get("requestKey"),
+                repair=op == OP_JOB_REPAIR,
+            )
         handlers: dict[str, Callable[[], dict[str, Any]]] = {
+            OP_JOB_CLAIMED: lambda: cls._job_claimed(request.get("requestKey")),
             OP_JOB_LIST: lambda: cls._job_list(request.get("node")),
             OP_JOB_STATUS: lambda: cls._job_status(request.get("job")),
             OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
             OP_JOB_LOG: lambda: cls._job_log(request.get("job"), request.get("from", 0)),
-            OP_JOB_INDEX: lambda: cls._job_index(
-                request.get("record"),
-                refresh=request.get("refresh") is True,
-                request_key=request.get("requestKey"),
-            ),
         }
         selected = handlers.get(op)
         return selected() if selected is not None else cls._job_unknown(request.get("node"))
@@ -1032,7 +1047,12 @@ class AdminRunner:
 
     @classmethod
     def _job_index(
-        cls, record: object, *, refresh: bool = False, request_key: object = None
+        cls,
+        record: object,
+        *,
+        refresh: bool = False,
+        request_key: object = None,
+        repair: bool = False,
     ) -> dict[str, Any]:
         """Records or updates one job entry in the primary's index.
 
@@ -1043,18 +1063,20 @@ class AdminRunner:
         if not isinstance(record, Mapping):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
-            if request_key is None:
+            if request_key is None and not repair:
                 entry = AdminJobs.index_record(record, refresh=refresh)
             elif refresh or not cls._valid_request_key(request_key):
                 return cls._refused(cls._text("bad_request"), refused="request")
             else:
-                entry = cls._bind_member_start(record, request_key)
+                entry = cls._bind_member_start(record, request_key, repair=repair)
         except (ValueError, KeyError, OSError, sqlite3.Error):
             return cls._refused(cls._text("bad_request"), refused="request")
         return {"ok": True, "entry": entry}
 
     @staticmethod
-    def _bind_member_start(record: Mapping[str, Any], request_key: str) -> dict[str, Any]:
+    def _bind_member_start(
+        record: Mapping[str, Any], request_key: str, *, repair: bool
+    ) -> dict[str, Any]:
         """Binds a member start's index entry and its request's receipt in one claim.
 
         Raises:
@@ -1066,7 +1088,9 @@ class AdminRunner:
         if not (isinstance(node, str) and isinstance(job, str) and isinstance(action, str)):
             raise ValueError("incomplete job binding")
         with AdminJobs.request_receipts() as db:
-            AdminJobs.check_request(db, request_key, node, action, job)
+            receipt = AdminJobs.check_request(db, request_key, node, action, job)
+            if repair and receipt is None:
+                raise ValueError("no settled receipt for repair")
             entry = AdminJobs.index_record(record, keep=True)
             AdminJobs.bind_receipt(db, request_key, entry)
         return entry

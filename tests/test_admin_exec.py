@@ -1220,6 +1220,43 @@ def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(
     assert [item["id"] for item in AdminJobs.index_entries()] == [job]
 
 
+def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    primary, _, _ = _fake_job_units(monkeypatch, Path.home())
+    member = "22222222-2222-4222-8222-222222222222"
+    key = "a" * 64
+    record = {
+        "id": "abcdef0123456789",
+        "node": member,
+        "action": "server.stop",
+        "admin": {"id": "u1", "username": "sample"},
+    }
+    repair = {"op": "job.repair", "requestKey": key, "record": record}
+    path = AdminJobs.index_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"jobs":[]}')
+    before = path.read_bytes(), path.stat().st_ino
+
+    def unchanged(request):
+        assert _exec_json(request)["ok"] is False
+        assert (path.read_bytes(), path.stat().st_ino) == before
+
+    unchanged(repair)
+    reserve = {"op": "job.reserve", "requestKey": key, "node": member, "action": record["action"]}
+    assert _exec_json(reserve)["ok"] is True
+    unchanged(repair)
+    assert _exec_json({**repair, "op": "job.index"})["ok"] is True
+    path.write_bytes(before[0])
+    before = path.read_bytes(), path.stat().st_ino
+    unchanged({**repair, "requestKey": "b" * 64})
+    for change in ({"node": primary}, {"action": "server.start"}, {"id": "1111222233334444"}):
+        unchanged({**repair, "record": {**record, **change}})
+    assert _exec_json(repair)["entry"]["id"] == record["id"]
+    before = path.read_bytes(), path.stat().st_ino
+    unchanged({**repair, "record": {**record, "admin": {"id": "u2", "username": "other"}}})
+
+
 def test_once_values_used_as_mapping_keys_never_reach_the_record(monkeypatch, tmp_path):
     from dreamference.admin.jobs import AdminJobs
     from dreamference.config.config_path_resolver import ConfigPathResolver
