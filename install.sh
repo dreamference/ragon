@@ -940,6 +940,10 @@ if [ "$ROLE" = "node" ]; then
         say "⚠️  Release $TAG has no SHA256SUMS, so $wheel is installed without a checksum check."
     fi
 
+    existing_admin=0
+    if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
+        existing_admin=1
+    fi
     if [ ! -x "$VENV_DIR/bin/python" ]; then
         say "🐍 Creating $VENV_DIR ..."
         if ! python3 -m venv "$VENV_DIR" > "$WORK/venv.log" 2>&1; then
@@ -984,6 +988,14 @@ if [ "$ROLE" = "node" ]; then
     # Every `ragon-admin` here has no terminal on its standard input, so none of them can ask a
     # question (the sandbox check of every run asks one at a terminal).
     admin() { "$VENV_DIR/bin/ragon-admin" "$@" < /dev/null; }
+
+    # The binary updater from earlier Linux releases cannot refresh the admin wheel.
+    # A node package upgrade has both components installed here, before host provisioning.
+    if [ "$existing_admin" = 1 ]; then
+        if ! CODEX_HOME="$HOME/.ragon" admin night migrate --from-update; then
+            say "⚠️  Night Shift migration did not complete. Run \`ragon update\` again to retry."
+        fi
+    fi
 
     if [ "$NODE_ROOT" = 1 ]; then
         # The settings a model load is refused without, applied: each command is printed first,

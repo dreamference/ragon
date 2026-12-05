@@ -561,9 +561,7 @@ pub async fn run() -> anyhow::Result<()> {
         })
         .await
     {
-        eprintln!(
-            "⚠️  Night Shift migration did not complete: {error:#}. It will be retried on a later update."
-        );
+        eprintln!("⚠️  Night Shift migration did not complete: {error:#}.");
     }
     Ok(())
 }
@@ -575,8 +573,11 @@ fn run_night_migration(admin: &Path) -> anyhow::Result<()> {
         .stdin(std::process::Stdio::null())
         .status()
         .context("could not start ragon-admin night migrate")?;
+    if status.code() == Some(2) {
+        bail!("the installed ragon-admin rejected the migration command; update the Linux node package with the release installer");
+    }
     if !status.success() {
-        bail!("ragon-admin night migrate exited with {status}");
+        bail!("ragon-admin night migrate exited with {status}; run `ragon update` again to retry");
     }
     Ok(())
 }
