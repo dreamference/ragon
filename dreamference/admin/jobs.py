@@ -28,6 +28,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
@@ -1846,11 +1847,16 @@ class AdminJobs:
     @classmethod
     def job_owner(cls, job_id: str, entries: Sequence[Mapping[str, Any]]) -> str | None:
         """Resolves an id against both stores before allowing a read, update or cancellation."""
-        candidates = [item.get("node") for item in entries if item.get("id") == job_id]
+        matches = [item for item in entries if item.get("id") == job_id]
+        if len(matches) > 1:
+            raise ValueError("ambiguous job binding")
+        candidates = [item.get("node") for item in matches]
         local = cls.read(job_id)
         if local is not None:
             candidates.append(local.get("node"))
         else:
+            if matches and not cls.valid_admin(matches[0].get("admin")):
+                raise ValueError("unreadable job starter")
             try:
                 cls.job_dir(job_id).lstat()
             except FileNotFoundError:
@@ -1920,8 +1926,6 @@ class AdminJobs:
             if owner is not None and owner != entry["node"]:
                 raise ValueError("ambiguous job owner")
             matches = [old for old in entries if old.get("id") == job_id]
-            if len(matches) > 1:
-                raise ValueError("ambiguous job binding")
             if refresh and not matches:
                 raise ValueError("job expired")
             if (keep or not matches) and not cls.valid_admin(entry["admin"]):
@@ -1929,8 +1933,12 @@ class AdminJobs:
             if matches:
                 bound = matches[0]
                 entry["admin"] = cls._retained_starter(bound.get("admin"), entry["admin"])
-                if keep and bound.get("action") != entry["action"]:
+                if refresh:
+                    entry["action"] = record.get("action", bound.get("action"))
+                if bound.get("action") != entry["action"]:
                     raise ValueError("job bound to another action")
+                if not isinstance(entry["action"], str) or not entry["action"].strip():
+                    raise ValueError("unreadable job action")
                 if keep:
                     return dict(bound)
             entries[:] = [
@@ -1957,8 +1965,16 @@ class AdminJobs:
         """
         marked = 0
         with cls.index_locked() as entries:
+            counts = Counter(item["id"] for item in entries if isinstance(item.get("id"), str))
             for entry in entries:
-                if entry.get("node") == node and entry.get("state") in OPEN_STATES:
+                if entry.get("node") != node:
+                    continue
+                job_id = cls.job_dir(entry.get("id")).name
+                if counts[job_id] != 1:
+                    raise ValueError("ambiguous job binding")
+                if not cls.valid_admin(entry.get("admin")):
+                    raise ValueError("unreadable job starter")
+                if entry.get("state") in OPEN_STATES:
                     entry["unknown"] = True
                     marked += 1
         return marked
@@ -1970,6 +1986,8 @@ class AdminJobs:
         action: str | None = None,
         admin: str | None = None,
         state: str | None = None,
+        *,
+        strict: bool = False,
     ) -> list[dict[str, Any]]:
         """What the Jobs page lists: running jobs first, then the history, each newest first.
 
@@ -1978,6 +1996,7 @@ class AdminJobs:
             action: Only this action.
             admin: Only jobs started by this user id or username.
             state: Only this state.
+            strict: Refuse unreadable index data.
 
         Returns:
             List[Dict[str, Any]]: The matching entries.
@@ -1993,7 +2012,7 @@ class AdminJobs:
                 and (state is None or entry.get("state") == state)
             )
 
-        matching = [entry for entry in cls.index_entries() if wanted(entry)]
+        matching = [entry for entry in cls.index_entries(strict=strict) if wanted(entry)]
         matching.sort(key=lambda entry: str(entry.get("started", "")), reverse=True)
         return [entry for entry in matching if entry.get("state") in OPEN_STATES] + [
             entry for entry in matching if entry.get("state") not in OPEN_STATES
