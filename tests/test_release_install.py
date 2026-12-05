@@ -1472,6 +1472,26 @@ def test_a_node_reinstalls_a_wheel_of_the_same_version(tmp_path, release_server)
     assert any("--force-reinstall" in args and "--no-deps" in args for args in wheel), pip
 
 
+def test_node_package_upgrade_runs_guarded_migration_after_installing_the_wheel(
+    tmp_path, release_server
+):
+    options = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+    old_release = release_server(node_release(), tag="v9.9.8")
+    initial = run_install(tmp_path, old_release, *options)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    assert "night migrate" not in logged(tmp_path, "admin.log")
+
+    new_release = release_server(node_release())
+    upgraded = run_install(
+        tmp_path, new_release, *options, env_extra={"FAKE_ADMIN_FAIL": "night migrate"}
+    )
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert "night migrate --from-update" in logged(tmp_path, "admin.log").splitlines()
+    assert upgraded.stdout.index("Installed ragon-admin v9.9.9") < upgraded.stdout.index(
+        "Night Shift migration did not complete"
+    )
+
+
 def test_a_bundle_with_a_wheelhouse_installs_the_node_without_a_package_index(
     tmp_path, release_server
 ):
