@@ -1,5 +1,6 @@
 """The accounts store: rules, hashing, roles, tokens, keys and the audit lines."""
 
+import sqlite3
 import stat
 
 import pytest
@@ -22,6 +23,18 @@ def store(tmp_path, lines):
 
 def test_accounts_port_is_18100():
     assert ACCOUNTS_PORT == 18100
+
+
+def test_read_only_active_lookup_never_initializes_a_missing_store(store, tmp_path):
+    missing = tmp_path / "missing.db"
+    with pytest.raises(sqlite3.OperationalError):
+        AccountsStore.read_active_user(missing, "missing")
+    assert not missing.exists()
+    store.create_user("owner", "")
+    user = store.create_user("operator", "")
+    assert AccountsStore.read_active_user(store.path, user["user_id"]) == user
+    store.remove_user("operator")
+    assert AccountsStore.read_active_user(store.path, user["user_id"]) is None
 
 
 def test_accounts_store_file_is_mode_0600(store):
