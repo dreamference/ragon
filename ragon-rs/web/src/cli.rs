@@ -13,6 +13,7 @@
 //! - `devices`, `revoke <device>`: paired devices (browsers and sync agents), and ending one;
 //!   `devices --scope <device> watch|control` narrows a device to watching other devices' threads,
 //!   or gives it control again (specs/DREAMFERENCE_RAGON_SYNC.md §5.1).
+//! - `owner-pairing register … | remove …`: automations hop credentials for a paired fleet node.
 //! - `ask [--port N] <question>`: one Ask thread through the running server, for scripts and the
 //!   egress audit (ask_client.rs).
 //!
@@ -42,7 +43,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | serve [--lan] [--port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -505,6 +506,46 @@ fn unexpected_argument(args: &[String]) -> Option<String> {
     None
 }
 
+fn owner_pairing_command(args: &[&str], environment: &Environment) -> i32 {
+    const USAGE: &str = "Usage: ragon web owner-pairing register <owner> <node-id> <https-url> <device-cookie-file> <ca-pem-file> [account-id]\n       ragon web owner-pairing remove <owner>\nThe 0600 cookie file contains a dedicated member credential as ragon_device=<value>.";
+    let state = environment.state_dir();
+    let result = match args {
+        ["register", owner, node_id, url, cookie_file, ca_file, account_id @ ..]
+            if account_id.len() <= 1 =>
+        {
+            crate::automations::register_owner_pairing(
+                &state,
+                &environment.home,
+                crate::automations::OwnerPairing {
+                    owner: (*owner).into(),
+                    node_id: Some((*node_id).into()),
+                    url: (*url).into(),
+                    device_cookie: String::new(),
+                    ca_pem: None,
+                    account_id: account_id.first().map(|id| (*id).into()),
+                    require_node_pairing: Some(true),
+                },
+                Path::new(cookie_file),
+                Path::new(ca_file),
+            )
+        }
+        ["remove", owner] => crate::automations::remove_owner_pairing(&state, owner).map(|_| ()),
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            return 0;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    if let Err(err) = result {
+        eprintln!("Could not update the automation owner pairing: {err}");
+        return 1;
+    }
+    0
+}
+
 pub async fn run_cli(args: &[String], environment: Environment) -> i32 {
     let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
     run_cli_with_runner_gate(args, environment, gate).await
@@ -529,6 +570,7 @@ pub async fn run_cli_with_runner_gate(
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
         Some("pair") => pair(&state),
+        Some("owner-pairing") => owner_pairing_command(&words[1..], &environment),
         Some("devices") if words.get(1) == Some(&"--scope") => match (words.get(2), words.get(3).copied().and_then(auth::Scope::parse)) {
             (Some(which), Some(scope)) => set_scope(&state, which, scope),
             _ => {

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::auth;
+use crate::{auth, policy};
 use crate::server::Server;
 
 /// `(method, path, query, body) -> (status, JSON)`, or `None` for a path that is not an
@@ -142,19 +142,23 @@ impl Caller {
 pub struct OwnerPairing {
     /// Canonical owner machine/node identifier (`sidecar.node`).
     pub owner: String,
+    /// Canonical fleet node ID when the scheduler's owner name differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     /// Base URL of the owner's `ragon web` (`https://host:port`, or `http://127.0.0.1:port` on loopback).
     pub url: String,
     /// Dedicated `ragon_device=<token>` (or bare token) paired with that owner's `ragon web`.
     pub device_cookie: String,
     /// PEM-encoded CA certificate pinning the owner's TLS server certificate.
-    /// Required for `https://` unless `<codex_home>/nodes/<owner>/ca.pem` exists.
+    /// Required for `https://` unless the node's CA is already pinned under `<codex_home>/nodes/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_pem: Option<String>,
     /// Optional account `user_id` bound to this pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-    /// Whether `<home>/.config/dreamference/nodes/<owner>.json` must also authorize this owner.
-    /// Defaults to `true` whenever `<home>/.config/dreamference/nodes` exists.
+    /// Whether `<home>/.config/dreamference/nodes/<node_id>.json` must also authorize this owner.
+    /// Defaults to `true` for canonical owners or when the fleet pairing directory exists.
+    /// An explicit `node_id` always requires a fleet pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_node_pairing: Option<bool>,
 }
@@ -163,6 +167,13 @@ pub struct OwnerPairing {
 pub fn save_owner_pairing(state_dir: &Path, pairing: &OwnerPairing) -> io::Result<PathBuf> {
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidInput, msg.to_string());
     let encoded_name = pairing_file_name(&pairing.owner).map_err(|e| invalid(&e))?;
+    if pairing
+        .node_id
+        .as_deref()
+        .is_some_and(|id| !policy::admin_node_id(id))
+    {
+        return Err(invalid("invalid pairing node_id"));
+    }
     let _ = parse_device_cookie(&pairing.device_cookie).map_err(|e| invalid(&e))?;
     let endpoint = parse_owner_url(&pairing.url).map_err(|e| invalid(&e))?;
     if !endpoint.https && pairing.ca_pem.is_some() {
@@ -182,13 +193,20 @@ pub fn save_owner_pairing(state_dir: &Path, pairing: &OwnerPairing) -> io::Resul
         return Err(invalid("account_id cannot be empty"));
     }
 
-    let owners_dir = state_dir.join(OWNERS_DIR);
-    auth::private_dir(state_dir)?;
-    auth::private_dir(&owners_dir)?;
     let serialized = format!(
         "{}\n",
         serde_json::to_string_pretty(pairing).map_err(|e| invalid(&e.to_string()))?
     );
+    if serialized.len() > MAX_PAIRING_FILE_BYTES {
+        return Err(invalid("owner pairing exceeds the record size limit"));
+    }
+    let owners_dir = state_dir.join(OWNERS_DIR);
+    if !check_private_directory(state_dir)? {
+        auth::private_dir(state_dir)?;
+    }
+    if !check_private_directory(&owners_dir)? {
+        auth::private_dir(&owners_dir)?;
+    }
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = state_dir.join(format!(".owner-pairing-{}-{seq}.tmp", std::process::id()));
     auth::write_private(&staging, &serialized)?;
@@ -200,12 +218,68 @@ pub fn save_owner_pairing(state_dir: &Path, pairing: &OwnerPairing) -> io::Resul
     Ok(target)
 }
 
+/// Registers a fleet owner from the web CLI with the node check and an explicit HTTPS pin.
+pub(crate) fn register_owner_pairing(
+    state_dir: &Path,
+    home: &Path,
+    mut pairing: OwnerPairing,
+    cookie_path: &Path,
+    ca_path: &Path,
+) -> io::Result<()> {
+    let invalid = |msg| io::Error::new(io::ErrorKind::InvalidInput, msg);
+    if !pairing.url.starts_with("https://") {
+        return Err(invalid("owner registration requires an HTTPS URL"));
+    }
+    let cookie = read_regular_file(cookie_path, MAX_PAIRING_FILE_BYTES, true)?
+        .ok_or_else(|| invalid("device cookie file is missing"))?;
+    let cookie = std::str::from_utf8(&cookie).map_err(|_| invalid("device cookie is not UTF-8"))?;
+    pairing.device_cookie = cookie.trim().to_owned();
+    if !pairing.device_cookie.starts_with("ragon_device=") {
+        return Err(invalid("owner registration requires a ragon_device cookie"));
+    }
+    let node_id = pairing
+        .node_id
+        .as_deref()
+        .filter(|id| policy::admin_node_id(id))
+        .ok_or_else(|| invalid("owner registration requires a canonical node_id"))?;
+    if pairing.owner == ragon_automations_sched::host::machine_name(home) {
+        return Err(invalid("owner registration requires a remote owner"));
+    }
+    let nodes_dir = home.join(".config/dreamference/nodes");
+    let check_node = || -> io::Result<()> {
+        match verify_node_record(&nodes_dir, node_id) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(invalid("owner node is not paired")),
+            Err(_) => Err(invalid("owner node pairing is invalid or unreadable")),
+        }
+    };
+    check_node()?;
+    let ca = read_regular_file(ca_path, MAX_CA_FILE_BYTES, false)?
+        .ok_or_else(|| invalid("pinned CA file is missing"))?;
+    pairing.ca_pem = Some(String::from_utf8(ca).map_err(|_| invalid("pinned CA is not UTF-8"))?);
+    pairing.require_node_pairing = Some(true);
+    let path = save_owner_pairing(state_dir, &pairing)?;
+    // An unpair may have removed the fleet record while the owner record was being written.
+    if let Err(err) = check_node() {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Removes `<state_dir>/owners/<encoded-owner>.json` if present.
 pub fn remove_owner_pairing(state_dir: &Path, owner: &str) -> io::Result<bool> {
     let encoded_name = pairing_file_name(owner)
         .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
-    let path = state_dir.join(OWNERS_DIR).join(encoded_name);
-    match std::fs::remove_file(&path) {
+    let owners_dir = state_dir.join(OWNERS_DIR);
+    if !check_private_directory(state_dir)? || !check_private_directory(&owners_dir)? {
+        return Ok(false);
+    }
+    match std::fs::remove_file(owners_dir.join(encoded_name)) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
@@ -751,10 +825,19 @@ impl ProductionPairedOwners<'_> {
                 return Err(api_error(503, "paired owner record identity is invalid"));
             }
 
-            let require_node = pairing.require_node_pairing.unwrap_or(nodes_dir_exists);
+            let node_id = match pairing.node_id.as_deref() {
+                Some(id) if policy::admin_node_id(id) => Some(id),
+                Some(_) => return Err(api_error(503, "paired owner node_id is invalid")),
+                None => Some(pairing.owner.as_str()).filter(|id| policy::admin_node_id(id)),
+            };
+            let require_node = pairing.node_id.is_some()
+                || pairing
+                    .require_node_pairing
+                    .unwrap_or(nodes_dir_exists || node_id.is_some());
             let mut node_stamp = String::new();
             if require_node {
-                match verify_node_record(&nodes_dir, &pairing.owner)? {
+                let Some(node_id) = node_id else { continue };
+                match verify_node_record(&nodes_dir, node_id)? {
                     Some(stamp) => node_stamp = stamp,
                     None => continue, // Unpaired via `ragon-admin node remove`; fail closed as unpaired.
                 }
@@ -767,10 +850,14 @@ impl ProductionPairedOwners<'_> {
             let pinned_ca_path = self
                 .codex_home
                 .join("nodes")
-                .join(&pairing.owner)
+                .join(node_id.unwrap_or(&pairing.owner))
                 .join("ca.pem");
-            let file_ca = read_regular_file(&pinned_ca_path, MAX_CA_FILE_BYTES, false)
-                .map_err(|_| api_error(503, "pinned node CA is unreadable"))?;
+            let file_ca = if pairing.ca_pem.is_none() {
+                read_regular_file(&pinned_ca_path, MAX_CA_FILE_BYTES, false)
+                    .map_err(|_| api_error(503, "pinned node CA is unreadable"))?
+            } else {
+                None
+            };
 
             let (tls_roots, ca_digest) = if endpoint.https {
                 let pem_bytes = match (&pairing.ca_pem, file_ca) {
@@ -840,67 +927,64 @@ impl ProductionPairedOwners<'_> {
     }
 }
 
-fn verify_node_record(nodes_dir: &Path, owner: &str) -> Result<Option<String>, ApiResponse> {
-    if owner.is_empty()
-        || owner.len() > 256
-        || matches!(owner, "." | "..")
-        || owner
-            .bytes()
-            .any(|b| matches!(b, b'/' | b'\\' | 0) || b < 0x20 || b == 0x7f)
-    {
+fn verify_node_record(nodes_dir: &Path, node_id: &str) -> Result<Option<String>, ApiResponse> {
+    if !policy::admin_node_id(node_id) {
         return Ok(None);
     }
-    let record_matches = |record: &Value| {
-        let user_ok = record
+    match std::fs::symlink_metadata(nodes_dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(api_error(503, "node pairings directory is invalid or unreadable")),
+    }
+    let has_node_id = |record: &Value| record.get("node").and_then(Value::as_str) == Some(node_id);
+    let has_user = |record: &Value| {
+        record
             .get("user")
             .and_then(Value::as_str)
-            .is_some_and(|u| !u.trim().is_empty());
-        let id_ok = record.get("node").and_then(Value::as_str) == Some(owner)
-            || record.get("name").and_then(Value::as_str) == Some(owner);
-        user_ok && id_ok
+            .is_some_and(|user| !user.trim().is_empty())
     };
 
-    let direct_path = nodes_dir.join(format!("{owner}.json"));
+    let direct_path = nodes_dir.join(format!("{node_id}.json"));
     if let Some(raw) = read_regular_file(&direct_path, MAX_NODE_RECORD_BYTES, false)
         .map_err(|_| api_error(503, "paired node record is unreadable"))?
     {
         let record: Value = serde_json::from_slice(&raw)
             .map_err(|_| api_error(503, "paired node record is malformed"))?;
-        if !record_matches(&record) {
-            return Err(api_error(503, "paired node record does not match owner"));
+        if !has_node_id(&record) || !has_user(&record) {
+            return Err(api_error(503, "paired node record does not match node_id"));
         }
         return Ok(Some(hex_sha256(&raw)));
     }
 
+    // Some records may use a different filename. Only their canonical node field can authorize.
     let entries = std::fs::read_dir(nodes_dir)
         .map_err(|_| api_error(503, "could not read node pairings directory"))?;
-    let mut matches = Vec::new();
+    let mut matched = None;
     for entry in entries {
         let entry = entry.map_err(|_| api_error(503, "could not read node pairing entry"))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name.ends_with(".json") {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json")
+            || path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(policy::admin_node_id)
+        {
             continue;
         }
-        let path = nodes_dir.join(&name);
-        let Some(raw) = read_regular_file(&path, MAX_NODE_RECORD_BYTES, false)
-            .map_err(|_| api_error(503, "paired node record is unreadable"))?
-        else {
+        let Ok(Some(raw)) = read_regular_file(&path, MAX_NODE_RECORD_BYTES, false) else {
             continue;
         };
-        let record: Value = serde_json::from_slice(&raw)
-            .map_err(|_| api_error(503, "paired node record is malformed"))?;
-        if record_matches(&record) {
-            matches.push((name, hex_sha256(&raw)));
+        let Ok(record) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        if has_node_id(&record) {
+            if !has_user(&record) || matched.is_some() {
+                return Err(api_error(503, "paired node records are invalid or ambiguous"));
+            }
+            matched = Some(hex_sha256(&raw));
         }
     }
-    matches.sort_by(|a, b| a.0.cmp(&b.0));
-    match matches.as_slice() {
-        [] => Ok(None),
-        [(_, digest)] => Ok(Some(digest.clone())),
-        _ => Err(api_error(503, "multiple paired node records match owner")),
-    }
+    Ok(matched)
 }
 
 fn fetch_owner_views(pairing: &VerifiedPairing) -> Result<Vec<Value>, OwnerFetchError> {

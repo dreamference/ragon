@@ -18,18 +18,20 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use ragon_automations_sched::Api;
-use ragon_automations_sched::engine::Control;
+use ragon_automations_sched::engine::{Control, ManualRun};
 use ragon_web_server::automations::{
     NODE_ID_HEADER, OwnerPairing, install as install_automations, remove_owner_pairing,
     save_owner_pairing,
 };
 use ragon_web_server::server::{self, Config, Server};
-use ragon_web_server::{auth, tls};
+use ragon_web_server::{Environment, auth, run_cli, tls};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
+const MEMBER_NODE_ID: &str = "00000000-0000-4000-8000-000000000001";
+const OTHER_NODE_ID: &str = "00000000-0000-4000-8000-000000000002";
 const PRIMARY_HOST: &str = "127.0.0.1:3100";
 const PRIMARY_ORIGIN: &str = "http://127.0.0.1:3100";
 
@@ -146,7 +148,6 @@ fn authed_req(method: &str, uri: &str, cookie: &str, body: Option<Value>) -> Req
 struct RunningOwner {
     port: u16,
     ca_pem: String,
-    codex_home: PathBuf,
     server: Arc<Server>,
     control: Arc<Control>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -198,7 +199,6 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     RunningOwner {
         port,
         ca_pem,
-        codex_home: owner_codex,
         server,
         control,
         stop: Some(stop_tx),
@@ -249,7 +249,11 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
         "node-primary",
         json!({ "name": "Primary", "auth": "primary" }),
     );
-    write_paired_node_record(&primary_home, "node-member");
+    write_paired_node_record(&primary_home, MEMBER_NODE_ID);
+    let nodes_dir = primary_home.join(".config/dreamference/nodes");
+    let direct_record = nodes_dir.join(format!("{MEMBER_NODE_ID}.json"));
+    let fallback_record = nodes_dir.join("legacy-member.json");
+    std::fs::write(nodes_dir.join("other.json"), "not JSON").unwrap();
 
     let primary = Server::new(Config::for_test(&primary_dir, primary_codex.clone(), 3100)).unwrap();
     let primary_api = Arc::new(Api::open(
@@ -268,6 +272,7 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     // Client credential must NOT authenticate directly against `node-member`.
     let wrong_hop = OwnerPairing {
         owner: "node-member".into(),
+        node_id: Some(MEMBER_NODE_ID.into()),
         url: format!("https://localhost:{}", owner.port),
         device_cookie: client_cookie.clone(),
         ca_pem: Some(owner.ca_pem.clone()),
@@ -282,19 +287,47 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     .await;
     assert_eq!(bad_status, StatusCode::BAD_GATEWAY);
 
-    // Install valid owner hop pairing with dedicated `owner_hop_token` and pinned CA.
-    save_owner_pairing(
-        &primary.config.state_dir,
-        &OwnerPairing {
-            owner: "node-member".into(),
-            url: format!("https://localhost:{}", owner.port),
-            device_cookie: format!("ragon_device={owner_hop_token}"),
-            ca_pem: Some(owner.ca_pem.clone()),
-            account_id: None,
-            require_node_pairing: Some(true),
-        },
+    // Register the scheduler alias with a dedicated member credential and an inline CA pin.
+    let environment = Environment {
+        home: primary_home.clone(),
+        codex_home: primary_codex.clone(),
+        ragon: primary_dir.join("no-ragon"),
+        child_env: vec![],
+    };
+    let cookie_path = primary_dir.join("hop-cookie");
+    auth::write_private(&cookie_path, &format!("ragon_device={owner_hop_token}\n")).unwrap();
+    let ca_path = primary_dir.join("hop-ca.pem");
+    std::fs::write(&ca_path, &owner.ca_pem).unwrap();
+    let url = format!("https://localhost:{}", owner.port);
+    let register = [
+        "owner-pairing", "register", "node-member", MEMBER_NODE_ID, &url,
+        cookie_path.to_str().unwrap(), ca_path.to_str().unwrap(),
+    ].map(str::to_owned);
+    assert_eq!(run_cli(&register, environment.clone()).await, 0);
+
+    let owners_dir = primary.config.state_dir.join("owners");
+    let owner_record = owners_dir.join("node-member.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(owners_dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(owner_record.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let pairing: OwnerPairing = serde_json::from_slice(&std::fs::read(&owner_record).unwrap()).unwrap();
+    assert_eq!(pairing.node_id.as_deref(), Some(MEMBER_NODE_ID));
+    assert_eq!(pairing.require_node_pairing, Some(true));
+
+    // A malformed unrelated record is harmless on both the direct and legacy lookup paths.
+    // The target's own canonical file, when present, must still fail closed.
+    std::fs::rename(&direct_record, &fallback_record).unwrap();
+    std::fs::write(&direct_record, "not JSON").unwrap();
+    let (st, _, _) = call_router(
+        &primary,
+        authed_req("GET", "/api/automations/index", &client_cookie, None),
     )
-    .unwrap();
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(&direct_record).unwrap();
 
     // 3. Create automation on `node-member` through primary's owner-scoped route.
     let (status, headers, created) = call_router(
@@ -403,6 +436,10 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
             .contains("already waiting"),
         "{dup_res}"
     );
+    assert_eq!(
+        owner.control.take_requested(),
+        [ManualRun { automation_id: "srv-task".into(), run_id: run_id.into() }]
+    );
 
     // Primary-local automation with valid ID `owners` coexists with `/owners/<peer>/entries/...`.
     let (st, _, _) = call_router(
@@ -456,9 +493,14 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{offline_run}");
 
-    // 8. Removing `<home>/.config/dreamference/nodes/node-member.json` immediately unpairs `node-member`
-    //    (evicts `last_known` cache and fails closed 403 on dispatch).
-    std::fs::remove_file(primary_home.join(".config/dreamference/nodes/node-member.json")).unwrap();
+    // 8. Removing the fleet record evicts the cache and refuses dispatch even if another node
+    //    advertises the removed node's canonical ID as its display name.
+    std::fs::rename(&fallback_record, &direct_record).unwrap();
+    std::fs::remove_file(&direct_record).unwrap();
+    std::fs::write(
+        nodes_dir.join("legacy-other.json"),
+        json!({"node": OTHER_NODE_ID, "name": MEMBER_NODE_ID, "user": "ragon"}).to_string(),
+    ).unwrap();
     let (st, _, unpaired_index) = call_router(
         &primary,
         authed_req("GET", "/api/automations/index", &client_cookie, None),
@@ -483,6 +525,11 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{unpaired_create}");
+    assert_eq!(run_cli(&register, environment.clone()).await, 1);
+    let remove = ["owner-pairing", "remove", "node-member"].map(str::to_owned);
+    assert_eq!(run_cli(&remove, environment.clone()).await, 0);
+    assert!(!owner_record.exists());
+    assert_eq!(run_cli(&remove, environment).await, 0);
 }
 
 #[tokio::test]
@@ -633,6 +680,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         &primary.config.state_dir,
         &OwnerPairing {
             owner: "node-member".into(),
+            node_id: None,
             url: format!("https://localhost:{}", owner.port),
             device_cookie: format!("ragon_device={owner_hop_token}"),
             ca_pem: Some(owner.ca_pem.clone()),
@@ -820,6 +868,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         &primary.config.state_dir,
         &OwnerPairing {
             owner: "node-member".into(),
+            node_id: None,
             url: format!("https://localhost:{}", owner.port),
             device_cookie: format!("ragon_device={owner_hop_token}"),
             ca_pem: Some(owner.ca_pem.clone()),
@@ -855,6 +904,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         &primary.config.state_dir,
         &OwnerPairing {
             owner: "node-member".into(),
+            node_id: None,
             url: format!("https://localhost:{}", owner.port),
             device_cookie: format!("ragon_device={owner_hop_token}"),
             ca_pem: Some(other_ca_pem),
@@ -883,6 +933,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         &primary.config.state_dir,
         &OwnerPairing {
             owner: "node-member".into(),
+            node_id: None,
             url: format!("https://localhost:{}", owner.port),
             device_cookie: format!("ragon_device={owner_hop_token}"),
             ca_pem: Some(owner.ca_pem.clone()),
@@ -947,6 +998,7 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         &primary.config.state_dir,
         &OwnerPairing {
             owner: "flaky-owner".into(),
+            node_id: None,
             url: format!("http://127.0.0.1:{flaky_port}"),
             device_cookie: "ragon_device=loopback-hop".into(),
             ca_pem: None,
