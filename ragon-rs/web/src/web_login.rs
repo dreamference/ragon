@@ -57,6 +57,9 @@ impl Identity {
     }
 
     fn from_profile(profile: &Value) -> Option<Identity> {
+        if profile.get("binding_verified") == Some(&Value::Bool(false)) {
+            return None;
+        }
         let username = profile.get("username")?.as_str()?.to_string();
         let user_id = match profile.get("user_id").or_else(|| profile.get("id")) {
             Some(Value::String(text)) => text.clone(),

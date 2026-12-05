@@ -653,9 +653,15 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
         return false;
     }
     match (method, parts.as_slice()) {
-        (&Method::GET, ["reports"]) => true,
+        (&Method::GET, ["index" | "reports"]) => true,
         (&Method::PATCH, [id]) => valid_bridge_automation_id(id),
         (&Method::POST, [id, "run"]) => valid_bridge_automation_id(id),
+        (&Method::PATCH, ["owners", segment, "entries", id]) => {
+            crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
+        }
+        (&Method::POST, ["owners", segment, "entries", id, "run"]) => {
+            crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
+        }
         _ => false,
     }
 }
@@ -1332,15 +1338,72 @@ async fn night_add(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     json_response(StatusCode::OK, json!({ "queued": queued, "lines": lines }))
 }
 
-/// `/api/automations/*` (automations.rs): behind the same credentials as `/api/night/*`; the router
-/// already refuses a `watch` device everything but a read.
-async fn automations_route(State(server): State<Arc<Server>>, method: Method, uri: axum::http::Uri, body: axum::body::Bytes) -> Response {
+/// `/api/automations/*` (automations.rs): behind the same credentials as `/api/night/*`; carries
+/// verified caller authority (`Origin`, binding-key, and watch-device restrictions) into the
+/// primary `PairedOwners` provider or local scheduler API.
+async fn automations_route(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let changes = !matches!(method, Method::GET | Method::HEAD);
+    if changes && server.watch_device(&headers) {
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "watch devices cannot modify automations" }));
+    }
+    if changes && !server.addresses.origin_ok(header_str(&headers, header::ORIGIN)) {
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "requests from other sites are refused" }));
+    }
+    let served_account = server.served_account();
+    let caller = if server.owner_session(&headers) {
+        crate::automations::Caller::owner_session(served_account)
+    } else if let Some(device) = auth::device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)) {
+        match device.scope {
+            auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
+            auth::Scope::Control => crate::automations::Caller::control_device(device.id, served_account),
+        }
+    } else if bridge_automations_route(&method, uri.path())
+        && let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION))
+        && !same_owner_token(&server, token)
+        && let Some(identity) = server.verify_served(token).await
+        && identity.is_binding()
+    {
+        crate::automations::Caller::bridge_binding(identity.user_id)
+    } else {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "authentication required" }));
+    };
+
     let query: HashMap<String, String> = uri
         .query()
         .map(form_urlencoded_pairs)
         .unwrap_or_default();
-    let (status, value) = server.automations.answer(method.as_str(), uri.path(), &query, &body);
-    json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), value)
+    let method_str = method.as_str().to_owned();
+    let path_str = uri.path().to_owned();
+    let machine = server.automations.machine().map(str::to_owned);
+    let server_for_task = server.clone();
+    let (status, value) = match tokio::task::spawn_blocking(move || {
+        server_for_task
+            .automations
+            .answer_for_caller(&caller, &method_str, &path_str, &query, &body)
+    })
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => (500, json!({ "error": "automations request failed" })),
+    };
+    let mut response = json_response(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        value,
+    );
+    if let Some(machine) = machine
+        && let Ok(val) = HeaderValue::from_str(&machine)
+    {
+        response
+            .headers_mut()
+            .insert(crate::automations::NODE_ID_HEADER, val);
+    }
+    response
 }
 
 /// `a=b&c=d` into a map, percent-decoded (the keys the automations API reads are plain).

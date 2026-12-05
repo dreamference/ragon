@@ -1,0 +1,972 @@
+//! Production `PairedOwners` primary provider and Web handler registration
+//! (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§3.3, 4.1, 4.3).
+//!
+//! Covers:
+//! 1. Authenticated client -> Primary `ragon web` -> TLS-pinned Owner `ragon web` full lifecycle
+//!    (`create`, `index`/`list`, copied-foreign-entry filtering, `patch`, `run` admission receipt,
+//!    `delete`, primary-local ID `owners`, and unscoped collision/foreign guards).
+//! 2. Per-caller restrictions (`Origin`, `watch` device, phone bridge `binding` key pause/resume/run
+//!    vs prompt-rewrite/create/delete refusal, unauthenticated callers, and cross-account isolation).
+//! 3. Destination/hop authentication, unpaired/removed-node refusal, offline `last_known` views +
+//!    fail-closed dispatch, revoked hop credential refusal, single-shot indeterminate response
+//!    failure (zero retries), and member/local/corrupt `node-advertise.json` fail-closed behavior.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use ragon_automations_sched::Api;
+use ragon_automations_sched::engine::Control;
+use ragon_web_server::automations::{
+    NODE_ID_HEADER, OwnerPairing, install as install_automations, remove_owner_pairing,
+    save_owner_pairing,
+};
+use ragon_web_server::server::{self, Config, Server};
+use ragon_web_server::{auth, tls};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+
+const PRIMARY_HOST: &str = "127.0.0.1:3100";
+const PRIMARY_ORIGIN: &str = "http://127.0.0.1:3100";
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(tag: &str) -> Scratch {
+    let dir = PathBuf::from("/tmp").join(format!("lw-autop6-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Scratch(dir)
+}
+
+fn make_tls_bundle(dir: &Path, dns_name: &str) -> (String, Arc<rustls::ServerConfig>) {
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+    let ca_pem = ca.pem();
+
+    let server_key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(vec![dns_name.to_string()]).unwrap();
+    params
+        .subject_alt_names
+        .push(rcgen::SanType::IpAddress(std::net::Ipv4Addr::LOCALHOST.into()));
+    let cert = params.signed_by(&server_key, &ca).unwrap();
+
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("server.pem"), cert.pem()).unwrap();
+    std::fs::write(dir.join("server.key"), server_key.serialize_pem()).unwrap();
+    let tls_cfg = tls::load(dir).unwrap().expect("TLS config");
+    (ca_pem, tls_cfg)
+}
+
+fn write_node_role(home: &Path, node_id: &str, advert_json: Value) {
+    let cfg = home.join(".config/dreamference");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("node-id"), format!("{node_id}\n")).unwrap();
+    std::fs::write(cfg.join("node-advertise.json"), format!("{advert_json}\n")).unwrap();
+}
+
+fn write_paired_node_record(primary_home: &Path, member_id: &str) {
+    let nodes = primary_home.join(".config/dreamference/nodes");
+    std::fs::create_dir_all(&nodes).unwrap();
+    std::fs::write(
+        nodes.join(format!("{member_id}.json")),
+        format!(
+            "{}\n",
+            json!({
+                "node": member_id,
+                "name": member_id,
+                "user": "ragon",
+                "ssh_port": 22
+            })
+        ),
+    )
+    .unwrap();
+}
+
+fn standalone_create(id: &str, cwd: &Path, node: Option<&str>) -> Value {
+    let mut body = json!({
+        "id": id,
+        "name": format!("Task {id}"),
+        "prompt": "check status",
+        "status": "ACTIVE",
+        "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        "cwds": [cwd.to_string_lossy()],
+    });
+    if let Some(owner) = node {
+        body["sidecar"] = json!({ "node": owner });
+    }
+    body
+}
+
+async fn call_router(
+    server: &Arc<Server>,
+    request: Request<Body>,
+) -> (StatusCode, HeaderMap, Value) {
+    let response = server::router(server.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!({ "_raw": String::from_utf8_lossy(&bytes) }));
+    (status, headers, parsed)
+}
+
+fn authed_req(method: &str, uri: &str, cookie: &str, body: Option<Value>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, PRIMARY_HOST)
+        .header(header::COOKIE, cookie);
+    if !matches!(method, "GET" | "HEAD") {
+        builder = builder.header(header::ORIGIN, PRIMARY_ORIGIN);
+    }
+    match body {
+        Some(val) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(val.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+struct RunningOwner {
+    port: u16,
+    ca_pem: String,
+    server: Arc<Server>,
+    control: Arc<Control>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl RunningOwner {
+    async fn stop(mut self) {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.task.await;
+    }
+}
+
+async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> RunningOwner {
+    let owner_dir = root.join(format!("owner-{node_id}"));
+    let owner_home = owner_dir.join("home");
+    let owner_codex = owner_dir.join("codex");
+    write_node_role(
+        &owner_home,
+        node_id,
+        json!({ "name": node_id, "primary": primary_id }),
+    );
+    let (ca_pem, tls_cfg) = make_tls_bundle(&owner_dir.join("tls"), "localhost");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = Server::new(Config::for_test(&owner_dir, owner_codex.clone(), port)).unwrap();
+    let control = Arc::new(Control::default());
+    let api = Arc::new(Api::open(
+        &owner_codex,
+        node_id,
+        control.clone(),
+        Arc::new(|| {}),
+        Arc::new(|| false),
+    ));
+    assert!(install_automations(&server, &owner_home, api));
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv = server.clone();
+    let task = tokio::spawn(server::serve_with(
+        srv,
+        vec![listener],
+        Some(tls_cfg),
+        async move {
+            let _ = stop_rx.await;
+        },
+    ));
+    RunningOwner {
+        port,
+        ca_pem,
+        server,
+        control,
+        stop: Some(stop_tx),
+        task,
+    }
+}
+
+#[tokio::test]
+async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserves_owners_id() {
+    let scratch = scratch("lifecycle");
+    let repo = scratch.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    // 1. Start member owner `ragon web` over TLS with its own scheduler store and credential.
+    let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
+    let (_owner_dev_id, owner_hop_token) =
+        auth::add_device(&owner.server.config.state_dir, "primary-hop").unwrap();
+
+    // Seed a copied foreign folder on `node-member` claiming `node-other`: `views()` must filter it out!
+    let copied_auto = owner
+        .server
+        .config
+        .codex_home
+        .join("automations/copied-foreign");
+    let copied_sidecar = owner
+        .server
+        .config
+        .codex_home
+        .join("ragon-automations/copied-foreign");
+    std::fs::create_dir_all(&copied_auto).unwrap();
+    std::fs::create_dir_all(&copied_sidecar).unwrap();
+    std::fs::write(
+        copied_auto.join("automation.toml"),
+        format!(
+            "version = 1\nid = \"copied-foreign\"\nkind = \"cron\"\nname = \"Copied\"\nprompt = \"noop\"\nstatus = \"ACTIVE\"\nrrule = \"RRULE:FREQ=DAILY;BYHOUR=6;BYMINUTE=0\"\ncwds = [{:?}]\ncreated_at = 1796000000000\nupdated_at = 1796000000000\n",
+            repo.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    std::fs::write(copied_sidecar.join("ragon.toml"), "node = \"node-other\"\n").unwrap();
+
+    // 2. Start primary `ragon web` with separate client device credential + authorized pairing.
+    let primary_dir = scratch.0.join("primary");
+    let primary_home = primary_dir.join("home");
+    let primary_codex = primary_dir.join("codex");
+    write_node_role(
+        &primary_home,
+        "node-primary",
+        json!({ "name": "Primary", "auth": "primary" }),
+    );
+    write_paired_node_record(&primary_home, "node-member");
+
+    let primary = Server::new(Config::for_test(&primary_dir, primary_codex.clone(), 3100)).unwrap();
+    let primary_api = Arc::new(Api::open(
+        &primary_codex,
+        "node-primary",
+        Arc::default(),
+        Arc::new(|| {}),
+        Arc::new(|| false),
+    ));
+    assert!(install_automations(&primary, &primary_home, primary_api));
+
+    let (_client_dev_id, client_token) =
+        auth::add_device(&primary.config.state_dir, "laptop-client").unwrap();
+    let client_cookie = format!("ragon_device={client_token}");
+
+    // Client credential must NOT authenticate directly against `node-member`.
+    let wrong_hop = OwnerPairing {
+        owner: "node-member".into(),
+        url: format!("https://localhost:{}", owner.port),
+        device_cookie: client_cookie.clone(),
+        ca_pem: Some(owner.ca_pem.clone()),
+        account_id: None,
+        require_node_pairing: Some(true),
+    };
+    save_owner_pairing(&primary.config.state_dir, &wrong_hop).unwrap();
+    let (bad_status, _, _) = call_router(
+        &primary,
+        authed_req("GET", "/api/automations/index", &client_cookie, None),
+    )
+    .await;
+    assert_eq!(bad_status, StatusCode::BAD_GATEWAY);
+
+    // Install valid owner hop pairing with dedicated `owner_hop_token` and pinned CA.
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "node-member".into(),
+            url: format!("https://localhost:{}", owner.port),
+            device_cookie: format!("ragon_device={owner_hop_token}"),
+            ca_pem: Some(owner.ca_pem.clone()),
+            account_id: None,
+            require_node_pairing: Some(true),
+        },
+    )
+    .unwrap();
+
+    // 3. Create automation on `node-member` through primary's owner-scoped route.
+    let (status, headers, created) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations/owners/node-member/entries",
+            &client_cookie,
+            Some(standalone_create("srv-task", &repo, Some("node-member"))),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(headers[NODE_ID_HEADER], "node-primary");
+    assert_eq!(created["automation"]["id"], "srv-task");
+    assert_eq!(created["automation"]["owner"], "node-member");
+    assert_eq!(created["automation"]["foreign"], true);
+    assert!(
+        owner
+            .server
+            .config
+            .codex_home
+            .join("automations/srv-task/automation.toml")
+            .is_file()
+    );
+    assert!(
+        !primary_codex
+            .join("automations/srv-task/automation.toml")
+            .exists()
+    );
+
+    // 4. Primary index merges primary + verified `node-member` views and filters `copied-foreign`.
+    let (status, _, index) = call_router(
+        &primary,
+        authed_req("GET", "/api/automations/index", &client_cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{index}");
+    assert_eq!(index["machine"], "node-primary");
+    let ids: Vec<&str> = index["automations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["srv-task"], "copied-foreign must be filtered: {index}");
+    assert_eq!(index["automations"][0]["owner"], "node-member");
+    assert_eq!(index["automations"][0]["foreign"], true);
+
+    // 5. Unscoped mutations on primary for `srv-task` fail closed with 409 `owned by node-member`.
+    for (method, path, body) in [
+        ("PATCH", "/api/automations/srv-task", Some(json!({ "status": "PAUSED" }))),
+        ("POST", "/api/automations/srv-task/run", Some(json!({}))),
+        ("DELETE", "/api/automations/srv-task", None),
+    ] {
+        let (st, _, res) =
+            call_router(&primary, authed_req(method, path, &client_cookie, body)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{method} {path}: {res}");
+        assert_eq!(res["error"], "owned by node-member");
+    }
+
+    // 6. Owner-scoped PATCH, manual RUN admission (`request_run` -> 202 receipt), and primary-local ID `owners`.
+    let (st, _, patched) = call_router(
+        &primary,
+        authed_req(
+            "PATCH",
+            "/api/automations/owners/node-member/entries/srv-task",
+            &client_cookie,
+            Some(json!({ "name": "Updated member task" })),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{patched}");
+    assert_eq!(patched["automation"]["file"]["name"], "Updated member task");
+
+    let (st, _, run_res) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations/owners/node-member/entries/srv-task/run",
+            &client_cookie,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{run_res}");
+    assert_eq!(run_res["accepted"], true);
+    let run_id = run_res["run_id"].as_str().unwrap();
+    assert!(run_id.starts_with("run-"));
+    assert_eq!(owner.control.take_requested(), vec![("srv-task".to_string(), run_id.to_string())]);
+
+    // Primary-local automation with valid ID `owners` coexists with `/owners/<peer>/entries/...`.
+    let (st, _, _) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations",
+            &client_cookie,
+            Some(standalone_create("owners", &repo, Some("node-primary"))),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _, local_owners_run) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations/owners/run",
+            &client_cookie,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{local_owners_run}");
+    assert_eq!(local_owners_run["accepted"], true);
+
+    // 7. Offline owner serves `last_known` views on index read, and fails closed 503 on dispatch!
+    owner.stop().await;
+    let (st, _, offline_index) = call_router(
+        &primary,
+        authed_req("GET", "/api/automations/index", &client_cookie, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{offline_index}");
+    assert!(
+        offline_index["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == "srv-task" && v["owner"] == "node-member")
+    );
+    let (st, _, offline_run) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations/owners/node-member/entries/srv-task/run",
+            &client_cookie,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{offline_run}");
+
+    // 8. Removing `<home>/.config/dreamference/nodes/node-member.json` immediately unpairs `node-member`
+    //    (evicts `last_known` cache and fails closed 403 on dispatch).
+    std::fs::remove_file(primary_home.join(".config/dreamference/nodes/node-member.json")).unwrap();
+    let (st, _, unpaired_index) = call_router(
+        &primary,
+        authed_req("GET", "/api/automations/index", &client_cookie, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !unpaired_index["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == "srv-task")
+    );
+    let (st, _, unpaired_create) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations/owners/node-member/entries",
+            &client_cookie,
+            Some(standalone_create("another", &repo, Some("node-member"))),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{unpaired_create}");
+}
+
+#[tokio::test]
+async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_without_retry() {
+    let scratch = scratch("security");
+    let repo = scratch.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    // Stand-in accounts server for binding-key verification (`sk-ragon-bk1` = user `7` bound,
+    // `sk-ragon-unbound` = `binding_verified: false`).
+    let acct_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let acct_addr = acct_listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = acct_listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let (status, body) = if text.contains("Authorization: Bearer sk-ragon-bk1") {
+                    (
+                        200,
+                        json!({
+                            "username": "ann",
+                            "user_id": "7",
+                            "role": "admin",
+                            "key_name": "bridge-0123456789abcdef",
+                            "binding_verified": true
+                        }),
+                    )
+                } else if text.contains("Authorization: Bearer sk-ragon-unbound") {
+                    (
+                        200,
+                        json!({
+                            "username": "ann",
+                            "user_id": "7",
+                            "role": "admin",
+                            "key_name": "bridge-0123456789abcdef",
+                            "binding_verified": false
+                        }),
+                    )
+                } else {
+                    (401, json!({ "error": "invalid_token" }))
+                };
+                let payload = body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let owner = spawn_https_owner(&scratch.0, "node-member", "node-primary").await;
+    let (owner_dev_id, owner_hop_token) =
+        auth::add_device(&owner.server.config.state_dir, "primary-hop").unwrap();
+
+    // Member/secondary `ragon web` must fail closed on `/api/automations/index`, `/owners/...`, and foreign creates.
+    let owner_cookie = format!("ragon_device={owner_hop_token}");
+    let owner_req = |method: &str, uri: &str, body: Option<Value>| {
+        let host = format!("127.0.0.1:{}", owner.port);
+        let origin = format!("http://{host}");
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::COOKIE, &owner_cookie);
+        if method != "GET" {
+            b = b.header(header::ORIGIN, origin);
+        }
+        match body {
+            Some(v) => b
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    };
+    assert_eq!(
+        call_router(&owner.server, owner_req("GET", "/api/automations/index", None))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call_router(
+            &owner.server,
+            owner_req(
+                "POST",
+                "/api/automations/owners/other/entries",
+                Some(standalone_create("x", &repo, Some("other")))
+            )
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call_router(
+            &owner.server,
+            owner_req(
+                "POST",
+                "/api/automations",
+                Some(standalone_create("foreign-on-member", &repo, Some("node-primary")))
+            )
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+
+    // Primary setup serving account `7`.
+    let primary_dir = scratch.0.join("primary");
+    let primary_home = primary_dir.join("home");
+    let primary_codex = primary_dir.join("codex");
+    write_node_role(
+        &primary_home,
+        "node-primary",
+        json!({ "name": "Primary", "auth": "primary" }),
+    );
+    let mut cfg = Config::for_test(&primary_dir, primary_codex.clone(), 3100);
+    cfg.accounts_addr = acct_addr;
+    let primary = Server::new(cfg).unwrap();
+    std::fs::write(
+        primary.config.state_dir.join("served-account.json"),
+        r#"{"user_id":"7","username":"ann"}"#,
+    )
+    .unwrap();
+    let primary_api = Arc::new(Api::open(
+        &primary_codex,
+        "node-primary",
+        Arc::default(),
+        Arc::new(|| {}),
+        Arc::new(|| false),
+    ));
+    assert!(install_automations(&primary, &primary_home, primary_api));
+
+    let (_, ctl_tok) = auth::add_device(&primary.config.state_dir, "ctl-laptop").unwrap();
+    let ctl_cookie = format!("ragon_device={ctl_tok}");
+    let (watch_id, watch_tok) = auth::add_device(&primary.config.state_dir, "watch-tablet").unwrap();
+    auth::set_scope(&primary.config.state_dir, &watch_id, auth::Scope::Watch).unwrap();
+    let watch_cookie = format!("ragon_device={watch_tok}");
+
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "node-member".into(),
+            url: format!("https://localhost:{}", owner.port),
+            device_cookie: format!("ragon_device={owner_hop_token}"),
+            ca_pem: Some(owner.ca_pem.clone()),
+            account_id: Some("7".into()),
+            require_node_pairing: Some(false),
+        },
+    )
+    .unwrap();
+
+    // Create `peer-job` on `node-member` via control device.
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req(
+                "POST",
+                "/api/automations/owners/node-member/entries",
+                &ctl_cookie,
+                Some(standalone_create("peer-job", &repo, Some("node-member"))),
+            ),
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+
+    // Unauthenticated & bad Origin requests fail closed before touching `PairedOwners`.
+    let unauth = Request::builder()
+        .method("GET")
+        .uri("/api/automations/index")
+        .header(header::HOST, PRIMARY_HOST)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call_router(&primary, unauth).await.0, StatusCode::UNAUTHORIZED);
+
+    let bad_origin = Request::builder()
+        .method("POST")
+        .uri("/api/automations/owners/node-member/entries/peer-job/run")
+        .header(header::HOST, PRIMARY_HOST)
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::COOKIE, &ctl_cookie)
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(call_router(&primary, bad_origin).await.0, StatusCode::FORBIDDEN);
+
+    // Watch device can read index, cannot mutate or run on owner.
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req("GET", "/api/automations/index", &watch_cookie, None)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req(
+                "POST",
+                "/api/automations/owners/node-member/entries/peer-job/run",
+                &watch_cookie,
+                Some(json!({})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Binding key: unbound key refused 401; bound key (`sk-ragon-bk1`) can pause/resume/run on owner,
+    // but CANNOT rewrite prompt, create, or delete on owner!
+    let bearer_req = |method: &str, uri: &str, token: &str, body: Option<Value>| {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, PRIMARY_HOST)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if method != "GET" {
+            b = b.header(header::ORIGIN, PRIMARY_ORIGIN);
+        }
+        match body {
+            Some(v) => b
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    };
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req("GET", "/api/automations/index", "sk-ragon-unbound", None)
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "PATCH",
+                "/api/automations/owners/node-member/entries/peer-job",
+                "sk-ragon-bk1",
+                Some(json!({ "status": "PAUSED" })),
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "PATCH",
+                "/api/automations/owners/node-member/entries/peer-job",
+                "sk-ragon-bk1",
+                Some(json!({ "status": "ACTIVE" })),
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "PATCH",
+                "/api/automations/owners/node-member/entries/peer-job",
+                "sk-ragon-bk1",
+                Some(json!({ "prompt": "hijacked prompt" })),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "POST",
+                "/api/automations/owners/node-member/entries/peer-job/run",
+                "sk-ragon-bk1",
+                Some(json!({})),
+            )
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "POST",
+                "/api/automations/owners/node-member/entries",
+                "sk-ragon-bk1",
+                Some(standalone_create("bridge-create", &repo, Some("node-member"))),
+            )
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "DELETE",
+                "/api/automations/owners/node-member/entries/peer-job",
+                "sk-ragon-bk1",
+                None,
+            )
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Cross-account isolation: pairing bound to account `8` is invisible & forbidden to account `7`.
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "node-member".into(),
+            url: format!("https://localhost:{}", owner.port),
+            device_cookie: format!("ragon_device={owner_hop_token}"),
+            ca_pem: Some(owner.ca_pem.clone()),
+            account_id: Some("8".into()),
+            require_node_pairing: Some(false),
+        },
+    )
+    .unwrap();
+    let (_, _, acct_filtered) = call_router(
+        &primary,
+        authed_req("GET", "/api/automations/index", &ctl_cookie, None),
+    )
+    .await;
+    assert!(acct_filtered["automations"].as_array().unwrap().is_empty());
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req(
+                "POST",
+                "/api/automations/owners/node-member/entries",
+                &ctl_cookie,
+                Some(standalone_create("denied-acct", &repo, Some("node-member"))),
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Wrong TLS CA pin fails closed with 502.
+    let (other_ca_pem, _) = make_tls_bundle(&scratch.0.join("other-ca"), "localhost");
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "node-member".into(),
+            url: format!("https://localhost:{}", owner.port),
+            device_cookie: format!("ragon_device={owner_hop_token}"),
+            ca_pem: Some(other_ca_pem),
+            account_id: Some("7".into()),
+            require_node_pairing: Some(false),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req(
+                "POST",
+                "/api/automations/owners/node-member/entries",
+                &ctl_cookie,
+                Some(standalone_create("wrong-ca", &repo, Some("node-member"))),
+            )
+        )
+        .await
+        .0,
+        StatusCode::BAD_GATEWAY
+    );
+
+    // Restore CA pin, then revoke hop device on owner -> dispatch relays 401 fail-closed!
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "node-member".into(),
+            url: format!("https://localhost:{}", owner.port),
+            device_cookie: format!("ragon_device={owner_hop_token}"),
+            ca_pem: Some(owner.ca_pem.clone()),
+            account_id: Some("7".into()),
+            require_node_pairing: Some(false),
+        },
+    )
+    .unwrap();
+    auth::revoke_device_by_id(&owner.server.config.state_dir, &owner_dev_id).unwrap();
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req(
+                "POST",
+                "/api/automations/owners/node-member/entries",
+                &ctl_cookie,
+                Some(standalone_create("revoked-hop", &repo, Some("node-member"))),
+            )
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    owner.stop().await;
+    remove_owner_pairing(&primary.config.state_dir, "node-member").unwrap();
+
+    // Indeterminate responses (disconnect, truncated Content-Length, incomplete chunked trailer,
+    // missing x-ragon-node-id) MUST fail closed with 502 and send ONCE (attempts == 1, zero retries).
+    let replies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(vec![
+        // 1. Immediate EOF after reading request
+        Vec::new(),
+        // 2. Truncated Content-Length 202
+        b"HTTP/1.1 202 Accepted\r\nx-ragon-node-id: flaky-owner\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{\"accepted\":true,\"run_id\":\"r1\"}".to_vec(),
+        // 3. Truncated chunked 202 (missing final CRLF after trailer)
+        b"HTTP/1.1 202 Accepted\r\nx-ragon-node-id: flaky-owner\r\nTransfer-Encoding: chunked\r\n\r\n1f\r\n{\"accepted\":true,\"run_id\":\"r1\"}\r\n0\r\nX-Test: 1\r\n".to_vec(),
+        // 4. Complete 201 missing x-ragon-node-id destination header
+        b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 55\r\n\r\n{\"automation\":{\"id\":\"t\",\"owner\":\"flaky-owner\"}}".to_vec(),
+    ]));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let flaky_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let flaky_port = flaky_listener.local_addr().unwrap().port();
+    let replies_bg = replies.clone();
+    let attempts_bg = attempts.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = flaky_listener.accept().await else {
+                return;
+            };
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+            let next = replies_bg.lock().unwrap().remove(0);
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let _ = s.read(&mut req_buf).await;
+                if !next.is_empty() {
+                    let _ = s.write_all(&next).await;
+                }
+            });
+        }
+    });
+
+    save_owner_pairing(
+        &primary.config.state_dir,
+        &OwnerPairing {
+            owner: "flaky-owner".into(),
+            url: format!("http://127.0.0.1:{flaky_port}"),
+            device_cookie: "ragon_device=loopback-hop".into(),
+            ca_pem: None,
+            account_id: Some("7".into()),
+            require_node_pairing: Some(false),
+        },
+    )
+    .unwrap();
+
+    for expected_attempts in 1..=4 {
+        let (st, _, res) = call_router(
+            &primary,
+            authed_req(
+                "POST",
+                "/api/automations/owners/flaky-owner/entries",
+                &ctl_cookie,
+                Some(standalone_create("once-only", &repo, Some("flaky-owner"))),
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_GATEWAY, "attempt {expected_attempts}: {res}");
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            expected_attempts,
+            "dispatch must never retry an indeterminate response"
+        );
+    }
+
+    // Corrupt `node-advertise.json` fails closed with 503.
+    std::fs::write(
+        primary_home.join(".config/dreamference/node-advertise.json"),
+        "{not-json",
+    )
+    .unwrap();
+    assert_eq!(
+        call_router(
+            &primary,
+            authed_req("GET", "/api/automations", &ctl_cookie, None)
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}

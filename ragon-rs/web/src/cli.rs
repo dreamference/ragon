@@ -676,7 +676,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
                 server::user_airgap_level().level == ragon_airgapped::Level::On
             }),
         );
-        server.automations.install(ragon_automations_sched::serve::web_handler(api));
+        crate::automations::install(&server, &environment.home, api);
         spawn_gated_scheduler(
             prepared,
             environment.ragon.clone(),
