@@ -575,14 +575,7 @@ impl SnapshotStore {
         let id = self.draft_baseline(&meta, task_id, &rel)?.ok_or_else(|| {
             UndoError::UnsafeFolder("draft needs an available task baseline and a new path".into())
         })?;
-        let mut file = self.workspace.create_new(&rel)?;
-        write(&mut file)?;
-        let stamp = workspace::Stamp::for_file(&file)?;
-        if self.workspace.draft_stamp(&rel)? != Some(stamp) {
-            return Err(UndoError::UnsafeFolder(
-                "draft changed before its creation could be recorded".into(),
-            ));
-        }
+        let stamp = self.workspace.create_draft(&self.store_dir, &rel, write)?;
         meta.drafts.retain(|d| d.path != rel.as_bytes());
         meta.drafts.push(DraftReceipt {
             baseline: id,

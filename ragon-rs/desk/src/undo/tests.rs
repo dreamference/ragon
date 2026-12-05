@@ -606,13 +606,29 @@ fn symlinks_and_fifos_inside_folder_never_write_or_delete_outside_or_hang() {
     std::os::unix::fs::symlink(&outside_leaf, fx.folder.join("leaf.txt")).unwrap();
     std::os::unix::fs::symlink(&outside_leaf, fx.folder.join("added_link")).unwrap();
 
-    let fifo_path = fx.folder.join("blocking.fifo");
+    let surplus = fx.folder.join("surplus");
+    fs::create_dir(&surplus).unwrap();
+    let fifo_path = surplus.join("blocking.fifo");
     let c_fifo = CString::new(fifo_path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `c_fifo` is a valid NUL-terminated path inside the test's temp directory.
     assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
 
-    // Taking a snapshot and undoing must neither block on the FIFO nor write/unlink outside `fx.folder`.
-    store.undo_at(UndoTarget::Latest, 101).unwrap();
+    use std::os::unix::fs::FileTypeExt;
+    let live = fx.folder.join("a-live");
+    fs::write(&live, b"preserve").unwrap();
+    let err = store.undo_at(UndoTarget::Latest, 101).unwrap_err();
+    assert!(err.to_string().contains("special entry"));
+    assert!(fs::symlink_metadata(&fifo_path).unwrap().file_type().is_fifo());
+    assert_eq!(fs::read(&live).unwrap(), b"preserve");
+    assert_eq!(fs::read_link(fx.folder.join("sub")).unwrap(), outside_dir);
+    assert_eq!(fs::read_link(fx.folder.join("leaf.txt")).unwrap(), outside_leaf);
+    assert_eq!(fs::read_link(fx.folder.join("added_link")).unwrap(), outside_leaf);
+    let history = store.list().unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().any(|r| r.id == 2 && r.kind == SnapshotKind::BeforeUndo));
+
+    fs::remove_file(&fifo_path).unwrap();
+    store.undo_at(UndoTarget::Change(1), 102).unwrap();
 
     assert_eq!(fs::read_to_string(&outside_victim).unwrap(), "OUTSIDE_DIR_SAFE\n");
     assert_eq!(fs::read_to_string(&outside_leaf).unwrap(), "OUTSIDE_LEAF_SAFE\n");
@@ -627,12 +643,46 @@ fn symlinks_and_fifos_inside_folder_never_write_or_delete_outside_or_hang() {
     assert!(leaf_meta.is_file() && !leaf_meta.file_type().is_symlink());
     assert_eq!(fs::read_to_string(fx.folder.join("leaf.txt")).unwrap(), "LEAF_V1\n");
     assert!(!fx.folder.join("added_link").exists());
-    assert!(fs::symlink_metadata(&fifo_path).is_err());
+    assert!(!surplus.exists());
+    store.undo_at(UndoTarget::Change(2), 103).unwrap();
+    assert_eq!(fs::read(&live).unwrap(), b"preserve");
+    assert_eq!(fs::read_link(fx.folder.join("leaf.txt")).unwrap(), outside_leaf);
 }
 
 fn create_draft(fx: &Fixture, store: &SnapshotStore, task: &str, name: &str, bytes: &[u8]) {
     let path = fx.folder.join(name);
     store.create_task_draft(task, &path, |file| file.write_all(bytes)).unwrap();
+}
+
+#[test]
+fn trusted_draft_stays_private_until_its_parent_is_reverified() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let section = fx.folder.join("section");
+    let destination = section.join("new");
+    let moved = fx.user_home.join("moved");
+    fs::create_dir(&section).unwrap();
+    store.snapshot_at(Some("draft-task"), None, 1).unwrap();
+    assert!(store.create_task_draft("draft-task", &destination, |file| {
+        file.write_all(b"private bytes")?;
+        assert!(!destination.exists());
+        fs::rename(&section, &moved)?;
+        fs::create_dir(&section)
+    }).is_err());
+    assert!(!destination.exists());
+    assert!(!moved.join("new").exists());
+    assert!(!store.is_made_in_task("draft-task", &destination).unwrap());
+
+    let top = fx.folder.join("top");
+    let mut retained = None;
+    store.create_task_draft("draft-task", &top, |file| {
+        file.write_all(b"published")?;
+        retained = Some(file.try_clone()?);
+        Ok(())
+    }).unwrap();
+    retained.unwrap().write_all(b"later").unwrap();
+    assert_eq!(fs::read(top).unwrap(), b"published");
+
 }
 
 #[test]
@@ -1116,6 +1166,8 @@ fn cross_filesystem_store_stages_beside_selected_folder_and_restores_nested_tree
     }
     let used_cross_fs = alt_tmp.is_some();
     let workspace_parent_tmp = alt_tmp.unwrap_or_else(|| tempfile::tempdir().unwrap());
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(workspace_parent_tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let desk_folder = workspace_parent_tmp.path().join("desk-folder");
     fs::create_dir_all(desk_folder.join("sub/nested")).unwrap();
     fs::create_dir_all(desk_folder.join("sub/empty")).unwrap();
@@ -1251,6 +1303,7 @@ fn provenance_requires_a_matching_task_creation_receipt_and_live_identity() {
         f.write_all(b"partial")?;
         Err(io::Error::other("fixture write interrupted"))
     }).is_err());
+    assert!(!interrupted.exists());
     assert!(!reopened.is_made_in_task("a", &interrupted).unwrap());
     let replacement = fx.folder.join("replacement");
     fs::write(&replacement, b"new owner").unwrap();
