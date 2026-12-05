@@ -97,6 +97,15 @@ impl ApiClient {
         })
     }
 
+    pub(crate) fn request_index(&mut self) -> Result<HttpReply, String> {
+        let reply = self.request("GET", "/api/automations/index", None)?;
+        if reply.status == 404 {
+            // Older primaries expose their index at the collection URL.
+            return self.request("GET", "/api/automations", None);
+        }
+        Ok(reply)
+    }
+
     /// Address a mutation through the authenticated primary index. The unscoped
     /// collection on a legacy scheduler belongs exclusively to its own machine.
     pub fn request_owner(
@@ -106,7 +115,7 @@ impl ApiClient {
         expected_owner: Option<&str>,
         body: Option<&Value>,
     ) -> Result<HttpReply, String> {
-        let index = self.request("GET", "/api/automations", None)?;
+        let index = self.request_index()?;
         if index.status != 200 {
             return Err(format!("primary ownership lookup failed (HTTP {})", index.status));
         }
@@ -134,13 +143,7 @@ impl ApiClient {
             };
             let (owner, view) = ragon_automations_sched::api::indexed_automation(&index.body, id)
                 .map_err(|err| err.body["error"].as_str().unwrap_or("ownership lookup failed").to_owned())?;
-            if (owner == machine && view.get("foreign").and_then(Value::as_bool) == Some(true))
-                || view
-                    .get("sidecar")
-                    .and_then(|s| s.get("node"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|node| node != owner)
-            {
+            if owner == machine && view.get("foreign").and_then(Value::as_bool) == Some(true) {
                 return Err("primary index reported inconsistent automation ownership".into());
             }
             if expected_owner.is_some_and(|expected| expected != owner) {
@@ -586,9 +589,11 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
                     return Err("malformed chunk trailer".into());
                 };
                 let name = &trailer_line[..colon];
+                let value = &trailer_line[colon + 1..];
+                // RFC 9110 §§5.1 and 5.5, including the surrounding OWS in RFC 9112.
                 if name.is_empty()
-                    || name.iter().any(|&b| b <= b' ' || b >= 0x7f)
-                    || trailer_line[colon + 1..].iter().any(|&b| b == b'\r' || b == b'\n' || b == 0)
+                    || !name.iter().all(|&b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b))
+                    || !value.iter().all(|&b| matches!(b, b'\t' | b' '..=b'~' | 0x80..=0xff))
                 {
                     return Err("malformed chunk trailer".into());
                 }
@@ -713,6 +718,21 @@ mod tests {
         .unwrap();
         let disk_err = ApiClient::primary(&env).err().unwrap();
         assert!(!disk_err.contains("private-fixture"), "{disk_err}");
+    }
+
+    #[test]
+    fn chunked_trailers_validate_field_names_and_value_octets() {
+        let valid = b"1\r\na\r\n0\r\nAz09!#$%&'*+-.^`_|~: \tvisible\t\x80\xff \r\nEmpty:\r\n\r\n";
+        assert_eq!(decode_chunked(valid).unwrap(), b"a");
+
+        for &octet in b"()<>@,;\\\"/[]?={} \t\x00\x7f\x80" {
+            let trailer = [b"0\r\nX".as_slice(), &[octet], b"Trace: value\r\n\r\n"].concat();
+            assert_eq!(decode_chunked(&trailer).unwrap_err(), "malformed chunk trailer");
+        }
+        for octet in (0x00..=0x1f).filter(|&b| b != b'\t').chain([0x7f]) {
+            let trailer = [b"0\r\nX-Trace: a".as_slice(), &[octet], b"b\r\n\r\n"].concat();
+            assert_eq!(decode_chunked(&trailer).unwrap_err(), "malformed chunk trailer");
+        }
     }
 
     #[test]

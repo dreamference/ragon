@@ -91,8 +91,7 @@ pub fn indexed_automation<'a>(index: &'a Value, id: &str) -> Result<(&'a str, &'
         || view
             .get("sidecar")
             .and_then(|sidecar| sidecar.get("node"))
-            .and_then(Value::as_str)
-            .is_some_and(|node| node != owner)
+            .is_some_and(|node| !node.is_null() && node.as_str() != Some(owner))
     {
         return Err(error(409, "automation ownership is ambiguous"));
     }
@@ -192,7 +191,7 @@ impl Api {
             split
         };
         match (method, parts.as_slice()) {
-            ("GET", []) => Some(self.primary_index(peers)),
+            ("GET", [] | ["index"]) => Some(self.primary_index(peers)),
             ("POST", []) => {
                 if let Ok(value) = serde_json::from_slice::<Value>(body)
                     && let Some(node) = value.get("sidecar").and_then(|sidecar| sidecar.get("node"))

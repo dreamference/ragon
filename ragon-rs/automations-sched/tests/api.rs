@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ragon_automations::{AutomationStore, RunRecord};
-use ragon_automations_sched::api::PairedOwners;
+use ragon_automations_sched::api::{PairedOwners, indexed_automation};
 use ragon_automations_sched::engine::Control;
 use ragon_automations_sched::{Api, ApiResponse};
 use serde_json::{Value, json};
@@ -277,6 +277,35 @@ impl PairedOwners for StubPeers {
 fn call_primary(rig: &Rig, peers: &dyn PairedOwners, method: &str, path: &str, body: Value) -> ApiResponse {
     let bytes = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
     rig.api.handle_primary(peers, method, path, &HashMap::new(), &bytes, NOW).expect("an automations route")
+}
+
+#[test]
+fn primary_index_rejects_non_string_nodes_and_accepts_legacy_records() {
+    let rig = rig();
+    for node in [json!(123), json!(false), json!([]), json!({})] {
+        let peers = StubPeers::new(vec![json!({
+            "id": "peer-job", "owner": "box-b", "sidecar": {"node": node},
+        })]);
+        let index = call_primary(&rig, &peers, "GET", "/api/automations/index", Value::Null);
+        assert_eq!(index.status, 200);
+        let err = indexed_automation(&index.body, "peer-job").unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(err.body["error"], "automation ownership is ambiguous");
+        for path in [
+            "/api/automations/peer-job/run",
+            "/api/automations/owners/box-b/entries/peer-job/run",
+        ] {
+            let res = call_primary(&rig, &peers, "POST", path, json!({}));
+            assert_eq!(res.status, 409, "{path}: {:?}", res.body);
+            assert_eq!(res.body["error"], "automation ownership is ambiguous");
+        }
+        assert!(peers.dispatched.lock().unwrap().is_empty());
+    }
+
+    for sidecar in [json!({"node": "box-a"}), json!({"node": null}), json!({})] {
+        let index = json!({"automations": [{"id": "local", "owner": "box-a", "sidecar": sidecar}]});
+        assert_eq!(indexed_automation(&index, "local").unwrap().0, "box-a");
+    }
 }
 
 #[test]

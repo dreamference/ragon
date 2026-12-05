@@ -736,26 +736,24 @@ fn manual_run_requires_a_single_scheduler_admission() {
     // Every fixture consumes the submitted POST, then refuses, disconnects, or
     // returns an incomplete acceptance. No retry or offline run may follow.
     let receipt_json = r#"{"accepted":true,"run_id":"run-truncated"}"#;
-    let chunked_trunc_zero = format!(
+    let chunked_receipt = format!(
         "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{receipt_json}\r\n0\r\n",
         receipt_json.len()
     );
-    let chunked_trunc_trailer = format!(
-        "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{receipt_json}\r\n0\r\nX-Checksum: partial\r\n",
-        receipt_json.len()
-    );
     for (response, reason) in [
-        ("HTTP/1.1 401 Unauthorized\r\n\r\n", "401"),
-        ("HTTP/1.1 403 Forbidden\r\n\r\n", "403"),
-        ("HTTP/1.1 409 Conflict\r\n\r\n", "409"),
-        ("HTTP/1.1 503 Unavailable\r\n\r\n", "503"),
-        ("", "malformed"),
-        ("HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\n{}", "length"),
-        ("HTTP/1.1 202 Accepted\r\n\r\n{}", "receipt"),
-        (chunked_trunc_zero.as_str(), "truncated"),
-        (chunked_trunc_trailer.as_str(), "truncated"),
+        (b"HTTP/1.1 401 Unauthorized\r\n\r\n".to_vec(), "401"),
+        (b"HTTP/1.1 403 Forbidden\r\n\r\n".to_vec(), "403"),
+        (b"HTTP/1.1 409 Conflict\r\n\r\n".to_vec(), "409"),
+        (b"HTTP/1.1 503 Unavailable\r\n\r\n".to_vec(), "503"),
+        (Vec::new(), "malformed"),
+        (b"HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\n{}".to_vec(), "length"),
+        (b"HTTP/1.1 202 Accepted\r\n\r\n{}".to_vec(), "receipt"),
+        (chunked_receipt.as_bytes().to_vec(), "truncated"),
+        ([chunked_receipt.as_bytes(), b"X-Checksum: partial\r\n"].concat(), "truncated"),
+        ([chunked_receipt.as_bytes(), b"X(Check): value\r\n\r\n"].concat(), "malformed chunk trailer"),
+        ([chunked_receipt.as_bytes(), b"X-Checksum: a\x7fb\r\n\r\n"].concat(), "malformed chunk trailer"),
+        ([chunked_receipt.as_bytes(), b"X-Checksum: a\x0bb\r\n\r\n"].concat(), "malformed chunk trailer"),
     ] {
-        let wire_response = response.to_owned();
         let listener = TcpListener::bind((loopback, 0)).unwrap();
         h.env.local_web_port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
@@ -772,7 +770,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
             let mut body = [0; 2];
             reader.read_exact(&mut body).unwrap();
             assert_eq!(&body, b"{}");
-            stream.write_all(wire_response.as_bytes()).unwrap();
+            stream.write_all(&response).unwrap();
             stream.shutdown(std::net::Shutdown::Write).unwrap();
             listener.set_nonblocking(true).unwrap();
             listener
@@ -788,10 +786,13 @@ fn manual_run_requires_a_single_scheduler_admission() {
 
     // A chunked 202 with complete trailer section and terminating empty line succeeds once.
     let ok_receipt = r#"{"accepted":true,"run_id":"run-chunked-ok"}"#;
-    let chunked_complete = format!(
-        "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ok_receipt}\r\n0\r\nX-Checksum: complete\r\n\r\n",
-        ok_receipt.len()
-    );
+    let chunked_complete = [
+        format!(
+            "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ok_receipt}\r\n0\r\n",
+            ok_receipt.len()
+        ).as_bytes(),
+        b"X-Checksum: \tcomplete\t\x80\xff\r\n\r\n",
+    ].concat();
     let listener = TcpListener::bind((loopback, 0)).unwrap();
     h.env.local_web_port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
@@ -806,7 +807,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
         let mut body = [0; 2];
         reader.read_exact(&mut body).unwrap();
         assert_eq!(&body, b"{}");
-        stream.write_all(chunked_complete.as_bytes()).unwrap();
+        stream.write_all(&chunked_complete).unwrap();
         stream.shutdown(std::net::Shutdown::Write).unwrap();
     });
     let chunked_ok = h.run(&["run", "local-job", "--json"]);
@@ -879,11 +880,42 @@ fn legacy_primary_never_receives_an_unscoped_foreign_create() {
     ]);
     assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
     assert_eq!(*calls.lock().unwrap(), vec![
+        ("GET".into(), "/api/automations/index".into()),
         ("GET".into(), "/api/automations".into()),
         ("POST".into(), "/api/automations/owners/other/entries".into()),
     ]);
     assert!(client.store().load("foreign").is_err());
     assert!(local.store().load("foreign").is_err());
+}
+
+#[test]
+fn malformed_primary_index_node_blocks_mutations() {
+    let mut client = Harness::new();
+    client.env.api_cookie = Some("ragon_device=client-fixture".into());
+    for node in [json!(123), json!({"name": "primary"})] {
+        let index = json!({
+            "machine": "primary",
+            "automations": [{
+                "id": "indexed-job", "owner": "primary", "foreign": false,
+                "sidecar": {"node": node},
+            }],
+        });
+        let (port, calls) = spawn_http_fixture(
+            "ragon_device=client-fixture",
+            move |method, path, _| {
+                assert_eq!((method, path), ("GET", "/api/automations/index"));
+                ApiResponse { status: 200, body: index.clone() }
+            },
+        );
+        client.env.primary_api_url = Some(format!("http://{}:{port}", std::net::Ipv4Addr::LOCALHOST));
+        for verb in ["pause", "rm", "run"] {
+            calls.lock().unwrap().clear();
+            let result = client.run(&[verb, "indexed-job"]);
+            assert_eq!(result.exit_code, 1, "{verb}: {}", result.stdout);
+            assert!(result.stderr.contains("ownership is ambiguous"), "{verb}: {}", result.stderr);
+            assert_eq!(*calls.lock().unwrap(), vec![("GET".into(), "/api/automations/index".into())]);
+        }
+    }
 }
 
 fn exercise_foreign_owner(third_machine: bool) {

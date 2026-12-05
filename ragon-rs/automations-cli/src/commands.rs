@@ -735,7 +735,7 @@ fn edit_foreign(env: &Environment, id: &str, known_owner: Option<&str>) -> Outpu
         Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
     };
 
-    let index = match client.request("GET", "/api/automations", None) {
+    let index = match client.request_index() {
         Ok(reply) if reply.status == 200 => reply.body,
         Ok(reply) => return Output::err(1, format!("ragon automations edit: {}\n", api_error_msg(&reply))),
         Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
