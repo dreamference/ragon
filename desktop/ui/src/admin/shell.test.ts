@@ -49,6 +49,11 @@ describe("T15 shared renderer", () => {
         const area = id as Area;
         const html = render(h(AdminPage, { area, node, session: admin, transport, openJob: noop }));
         expect(html).toContain(`<h1>${label} on ${node.name}</h1>`);
+        if (area === "server") {
+          expect(html).toContain("<h2>Model Server</h2>");
+          expect(html).toContain('<button disabled="">Restart server</button>');
+          continue;
+        }
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
         for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
@@ -220,5 +225,51 @@ describe("A56 energy area wiring", () => {
     expect(await loadEnergy(transport, "primary", "24h")).toEqual({
       telemetry: null, quietHours: null,
     });
+  });
+});
+
+describe("A27 model server production projection", () => {
+  it("projects selected-node status and server.logs reads while keeping lifecycle controls gated", async () => {
+    const seen: Array<{ node?: unknown; action?: unknown; inputs?: unknown }> = [];
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [
+          { id: "primary", name: "Primary", state: "online" },
+          { id: "member", name: "Member", state: "online" },
+        ] } };
+      }
+      if (message.type === "admin/catalogue") {
+        return { status: 200, body: { actions: {
+          "status": { risk: "read" },
+          "server.logs": { risk: "read" },
+          "server.start": { risk: "risky", long: true, root: "helper", cuts: true },
+          "server.stop": { risk: "risky", long: true, root: "none", cuts: true },
+        } } };
+      }
+      seen.push({ node: message.node, action: message.action, inputs: message.inputs });
+      if (message.action === "status") {
+        return { status: 200, body: { ok: true, risk: "read", result: { ok: true, fields: {
+          port: 8000, health: "ok", sessions: 2, queue: 0, kv_pages_free: 256, kv_pages_total: 1024,
+        } } } };
+      }
+      return { status: 200, body: { ok: true, risk: "read", result: { ok: true, fields: { events: ["start", "oom"] } } } };
+    }, true);
+    expect(await transport.read("member", "status", {})).toEqual({
+      port: 8000, health: "ok", sessions: 2, queue: 0, kv_pages_free: 256, kv_pages_total: 1024,
+    });
+    expect(await transport.read("member", "server.logs", { lines: 30 })).toEqual({ events: ["start", "oom"] });
+    expect(seen).toEqual([
+      { node: "member", action: "status", inputs: {} },
+      { node: "member", action: "server.logs", inputs: { lines: 30 } },
+    ]);
+    expect(transport.catalogue("member")).toEqual([]);
+    const html = render(h(AdminPage, {
+      area: "server", node: transport.nodes[1], session: admin, transport, openJob: noop,
+    }));
+    expect(html).toContain("<dt>Session holders</dt><dd>Unavailable</dd>");
+    expect(html).toContain('<button disabled="">Start server</button>');
+    expect(html).toContain('<button disabled="">Restart server</button>');
+    expect(html).toContain('<button disabled="">Stop server</button>');
+    expect(html).toContain("Server lifecycle jobs are unavailable on this node.");
   });
 });

@@ -7,6 +7,7 @@ import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { EnergyPage } from "./pages/energy/EnergyPage";
 import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
+import { ServerPage } from "./pages/server/ServerPage";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -40,6 +41,7 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
+    : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
     : actions.length ? actions.map(action =>
       <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}

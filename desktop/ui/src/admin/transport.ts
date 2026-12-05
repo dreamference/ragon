@@ -59,7 +59,7 @@ export interface AdminTransport {
   jobs(node: string): Job[];
   cancel(id: string): void;
   /** Reads the selected node's structured catalogue fields. */
-  read(node: string, action: string, args: Record<string, string>): Promise<unknown>;
+  read(node: string, action: string, args: Record<string, string | number>): Promise<unknown>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -79,6 +79,8 @@ helpEn.fieldHelp["quiet-hours.set.to"] ??= en.quietToHelp;
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
+  { id: "server.start", area: "server", label: en.startServer, risk: "risky", cuts: true, inputs: {},
+    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
   { id: "server.stop", area: "server", label: en.stop, risk: "risky", cuts: true,
     inputs: { port: { label: en.port, kind: "port?" } },
     effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),
@@ -124,6 +126,7 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
     }
     return [node.id, { quietHours: span ? { ...span } : null, telemetryUnavailable: initial?.telemetryUnavailable === true }];
   }));
+  const serverPorts = new Map(nodes.map((node, index) => [node.id, 8000 + index]));
   const labs = new Map<string, LabsSource>(nodes.map(node => [node.id, mockLabs()]));
   return {
     nodes, primary: nodes[0].id, preview: true,
@@ -196,6 +199,13 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
       // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
       if (action.id === "node.user.reset") return { summary: en.resetSent(String(request.inputs.channel || en.sampleChannel)) };
       if (action.id === "node.user.invite") return { summary: en.started, once: { [en.inviteLink]: en.sampleInvite } };
+      if (action.id === "server.start") {
+        if (request.inputs.port !== serverPorts.get(request.node)) throw new Error(en.failed);
+        if (request.node === "member") return { ok: false, summary: en.serverUnsafe };
+        const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [] };
+        jobs.push(job);
+        return { summary: en.started, job: job.id };
+      }
       if (action.id === "server.stop") {
         const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [en.jobLog] };
         jobs.push(job);
@@ -208,10 +218,18 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
     async read(node, action, args) {
       const nodeLabs = labs.get(node);
       if (!nodeLabs) throw new Error(en.failed);
+      if (action === "status") {
+        const primary = node === nodes[0].id;
+        return { port: serverPorts.get(node), health: "ok", sessions: primary ? 2 : 1, holders: [primary ? "sample-primary" : "sample-member"],
+          tokens_per_sec: primary ? 45 : 32, mem_available_bytes: 24 * 2 ** 30, kv_pages_free: 256, kv_pages_total: 1024, queue: 0 };
+      }
+      if (action === "server.logs") return { events: ["start"] };
       if (action === "labs.list") return { switches: await nodeLabs.list() };
       const source = mockAudit();
-      if (action === "audit.export") return source.exportLines(args.from ?? "", args.to ?? "");
-      return source.search({ result: "any", ...args, from: args.from ?? "", to: args.to ?? "" } as AuditQuery);
+      const from = typeof args.from === "string" ? args.from : "";
+      const to = typeof args.to === "string" ? args.to : "";
+      if (action === "audit.export") return source.exportLines(from, to);
+      return source.search({ result: "any", ...args, from, to } as AuditQuery);
     },
     cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
   };

@@ -104,10 +104,11 @@ for (const host of ["web", "electron"]) {
       await button("Areas").click();
       await button("Server").click();
       await page.getByLabel("Server port").fill("9000");
-      await page.getByText("Show command").click();
+      await button("Stop server").locator("xpath=ancestor::section").getByText("Show command").click();
       await page.getByText("ragon-admin server stop --port 9000").waitFor();
       await button("Stop server").click();
       await dialog.getByText("Stop the model server on port 9000 on Primary. Running sessions will end.").waitFor();
+      await dialog.getByText("Your connection to Primary will drop. The page reconnects when it is back.").waitFor();
       const box = await dialog.boundingBox();
       assert.equal(box.width, 390);
       assert.equal(box.height, 800);
@@ -117,6 +118,22 @@ for (const host of ["web", "electron"]) {
       await button("Areas").click();
       await button("Jobs").click();
       await button("Stop server · Cancelled").waitFor();
+      await page.getByLabel("Target node").selectOption("member");
+      await button("Areas").click();
+      await button("Server").click();
+      await page.getByText("sample-member", { exact: true }).waitFor();
+      for (const verb of ["Start", "Restart"]) {
+        await button(`${verb} server`).click();
+        await dialog.getByText(verb === "Start" ? "Start the model server on Member with its configured options."
+          : "Restart the model server on Member with its configured options. Running sessions will end.").waitFor();
+        await dialog.getByRole("button", { name: `${verb} server on Member`, exact: true }).click();
+      }
+      await page.getByText("The host safety check refused to load the model.").nth(1).waitFor();
+      assert.equal(await page.getByText("The host safety check refused to load the model.").count(), 2);
+      assert.equal(await dialog.count(), 0);
+      await button("Areas").click();
+      await button("Jobs").click();
+      await page.getByText("No jobs for this node.").waitFor();
       await changeRole("user");
       await button("Admin").waitFor({ state: "detached" });
       assert.equal(await page.getByRole("heading", { name: "Jobs on Primary" }).count(), 0);
@@ -164,6 +181,8 @@ function syntheticAdmin() {
         return ok({ primary: PRIMARY, nodes: [{ id: MEMBER, name: "Member" }, { id: PRIMARY, name: "Primary" }] });
       case "admin/catalogue":
         return ok({ actions: {
+          "status": { risk: "read" }, "server.logs": { risk: "read" },
+          "server.start": { risk: "risky", long: true }, "server.stop": { risk: "risky", long: true },
           "energy.show": { risk: "read" }, "quiet-hours.set": { risk: "change" },
           "labs.list": { risk: "read" }, "labs.set": { risk: "change" },
         } });
@@ -174,6 +193,20 @@ function syntheticAdmin() {
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         assert.ok(values.has(message.node));
+        if (message.action === "status") {
+          assert.deepEqual(message.inputs, {});
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            port: message.node === MEMBER ? 8001 : 8000, health: "ok", sessions: 1, holders: [message.node === MEMBER ? "member-holder" : "primary-holder"],
+            tokens_per_sec: 33, mem_available_bytes: 2 ** 30, kv_pages_free: 256, kv_pages_total: 1024, queue: 2,
+            requests: [{ prompt: "never-render-request-content" }],
+          } } });
+        }
+        if (message.action === "server.logs") {
+          assert.deepEqual(message.inputs, { lines: 30 });
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            events: ["start", message.node === MEMBER ? "oom" : "restart", "never-render-request-content"],
+          } } });
+        }
         if (message.action === "energy.show") {
           assert.deepEqual(message.inputs, { node: MEMBER, period: "24h" });
           return ok({ ok: true, risk: "read", result: { ok: true, fields: {
@@ -273,7 +306,25 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Labs on Member" }).waitFor();
       await toggle.waitFor();
       assert.equal(await toggle.isChecked(), true);
+      await menu.getByRole("button", { name: "Server", exact: true }).click();
+      await page.getByRole("heading", { name: "Model Server", exact: true }).waitFor();
+      await page.getByText("member-holder", { exact: true }).waitFor();
+      await page.getByText("256 of 1,024 pages free", { exact: true }).waitFor();
+      await page.getByText("Server ran out of memory", { exact: true }).waitFor();
+      for (const label of ["Start server", "Stop server", "Restart server"]) {
+        assert.equal(await page.getByRole("button", { name: label, exact: true }).isEnabled(), false);
+      }
+      await target.selectOption(PRIMARY);
+      await page.getByText("primary-holder", { exact: true }).waitFor();
+      await page.getByText(/Server restarted/).waitFor();
+      assert.equal(await page.getByText("member-holder", { exact: true }).count(), 0);
+      assert.equal(await page.getByText("never-render-request-content").count(), 0);
+
       const addressed = fixture.calls.filter(call => call.node);
+      for (const action of ["status", "server.logs"]) {
+        assert.deepEqual(new Set(addressed.filter(call => call.action === action).map(call => call.node)), new Set([MEMBER, PRIMARY]));
+      }
+      assert.ok(addressed.every(call => !["server.start", "server.stop", "server.restart"].includes(call.action)));
       assert.deepEqual(new Set(addressed.filter(call => call.action === "energy.show").map(call => call.node)), new Set([MEMBER]));
       assert.deepEqual(addressed.filter(call => call.action === "quiet-hours.set").map(call => call.node), [MEMBER]);
       assert.equal(addressed.find(call => call.type === "admin/pick").node, MEMBER);
