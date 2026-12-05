@@ -32,6 +32,7 @@ NODE_BINARIES = {
     "ragon-docs",
     "ragon-delegate",
     "ragon-signal",
+    "ragon-automation-run-one",
 }
 
 

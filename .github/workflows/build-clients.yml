@@ -103,7 +103,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-registry-${{ matrix.target }}-${{ hashFiles('.gitmodules', 'codex-patches/**', 'ragon-rs/**', 'ragon-web-rs/Cargo.lock', 'ragon-code-rs/Cargo.lock', 'ragon-docs-rs/Cargo.lock') }}
+          key: cargo-registry-${{ matrix.target }}-${{ hashFiles('.gitmodules', 'codex-patches/**', 'ragon-rs/**', 'contracts/ragon-rs-automations/v1/**', 'ragon-web-rs/Cargo.lock', 'ragon-code-rs/Cargo.lock', 'ragon-docs-rs/Cargo.lock') }}
           restore-keys: cargo-registry-${{ matrix.target }}-
       # `ragon web` serves the Ragon UI from inside the binary: the build runs desktop/ui's
       # Vite build first and embeds it (RAGON_WEB_UI_DIST, ragon-rs/web/build.rs).
@@ -170,6 +170,9 @@ jobs:
           "$RAGON_BIN/ragon-search" --help | head -3
           "$RAGON_BIN/ragon-fetch" --help | head -3
           "$RAGON_BIN/ragon-code" --help | head -3
+          if [[ "$(uname -s)" == "Linux" ]]; then
+            test -x "$RAGON_BIN/ragon-automation-run-one"
+          fi
           file "$RAGON_BIN/ragon"
       # /airgapped on reaches macOS commands only through Seatbelt, which Codex configures from
       # sandbox_workspace_write.network_access when ragon starts (ragon-rs/src/airgapped.rs). This
@@ -244,7 +247,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"

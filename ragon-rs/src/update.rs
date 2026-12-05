@@ -97,15 +97,28 @@ pub const DOCS_COMMAND: &str = "ragon-docs";
 /// `ragon signal …`.
 pub const SIGNAL_COMMAND: &str = "ragon-signal";
 
+/// Scheduled automations' standalone runner (`ragon-rs/automations-runner/`, Linux only until
+/// phase 12). The scheduler in `ragon web` and `ragon automations serve` starts it beside `ragon`
+/// (`automations_sched::host::HostMachine::new`). Never linked onto PATH: the user commands are
+/// `ragon automations …`.
+pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 5] {
-    [WEB_COMMANDS[0], WEB_COMMANDS[1], CODE_COMMAND, DOCS_COMMAND, SIGNAL_COMMAND]
+pub fn optional_commands() -> [&'static str; 6] {
+    [
+        WEB_COMMANDS[0],
+        WEB_COMMANDS[1],
+        CODE_COMMAND,
+        DOCS_COMMAND,
+        SIGNAL_COMMAND,
+        AUTOMATIONS_RUNNER_COMMAND,
+    ]
 }
 
 /// Whether an optional command is linked into `~/.local/bin` beside `ragon`.
 pub fn linked_onto_path(name: &str) -> bool {
-    name != SIGNAL_COMMAND
+    !matches!(name, SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND)
 }
 
 /// What `ragon update` should do, given this build's version and the latest release's.
@@ -190,7 +203,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 5] {
+pub fn optional_asset_names(target: &str) -> [String; 6] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -717,9 +730,11 @@ where
         optional.extend(WINDOWS_SANDBOX_HELPERS);
     }
     for name in optional {
-        // Only Linux releases build the file index and the Signal bridge; elsewhere their absence
-        // is not news.
-        if (name == DOCS_COMMAND || name == SIGNAL_COMMAND) && !cfg!(target_os = "linux") {
+        // Only Linux releases build the file index, the Signal bridge and the automations runner;
+        // elsewhere their absence is not news.
+        if matches!(name, DOCS_COMMAND | SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND)
+            && !cfg!(target_os = "linux")
+        {
             continue;
         }
         let asset = format!("{name}-{target}.gz");
@@ -1309,13 +1324,16 @@ mod tests {
                 "ragon-fetch-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
-        // `ragon signal setup` finds the bridge by this name beside `ragon` (signal::bridge_beside),
-        // and nothing puts it on PATH.
+        // `ragon signal setup` and the automations scheduler find their sibling binaries beside
+        // `ragon`, and nothing puts them on PATH.
         assert!(optional_commands().contains(&"ragon-signal"));
+        assert!(optional_commands().contains(&"ragon-automation-run-one"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
+        assert!(!linked_onto_path("ragon-automation-run-one"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).
         assert!(optional_commands().contains(&"ragon-code"));
@@ -1516,6 +1534,39 @@ mod tests {
         let mode = std::fs::metadata(dir.join("ragon")).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert!(!dir.join(".ragon.update").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_automations_runner_is_updated_beside_ragon_without_a_path_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = install_scratch("automations-runner");
+        let ragon = gz(b"new ragon");
+        let host = gz(b"new host");
+        let runner = gz(b"new runner");
+        let sums = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-automation-run-one-x.gz", &runner),
+        ]);
+        let served = HashMap::from([
+            ("ragon-x.gz".to_string(), ragon),
+            ("codex-code-mode-host-x.gz".to_string(), host),
+            ("ragon-automation-run-one-x.gz".to_string(), runner),
+        ]);
+        let (result, asked) = install_from(
+            &served,
+            &sums,
+            &dir,
+            &["ragon-x.gz", "codex-code-mode-host-x.gz", "ragon-automation-run-one-x.gz"],
+        );
+        result.unwrap();
+        assert_eq!(asked, 3);
+        assert_eq!(std::fs::read(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap(), b"new runner");
+        let mode =
+            std::fs::metadata(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

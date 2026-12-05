@@ -663,7 +663,7 @@ say "$SIGNATURE_NOTE"
 # linked like ragon (see the install loop below).
 REQUIRED="ragon codex-code-mode-host"
 OPTIONAL="ragon-search ragon-fetch ragon-code"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-automation-run-one"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -745,9 +745,9 @@ for name in $INSTALLED; do
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"
     mv -f "$INSTALL_DIR/bin/.$name.new" "$INSTALL_DIR/bin/$name"
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
-    # and `ragon signal` finds its bridge there too: its commands are `ragon signal …`. `ragon-delegate` is linked:
-    # the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    # and `ragon signal` and the automations scheduler find their sibling binaries there too.
+    # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
+    case "$name" in ragon-automation-run-one|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
