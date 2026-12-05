@@ -116,7 +116,10 @@ impl Node {
             fields.push(format!("  \"remote\": {}", quote(&self.remote)));
         }
         if !self.remote_management.is_empty() {
-            fields.push(format!("  \"remote_management\": {}", quote(&self.remote_management)));
+            fields.push(format!(
+                "  \"remote_management\": {}",
+                quote(&self.remote_management)
+            ));
         }
         format!("{{\n{}\n}}\n", fields.join(",\n"))
     }
