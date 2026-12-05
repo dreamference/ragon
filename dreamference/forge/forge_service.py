@@ -394,14 +394,17 @@ class ForgeService:
         return 0
 
     @classmethod
-    def on(cls) -> int:
+    def on(cls, show_password: bool = True) -> int:
         """Turn the forge on and set it up (`forge on`).
+
+        Args:
+            show_password: Show the owner's password when it is generated now.
 
         Returns:
             int: 0 when the forge runs.
         """
         ForgeSettings.set_enabled(True)
-        return 0 if cls.setup() else 1
+        return 0 if cls.setup(show_password=show_password) else 1
 
     @classmethod
     def memory_allowance_gb(cls) -> float:
