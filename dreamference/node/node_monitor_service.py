@@ -5,9 +5,11 @@ notify service with systemd's watchdog on the monitor itself, bounded at 64 MiB,
 journald (standard output and error are the journal's by default for a user unit).
 """
 
+import json
 import logging
 import pathlib
 import subprocess
+import sys
 from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
@@ -46,11 +48,14 @@ class NodeMonitorService:
         Returns:
             str: The text of `ragon-node-monitor.service`.
         """
+        python = sys.executable.replace("%", "%%")
+        environment = json.dumps("RAGON_MONITOR_PYTHON=" + python, ensure_ascii=False)
         return (
             "[Unit]\nDescription=Ragon node monitor\nAfter=default.target\n\n"
             "[Service]\n"
             + UnitLogDirectives.block("monitor")
             + f"Type=notify\nNotifyAccess=main\nExecStart={cls.executable()} run\n"
+            + f"Environment={environment}\n"
             "WatchdogSec=60\nMemoryHigh=48M\nMemoryMax=64M\nCPUQuota=5%\nNice=10\n"
             "IOSchedulingClass=idle\nTasksMax=32\nStandardOutput=journal\n"
             "StandardError=journal\n"
