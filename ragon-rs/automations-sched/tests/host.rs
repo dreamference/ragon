@@ -228,3 +228,139 @@ fn a_missing_project_is_named() {
     let missing = dir.path().join("gone").to_string_lossy().into_owned();
     assert_eq!(machine.project_problem(&make(missing.clone())), Some(format!("project not found: {missing}")));
 }
+
+#[cfg(unix)]
+#[test]
+fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slot() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, NightRole, RunRecord, RunState, Sidecar, SidecarKind,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let codex_home = dir.path().join("ragon-home");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let store = AutomationStore::new(&codex_home);
+
+    let ragon_stub = dir.path().join("ragon-stub");
+    let ragon_log = dir.path().join("ragon-calls.log");
+    std::fs::write(
+        &ragon_stub,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf '%s|' \"$(pwd)\" >> '{}'\nprintf '%s\\n' \"$*\" >> '{}'\necho 'Queued 20261205-0100-abc on branch night/20261205-0100-abc, from deadbeef.'\n",
+            ragon_log.display(),
+            ragon_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ragon_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let admin_stub = dir.path().join("admin-stub");
+    let admin_log = dir.path().join("admin-calls.log");
+    std::fs::write(
+        &admin_stub,
+        format!(
+            "#!/bin/sh\nset -eu\nprintf '%s|%s|%s\\n' \"$*\" \"${{RAGON_AUTOMATION_ID:-}}\" \"${{RAGON_AUTOMATION_RUN_ID:-}}\" > '{}'\nsleep 0.2\n",
+            admin_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cron_runner = dir.path().join("cron-stub");
+    std::fs::write(&cron_runner, "#!/bin/sh\nsleep 0.2\n").unwrap();
+    std::fs::set_permissions(&cron_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut machine = host::HostMachine::new(dir.path(), &codex_home)
+        .with_runner(vec![cron_runner.into_os_string()])
+        .with_ragon_bin(ragon_stub)
+        .with_night_admin(vec![admin_stub.into_os_string()]);
+
+    let now = 1_796_432_400_000_i64; // 2026-12-05T01:00:00Z
+    let tmpl_file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("r112233445566".to_string()),
+            kind: AutomationKind::Cron,
+            name: "Nightly test".to_string(),
+            prompt: "Fix flaky suite".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=DAILY;BYHOUR=1;BYMINUTE=0".to_string(),
+            cwds: vec![repo.to_string_lossy().into_owned()],
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        now - 60_000,
+    )
+    .unwrap();
+    let tmpl_sc = Sidecar {
+        kind: Some(SidecarKind::Night),
+        role: Some(NightRole::Template),
+        test: Some("pytest -q".to_string()),
+        best_of: Some(3),
+        ..Sidecar::default()
+    };
+    store.create(&tmpl_file, Some(&tmpl_sc)).unwrap();
+    let tmpl_rec = RunRecord::starting("run-tmpl-1", "r112233445566", now, now, Some("local".to_string()));
+    store.save_run(&tmpl_rec).unwrap();
+    machine.start(&tmpl_file, &tmpl_sc, &tmpl_rec).unwrap();
+
+    let saved_tmpl_run = store.load_run("r112233445566", "run-tmpl-1").unwrap();
+    assert_eq!(saved_tmpl_run.state, RunState::Done);
+    assert_eq!(saved_tmpl_run.night_task_id.as_deref(), Some("20261205-0100-abc"));
+    assert!(saved_tmpl_run.archived && !saved_tmpl_run.findings);
+    assert!(store.load("r112233445566").unwrap().sidecar.last_queued.is_some());
+    let logged_ragon = std::fs::read_to_string(&ragon_log).unwrap();
+    assert!(logged_ragon.contains("night add --test pytest -q --best-of 3 Fix flaky suite"), "{logged_ragon}");
+
+    // Starting the night-shift window occupies the night slot (`running(true) == 1`) while
+    // leaving the cron/heartbeat slot (`running(false) == 0`) free.
+    let win_file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("night-shift".to_string()),
+            kind: AutomationKind::Cron,
+            name: "Night Shift".to_string(),
+            prompt: "Run queued Night Shift tasks.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=DAILY;BYHOUR=1;BYMINUTE=0".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        now - 60_000,
+    )
+    .unwrap();
+    let win_sc = Sidecar {
+        kind: Some(SidecarKind::Night),
+        role: Some(NightRole::Window),
+        window_end: Some("07:00".to_string()),
+        ..Sidecar::default()
+    };
+    store.create(&win_file, Some(&win_sc)).unwrap();
+    let win_rec = RunRecord::starting("run-win-1", "night-shift", now, now, Some("local".to_string()));
+    store.save_run(&win_rec).unwrap();
+    machine.start(&win_file, &win_sc, &win_rec).unwrap();
+    assert_eq!(machine.running(true), 1);
+    assert_eq!(machine.running(false), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while machine.running(true) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        machine.refresh();
+    }
+    assert_eq!(machine.running(true), 0);
+    let logged_admin = std::fs::read_to_string(&admin_log).unwrap();
+    assert_eq!(logged_admin.trim(), "night run --until 07:00|night-shift|run-win-1");
+    let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
+    assert_eq!(settled_win.state, RunState::Done);
+    assert!(settled_win.archived);
+}

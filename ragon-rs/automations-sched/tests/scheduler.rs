@@ -522,3 +522,122 @@ fn a_second_manual_run_taken_up_while_the_first_waits_is_recorded_skipped() {
     assert_eq!(second.state, RunState::Skipped);
     assert_eq!(second.skip_reason.as_deref(), Some("a run of this automation is already queued"));
 }
+
+#[test]
+fn every_n_night_template_respects_sidecar_anchor_and_last_queued_guard() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path().join("ragon"));
+    let day = 24 * HOUR;
+    // T0 is 2026-12-01T00:00:00Z. Anchor on 2026-12-01, every 3 days at 01:00 UTC,
+    // with `last_queued = "2026-12-01"` so migration night (Dec 1) does not double-queue.
+    let sidecar = Sidecar {
+        kind: Some(ragon_automations::SidecarKind::Night),
+        role: Some(ragon_automations::NightRole::Template),
+        anchor: Some("2026-12-01".to_string()),
+        last_queued: Some("2026-12-01".to_string()),
+        ..Sidecar::default()
+    };
+    create(
+        &store,
+        "r0123456789ab",
+        AutomationKind::Cron,
+        "FREQ=DAILY;INTERVAL=3;BYHOUR=1;BYMINUTE=0",
+        T0 + 15 * MIN + 43_000,
+        Some(sidecar),
+    );
+    let mut sched = Scheduler::new(store.clone(), Settings::new("box-a", "UTC"));
+    let control = Control::default();
+    let mut machine = Fake::new();
+
+    // Pre-window tick at 00:30, then 01:00 on 2026-12-01: skipped because already queued on 2026-12-01.
+    sched.tick(&mut machine, &control, T0 + 30 * MIN).unwrap();
+    let first = sched.tick(&mut machine, &control, T0 + HOUR + 5_000).unwrap();
+    assert!(machine.started.is_empty(), "migration night must not double-queue");
+    assert_eq!(first.skipped.len(), 1);
+    assert_eq!(first.skipped[0].1, "already queued on 2026-12-01");
+
+    // Dec 2 and Dec 3 01:00 are not due under INTERVAL=3 anchored at Dec 1.
+    sched.tick(&mut machine, &control, T0 + day + HOUR + 5_000).unwrap();
+    sched.tick(&mut machine, &control, T0 + 2 * day + HOUR + 5_000).unwrap();
+    assert!(machine.started.is_empty());
+
+    // Dec 4 01:00 (3 days after Dec 1) fires on the exact minute (:00).
+    sched.tick(&mut machine, &control, T0 + 3 * day + HOUR + 5_000).unwrap();
+    assert_eq!(machine.started.len(), 1);
+    let runs = store.list_runs(Some("r0123456789ab"), None).unwrap();
+    let started = runs.iter().find(|r| r.state == RunState::Starting).unwrap();
+    assert_eq!(started.scheduled_at_ms, T0 + 3 * day + HOUR);
+}
+
+#[test]
+fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path().join("ragon"));
+    // Alphabetically "night-shift" sorts before "r999999999999", yet template must start first.
+    create(
+        &store,
+        "night-shift",
+        AutomationKind::Cron,
+        "FREQ=DAILY;BYHOUR=1;BYMINUTE=0",
+        T0,
+        Some(Sidecar {
+            kind: Some(ragon_automations::SidecarKind::Night),
+            role: Some(ragon_automations::NightRole::Window),
+            window_end: Some("07:00".to_string()),
+            ..Sidecar::default()
+        }),
+    );
+    create(
+        &store,
+        "r999999999999",
+        AutomationKind::Cron,
+        "FREQ=DAILY;BYHOUR=1;BYMINUTE=0",
+        T0,
+        Some(Sidecar {
+            kind: Some(ragon_automations::SidecarKind::Night),
+            role: Some(ragon_automations::NightRole::Template),
+            test: Some("pytest -q".to_string()),
+            best_of: Some(2),
+            ..Sidecar::default()
+        }),
+    );
+
+    struct OrderMachine {
+        order: Vec<String>,
+        night_running: usize,
+        cron_running: usize,
+    }
+    impl Machine for OrderMachine {
+        fn running(&self, night: bool) -> usize {
+            if night { self.night_running } else { self.cron_running }
+        }
+        fn automation_running(&self, _id: &str) -> bool {
+            false
+        }
+        fn benchmark(&self) -> Option<String> {
+            None
+        }
+        fn model_up(&self) -> bool {
+            true
+        }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+            None
+        }
+        fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, _record: &RunRecord) -> Result<(), String> {
+            self.order.push(file.id.clone());
+            if sidecar.is_night() && sidecar.role == Some(ragon_automations::NightRole::Window) {
+                self.night_running += 1;
+            }
+            Ok(())
+        }
+    }
+
+    let mut sched = Scheduler::new(store, Settings::new("box-a", "UTC"));
+    let control = Control::default();
+    let mut machine = OrderMachine { order: Vec::new(), night_running: 0, cron_running: 1 };
+    // Even with cron_running == 1 (the cron/heartbeat slot full!), both template and night-shift run!
+    sched.tick(&mut machine, &control, T0 + 10 * MIN).unwrap();
+    sched.tick(&mut machine, &control, T0 + HOUR + 5_000).unwrap();
+    assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
+    assert_eq!(machine.night_running, 1);
+}

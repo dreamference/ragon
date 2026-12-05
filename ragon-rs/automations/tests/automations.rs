@@ -1023,3 +1023,73 @@ fn sidecar_defaults_invalid_files_import_runs_and_trash() {
     assert_eq!(store.prune_trash(after_31d).expect("prune >30d"), 1);
     assert!(!trash_entry.exists());
 }
+
+#[test]
+fn night_sidecar_validation_anchor_and_local_date_helpers() {
+    use ragon_automations::{local_date_iso, resolve_anchor_ms};
+
+    for bad in [
+        Sidecar {
+            window_end: Some("25:00".to_owned()),
+            ..Sidecar::default()
+        },
+        Sidecar {
+            window_end: Some("7:00".to_owned()),
+            ..Sidecar::default()
+        },
+        Sidecar {
+            best_of: Some(0),
+            ..Sidecar::default()
+        },
+        Sidecar {
+            anchor: Some("not-a-date".to_owned()),
+            ..Sidecar::default()
+        },
+        Sidecar {
+            last_queued: Some("2026-02-30".to_owned()),
+            ..Sidecar::default()
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+
+    let valid = Sidecar {
+        kind: Some(SidecarKind::Night),
+        role: Some(NightRole::Template),
+        test: Some("pytest -q".to_owned()),
+        best_of: Some(3),
+        anchor: Some("2026-12-05".to_owned()),
+        last_queued: Some("2026-12-02".to_owned()),
+        ..Sidecar::default()
+    };
+    valid.validate().expect("valid night template sidecar");
+
+    let dec5_utc = Utc
+        .with_ymd_and_hms(2026, 12, 5, 0, 0, 0)
+        .single()
+        .expect("dec5")
+        .timestamp_millis();
+    assert_eq!(
+        resolve_anchor_ms(&valid, "UTC", dec5_utc + 123_456).expect("date anchor"),
+        dec5_utc
+    );
+
+    let night_no_anchor = Sidecar {
+        kind: Some(SidecarKind::Night),
+        role: Some(NightRole::Window),
+        window_end: Some("07:00".to_owned()),
+        ..Sidecar::default()
+    };
+    assert_eq!(
+        resolve_anchor_ms(&night_no_anchor, "UTC", dec5_utc + 47_321).expect("minute truncated"),
+        dec5_utc
+    );
+    assert_eq!(
+        resolve_anchor_ms(&Sidecar::default(), "UTC", dec5_utc + 47_321).expect("plain"),
+        dec5_utc + 47_321
+    );
+    assert_eq!(
+        local_date_iso(dec5_utc + 23 * 3_600_000, "+02:00").expect("local date"),
+        "2026-12-06"
+    );
+}

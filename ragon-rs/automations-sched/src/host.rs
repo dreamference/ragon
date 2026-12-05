@@ -3,14 +3,15 @@
 //! the runs it starts (`ragon automations run-one <run id>`, §4.4).
 
 use std::ffi::OsString;
+use std::io::Read as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ragon_automations::{AutomationFile, RunRecord, Sidecar};
+use ragon_automations::{AutomationFile, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso};
 
-use crate::engine::Machine;
+use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -154,6 +155,10 @@ pub struct HostMachine {
     model_port: u16,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
+    /// Optional explicit command line for `ragon-admin` (Night Shift window runner).
+    night_admin: Option<Vec<OsString>>,
+    /// Optional explicit path to `ragon` (Night Shift template queue writer).
+    ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
     children: Vec<Child_>,
 }
@@ -169,6 +174,8 @@ impl HostMachine {
                 .unwrap_or_else(|| format!("http://{}:{model_port}", Ipv4Addr::LOCALHOST)),
             model_port,
             run_one,
+            night_admin: None,
+            ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
@@ -188,6 +195,84 @@ impl HostMachine {
         self
     }
 
+    /// Replaces the `ragon-admin` command line used to run Night Shift windows (tests).
+    pub fn with_night_admin(mut self, argv: Vec<OsString>) -> Self {
+        self.night_admin = Some(argv);
+        self
+    }
+
+    /// Replaces the `ragon` executable used to queue repeating Night Shift templates (tests).
+    pub fn with_ragon_bin(mut self, path: PathBuf) -> Self {
+        self.ragon_bin = Some(path);
+        self
+    }
+
+    fn resolve_ragon(&self) -> PathBuf {
+        let ragon_name = if cfg!(windows) { "ragon.exe" } else { "ragon" };
+        if let Some(explicit) = &self.ragon_bin {
+            return explicit.clone();
+        }
+        if let Some(env_bin) = std::env::var_os("RAGON_BIN").filter(|s| !s.is_empty()) {
+            return PathBuf::from(env_bin);
+        }
+        if let Some(first) = self.run_one.first() {
+            let sibling = Path::new(first).with_file_name(ragon_name);
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+        let local_link = self.home.join(".local/bin").join(ragon_name);
+        if local_link.exists() {
+            return local_link;
+        }
+        PathBuf::from(ragon_name)
+    }
+
+    fn resolve_night_admin(&self) -> Vec<OsString> {
+        if let Some(explicit) = &self.night_admin {
+            return explicit.clone();
+        }
+        let admin_name = if cfg!(windows) { "ragon-admin.exe" } else { "ragon-admin" };
+        if let Some(env_bin) = std::env::var_os("RAGON_ADMIN_BIN").filter(|s| !s.is_empty()) {
+            return vec![env_bin];
+        }
+        for candidate in [
+            self.home.join(".local/bin").join(admin_name),
+            self.home.join(".local/share/dreamference/venv/bin").join(admin_name),
+        ] {
+            if candidate.exists() {
+                return vec![candidate.into_os_string()];
+            }
+        }
+        if let Some(first) = self.run_one.first() {
+            let sibling = Path::new(first).with_file_name(admin_name);
+            if sibling.is_file() {
+                return vec![sibling.into_os_string()];
+            }
+        }
+        vec![OsString::from(admin_name)]
+    }
+
+    fn night_env_path(&self, admin_program: &Path) -> OsString {
+        let mut entries: Vec<PathBuf> = vec![
+            self.home.join(".local/bin"),
+            self.home.join(".cargo/bin"),
+        ];
+        if let Some(parent) = admin_program.parent().filter(|p| !p.as_os_str().is_empty()) {
+            entries.push(parent.to_path_buf());
+        }
+        if let Some(existing) = std::env::var_os("PATH") {
+            entries.extend(std::env::split_paths(&existing));
+        } else {
+            entries.extend([
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ]);
+        }
+        std::env::join_paths(entries).unwrap_or_else(|_| OsString::from("/usr/local/bin:/usr/bin:/bin"))
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn require_executable_runner(&self) -> std::io::Result<()> {
         match self.run_one.first() {
@@ -204,7 +289,176 @@ impl HostMachine {
     }
 
     fn reap(&mut self) {
-        self.children.retain_mut(|entry| matches!(entry.child.try_wait(), Ok(None)));
+        let store = AutomationStore::new(&self.codex_home);
+        let now = crate::serve::now_ms();
+        self.children.retain_mut(|entry| match entry.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                if entry.night
+                    && let Ok(mut rec) = store.load_run(&entry.automation_id, &entry.run_id)
+                    && matches!(rec.state, RunState::Starting | RunState::Running)
+                {
+                    rec.ended_at_ms = Some(now);
+                    if status.success() {
+                        rec.state = RunState::Done;
+                        rec.findings = false;
+                        rec.archived = true;
+                    } else {
+                        rec.state = RunState::Failed;
+                        rec.findings = true;
+                        rec.archived = false;
+                        rec.error = Some(format!("night runner exited with {status}"));
+                    }
+                    let _ = store.save_run(&rec);
+                }
+                false
+            }
+            Err(_) => false,
+        });
+    }
+
+    fn start_night_template(&self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        let Some(repo) = file.cwds.first() else {
+            return Err("night template automation has no repository in cwds".to_string());
+        };
+        let store = AutomationStore::new(&self.codex_home);
+        let tz = local_timezone();
+        let scheduled_date = local_date_iso(record.scheduled_at_ms, &tz).unwrap_or_default();
+        if !scheduled_date.is_empty()
+            && let Ok(current) = store.load(&file.id)
+            && current.sidecar.last_queued.as_deref() == Some(scheduled_date.as_str())
+        {
+            let mut skipped = record.clone();
+            skipped.state = RunState::Skipped;
+            skipped.started_at_ms = None;
+            skipped.ended_at_ms = Some(crate::serve::now_ms());
+            skipped.archived = true;
+            skipped.findings = false;
+            skipped.skip_reason = Some(format!("{REASON_ALREADY_QUEUED_PREFIX}{scheduled_date}"));
+            let _ = store.save_run(&skipped);
+            return Ok(());
+        }
+
+        let ragon = self.resolve_ragon();
+        let mut cmd = Command::new(&ragon);
+        cmd.args(["night", "add"]);
+        if let Some(test) = sidecar.test.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.args(["--test", test]);
+        }
+        if let Some(best_of) = sidecar.best_of {
+            cmd.args(["--best-of", &best_of.to_string()]);
+        }
+        cmd.arg(&file.prompt)
+            .current_dir(repo)
+            .env("CODEX_HOME", &self.codex_home)
+            .env("HOME", &self.home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd.spawn().map_err(|err| format!("ragon night add could not start: {err}"))?;
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let out_handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stdout_pipe.take() {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let err_handle = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut pipe) = stderr_pipe.take() {
+                let _ = pipe.read_to_end(&mut buf);
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("ragon night add timed out".to_string());
+                }
+                Err(err) => return Err(format!("ragon night add failed: {err}")),
+            }
+        };
+        let stdout = out_handle.join().unwrap_or_default();
+        let stderr = err_handle.join().unwrap_or_default();
+        let trimmed = stdout.trim_start();
+        if !status.success() || !trimmed.starts_with("Queued ") {
+            let reason = if !stderr.trim().is_empty() {
+                stderr.trim().chars().take(500).collect()
+            } else if !trimmed.is_empty() {
+                trimmed.trim().chars().take(500).collect()
+            } else {
+                format!("ragon night add exited with {status}")
+            };
+            return Err(reason);
+        }
+
+        let task_id = trimmed
+            .strip_prefix("Queued ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(str::to_string);
+
+        if !scheduled_date.is_empty() {
+            let mut updated_sidecar = store.load(&file.id).map(|a| a.sidecar).unwrap_or_else(|_| sidecar.clone());
+            updated_sidecar.last_queued = Some(scheduled_date);
+            let _ = store.save_sidecar(&file.id, &updated_sidecar);
+        }
+
+        let mut done = record.clone();
+        done.state = RunState::Done;
+        done.ended_at_ms = Some(crate::serve::now_ms());
+        done.night_task_id = task_id;
+        done.final_message = trimmed.lines().next().map(str::to_string);
+        done.findings = false;
+        done.archived = true;
+        store.save_run(&done).map_err(|err| format!("could not save template run record: {err}"))?;
+        Ok(())
+    }
+
+    fn start_night_window(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
+        let admin_argv = self.resolve_night_admin();
+        let (program, base_args) = admin_argv.split_first().ok_or_else(|| "no night runner is configured".to_string())?;
+        let mut command = Command::new(program);
+        command.args(base_args).args(["night", "run"]);
+        if let Some(end) = sidecar.window_end.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            command.args(["--until", end]);
+        }
+        if self.home.is_dir() {
+            command.current_dir(&self.home);
+        }
+        command
+            .env("HOME", &self.home)
+            .env("CODEX_HOME", &self.codex_home)
+            .env("RAGON_AUTOMATION_ID", &file.id)
+            .env("RAGON_AUTOMATION_RUN_ID", &record.run_id)
+            .env("RAGON_AUTOMATION_SCHEDULED_MS", record.scheduled_at_ms.to_string())
+            .env("DREAMFERENCE_VLLM_HOST", &self.model_host)
+            .env("PATH", self.night_env_path(Path::new(program)));
+        let ragon = self.resolve_ragon();
+        if std::env::var_os("RAGON_NIGHT_RAGON_BIN").is_none() && ragon.is_file() {
+            command.env("RAGON_NIGHT_RAGON_BIN", ragon);
+        }
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("the night runner could not be started: {err}"))?;
+        self.children.push(Child_ {
+            run_id: record.run_id.clone(),
+            automation_id: file.id.clone(),
+            night: true,
+            child,
+        });
+        Ok(())
     }
 }
 
@@ -239,6 +493,12 @@ impl Machine for HostMachine {
 
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         self.reap();
+        if sidecar.is_night() {
+            if sidecar.role == Some(NightRole::Template) {
+                return self.start_night_template(file, sidecar, record);
+            }
+            return self.start_night_window(file, sidecar, record);
+        }
         let (program, args) = self.run_one.split_first().ok_or_else(|| "no runner is configured".to_string())?;
         let mut command = Command::new(program);
         command.args(args).arg(&record.run_id)
@@ -251,7 +511,7 @@ impl Machine for HostMachine {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|err| format!("the runner could not be started: {err}"))?;
-        self.children.push(Child_ { run_id: record.run_id.clone(), automation_id: file.id.clone(), night: sidecar.is_night(), child });
+        self.children.push(Child_ { run_id: record.run_id.clone(), automation_id: file.id.clone(), night: false, child });
         Ok(())
     }
 }

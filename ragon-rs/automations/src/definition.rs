@@ -590,6 +590,20 @@ pub fn due_between(
     )
 }
 
+/// Resolves the RRULE anchor timestamp in epoch milliseconds (§4.8, §6.1).
+///
+/// Uses `sidecar.anchor` (`YYYY-MM-DD` in `tz` or RFC 3339) when present; truncates `night`-kind
+/// anchors without an explicit `anchor` to the minute so `BYHOUR`/`BYMINUTE` fire at `:00`; and
+/// preserves `created_at_ms` unchanged for ordinary automations.
+pub fn resolve_anchor_ms(sidecar: &Sidecar, tz: &str, created_at_ms: i64) -> Result<i64> {
+    crate::engine::resolve_anchor_ms(sidecar, tz, created_at_ms)
+}
+
+/// Formats `ts_ms` as the local calendar date `YYYY-MM-DD` in `tz` (§4.8 `last_queued`).
+pub fn local_date_iso(ts_ms: i64, tz: &str) -> Result<String> {
+    crate::engine::local_date_iso(ts_ms, tz)
+}
+
 pub fn validate_automation_id(id: &str) -> Result<()> {
     crate::engine::validate_automation_id(id)
 }

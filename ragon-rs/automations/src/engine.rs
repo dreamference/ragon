@@ -674,7 +674,114 @@ pub(crate) fn sidecar_validate(sidecar: &Sidecar) -> Result<()> {
             "catch_up_hours must be >= 1".to_owned(),
         ));
     }
+    if let Some(best_of) = sidecar.best_of
+        && best_of == 0
+    {
+        return Err(AutomationError::Validation(
+            "best_of must be >= 1".to_owned(),
+        ));
+    }
+    if let Some(window_end) = &sidecar.window_end {
+        parse_hhmm(window_end).ok_or_else(|| {
+            AutomationError::Validation(format!(
+                "window_end must be HH:MM (00:00..=23:59), got '{window_end}'"
+            ))
+        })?;
+    }
+    if let Some(anchor) = &sidecar.anchor {
+        parse_anchor_spec(anchor)?;
+    }
+    if let Some(last_queued) = &sidecar.last_queued {
+        parse_iso_date(last_queued).ok_or_else(|| {
+            AutomationError::Validation(format!(
+                "last_queued must be YYYY-MM-DD, got '{last_queued}'"
+            ))
+        })?;
+    }
     Ok(())
+}
+
+enum AnchorSpec {
+    LocalDate(NaiveDate),
+    InstantMs(i64),
+}
+
+fn parse_hhmm(raw: &str) -> Option<(u8, u8)> {
+    let (h_str, m_str) = raw.split_once(':')?;
+    if h_str.len() != 2
+        || m_str.len() != 2
+        || !h_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour: u8 = h_str.parse().ok()?;
+    let minute: u8 = m_str.parse().ok()?;
+    (hour <= 23 && minute <= 59).then_some((hour, minute))
+}
+
+fn parse_iso_date(raw: &str) -> Option<NaiveDate> {
+    if raw.len() != 10 {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()
+}
+
+fn parse_anchor_spec(raw: &str) -> Result<AnchorSpec> {
+    let trimmed = raw.trim();
+    if let Some(date) = parse_iso_date(trimmed) {
+        return Ok(AnchorSpec::LocalDate(date));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(AnchorSpec::InstantMs(dt.timestamp_millis()));
+    }
+    Err(AutomationError::Validation(format!(
+        "anchor must be YYYY-MM-DD or RFC 3339 timestamp, got '{raw}'"
+    )))
+}
+
+pub(crate) fn resolve_anchor_ms(sidecar: &Sidecar, tz: &str, created_at_ms: i64) -> Result<i64> {
+    if let Some(raw) = &sidecar.anchor {
+        match parse_anchor_spec(raw)? {
+            AnchorSpec::InstantMs(ms) => return Ok(ms),
+            AnchorSpec::LocalDate(date) => {
+                let zone = resolve_timezone(tz)?;
+                let midnight = date.and_hms_opt(0, 0, 0).ok_or_else(|| {
+                    AutomationError::InvalidRrule("anchor midnight out of range".to_owned())
+                })?;
+                return local_to_millis(&zone, midnight).ok_or_else(|| {
+                    AutomationError::InvalidRrule(format!("anchor date '{raw}' out of range"))
+                });
+            }
+        }
+    }
+    if sidecar.is_night() {
+        return Ok(created_at_ms.div_euclid(60_000) * 60_000);
+    }
+    Ok(created_at_ms)
+}
+
+pub(crate) fn local_date_iso(ts_ms: i64, tz: &str) -> Result<String> {
+    let zone = resolve_timezone(tz)?;
+    let ts = Timestamp::from_millisecond(ts_ms)
+        .map_err(|_| AutomationError::InvalidRrule("timestamp out of range".to_owned()))?;
+    let civil = zone.to_datetime(ts);
+    Ok(format!(
+        "{:04}-{:02}-{:02}",
+        civil.year(),
+        i8::from(civil.month()),
+        civil.day()
+    ))
 }
 
 pub(crate) fn sidecar_to_toml_string(sidecar: &Sidecar) -> Result<String> {

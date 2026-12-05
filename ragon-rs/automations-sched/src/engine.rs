@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ragon_automations::{
-    AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, Result, RunRecord, RunState, SchedulerState, Sidecar, due_between,
-    make_run_id, next_due_time,
+    AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Result, RunRecord, RunState, SchedulerState,
+    Sidecar, due_between, local_date_iso, make_run_id, next_due_time, resolve_anchor_ms,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,7 @@ pub const REASON_MODEL_DOWN: &str = "model down";
 pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
 pub const REASON_MISSED_WHILE_OFF: &str = "the machine or the scheduler was off at the due time";
 pub const REASON_INTERRUPTED: &str = "interrupted";
+pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
 
 /// What the scheduler needs to know about this machine, and the way to start a run.
 pub trait Machine {
@@ -298,7 +299,14 @@ impl Scheduler {
             }
             let after = self.armed.get(&automation.id).copied().unwrap_or_else(|| prev_tick.max(file.created_at));
             let floor = (file.kind == AutomationKind::Heartbeat).then_some(self.settings.heartbeat_floor_minutes);
-            match due_between(&file.rrule, &self.settings.timezone, file.created_at, after, now_ms, floor) {
+            let anchor_ms = match resolve_anchor_ms(&automation.sidecar, &self.settings.timezone, file.created_at) {
+                Ok(ms) => ms,
+                Err(err) => {
+                    report.errors.push(format!("{}: {err}", automation.id));
+                    continue;
+                }
+            };
+            match due_between(&file.rrule, &self.settings.timezone, anchor_ms, after, now_ms, floor) {
                 Ok(due) => {
                     self.armed.insert(automation.id.clone(), after.max(now_ms));
                     if let Some(problem) = automation.validation_error.as_deref().filter(|_| !automation.is_valid()) {
@@ -307,15 +315,21 @@ impl Scheduler {
                         }
                         continue;
                     }
-                    self.plan(automation, file, due, now_ms, &mut fresh, &mut report)?;
+                    self.plan(automation, file, anchor_ms, due, now_ms, &mut fresh, &mut report)?;
                 }
                 Err(err) => report.errors.push(format!("{}: {err}", automation.id)),
             }
-            self.catch_up_after_benchmark(machine, automation, file, now_ms, &mut fresh, &mut report)?;
+            self.catch_up_after_benchmark(machine, automation, file, anchor_ms, now_ms, &mut fresh, &mut report)?;
             let horizon = now_ms.max(after);
-            let next = next_due_time(&file.rrule, &self.settings.timezone, file.created_at, horizon, floor).ok().flatten();
+            let next = next_due_time(&file.rrule, &self.settings.timezone, anchor_ms, horizon, floor).ok().flatten();
             next_due.insert(automation.id.clone(), next);
         }
+        // Night templates queue tasks for tonight's window, so they run ahead of `night-shift` when due together.
+        fresh.sort_by_key(|pending| {
+            by_id
+                .get(pending.automation_id.as_str())
+                .is_none_or(|a| !(a.sidecar.is_night() && a.sidecar.role == Some(NightRole::Template)))
+        });
         self.queue.extend(fresh);
         self.admit_queue(machine, &by_id, now_ms, &mut report)?;
         self.save_queue();
@@ -344,6 +358,7 @@ impl Scheduler {
         &mut self,
         automation: &LoadedAutomation,
         file: &AutomationFile,
+        anchor_ms: i64,
         due: Vec<i64>,
         now_ms: i64,
         fresh: &mut Vec<Pending>,
@@ -368,10 +383,18 @@ impl Scheduler {
         for time in older {
             self.record_missed(&automation.id, *time, now_ms, report)?;
         }
-        let window_ms = self.catch_up_window_ms(automation, file, latest);
+        let window_ms = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let catch_up_wanted = Self::catch_up_wanted(automation);
         if late && (!catch_up_wanted || now_ms - latest > window_ms) {
             self.record_missed(&automation.id, latest, now_ms, report)?;
+            return Ok(());
+        }
+        if automation.sidecar.is_night()
+            && automation.sidecar.role == Some(NightRole::Template)
+            && let Some(last) = automation.sidecar.last_queued.as_deref()
+            && local_date_iso(latest, &self.settings.timezone).ok().as_deref() == Some(last)
+        {
+            self.record_skip(automation, latest, now_ms, &format!("{REASON_ALREADY_QUEUED_PREFIX}{last}"), None, report)?;
             return Ok(());
         }
         self.seen.insert((automation.id.clone(), latest));
@@ -386,20 +409,22 @@ impl Scheduler {
     }
 
     /// Less than `catch_up_hours` late, or one period if that is shorter (§4.5).
-    fn catch_up_window_ms(&self, automation: &LoadedAutomation, file: &AutomationFile, due_ms: i64) -> i64 {
+    fn catch_up_window_ms(&self, automation: &LoadedAutomation, file: &AutomationFile, anchor_ms: i64, due_ms: i64) -> i64 {
         let hours_ms = i64::from(automation.sidecar.effective_catch_up_hours()) * 3_600_000;
-        match next_due_time(&file.rrule, &self.settings.timezone, file.created_at, due_ms, None) {
+        match next_due_time(&file.rrule, &self.settings.timezone, anchor_ms, due_ms, None) {
             Ok(Some(next)) if next > due_ms => hours_ms.min(next - due_ms),
             _ => hours_ms,
         }
     }
 
     /// A time skipped for a benchmark is caught up once the benchmark is over, under the off rule.
+    #[allow(clippy::too_many_arguments)]
     fn catch_up_after_benchmark(
         &mut self,
         machine: &dyn Machine,
         automation: &LoadedAutomation,
         file: &AutomationFile,
+        anchor_ms: i64,
         now_ms: i64,
         fresh: &mut Vec<Pending>,
         report: &mut TickReport,
@@ -409,7 +434,7 @@ impl Scheduler {
             return Ok(());
         }
         let Some(&latest) = times.iter().next_back() else { return Ok(()) };
-        let window = self.catch_up_window_ms(automation, file, latest);
+        let window = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let wanted = Self::catch_up_wanted(automation);
         for time in &times {
             if *time != latest {
@@ -457,13 +482,21 @@ impl Scheduler {
 
     /// How many skipped records directly precede `record` in the automation's history.
     fn skip_streak(&self, id: &str, record: &RunRecord) -> usize {
+        if record.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX)) {
+            return 0;
+        }
         let Ok(mut history) = self.store.list_runs(Some(id), None) else { return 0 };
-        history.retain(|other| other.run_id != record.run_id && other.scheduled_at_ms <= record.scheduled_at_ms);
+        history.retain(|other| {
+            other.run_id != record.run_id
+                && other.scheduled_at_ms <= record.scheduled_at_ms
+                && !other.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX))
+        });
         history.iter().rev().take_while(|other| other.state == RunState::Skipped).count()
     }
 
     fn decide(&self, machine: &dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64) -> Decision {
         let heartbeat = file.kind == AutomationKind::Heartbeat;
+        let night_template = automation.sidecar.is_night() && automation.sidecar.role == Some(NightRole::Template);
         if let Some(problem) = machine.project_problem(file) {
             return Decision::Skip(problem);
         }
@@ -475,6 +508,11 @@ impl Scheduler {
         }
         if !pending.manual && machine.benchmark().is_some() {
             return Decision::Skip(REASON_BENCHMARK.to_string());
+        }
+        // A Night Shift template only queues a task into `night/tasks/`; it runs no model turn and
+        // completes synchronously before `night-shift` claims the night runner slot (§4.8).
+        if night_template {
+            return Decision::Start;
         }
         let model_due = pending.wait != Wait::Model || now_ms >= pending.next_check_ms;
         if model_due && !machine.model_up() {
@@ -536,6 +574,8 @@ impl Scheduler {
         self.seen.insert((automation.id.clone(), pending.scheduled_ms));
         if let Err(reason) = machine.start(file, &automation.sidecar, &record) {
             record.state = RunState::Failed;
+            record.findings = true;
+            record.archived = false;
             record.error = Some(reason);
             record.ended_at_ms = Some(now_ms);
             self.store.save_run(&record)?;
