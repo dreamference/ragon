@@ -168,6 +168,15 @@ impl Host for FakeHost {
             .cloned()
             .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
+
+    fn read_regular_file(&self, path: &str, max_bytes: usize) -> io::Result<String> {
+        let contents = self.read_file(path)?;
+        if contents.len() > max_bytes {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(contents)
+    }
+
     fn run(&self, program: &str, args: &[&str], _t: Duration) -> io::Result<CmdOutput> {
         let line = std::iter::once(program)
             .chain(args.iter().copied())

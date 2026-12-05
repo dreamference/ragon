@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -60,6 +61,7 @@ pub trait BackupTree {
 
 pub trait Host {
     fn read_file(&self, path: &str) -> io::Result<String>;
+    fn read_regular_file(&self, path: &str, max_bytes: usize) -> io::Result<String>;
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput>;
     /// A GET on `127.0.0.1:port`. There is no way to name another host.
     fn http_get(&self, port: u16, path: &str, timeout: Duration) -> io::Result<HttpResponse>;
@@ -432,6 +434,24 @@ impl Host for RealHost {
 
     fn read_file(&self, path: &str) -> io::Result<String> {
         std::fs::read_to_string(self.root.join(path.trim_start_matches('/')))
+    }
+
+    fn read_regular_file(&self, path: &str, max_bytes: usize) -> io::Result<String> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(self.root.join(path.trim_start_matches('/')))?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut contents = String::new();
+        file.take((max_bytes as u64).saturating_add(1))
+            .read_to_string(&mut contents)?;
+        if contents.len() > max_bytes {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(contents)
     }
 
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput> {

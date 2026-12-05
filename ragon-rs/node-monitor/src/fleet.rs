@@ -26,9 +26,18 @@ const UNREACHABLE_AFTER: u8 = 3;
 const MAX_NODES: usize = 50;
 const PROBE_WORKERS: usize = 13;
 const MAX_CHECKPOINT_BYTES: usize = 32 * 1024;
+const MAX_PAIRING_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ScanCompleteness {
+    Complete,
+    #[default]
+    Unavailable,
+}
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WatchedPairings {
+    completeness: ScanCompleteness,
     pub active: Vec<String>,
     pub retained: Vec<String>,
 }
@@ -140,15 +149,22 @@ fn watched_inventory(host: &dyn Host) -> WatchedPairings {
         Err(_) => return WatchedPairings::default(),
     };
     let dir = format!("{config_dir}/nodes");
-    let Ok(files) = host.list_dir(&dir) else {
+    scan_pairings(host, &dir, local.trim())
+}
+
+fn scan_pairings(host: &dyn Host, dir: &str, local: &str) -> WatchedPairings {
+    let Ok(files) = host.list_dir(dir) else {
         return WatchedPairings::default();
     };
-    let mut inventory = WatchedPairings::default();
+    let mut inventory = WatchedPairings {
+        completeness: ScanCompleteness::Complete,
+        ..WatchedPairings::default()
+    };
     for file in files {
         let Some(id) = file.strip_suffix(".json") else {
             continue;
         };
-        if id == local.trim()
+        if id == local
             || id.is_empty()
             || id.len() > 64
             || !id.as_bytes()[0].is_ascii_alphanumeric()
@@ -156,7 +172,7 @@ fn watched_inventory(host: &dyn Host) -> WatchedPairings {
         {
             continue;
         }
-        match host.read_file(&format!("{dir}/{file}")) {
+        match host.read_regular_file(&format!("{dir}/{file}"), MAX_PAIRING_BYTES) {
             Ok(raw) => match serde_json::from_str::<Value>(&raw) {
                 Ok(record)
                     if record.get("node").and_then(Value::as_str) == Some(id)
@@ -417,15 +433,19 @@ impl Fleet {
         host: &dyn FleetHost,
         store: &mut Store,
     ) -> io::Result<()> {
-        self.tick_inventory(now, lookup_time, paired, &[], host, store)
+        let inventory = WatchedPairings {
+            completeness: ScanCompleteness::Complete,
+            active: paired.iter().map(|node| (*node).to_owned()).collect(),
+            retained: Vec::new(),
+        };
+        self.tick_inventory(now, lookup_time, &inventory, host, store)
     }
 
     pub fn tick_inventory(
         &mut self,
         now: Duration,
         lookup_time: &LookupStamp,
-        paired: &[&str],
-        retained: &[&str],
+        inventory: &WatchedPairings,
         host: &dyn FleetHost,
         store: &mut Store,
     ) -> io::Result<()> {
@@ -435,18 +455,20 @@ impl Fleet {
         let round_deadline = now.saturating_add(ROUND_BUDGET);
         self.next_round = now.saturating_add(MODEL_INTERVAL);
         // Keep the checkpoint while fleet monitoring is disabled or pairing files are unavailable.
-        if paired.is_empty() {
+        if inventory.completeness == ScanCompleteness::Unavailable {
             return Ok(());
         }
         let before = self.checkpoint();
-        let retained_set: BTreeSet<&str> = retained
+        let retained_set: BTreeSet<&str> = inventory
+            .retained
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|node| self.nodes.contains_key(*node))
             .collect();
-        let active_all: BTreeSet<&str> = paired
+        let active_all: BTreeSet<&str> = inventory
+            .active
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|node| !retained_set.contains(node))
             .collect();
         let mut allowed: BTreeSet<&str> = retained_set.iter().copied().take(MAX_NODES).collect();
@@ -471,16 +493,6 @@ impl Fleet {
                 reach.model = None;
             }
         }
-        if active.is_empty() {
-            let after = self.checkpoint();
-            self.checkpoint_dirty |= after != before;
-            if self.checkpoint_dirty {
-                save_checkpoint(store, &after)?;
-                self.checkpoint_dirty = false;
-            }
-            return Ok(());
-        }
-
         let mut charged = self.checkpoint();
         let mut samples: Vec<_> = self
             .nodes
@@ -530,7 +542,7 @@ impl Fleet {
         let mut checkpoint_error = None;
         if !due.is_empty() {
             let due_set: BTreeSet<&str> = due.iter().copied().collect();
-            match save_checkpoint(store, &charged) {
+            match save_checkpoint(store, &charged, host, round_deadline) {
                 Ok(()) => {
                     persisted = charged;
                     self.checkpoint_dirty = false;
@@ -601,7 +613,7 @@ impl Fleet {
             return Err(error);
         }
         if self.checkpoint_dirty {
-            save_checkpoint(store, &after)?;
+            save_checkpoint(store, &after, host, round_deadline)?;
             self.checkpoint_dirty = false;
         }
         Ok(())
@@ -622,12 +634,14 @@ impl Fleet {
 fn save_checkpoint(
     store: &mut Store,
     snapshot: &BTreeMap<String, ReachCheckpoint>,
+    host: &dyn FleetHost,
+    deadline: Duration,
 ) -> io::Result<()> {
     let json = serde_json::to_string(snapshot)?;
     if json.len() > MAX_CHECKPOINT_BYTES {
         return Err(io::Error::other("fleet reach checkpoint too large"));
     }
-    store.save_fleet_reach(&json)
+    store.save_fleet_reach(&json, deadline.saturating_sub(host.now()))
 }
 
 pub struct FleetRunner {
@@ -720,8 +734,9 @@ impl FleetRunner {
         };
         if *pending_save {
             let snapshot = fleet.checkpoint();
+            let retry_deadline = now.saturating_add(ROUND_BUDGET);
             match open_store().and_then(|mut reopened| {
-                save_checkpoint(&mut reopened, &snapshot)?;
+                save_checkpoint(&mut reopened, &snapshot, host, retry_deadline)?;
                 Ok(reopened)
             }) {
                 Ok(reopened) => {
@@ -729,10 +744,9 @@ impl FleetRunner {
                     fleet.checkpoint_dirty = false;
                     *pending_save = false;
                     self.failures = 0;
-                    if !fleet.due(now) {
-                        self.next_attempt = fleet.next_round;
-                        return Ok(fleet.next_round);
-                    }
+                    // Start any due round with a fresh inventory and clock after the retry.
+                    self.next_attempt = fleet.next_round.max(host.now());
+                    return Ok(self.next_attempt);
                 }
                 Err(error) => {
                     self.failures = self.failures.saturating_add(1);
@@ -746,9 +760,7 @@ impl FleetRunner {
                 }
             }
         }
-        let active: Vec<&str> = inventory.active.iter().map(String::as_str).collect();
-        let retained: Vec<&str> = inventory.retained.iter().map(String::as_str).collect();
-        match fleet.tick_inventory(now, lookup_time, &active, &retained, host, store) {
+        match fleet.tick_inventory(now, lookup_time, inventory, host, store) {
             Ok(()) => {
                 self.failures = 0;
                 self.next_attempt = fleet.next_round;
@@ -784,9 +796,7 @@ impl Sample<'_> {
     fn needs_lookup(&self) -> bool {
         match &self.answer {
             None => true,
-            Some((_, ModelAnswer::IdentityUnknown)) => {
-                self.reach.saved.last_good.is_some() || self.reach.saved.failed_rounds > 0
-            }
+            Some((_, ModelAnswer::IdentityUnknown)) => self.reach.saved.last_good.is_some(),
             Some((_, ModelAnswer::Verified(_))) => false,
         }
     }
@@ -986,6 +996,7 @@ mod tests {
         discovered: BTreeMap<String, Vec<SocketAddr>>,
         answering: BTreeMap<SocketAddr, Peer>,
         clock: AtomicU64,
+        real_time_since: Option<Instant>,
         lookups: Mutex<Vec<(u64, Vec<String>)>>,
         reads: Mutex<Vec<(u64, SocketAddr, String)>>,
         metrics: Option<&'static str>,
@@ -1008,6 +1019,9 @@ mod tests {
     impl FleetHost for FakeHost {
         fn now(&self) -> Duration {
             Duration::from_millis(self.clock.load(Ordering::Relaxed))
+                + self
+                    .real_time_since
+                    .map_or(Duration::ZERO, |start| start.elapsed())
         }
 
         fn resolve(&self, nodes: &[&str], timeout: Duration) -> BTreeMap<String, Vec<SocketAddr>> {
@@ -1111,6 +1125,74 @@ mod tests {
             r#"{"primary":"node-b"}"#,
         );
         assert!(watched_pairings(&host).is_empty());
+    }
+
+    #[test]
+    fn special_and_oversized_pairing_records_do_not_stall_a_valid_peer() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let directory = tempfile::tempdir().unwrap();
+            let dir = directory.path().join("nodes");
+            std::fs::create_dir(&dir).unwrap();
+            let fifo = CString::new(dir.join("fifo.json").as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            std::fs::write(
+                dir.join("node-b.json"),
+                r#"{"node":"node-b","name":"paired"}"#,
+            )
+            .unwrap();
+            let symlink_target = directory.path().join("link-target.json");
+            std::fs::write(&symlink_target, r#"{"node":"link","name":"linked"}"#).unwrap();
+            symlink(symlink_target, dir.join("link.json")).unwrap();
+            let mut oversized = br#"{"node":"oversized","name":"large"}"#.to_vec();
+            oversized.resize(MAX_PAIRING_BYTES + 1, b' ');
+            std::fs::write(dir.join("oversized.json"), oversized).unwrap();
+
+            let files = RealHost::new(std::path::PathBuf::from("/"));
+            let inventory = scan_pairings(&files, dir.to_str().unwrap(), PAIR);
+            assert_eq!(inventory.completeness, ScanCompleteness::Complete);
+            assert_eq!(inventory.active, [OTHER]);
+            assert_eq!(inventory.retained, ["fifo", "link", "oversized"]);
+
+            let address = endpoint(8000);
+            let host = FakeHost {
+                discovered: [(OTHER.into(), vec![address])].into(),
+                answering: [(address, Peer::Verified)].into(),
+                ..FakeHost::default()
+            };
+            let mut runner = FleetRunner::new();
+            runner
+                .step(
+                    Duration::ZERO,
+                    &LookupStamp {
+                        boot: "same-boot".into(),
+                        uptime: 0,
+                        wall: 10_000,
+                    },
+                    &inventory,
+                    &host,
+                    Store::in_memory,
+                )
+                .unwrap();
+            assert_eq!(
+                runner
+                    .fleet()
+                    .unwrap()
+                    .node(OTHER)
+                    .unwrap()
+                    .last_good_address(),
+                Some(address)
+            );
+            done.send(()).unwrap();
+        });
+        result
+            .recv_timeout(Duration::from_secs(3))
+            .expect("inventory and the valid peer must finish with a FIFO present");
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1384,23 +1466,30 @@ mod tests {
         // Older advisory-only gates that were never verified keep answering without hourly browses.
         let mut legacy_fleet = Fleet::default();
         let mut legacy_store = Store::in_memory().unwrap();
-        let legacy_host = FakeHost {
+        let mut legacy_host = FakeHost {
             discovered: [(OTHER.into(), vec![overlay])].into(),
             answering: [(overlay, Peer::Legacy)].into(),
             ..FakeHost::default()
         };
-        for time in [0, 60, 3600, 7200] {
+        legacy_host.tick(&mut legacy_fleet, &mut legacy_store, 0, &[OTHER]);
+        assert!(legacy_fleet.node(OTHER).unwrap().identity_unknown());
+        legacy_host.answering.clear();
+        legacy_host.tick(&mut legacy_fleet, &mut legacy_store, 60, &[OTHER]);
+        assert!(!legacy_fleet.node(OTHER).unwrap().identity_unknown());
+        assert_eq!(legacy_fleet.node(OTHER).unwrap().failed_rounds(), 1);
+        legacy_host.answering.insert(overlay, Peer::Legacy);
+        for time in [120, 3600, 7200] {
             legacy_host.tick(&mut legacy_fleet, &mut legacy_store, time, &[OTHER]);
-            let reach = legacy_legacy_check(&legacy_fleet);
+            let reach = legacy_fleet.node(OTHER).unwrap();
             assert!(reach.identity_unknown());
             assert!(!reach.unreachable());
+            assert_eq!(reach.failed_rounds(), 1);
             assert_eq!(reach.last_good_address(), None);
         }
         assert_eq!(legacy_host.lookups.lock().unwrap().len(), 1);
-    }
-
-    fn legacy_legacy_check(fleet: &Fleet) -> &NodeReach {
-        fleet.node(OTHER).unwrap()
+        legacy_host.answering.clear();
+        legacy_host.tick(&mut legacy_fleet, &mut legacy_store, 10_800, &[OTHER]);
+        assert_eq!(legacy_host.lookups.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -1450,8 +1539,6 @@ mod tests {
                          net_host: &FakeHost,
                          seconds: u64| {
             let inv = watched_inventory(fs_host);
-            let active: Vec<&str> = inv.active.iter().map(String::as_str).collect();
-            let retained: Vec<&str> = inv.retained.iter().map(String::as_str).collect();
             net_host.clock.store(seconds * 1000, Ordering::Relaxed);
             let stamp = LookupStamp {
                 boot: "same-boot".into(),
@@ -1459,7 +1546,7 @@ mod tests {
                 wall: 10_000 + seconds,
             };
             fleet
-                .tick_inventory(net_host.now(), &stamp, &active, &retained, net_host, store)
+                .tick_inventory(net_host.now(), &stamp, &inv, net_host, store)
                 .unwrap();
             inv
         };
@@ -1518,17 +1605,58 @@ mod tests {
         run_round(&mut fleet, &mut store, &fs_host, &net_host, 300);
         assert!(fleet.node(OTHER).unwrap().unreachable());
 
-        // Confirmed removal from the pairing directory prunes the removed node.
+        // A complete scan with only an unreadable record still prunes a removed peer.
+        let nodes_dir = format!("{config}/nodes");
         fs_host
             .dirs
-            .insert(format!("{config}/nodes"), vec!["node-a.json".into()]);
+            .insert(nodes_dir.clone(), vec!["node-b.json".into()]);
+        fs_host.files.remove(&pair_file);
+        fs_host.files.insert(other_file.clone(), "{partial".into());
+        let inv = run_round(&mut fleet, &mut store, &fs_host, &net_host, 360);
+        assert_eq!(inv.completeness, ScanCompleteness::Complete);
+        assert!(inv.active.is_empty());
+        assert_eq!(inv.retained, [OTHER]);
+        let mut fleet = Fleet::load(&store).unwrap();
+        assert!(fleet.node(PAIR).is_none());
+        assert!(fleet.node(OTHER).unwrap().unreachable());
+
+        // An unavailable directory preserves the checkpoint, including the hourly charge.
+        let before = fleet.checkpoint();
+        fs_host.dirs.remove(&nodes_dir);
+        let inv = run_round(&mut fleet, &mut store, &fs_host, &net_host, 420);
+        assert_eq!(inv.completeness, ScanCompleteness::Unavailable);
+        assert_eq!(fleet.checkpoint(), before);
+        assert_eq!(Fleet::load(&store).unwrap().checkpoint(), before);
+
+        // A complete scan after removal of the final pairing clears it even across reopen.
+        fs_host.dirs.insert(nodes_dir.clone(), Vec::new());
         fs_host.files.remove(&other_file);
-        run_round(&mut fleet, &mut store, &fs_host, &net_host, 360);
-        drop(store);
-        let store = Store::open(&db).unwrap();
-        let fleet = Fleet::load(&store).unwrap();
+        let inv = run_round(&mut fleet, &mut store, &fs_host, &net_host, 480);
+        assert_eq!(inv.completeness, ScanCompleteness::Complete);
         assert!(fleet.node(OTHER).is_none());
-        assert!(fleet.node(PAIR).is_some());
+        drop(store);
+        let mut store = Store::open(&db).unwrap();
+        let mut fleet = Fleet::load(&store).unwrap();
+        assert!(fleet.node(OTHER).is_none());
+
+        let replacement = endpoint(8002);
+        fs_host.dirs.insert(nodes_dir, vec!["node-b.json".into()]);
+        fs_host.files.insert(other_file, valid_other.into());
+        net_host.discovered.insert(OTHER.into(), vec![replacement]);
+        net_host.answering.insert(replacement, Peer::Verified);
+        run_round(&mut fleet, &mut store, &fs_host, &net_host, 540);
+        let enrolled = fleet.node(OTHER).unwrap();
+        assert_eq!(enrolled.failed_rounds(), 0);
+        assert_eq!(enrolled.last_good_address(), Some(replacement));
+        assert_eq!(net_host.lookups.lock().unwrap().last().unwrap().0, 540);
+        assert!(
+            !net_host
+                .reads
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(at, addr, _)| { *at == 540 && *addr == other_addr })
+        );
     }
 
     #[test]
@@ -1625,15 +1753,98 @@ mod tests {
     }
 
     #[test]
+    fn contended_sqlite_round_writes_stop_at_the_deadline_and_retry_before_probing() {
+        for final_save in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let db = directory.path().join("monitor.sqlite");
+            let mut store = Store::open(&db).unwrap();
+            let address = endpoint(8000);
+            if final_save {
+                let saved = ReachCheckpoint {
+                    last_good: Some(address),
+                    failed_rounds: 1,
+                    ..ReachCheckpoint::default()
+                };
+                let snapshot = BTreeMap::from([(PAIR.to_owned(), saved)]);
+                store
+                    .save_fleet_reach(&serde_json::to_string(&snapshot).unwrap(), Duration::ZERO)
+                    .unwrap();
+            }
+            let reader = Store::open(&db).unwrap();
+            let before = Fleet::load(&reader).unwrap().checkpoint();
+            let writer = rusqlite::Connection::open(&db).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let inventory = WatchedPairings {
+                completeness: ScanCompleteness::Complete,
+                active: vec![PAIR.into()],
+                retained: Vec::new(),
+            };
+            let stamp_at = |seconds| LookupStamp {
+                boot: "same-boot".into(),
+                uptime: seconds,
+                wall: 10_000 + seconds,
+            };
+            let mut host = FakeHost {
+                discovered: [(PAIR.into(), vec![address])].into(),
+                answering: [(address, Peer::Verified)].into(),
+                ..FakeHost::default()
+            };
+            // Advance through the earlier part of the round without sleeping, then
+            // include real elapsed time while SQLite waits on the competing writer.
+            host.clock.store(24_500, Ordering::Relaxed);
+            host.real_time_since = Some(Instant::now());
+            let mut runner = FleetRunner::new();
+            let mut opened = Some(store);
+            let next = runner
+                .step(Duration::ZERO, &stamp_at(0), &inventory, &host, || {
+                    Ok(opened.take().unwrap())
+                })
+                .unwrap();
+            assert!(next < MODEL_INTERVAL, "the failed write must be retried");
+            // Allow for millisecond busy-handler sleeps and thread scheduling.
+            assert!(host.now() <= ROUND_BUDGET + Duration::from_millis(250));
+            assert!(host.lookups.lock().unwrap().is_empty());
+            let reads = host.reads.lock().unwrap().len();
+            assert_eq!(reads > 0, final_save);
+            assert_eq!(Fleet::load(&reader).unwrap().checkpoint(), before);
+
+            writer.execute_batch("ROLLBACK").unwrap();
+            host.real_time_since = None;
+            host.clock.store(60_000, Ordering::Relaxed);
+            let now = host.now();
+            let next = runner
+                .step(now, &stamp_at(60), &inventory, &host, || Store::open(&db))
+                .unwrap();
+            assert_eq!(next, now);
+            assert_eq!(host.reads.lock().unwrap().len(), reads);
+            assert!(host.lookups.lock().unwrap().is_empty());
+            let persisted = Fleet::load(&reader).unwrap();
+            let reach = persisted.node(PAIR).unwrap();
+            assert_eq!(reach.failed_rounds(), 0);
+            assert!(reach.saved.last_lookup.is_none());
+            assert_eq!(reach.last_good_address(), final_save.then_some(address));
+
+            runner
+                .step(now, &stamp_at(60), &inventory, &host, || Store::open(&db))
+                .unwrap();
+            assert!(host.reads.lock().unwrap().len() > reads);
+            assert_eq!(host.lookups.lock().unwrap().len(), usize::from(!final_save));
+        }
+    }
+
+    #[test]
     fn startup_store_errors_keep_discovery_closed_retry_bounded_and_recover_charge() {
         let directory = tempfile::tempdir().unwrap();
         let db = directory.path().join("monitor.sqlite");
         let corrupt_db = directory.path().join("corrupt.sqlite");
         {
             let mut corrupt = Store::open(&corrupt_db).unwrap();
-            corrupt.save_fleet_reach("not-json").unwrap();
+            corrupt
+                .save_fleet_reach("not-json", Duration::ZERO)
+                .unwrap();
         }
         let inventory = WatchedPairings {
+            completeness: ScanCompleteness::Complete,
             active: vec![PAIR.into()],
             retained: Vec::new(),
         };

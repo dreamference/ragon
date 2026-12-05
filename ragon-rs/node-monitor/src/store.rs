@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 /// Raw samples are kept this long (§5.2).
 pub const RAW_KEEP_SECS: i64 = 48 * 3600;
@@ -24,6 +25,7 @@ pub const CAP_BYTES: i64 = 256 * 1024 * 1024;
 const OUTBOX_KEEP_SECS: i64 = 400 * 86400;
 const OUTBOX_CAP_BYTES: i64 = 16 * 1024 * 1024;
 const OUTBOX_BATCH_SIZE: i64 = 100;
+const FLEET_WRITE_BUSY_LIMIT: Duration = Duration::from_secs(5);
 
 /// One recipient's message and its durable delivery id.
 #[derive(Serialize)]
@@ -174,7 +176,15 @@ impl Store {
         }
     }
 
-    pub(crate) fn save_fleet_reach(&mut self, snapshot: &str) -> io::Result<()> {
+    /// The fleet runner owns this connection and supplies the time left for every write.
+    pub(crate) fn save_fleet_reach(
+        &mut self,
+        snapshot: &str,
+        remaining: Duration,
+    ) -> io::Result<()> {
+        self.conn
+            .busy_timeout(remaining.min(FLEET_WRITE_BUSY_LIMIT))
+            .map_err(err)?;
         self.conn
             .execute(
                 "INSERT INTO fleet_model_reach(id, snapshot) VALUES (1, ?1)
