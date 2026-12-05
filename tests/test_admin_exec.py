@@ -1306,3 +1306,42 @@ def test_inline_handler_fields_hide_every_once_value_and_once_is_still_delivered
     cached = json.dumps({key: value for key, value in out.items() if key != "once"})
     for secret in ("482913", *planted["words"]):
         assert secret not in cached
+
+
+def test_a_key_json_cannot_write_never_stops_a_result_with_nothing_hidden(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    record = AdminJobs.create(node, "server.stop", {}, {"id": "u1", "username": "ana"})
+    work = {"fields": {("t", 1): "f", 2: "g"}}
+    assert AdminJobs.execute(record["id"], lambda inputs, **_: work) == 0
+    ended = AdminJobs.read(record["id"])
+    assert ended["state"] == "done"
+    assert ended["result"]["fields"] == {"('t', 1)": "f", "2": "g"}
+
+
+def test_a_local_start_binds_its_request_so_no_retry_goes_elsewhere(monkeypatch):
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    member, key = "22222222-2222-4222-8222-222222222222", "6" * 64
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": key,
+        "action": "server.stop",
+        "inputs": {},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    job = _exec_json(request)["job"]
+    reserve = {"op": "job.reserve", "node": member, "action": "server.stop", "requestKey": key}
+    assert _exec_json(reserve)["refused"] == "ownership"
+    assert _exec_json({**reserve, "op": "job.receipt"})["refused"] == "ownership"
+    adapter = {"repo": "sample-org/sample-adapter", "thirdParty": False}
+    other_action = {**request, "action": "adapter.install", "inputs": adapter}
+    assert _exec_json(other_action)["refused"] == "ownership"
+    assert _exec_json({**reserve, "node": node}) == {
+        "ok": True,
+        "job": job,
+        "node": node,
+        "action": "server.stop",
+    }
+    assert sum(args[0] == "start" for args in calls) == 1
