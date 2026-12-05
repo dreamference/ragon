@@ -9,7 +9,6 @@ re-pairing moves it. Each binding has its own API key for the bridge, revoked wi
 import hashlib
 import re
 import secrets
-import sqlite3
 import time
 from typing import Any, Final
 
@@ -25,11 +24,14 @@ MAX_IDENTITY: Final[int] = 256
 KEY_PREFIX: Final[str] = "bridge-"
 SEPARATORS: Final[str] = " -"
 
-# Only minting a binding key creates this link. Legacy and restored bindings have none.
+# Only minting a binding key creates binding_credentials; user-minted keys record non_binding_keys.
 CREDENTIAL_SCHEMA: Final[str] = """
 CREATE TABLE IF NOT EXISTS binding_credentials (
     chat_kind TEXT NOT NULL, chat_identity TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
     PRIMARY KEY (chat_kind, chat_identity)
+);
+CREATE TABLE IF NOT EXISTS non_binding_keys (
+    key_hash TEXT PRIMARY KEY
 );
 CREATE TRIGGER IF NOT EXISTS forget_deleted_binding AFTER DELETE ON bindings BEGIN
     DELETE FROM binding_credentials
@@ -42,6 +44,9 @@ END;
 CREATE TRIGGER IF NOT EXISTS revoke_binding_credential AFTER DELETE ON binding_credentials BEGIN
     UPDATE keys SET revoked = CAST(strftime('%s', 'now') AS REAL)
     WHERE key_hash = OLD.key_hash AND revoked IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS delete_non_binding_key AFTER DELETE ON keys BEGIN
+    DELETE FROM non_binding_keys WHERE key_hash = OLD.key_hash;
 END;
 """
 
@@ -154,7 +159,7 @@ class AccountsBindings:
             raise AccountsError("The chat identity is missing or too long.")
         db = self.store.db
         with db:
-            previous = self._delete_binding(kind, identity)
+            _, revoked_user = self._delete_binding(kind, identity)
             recipient = db.execute(
                 "SELECT * FROM users WHERE user_id = ? AND removed IS NULL", (user["user_id"],)
             ).fetchone()
@@ -172,8 +177,8 @@ class AccountsBindings:
                 " VALUES (?, ?, ?)",
                 (kind, identity, self.store._hash(key)),
             )
-        if previous is not None and previous["revoked_user"] is not None:
-            self.store.audit("revoke", previous["revoked_user"], "admin", "ok")
+        if revoked_user is not None:
+            self.store.audit("revoke", revoked_user, "admin", "ok")
         self.store.audit("key", recipient["username"], "admin", "ok")
         self.store.audit("pairing", recipient["username"], kind, "ok")
         return {
@@ -210,13 +215,13 @@ class AccountsBindings:
         for item in self.list(user_id):
             if item["id"] == binding_id:
                 with self.store.db:
-                    deleted = self._delete_binding(
+                    removed, revoked_user = self._delete_binding(
                         item["chat_kind"], item["chat_identity"], user_id
                     )
-                if deleted is None:
+                if not removed:
                     return False
-                if deleted["revoked_user"] is not None:
-                    self.store.audit("revoke", deleted["revoked_user"], "admin", "ok")
+                if revoked_user is not None:
+                    self.store.audit("revoke", revoked_user, "admin", "ok")
                 user = self.store.user_by_id(user_id)
                 self.store.audit(
                     "unpair", user["username"] if user else "-", item["chat_kind"], "ok"
@@ -224,20 +229,48 @@ class AccountsBindings:
                 return True
         return False
 
+    def record_non_binding_key(self, credential: str) -> None:
+        """Marks a user-minted key as ordinary so pre-provenance binding cleanup preserves it."""
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT OR IGNORE INTO non_binding_keys (key_hash) VALUES (?)",
+                (self.store._hash(credential),),
+            )
+
     def _delete_binding(
         self, kind: str, identity: str, user_id: str | None = None
-    ) -> sqlite3.Row | None:
-        # RETURNING reads the exact live credential's owner for the post-commit audit
-        # before the AFTER DELETE triggers discard provenance and revoke the key.
-        return self.store.db.execute(
+    ) -> tuple[bool, str | None]:
+        # RETURNING reads provenance and the live credential's owner before AFTER DELETE triggers
+        # discard binding_credentials and revoke a tracked key.
+        deleted = self.store.db.execute(
             "DELETE FROM bindings WHERE chat_kind = ? AND chat_identity = ?"
-            " AND (? IS NULL OR user_id = ?) RETURNING ("
+            " AND (? IS NULL OR user_id = ?) RETURNING user_id, created,"
+            " EXISTS (SELECT 1 FROM binding_credentials c"
+            " WHERE c.chat_kind = bindings.chat_kind AND c.chat_identity = bindings.chat_identity)"
+            " AS tracked, ("
             " SELECT u.username FROM binding_credentials c JOIN keys k USING (key_hash)"
             " JOIN users u ON u.user_id = k.user_id WHERE c.chat_kind = bindings.chat_kind"
             " AND c.chat_identity = bindings.chat_identity AND k.user_id = bindings.user_id"
             " AND k.revoked IS NULL) AS revoked_user",
             (kind, identity, user_id, user_id),
         ).fetchone()
+        if deleted is None:
+            return False, None
+        if deleted["tracked"]:
+            return True, deleted["revoked_user"]
+        retired = self.store.db.execute(
+            "UPDATE keys SET revoked = ? WHERE user_id = ? AND key_name = ? AND revoked IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = keys.key_hash)"
+            " AND NOT EXISTS (SELECT 1 FROM non_binding_keys n WHERE n.key_hash = keys.key_hash)"
+            " AND NOT EXISTS (SELECT 1 FROM binding_credentials c WHERE c.key_hash = keys.key_hash)"
+            " AND NOT EXISTS (SELECT 1 FROM keys prior WHERE prior.user_id = keys.user_id"
+            " AND prior.key_name = keys.key_name AND prior.revoked IS NOT NULL"
+            " AND prior.revoked >= ?)"
+            " RETURNING (SELECT u.username FROM users u WHERE u.user_id = keys.user_id)"
+            " AS revoked_user",
+            (time.time(), deleted["user_id"], self.key_name(kind, identity), deleted["created"]),
+        ).fetchone()
+        return True, None if retired is None else retired["revoked_user"]
 
     def verified(self, credential: str, user_id: str, role: str) -> bool:
         """Check the profile's recipient and role against the presented live binding key."""

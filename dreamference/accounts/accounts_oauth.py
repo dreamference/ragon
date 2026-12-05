@@ -844,6 +844,7 @@ class AccountsOauth:
             key = self.store.mint_key(user["username"], name, client="ragon")
         except AccountsError as error:
             return self.api_error(409, "key_exists", str(error))
+        self.bindings.record_non_binding_key(key)
         return 200, {}, {"name": name, "key": key}
 
     def revoke_own_key(self, user: dict[str, Any], name: str) -> Answer:
