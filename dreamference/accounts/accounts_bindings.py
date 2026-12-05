@@ -7,7 +7,6 @@ re-pairing moves it. Each binding has its own API key for the bridge, revoked wi
 """
 
 import hashlib
-import math
 import re
 import secrets
 import time
@@ -237,7 +236,7 @@ class AccountsBindings:
         # discard binding_credentials and revoke a tracked key.
         deleted = self.store.db.execute(
             "DELETE FROM bindings WHERE chat_kind = ? AND chat_identity = ?"
-            " AND (? IS NULL OR user_id = ?) RETURNING user_id, created,"
+            " AND (? IS NULL OR user_id = ?) RETURNING user_id,"
             " EXISTS (SELECT 1 FROM binding_credentials c"
             " WHERE c.chat_kind = bindings.chat_kind AND c.chat_identity = bindings.chat_identity)"
             " AS tracked, ("
@@ -252,32 +251,21 @@ class AccountsBindings:
         if deleted["tracked"]:
             return True, deleted["revoked_user"]
         name = self.key_name(kind, identity)
-        live = self.store.db.execute(
-            "SELECT k.created,"
-            " (SELECT u.username FROM users u WHERE u.user_id = k.user_id) AS username,"
-            " EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = k.key_hash) AS scoped,"
-            " EXISTS (SELECT 1 FROM non_binding_keys n WHERE n.key_hash = k.key_hash) AS ordinary,"
-            " EXISTS (SELECT 1 FROM binding_credentials c WHERE c.key_hash = k.key_hash) AS bound,"
-            " EXISTS ("
-            " SELECT 1 FROM keys prior LEFT JOIN admin_key_expiry a ON a.key_hash = prior.key_hash"
-            " WHERE prior.user_id = k.user_id AND prior.key_name = k.key_name"
-            " AND prior.revoked IS NOT NULL AND prior.revoked >= ?"
-            " AND NOT (a.expires IS NOT NULL AND a.expires <= ? AND prior.revoked = k.created)"
-            " ) AS uncertain_revocation"
-            " FROM keys k WHERE k.user_id = ? AND k.key_name = ? AND k.revoked IS NULL",
-            (math.floor(deleted["created"]), deleted["created"], deleted["user_id"], name),
+        # Legacy names and timestamps do not identify the issuer. Only a record for this
+        # exact digest establishes that a live credential can survive the transition.
+        unresolved = self.store.db.execute(
+            "SELECT u.username FROM keys k LEFT JOIN users u ON u.user_id = k.user_id"
+            " WHERE k.user_id = ? AND k.key_name = ? AND k.revoked IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM non_binding_keys n WHERE n.key_hash = k.key_hash)"
+            " AND NOT EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = k.key_hash)"
+            " AND NOT EXISTS (SELECT 1 FROM binding_credentials c"
+            " JOIN bindings b USING (chat_kind, chat_identity)"
+            " WHERE c.key_hash = k.key_hash AND b.user_id = k.user_id)",
+            (deleted["user_id"], name),
         ).fetchone()
-        if live is None:
+        if unresolved is None:
             return True, None
-        # Creation base e3c08132 committed bindings before calling shared store.mint_key() and
-        # kept no SQLite audit/provenance table, while role-loss triggers store whole-second
-        # revocations. Preserve only provably non-binding or strictly older unrevoked keys; any
-        # unrecorded post-binding or whole-second-revoked key fails closed until resolved.
-        if live["scoped"] or live["ordinary"] or live["bound"]:
-            return True, None
-        if live["created"] < deleted["created"] and not live["uncertain_revocation"]:
-            return True, None
-        owner = live["username"] or deleted["user_id"]
+        owner = unresolved["username"] or deleted["user_id"]
         raise AccountsError(
             f"Cannot verify whether live key {name} of {owner} belongs to this legacy binding;"
             f" revoke key {name} before unbinding or re-pairing."
