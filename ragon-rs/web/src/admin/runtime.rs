@@ -134,6 +134,15 @@ impl Runner for LocalRuntime {
             let Ok(_permit) = runtime.members.clone().try_acquire_owned() else {
                 return RunAnswer::Unavailable;
             };
+            // A request the primary already bound (to this member's job, or to another node) is
+            // settled here: nothing reaches a member for a request key it cannot bind.
+            if request.job {
+                match runtime.member_receipt(&request).await {
+                    Ok(Some(job)) => return RunAnswer::Started { job, member: true },
+                    Ok(None) => {}
+                    Err(()) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
+                }
+            }
             let hop_runtime = Arc::new(runtime.clone());
             let names_runtime = hop_runtime.clone();
             let answer = Hop {
@@ -392,6 +401,21 @@ impl LocalRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .release_job(node, id);
+        }
+    }
+
+    /// The member job the primary's receipt binds this request to, None when it binds none, and
+    /// an error when the receipts cannot be read or bind the request to another node.
+    async fn member_receipt(&self, request: &RunRequest) -> Result<Option<String>, ()> {
+        let payload = json!({ "op": "job.receipt", "node": request.node, "requestKey": request.request_key });
+        let answer = self.exec_json(payload, CONTROL_CAP).await?;
+        if answer["ok"] != true || answer["node"] != request.node.as_str() || answer.get("record").is_some() {
+            return Err(());
+        }
+        match &answer["job"] {
+            Value::Null => Ok(None),
+            Value::String(job) if super::jobs::is_job_id(job) => Ok(Some(job.clone())),
+            _ => Err(()),
         }
     }
 
@@ -986,6 +1010,7 @@ request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef"}}}}'; exit 0 ;;
+    *'"op":"job.receipt"'*) printf '%s\n' '{{"ok":true,"node":"{member}","job":null}}'; exit 0 ;;
   esac
 fi
 [ "$*" = "node admin-hop" ] || exit 1

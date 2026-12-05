@@ -1004,12 +1004,28 @@ class AdminRunner:
             elif refresh or not cls._valid_request_key(request_key):
                 return cls._refused(cls._text("bad_request"), refused="request")
             else:
-                with AdminJobs.request_receipts() as db:
-                    entry = AdminJobs.index_record(record, keep=True)
-                    AdminJobs.bind_receipt(db, request_key, entry)
+                entry = cls._bind_member_start(record, request_key)
         except (ValueError, KeyError, OSError, sqlite3.Error):
             return cls._refused(cls._text("bad_request"), refused="request")
         return {"ok": True, "entry": entry}
+
+    @staticmethod
+    def _bind_member_start(record: Mapping[str, Any], request_key: str) -> dict[str, Any]:
+        """Binds a member start's index entry and its request's receipt in one claim.
+
+        Raises:
+            ValueError: When the request is bound to another job (nothing changes then).
+        """
+        with AdminJobs.request_receipts() as db:
+            bound = AdminJobs.receipt(db, request_key)
+            if bound is not None and (bound["node"], bound["job"]) != (
+                record.get("node"),
+                record.get("id"),
+            ):
+                raise ValueError("request bound to another job")
+            entry = AdminJobs.index_record(record, keep=True)
+            AdminJobs.bind_receipt(db, request_key, entry)
+        return entry
 
     @classmethod
     def _job_unknown(cls, node: object) -> dict[str, Any]:

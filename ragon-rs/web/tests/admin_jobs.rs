@@ -1162,8 +1162,10 @@ if sys.argv[1:] == ["admin-exec"]:
         print(json.dumps({{"ok": True, "entry": proj}}))
     elif op == "job.receipt":
         bound = receipts.get(req["requestKey"])
-        job = bound[1] if bound and bound[0] == req["node"] else None
-        print(json.dumps({{"ok": True, "node": req["node"], "job": job}}))
+        if (store / "mode").read_text().strip() == "receipts-refused" or (bound and bound[0] != req["node"]):
+            print(json.dumps({{"ok": False, "refused": "ownership", "summary": "No."}}))
+            sys.exit(0)
+        print(json.dumps({{"ok": True, "node": req["node"], "job": bound[1] if bound else None}}))
     elif op == "job.unknown":
         for i in items:
             if i["node"] == req["node"] and i["state"] in ("queued", "running"):
@@ -1213,6 +1215,8 @@ jid = "abcdef0123456789"
 mode = (store / "mode").read_text().strip()
 with (store / "member-calls.log").open("a") as calls:
     calls.write(json.dumps([op, claims["nonce"]]) + "\n")
+if mode == "receipts-refused":
+    sys.exit(3)  # never reached: the primary refuses before the hop
 
 if op == "admin-job start":
     assert claims["op"] == "admin-job.start" and claims["sub"] == "u1" and claims["name"] == "ana"
@@ -1316,6 +1320,13 @@ else:
     assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())), "{}", replay.1);
     assert_eq!(member_calls(), calls_before);
     assert_eq!(member_starts(), [job_id.clone()]);
+    // A request whose receipt the primary cannot read, or binds to another node, never reaches a member.
+    std::fs::write(&mode_file, "receipts-refused").unwrap();
+    let refused = send(&restarted, &Spec::post("run", run_body(N2, "server.stop", json!({}), 30))).await;
+    assert_eq!(refused.0, StatusCode::BAD_GATEWAY, "{}", refused.1);
+    assert_eq!(member_calls(), calls_before);
+    assert!(lock_of(&restarted, N2).await.is_null());
+    std::fs::write(&mode_file, "running").unwrap();
 
     // Replace the runtime to discard all process-local routing state.
     ragon_web_server::admin::runtime::install(&env.server, &home);

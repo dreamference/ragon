@@ -1093,7 +1093,9 @@ def test_member_start_binding_is_idempotent_and_answers_its_receipt(monkeypatch)
     assert [item["state"] for item in AdminJobs.index_entries()] == ["done"]
     # The same request never binds another job, nor names a job of another node.
     other = {**entry, "id": "0123456789abcdef"}
+    before = AdminJobs.index_path().read_bytes()
     assert _exec_json({**bind, "record": other})["refused"] == "request"
+    assert AdminJobs.index_path().read_bytes() == before
     assert _exec_json({**receipt, "node": node})["ok"] is False
     assert _exec_json({**bind, "refresh": True})["refused"] == "request"
     assert _exec_json({**bind, "requestKey": "not-a-key"})["refused"] == "request"
@@ -1101,3 +1103,18 @@ def test_member_start_binding_is_idempotent_and_answers_its_receipt(monkeypatch)
     AdminJobs.index_path().write_text(json.dumps({"jobs": []}))
     assert _exec_json(bind)["entry"]["state"] == "queued"
     assert [item["id"] for item in AdminJobs.index_entries()] == [job]
+
+
+def test_a_hidden_boolean_input_never_rewrites_a_failed_result(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    record = AdminJobs.create(
+        node, "server.stop", {"apiKey": False}, {"id": "u1", "username": "ana"}, ["apiKey"]
+    )
+    assert record["inputs"]["apiKey"] == "<secret>"
+    code = AdminJobs.execute(record["id"], lambda inputs, **_: {"ok": False, "flag": False})
+    assert code == 1
+    ended = AdminJobs.read(record["id"])
+    assert ended["state"] == "failed"
+    assert ended["result"] == {"ok": False, "flag": "<secret>"}
