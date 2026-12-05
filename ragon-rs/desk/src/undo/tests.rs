@@ -630,6 +630,11 @@ fn symlinks_and_fifos_inside_folder_never_write_or_delete_outside_or_hang() {
     assert!(fs::symlink_metadata(&fifo_path).is_err());
 }
 
+fn create_draft(fx: &Fixture, store: &SnapshotStore, task: &str, name: &str, bytes: &[u8]) {
+    let path = fx.folder.join(name);
+    store.create_task_draft(task, &path, |file| file.write_all(bytes)).unwrap();
+}
+
 #[test]
 fn task_draft_provenance_tracks_files_made_in_task() {
     let fx = Fixture::new();
@@ -652,9 +657,9 @@ fn task_draft_provenance_tracks_files_made_in_task() {
     store.snapshot_at(Some("task-42"), None, 100).unwrap();
 
     // Model writes new files and directories during `task-42`.
-    fs::write(fx.folder.join("draft.docx"), b"new").unwrap();
+    create_draft(&fx, &store, "task-42", "draft.docx", b"new");
     fs::create_dir_all(fx.folder.join("output")).unwrap();
-    fs::write(fx.folder.join("output").join("deck.pptx"), b"slides").unwrap();
+    create_draft(&fx, &store, "task-42", "output/deck.pptx", b"slides");
     store.snapshot_at(Some("task-42"), None, 105).unwrap();
 
     assert!(!store.is_made_in_task("task-42", Path::new("existing.xlsx")).unwrap());
@@ -668,7 +673,8 @@ fn task_draft_provenance_tracks_files_made_in_task() {
 
     assert!(store.is_made_in_task("task-42", Path::new("draft.docx")).unwrap());
     assert!(store.is_made_in_task("task-42", &fx.folder.join("draft.docx")).unwrap());
-    assert!(store.is_made_in_task("task-42", Path::new("output")).unwrap());
+    // A directory may also contain files created by the user.
+    assert!(!store.is_made_in_task("task-42", Path::new("output")).unwrap());
     assert!(store.is_made_in_task("task-42", Path::new("output/deck.pptx")).unwrap());
 
     // In a later task `task-43`, `draft.docx` already existed before `task-43` started!
@@ -859,7 +865,7 @@ fn task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals() {
     assert!(s1.snapshot.task_start);
 
     fs::create_dir_all(fx.folder.join("realdir")).unwrap();
-    fs::write(fx.folder.join("draft.docx"), b"made-in-task").unwrap();
+    create_draft(&fx, &store, "task-cap", "draft.docx", b"made-in-task");
     assert!(store.is_made_in_task("task-cap", Path::new("realdir/../draft.docx")).unwrap());
     assert!(!store.is_made_in_task("task-cap", Path::new("draft.docx/../draft.docx")).unwrap());
 
@@ -900,6 +906,239 @@ fn task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals() {
         s3.dropped_ids
     );
 
+    let before = fs::read(fx.folder.join("blob.bin")).unwrap();
+    let history = store.list().unwrap();
+    for target in [UndoTarget::Task(Some("task-cap".into())), UndoTarget::Task(None)] {
+        assert!(matches!(store.undo_at(target, 103), Err(UndoError::TaskNotFound(_))));
+    }
+    assert_eq!(store.list().unwrap(), history);
+    assert_eq!(fs::read(fx.folder.join("blob.bin")).unwrap(), before);
+
     // Once the task's initial `task_start` snapshot is evicted, provenance fails closed (`false`).
     assert!(!store.is_made_in_task("task-cap", Path::new("draft.docx")).unwrap());
+}
+
+#[test]
+fn oversized_replacement_is_refused_before_any_cleanup() {
+    for old_kind in ["regular", "parent", "directory", "link"] {
+        let fx = Fixture::new();
+        let store = SnapshotStore::open_with_limits(
+            &fx.ragon_home,
+            &fx.folder,
+            Limits {
+                max_file_bytes: 8,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let doc = fx.folder.join("document");
+        match old_kind {
+            "directory" => fs::create_dir(&doc).unwrap(),
+            "link" => std::os::unix::fs::symlink("old", &doc).unwrap(),
+            _ => fs::write(&doc, b"old").unwrap(),
+        }
+        let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
+        if old_kind == "directory" {
+            fs::remove_dir(&doc).unwrap();
+        } else {
+            fs::remove_file(&doc).unwrap();
+        }
+        let large = if old_kind == "parent" {
+            fs::create_dir(&doc).unwrap();
+            doc.join("child")
+        } else {
+            doc
+        };
+        fs::write(&large, b"grown document").unwrap();
+        fs::write(fx.folder.join("another"), b"keep").unwrap();
+        assert!(matches!(
+            store.undo_at(UndoTarget::Change(target), 2),
+            Err(UndoError::UnsafeFolder(_))
+        ));
+        assert_eq!(fs::read(&large).unwrap(), b"grown document");
+        assert_eq!(fs::read(fx.folder.join("another")).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn reopen_selects_recovery_after_a_late_blob_read_error() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let doc = fx.folder.join("doc");
+    let draft = fx.folder.join("later");
+    fs::write(&doc, b"old").unwrap();
+    let target = store.snapshot_at(Some("t"), None, 10).unwrap().snapshot;
+    let entries = git_store::read_snapshot_tree(store.store_dir(), target.id).unwrap();
+    let old_blob = &entries.values().next().unwrap().oid;
+    // Remove only an old loose blob in this fixture's disposable object store.
+    let object = store
+        .store_dir()
+        .join("objects")
+        .join(&old_blob[..2])
+        .join(&old_blob[2..]);
+    fs::remove_file(object).unwrap();
+    fs::write(&doc, b"present").unwrap();
+    fs::write(&draft, b"recover me").unwrap();
+    assert!(matches!(
+        store.undo_at(UndoTarget::Change(target.id), 11),
+        Err(UndoError::Git(_))
+    ));
+    assert!(!draft.exists(), "cleanup must have begun for this fixture");
+    drop(store);
+
+    let reopened = fx.store();
+    let recovery = reopened.list().unwrap().pop().unwrap();
+    assert_eq!(recovery.kind, SnapshotKind::BeforeUndo);
+    assert!(recovery.id > target.id);
+    let restored = reopened
+        .undo_at(UndoTarget::Change(recovery.id), 12)
+        .unwrap();
+    assert!(restored.saved_present.id > recovery.id);
+    assert_eq!(fs::read(doc).unwrap(), b"present");
+    assert_eq!(fs::read(draft).unwrap(), b"recover me");
+}
+
+#[test]
+fn changed_root_or_directory_identity_refuses_restore() {
+    for replace_root in [false, true] {
+        let fx = Fixture::new();
+        let store = fx.store();
+        let dir = fx.folder.join("section");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes"), b"old").unwrap();
+        let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+        fs::write(dir.join("notes"), b"present").unwrap();
+        let scan = store.workspace.capture(store.store_dir(), 64, SnapshotKind::BeforeUndo).unwrap();
+        let selected = if replace_root { &fx.folder } else { &dir };
+        let original = fx.user_home.join("original");
+        fs::rename(selected, &original).unwrap();
+        fs::create_dir(selected).unwrap();
+        fs::write(selected.join("marker"), b"new directory").unwrap();
+        assert!(
+            store
+                .workspace
+                .restore(store.store_dir(), &target, scan, 64)
+                .is_err()
+        );
+        assert_eq!(fs::read(selected.join("marker")).unwrap(), b"new directory");
+        let notes = if replace_root {
+            original.join("section/notes")
+        } else {
+            original.join("notes")
+        };
+        assert_eq!(fs::read(notes).unwrap(), b"present");
+    }
+}
+
+#[test]
+fn provenance_requires_a_matching_task_creation_receipt_and_live_identity() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let old = fx.folder.join("Budget.xlsx");
+    fs::write(&old, b"baseline").unwrap();
+    store.snapshot_at(Some("a"), None, 1).unwrap().snapshot;
+    store.snapshot_at(Some("b"), None, 2).unwrap().snapshot;
+    let from_user = fx.folder.join("user-added");
+    fs::write(&from_user, b"user").unwrap();
+    create_draft(&fx, &store, "b", "other-task", b"b");
+    create_draft(&fx, &store, "a", "draft", b"a");
+    let reopened = fx.store();
+    assert!(reopened.is_made_in_task("a", Path::new("draft")).unwrap());
+    let alias = fx.user_home.join("desk-alias");
+    std::os::unix::fs::symlink(&fx.folder, &alias).unwrap();
+    assert!(!reopened.is_made_in_task("a", &alias.join("draft")).unwrap());
+    for name in ["user-added", "other-task", "budget.xlsx", "Budget.xlsx"] {
+        assert!(!reopened.is_made_in_task("a", Path::new(name)).unwrap());
+    }
+    for existing in [&old, &from_user, &fx.folder.join("other-task")] {
+        assert!(
+            reopened
+                .create_task_draft("a", existing, |_| panic!("existing file opened"))
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read(from_user).unwrap(), b"user");
+    let alternate = fx.folder.join("budget.xlsx");
+    if !alternate.exists() {
+        // On a case-sensitive filesystem give the second spelling the same filesystem identity.
+        fs::hard_link(&old, &alternate).unwrap();
+    }
+    assert!(
+        reopened
+            .create_task_draft("a", &alternate, |_| panic!("alias opened"))
+            .is_err()
+    );
+    assert!(!reopened.is_made_in_task("a", &alternate).unwrap());
+    assert_eq!(fs::read(old).unwrap(), b"baseline");
+    let interrupted = fx.folder.join("interrupted");
+    assert!(reopened.create_task_draft("a", &interrupted, |f| {
+        f.write_all(b"partial")?;
+        Err(io::Error::other("fixture write interrupted"))
+    }).is_err());
+    assert!(!reopened.is_made_in_task("a", &interrupted).unwrap());
+    let replacement = fx.folder.join("replacement");
+    fs::write(&replacement, b"new owner").unwrap();
+    fs::rename(replacement, fx.folder.join("draft")).unwrap();
+    assert!(!reopened.is_made_in_task("a", Path::new("draft")).unwrap());
+}
+
+#[test]
+fn changed_and_recreated_documents_keep_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let store = fx.store();
+    let private = fx.folder.join("private");
+    let readonly = fx.folder.join("readonly");
+    let absent = fx.folder.join("absent");
+    let executable = fx.folder.join("executable");
+    for path in [&private, &readonly, &absent, &executable] {
+        fs::write(path, b"original").unwrap();
+    }
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
+    for (p, mode) in [(&private, 0o600), (&readonly, 0o400)] {
+        fs::write(p, b"changed").unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::remove_file(&executable).unwrap();
+    fs::remove_file(&absent).unwrap();
+    store.undo_at(UndoTarget::Change(target), 2).unwrap();
+    for (p, mode) in [(&private, 0o600), (&readonly, 0o400), (&absent, 0o600), (&executable, 0o700)] {
+        assert_eq!(fs::read(p).unwrap(), b"original");
+        assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o777, mode);
+    }
+}
+
+#[test]
+fn root_selection_refuses_git_admin_components_before_store_creation() {
+    let fx = Fixture::new();
+    for name in [".git", ".GiT", "git~1", ".git. "] {
+        let admin = fx.folder.join(name);
+        let nested = admin.join("objects");
+        fs::create_dir_all(&nested).unwrap();
+        for path in [&admin, &nested] {
+            assert!(matches!(
+                SnapshotStore::open(&fx.ragon_home, path),
+                Err(UndoError::UnsafeFolder(_))
+            ));
+        }
+    }
+    assert!(!fx.ragon_home.exists());
+}
+
+#[test]
+fn saturated_task_history_keeps_change_undo_without_granting_new_baselines() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let mut meta = store.load_metadata().unwrap();
+    meta.started_tasks = (0..MAX_TRACKED_TASKS).map(|id| id.to_string()).collect();
+    store.save_metadata(&meta).unwrap();
+    let s = store.snapshot_at(Some("later"), None, 1).unwrap().snapshot;
+    assert!(!s.task_start);
+    assert_eq!(store.load_metadata().unwrap().started_tasks, meta.started_tasks);
+    fs::write(fx.folder.join("notes"), b"new").unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Task(Some("later".into())), 2), Err(UndoError::TaskNotFound(_))));
+    assert_eq!(fs::read(fx.folder.join("notes")).unwrap(), b"new");
+    store.undo_at(UndoTarget::Change(s.id), 3).unwrap();
+    assert!(!fx.folder.join("notes").exists());
 }

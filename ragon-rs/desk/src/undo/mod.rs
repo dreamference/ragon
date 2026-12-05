@@ -3,15 +3,19 @@
 //!
 //! Before every tool call that can write in a desk thread, a snapshot of the chosen folder is
 //! recorded in a private bare git object store outside the folder (`$CODEX_HOME/desk/undo/<id>/`).
-//! Unchanged files stay in git's stat cache at zero storage cost, changed files are stored once by
+//! Unchanged files share the same Git objects, changed files are stored once by
 //! content hash, files strictly larger than 200 MiB are omitted and reported, snapshots older than
 //! 30 days are dropped, and each folder's store is capped at 2 GiB (oldest dropped first). The
 //! user's own `.git` inside the folder, if any, is never read or modified.
 
+#[cfg(unix)]
 mod git_store;
-#[cfg(test)]
+#[cfg(unix)]
+mod workspace;
+#[cfg(all(test, unix))]
 mod tests;
 
+#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt;
@@ -23,11 +27,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(unix)]
 use git_store::{
     StoreLock, delete_snapshot_ref, directory_bytes, ensure_bare_repo,
-    ensure_private_store_hierarchy, normalize_canonical_path, prune_unreachable_objects,
+    ensure_private_store_hierarchy, prune_unreachable_objects,
     read_private_file, read_snapshot_tree, reset_index_empty, resolve_candidate_inside_folder,
-    restore_snapshot_to_folder, sync_index_to_snapshot, tree_exists, walk_folder,
+    sync_index_to_snapshot, tree_exists,
     write_private_file_atomic, write_snapshot_tree,
 };
 
@@ -49,8 +54,15 @@ pub const DESK_TASK_ENV: &str = "RAGON_DESK_TASK";
 /// Fallback task identifier when a caller does not supply one.
 pub const DEFAULT_TASK_ID: &str = "default";
 
+#[cfg(unix)]
 const METADATA_FILE: &str = "snapshots.json";
+#[cfg(unix)]
 const METADATA_VERSION: u32 = 1;
+
+// Once full, keep recording individual changes but grant no new task baselines. Dropping
+// a remembered task here could make a later change look like its original state.
+#[cfg(unix)]
+const MAX_TRACKED_TASKS: usize = 4096;
 const CLI_USAGE: &str =
     "Usage: ragon desk undo [-C <folder> | --folder <folder>] [--change <N> | --task] [--list] [--json]";
 
@@ -184,7 +196,7 @@ impl fmt::Display for UndoError {
             ),
             Self::TaskNotFound(task) => write!(
                 f,
-                "No snapshot found for task '{}' in this folder's undo history.",
+                "Initial snapshot unavailable for task '{}' in this folder's undo history.",
                 printable(task)
             ),
             Self::StoreCapExceeded { max_bytes, .. } => write!(
@@ -210,6 +222,7 @@ impl From<serde_json::Error> for UndoError {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoreMetadata {
     version: u32,
@@ -218,14 +231,33 @@ struct StoreMetadata {
     snapshots: Vec<SnapshotRecord>,
     #[serde(default)]
     started_tasks: Vec<String>,
+    #[cfg(unix)]
+    #[serde(default)]
+    drafts: Vec<DraftReceipt>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DraftReceipt {
+    baseline: u64,
+    path: Vec<u8>,
+    stamp: workspace::Stamp,
+}
+
+#[cfg(any(test, not(unix)))]
+fn unsupported_store() -> UndoError {
+    UndoError::UnsafeStore("Desk undo requires verified private storage permissions and handle-relative workspace access on this platform.".into())
 }
 
 /// Private bare-git snapshot store for one desk folder (`~/.ragon/desk/undo/<folder id>/`).
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
+    #[cfg(unix)]
+    workspace: workspace::Workspace,
     folder: PathBuf,
     folder_id: String,
     store_dir: PathBuf,
+    #[cfg(unix)]
     limits: Limits,
 }
 
@@ -244,6 +276,7 @@ impl SnapshotStore {
         Self::open_with_home_check(ragon_home, folder, limits, user_home_dir().as_deref())
     }
 
+    #[cfg(unix)]
     fn open_with_home_check(
         ragon_home: &Path,
         folder: &Path,
@@ -253,12 +286,21 @@ impl SnapshotStore {
         if ragon_home.as_os_str().is_empty() {
             return Err(UndoError::UnsafeStore("Ragon home path is empty".into()));
         }
-        let canonical_folder = normalize_canonical_path(fs::canonicalize(folder).map_err(|err| {
-            UndoError::UnsafeFolder(format!(
-                "desk folder {} cannot be opened: {err}",
-                folder.display()
-            ))
-        })?);
+        let canonical_folder =
+            fs::canonicalize(folder).map_err(|err| {
+                UndoError::UnsafeFolder(format!(
+                    "desk folder {} cannot be opened: {err}",
+                    folder.display()
+                ))
+            })?;
+        for part in canonical_folder.components() {
+            if git_store::is_git_reserved_name(part.as_os_str().as_encoded_bytes()) {
+                return Err(UndoError::UnsafeFolder(
+                    "refusing a Git administrative directory as the desk folder".into(),
+                ));
+            }
+        }
+        let workspace = workspace::Workspace::open(&canonical_folder)?;
         if !fs::metadata(&canonical_folder)?.is_dir() {
             return Err(UndoError::UnsafeFolder(format!(
                 "{} is not a directory",
@@ -272,7 +314,7 @@ impl SnapshotStore {
         }
         if let Some(home) = system_home
             && let Ok(canon_home) = fs::canonicalize(home)
-            && normalize_canonical_path(canon_home) == canonical_folder
+            && canon_home == canonical_folder
         {
             return Err(UndoError::UnsafeFolder(
                 "refusing home directory as a desk folder".into(),
@@ -291,8 +333,9 @@ impl SnapshotStore {
         }
 
         let store_dir = ensure_private_store_hierarchy(&resolved_ragon_home, &folder_id)?;
-        let canonical_ragon_home = normalize_canonical_path(fs::canonicalize(&resolved_ragon_home)?);
-        let canonical_store_dir = normalize_canonical_path(fs::canonicalize(&store_dir)?);
+        let canonical_ragon_home =
+            fs::canonicalize(&resolved_ragon_home)?;
+        let canonical_store_dir = fs::canonicalize(&store_dir)?;
         if canonical_folder.starts_with(&canonical_ragon_home)
             || canonical_store_dir.starts_with(&canonical_folder)
         {
@@ -302,6 +345,7 @@ impl SnapshotStore {
         }
 
         Ok(Self {
+            workspace,
             folder: canonical_folder,
             folder_id,
             store_dir,
@@ -367,6 +411,7 @@ impl SnapshotStore {
     }
 
     /// Takes a `BeforeChange` snapshot with an explicit timestamp and optional human-readable label.
+    #[cfg(unix)]
     pub fn snapshot_at(
         &self,
         task_id: Option<&str>,
@@ -377,18 +422,18 @@ impl SnapshotStore {
         ensure_bare_repo(&self.store_dir)?;
         let mut meta = self.load_metadata()?;
 
-        let walk = walk_folder(&self.folder, self.limits.max_file_bytes)?;
+        let walk = self
+            .workspace
+            .capture(&self.store_dir, self.limits.max_file_bytes, SnapshotKind::BeforeChange)?;
         let id = meta.next_id;
-        meta.next_id = meta.next_id.saturating_add(1);
-        let tree = write_snapshot_tree(&self.store_dir, &self.folder, id, &walk)?;
+        meta.next_id = id_after(meta.next_id)?;
+        let tree = write_snapshot_tree(&self.store_dir, id, &walk.entries)?;
 
         let task = normalize_task_id(task_id);
-        let task_start = !meta.started_tasks.iter().any(|t| t == &task)
+        let task_start = meta.started_tasks.len() < MAX_TRACKED_TASKS
+            && !meta.started_tasks.iter().any(|t| t == &task)
             && !meta.snapshots.iter().any(|s| s.task_id == task);
         if task_start {
-            if meta.started_tasks.len() >= 4096 {
-                meta.started_tasks.remove(0);
-            }
             meta.started_tasks.push(task.clone());
         }
         let record = SnapshotRecord {
@@ -404,19 +449,14 @@ impl SnapshotStore {
         };
         meta.snapshots.push(record.clone());
 
-        let (store_bytes, dropped_ids) = match enforce_retention(
-            &self.store_dir,
-            &mut meta,
-            self.limits,
-            now_secs,
-            None,
-        ) {
-            Ok(res) => res,
-            Err(err) => {
-                self.save_metadata(&meta)?;
-                return Err(err);
-            }
-        };
+        let (store_bytes, dropped_ids) =
+            match enforce_retention(&self.store_dir, &mut meta, self.limits, now_secs, None) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.save_metadata(&meta)?;
+                    return Err(err);
+                }
+            };
         self.save_metadata(&meta)?;
 
         Ok(SnapshotOutcome {
@@ -427,6 +467,7 @@ impl SnapshotStore {
     }
 
     /// Lists kept snapshots for this folder in chronological order (oldest to newest).
+    #[cfg(unix)]
     pub fn list(&self) -> Result<Vec<SnapshotRecord>, UndoError> {
         if !self.store_dir.join(METADATA_FILE).exists() {
             return Ok(Vec::new());
@@ -442,6 +483,7 @@ impl SnapshotStore {
     }
 
     /// Like [`Self::undo`], with an explicit Unix timestamp for deterministic retention testing.
+    #[cfg(unix)]
     pub fn undo_at(&self, target: UndoTarget, now_secs: u64) -> Result<UndoOutcome, UndoError> {
         let _lock = StoreLock::acquire(&self.store_dir)?;
         ensure_bare_repo(&self.store_dir)?;
@@ -456,11 +498,12 @@ impl SnapshotStore {
         }
 
         // Snapshot present state before touching the folder so this undo can itself be undone.
-        let present_walk = walk_folder(&self.folder, self.limits.max_file_bytes)?;
+        let present_walk = self
+            .workspace
+            .capture(&self.store_dir, self.limits.max_file_bytes, SnapshotKind::BeforeUndo)?;
         let present_id = meta.next_id;
-        meta.next_id = meta.next_id.saturating_add(1);
-        let present_tree =
-            write_snapshot_tree(&self.store_dir, &self.folder, present_id, &present_walk)?;
+        meta.next_id = id_after(meta.next_id)?;
+        let present_tree = write_snapshot_tree(&self.store_dir, present_id, &present_walk.entries)?;
 
         let saved_present = SnapshotRecord {
             id: present_id,
@@ -470,8 +513,8 @@ impl SnapshotStore {
             kind: SnapshotKind::BeforeUndo,
             task_start: false,
             label: Some(format!("before undo to #{}", target_record.id)),
-            empty_dirs: present_walk.empty_dirs,
-            oversized: present_walk.oversized,
+            empty_dirs: present_walk.empty_dirs.clone(),
+            oversized: present_walk.oversized.clone(),
         };
 
         meta.snapshots.push(saved_present.clone());
@@ -483,22 +526,21 @@ impl SnapshotStore {
             Some(target_record.id),
         ) {
             if let Some(last) = meta.snapshots.last() {
-                let _ = sync_index_to_snapshot(&self.store_dir, &self.folder, last.id);
+                let _ = sync_index_to_snapshot(&self.store_dir, last.id);
             }
             self.save_metadata(&meta)?;
             return Err(err);
         }
 
-        let preserved_oversized = restore_snapshot_to_folder(
-            &self.store_dir,
-            &self.folder,
-            &target_record,
-            present_id,
-            self.limits,
-        )?;
-
-        let _ = sync_index_to_snapshot(&self.store_dir, &self.folder, target_record.id);
+        // A recovery ID must be selectable after reopening even if cleanup or blob I/O fails.
         self.save_metadata(&meta)?;
+        let preserved_oversized = self.workspace.restore(
+            &self.store_dir,
+            &target_record,
+            present_walk,
+            self.limits.max_file_bytes,
+        )?;
+        let _ = sync_index_to_snapshot(&self.store_dir, target_record.id);
 
         Ok(UndoOutcome {
             restored: target_record,
@@ -507,31 +549,94 @@ impl SnapshotStore {
         })
     }
 
-    /// Whether `candidate` is an existing file or directory inside the desk folder that did not
-    /// exist when `task_id` took its initial `BeforeChange` snapshot (§7.2: the model's own drafts).
-    ///
-    /// Returns `Ok(false)` for paths outside the folder, `.git`, paths traversing symlinks,
-    /// non-existent paths, or tasks without a recorded baseline snapshot.
-    pub fn is_made_in_task(&self, task_id: &str, candidate: &Path) -> Result<bool, UndoError> {
-        let task = normalize_task_id(Some(task_id));
-        let Some((rel, _resolved)) = resolve_candidate_inside_folder(&self.folder, candidate)?
-        else {
-            return Ok(false);
+    /// Optional seam for a trusted writer after the guard's pre-write snapshot. Register only
+    /// a file this call creates exclusively. On a write error the file remains subject to approval.
+    /// No post-hoc observation of a tool or shell write can mint a receipt.
+    #[cfg(unix)]
+    pub fn create_task_draft(
+        &self,
+        task_id: &str,
+        candidate: &Path,
+        write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> Result<(), UndoError> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = if candidate.is_absolute() {
+            candidate.strip_prefix(&self.folder).map_err(|_| {
+                UndoError::InvalidPath("draft must be inside the desk folder".into())
+            })?
+        } else {
+            candidate
         };
-        if !self.store_dir.join(METADATA_FILE).exists() {
-            return Ok(false);
+        let rel = git_store::RelPath::from_bytes(path.as_os_str().as_bytes())?;
+        let _lock = StoreLock::acquire(&self.store_dir)?;
+        let mut meta = self.load_metadata()?;
+        let id = self.draft_baseline(&meta, task_id, &rel)?.ok_or_else(|| {
+            UndoError::UnsafeFolder("draft needs an available task baseline and a new path".into())
+        })?;
+        let mut file = self.workspace.create_new(&rel)?;
+        write(&mut file)?;
+        let stamp = workspace::Stamp::for_file(&file)?;
+        if self.workspace.draft_stamp(&rel)? != Some(stamp) {
+            return Err(UndoError::UnsafeFolder(
+                "draft changed before its creation could be recorded".into(),
+            ));
         }
+        meta.drafts.retain(|d| d.path != rel.as_bytes());
+        meta.drafts.push(DraftReceipt {
+            baseline: id,
+            path: rel.as_bytes().into(),
+            stamp,
+        });
+        self.save_metadata(&meta)
+    }
+
+    /// Only a live creation receipt for this file, baseline and task grants the draft exemption.
+    #[cfg(unix)]
+    pub fn is_made_in_task(&self, task_id: &str, candidate: &Path) -> Result<bool, UndoError> {
         let _lock = StoreLock::acquire(&self.store_dir)?;
         let meta = self.load_metadata()?;
+        let Some((rel, _)) = resolve_candidate_inside_folder(&self.folder, candidate)? else {
+            return Ok(false);
+        };
+        let Some(receipt) = meta.drafts.iter().find(|d| d.path == rel.as_bytes()) else {
+            return Ok(false);
+        };
+        let task = normalize_task_id(Some(task_id));
+        if task == DEFAULT_TASK_ID {
+            return Ok(false);
+        }
+        let active = meta.snapshots.iter().any(|s| {
+            s.id == receipt.baseline
+                && s.task_start
+                && s.task_id == task
+                && s.kind == SnapshotKind::BeforeChange
+        });
+        if !active || !tree_exists(&self.store_dir, receipt.baseline) {
+            return Ok(false);
+        }
+        Ok(self.workspace.draft_stamp(&rel)? == Some(receipt.stamp))
+    }
+
+    #[cfg(unix)]
+    fn draft_baseline(
+        &self,
+        meta: &StoreMetadata,
+        task_id: &str,
+        rel: &git_store::RelPath,
+    ) -> Result<Option<u64>, UndoError> {
+        let task = normalize_task_id(Some(task_id));
+        if task == DEFAULT_TASK_ID {
+            return Ok(None);
+        }
         let Some(baseline) = meta
             .snapshots
             .iter()
             .find(|s| s.task_id == task && s.kind == SnapshotKind::BeforeChange && s.task_start)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if !tree_exists(&self.store_dir, baseline.id) {
-            return Ok(false);
+            return Ok(None);
         }
 
         let rel_str = rel.display_lossy();
@@ -540,26 +645,27 @@ impl SnapshotStore {
             .iter()
             .any(|o| o.path == rel_str || path_has_dir_prefix(&o.path, &rel_str))
         {
-            return Ok(false);
+            return Ok(None);
         }
         if baseline
             .empty_dirs
             .iter()
             .any(|d| *d == rel_str || path_has_dir_prefix(d, &rel_str))
         {
-            return Ok(false);
+            return Ok(None);
         }
 
         let tree_entries = read_snapshot_tree(&self.store_dir, baseline.id)?;
-        if tree_entries.contains_key(&rel) {
-            return Ok(false);
+        if tree_entries.contains_key(rel) {
+            return Ok(None);
         }
-        if tree_entries.keys().any(|entry| entry.starts_with_dir(&rel)) {
-            return Ok(false);
+        if tree_entries.keys().any(|entry| entry.starts_with_dir(rel)) {
+            return Ok(None);
         }
-        Ok(true)
+        Ok(Some(baseline.id))
     }
 
+    #[cfg(unix)]
     fn load_metadata(&self) -> Result<StoreMetadata, UndoError> {
         let path = self.store_dir.join(METADATA_FILE);
         match read_private_file(&path)? {
@@ -582,10 +688,13 @@ impl SnapshotStore {
                 next_id: 1,
                 snapshots: Vec::new(),
                 started_tasks: Vec::new(),
+                #[cfg(unix)]
+                drafts: Vec::new(),
             }),
         }
     }
 
+    #[cfg(unix)]
     fn save_metadata(&self, meta: &StoreMetadata) -> Result<(), UndoError> {
         let mut bytes = serde_json::to_vec_pretty(meta)?;
         bytes.push(b'\n');
@@ -593,12 +702,57 @@ impl SnapshotStore {
     }
 }
 
+#[cfg(any(test, not(unix)))]
+fn refuse_unverified_store(_: &Path, _: &Path, _: Limits, _: Option<&Path>) -> Result<SnapshotStore, UndoError> {
+    Err(unsupported_store())
+}
+
+// These targets refuse open before creating any private-store path.
+#[cfg(not(unix))]
+impl SnapshotStore {
+    fn open_with_home_check(home: &Path, folder: &Path, limits: Limits, system_home: Option<&Path>) -> Result<Self, UndoError> {
+        refuse_unverified_store(home, folder, limits, system_home)
+    }
+    pub fn list(&self) -> Result<Vec<SnapshotRecord>, UndoError> { Err(unsupported_store()) }
+
+    pub fn snapshot_at(
+        &self,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: u64,
+    ) -> Result<SnapshotOutcome, UndoError> {
+        Err(unsupported_store())
+    }
+    pub fn undo_at(&self, _: UndoTarget, _: u64) -> Result<UndoOutcome, UndoError> {
+        Err(unsupported_store())
+    }
+    pub fn create_task_draft(
+        &self,
+        _: &str,
+        _: &Path,
+        _: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> Result<(), UndoError> {
+        Err(unsupported_store())
+    }
+    pub fn is_made_in_task(&self, _: &str, _: &Path) -> Result<bool, UndoError> {
+        Ok(false)
+    }
+}
+
+#[cfg(unix)]
+fn id_after(id: u64) -> Result<u64, UndoError> {
+    id.checked_add(1)
+        .ok_or_else(|| UndoError::UnsafeStore("undo snapshot IDs exhausted".into()))
+}
+
+#[cfg(unix)]
 fn path_has_dir_prefix(path: &str, dir: &str) -> bool {
     path.len() > dir.len()
         && path.starts_with(dir)
         && path.as_bytes().get(dir.len()) == Some(&b'/')
 }
 
+#[cfg(unix)]
 fn normalize_task_id(task_id: Option<&str>) -> String {
     match task_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
@@ -606,6 +760,7 @@ fn normalize_task_id(task_id: Option<&str>) -> String {
     }
 }
 
+#[cfg(unix)]
 fn select_target(
     snapshots: &[SnapshotRecord],
     target: &UndoTarget,
@@ -633,14 +788,14 @@ fn select_target(
             };
             snapshots
                 .iter()
-                .find(|s| s.task_id == task_id && s.kind == SnapshotKind::BeforeChange)
-                .or_else(|| snapshots.iter().find(|s| s.task_id == task_id))
+                .find(|s| s.task_id == task_id && s.kind == SnapshotKind::BeforeChange && s.task_start)
                 .cloned()
                 .ok_or(UndoError::TaskNotFound(task_id))
         }
     }
 }
 
+#[cfg(unix)]
 fn enforce_retention(
     store_dir: &Path,
     meta: &mut StoreMetadata,
@@ -700,11 +855,13 @@ fn enforce_retention(
     }
 
     let kept_ids: BTreeSet<u64> = meta.snapshots.iter().map(|s| s.id).collect();
+    #[cfg(unix)]
+    meta.drafts.retain(|d| kept_ids.contains(&d.baseline));
     if index_cleared_for_cap
         && let Some(last) = meta.snapshots.last()
         && kept_ids.contains(&last.id)
     {
-        let _ = git_store::sync_index_to_snapshot(store_dir, Path::new(&meta.folder), last.id);
+        let _ = git_store::sync_index_to_snapshot(store_dir, last.id);
         bytes = directory_bytes(store_dir)?;
         if bytes > limits.max_store_bytes {
             reset_index_empty(store_dir)?;
@@ -715,6 +872,7 @@ fn enforce_retention(
     Ok((bytes, dropped_ids))
 }
 
+#[cfg(unix)]
 fn resolve_nonexistent_path(path: &Path) -> Result<PathBuf, UndoError> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -728,14 +886,14 @@ fn resolve_nonexistent_path(path: &Path) -> Result<PathBuf, UndoError> {
                 abs.display()
             )));
         }
-        return Ok(normalize_canonical_path(fs::canonicalize(&abs)?));
+        return Ok(fs::canonicalize(&abs)?);
     }
 
     let mut suffix = Vec::new();
     let mut cur: &Path = &abs;
     loop {
         if let Ok(canon) = fs::canonicalize(cur) {
-            let mut out = normalize_canonical_path(canon);
+            let mut out = canon;
             for part in suffix.iter().rev() {
                 out.push(part);
             }
@@ -1083,6 +1241,47 @@ pub(crate) fn run_cli_with_io(
                 );
             }
             0
+        }
+    }
+}
+
+#[cfg(test)]
+mod private_store_gate {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_public_store_refuses_before_filesystem_access() {
+        // Even invalid inputs receive the platform refusal before any path lookup.
+        let home = Path::new("");
+        let documents = Path::new("");
+        let result = SnapshotStore::open(home, documents);
+        assert!(
+            matches!(result, Err(UndoError::UnsafeStore(message)) if message.contains("verified private storage"))
+        );
+    }
+
+    #[test]
+    fn unverified_platform_refuses_new_and_existing_homes_before_store_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("desk");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("document"), b"private").unwrap();
+        let home = temp.path().join("app-home");
+        for existing in [false, true] {
+            if existing {
+                fs::create_dir(&home).unwrap();
+            }
+            let result = refuse_unverified_store(&home, &folder, Limits::default(), None);
+            assert!(matches!(result, Err(UndoError::UnsafeStore(_))));
+            #[cfg(not(unix))]
+            assert!(matches!(
+                SnapshotStore::open(&home, &folder),
+                Err(UndoError::UnsafeStore(_))
+            ));
+            assert_eq!(home.exists(), existing);
+            assert!(!home.join("desk").exists());
+            assert_eq!(fs::read(folder.join("document")).unwrap(), b"private");
         }
     }
 }

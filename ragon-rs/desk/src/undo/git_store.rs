@@ -1,7 +1,7 @@
 //! Bare git object store operations, symlink-safe worktree walking, and atomic file restoration.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Limits, OversizedFile, SnapshotRecord, UndoError};
+use super::UndoError;
 
 /// Maximum time to wait for the per-folder undo lock before failing.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,18 +83,10 @@ impl RelPath {
         out
     }
 
-    pub(crate) fn depth(&self) -> usize {
-        self.0.iter().filter(|&&b| b == b'/').count()
-    }
-
     pub(crate) fn starts_with_dir(&self, dir: &Self) -> bool {
         self.0.len() > dir.0.len()
             && self.0.starts_with(&dir.0)
             && self.0[dir.0.len()] == b'/'
-    }
-
-    pub(crate) fn components_os(&self) -> Result<Vec<OsString>, UndoError> {
-        self.0.split(|&b| b == b'/').map(bytes_to_os_string).collect()
     }
 }
 
@@ -102,12 +94,6 @@ fn validate_component_bytes(part: &[u8]) -> Result<(), UndoError> {
     if part.is_empty() || part == b"." || part == b".." || part.contains(&0) {
         return Err(UndoError::InvalidPath(format!(
             "disallowed path component {:?}",
-            String::from_utf8_lossy(part)
-        )));
-    }
-    if cfg!(windows) && (part.contains(&b'\\') || part.contains(&b':') || std::str::from_utf8(part).is_err()) {
-        return Err(UndoError::InvalidPath(format!(
-            "disallowed Windows path component {:?}",
             String::from_utf8_lossy(part)
         )));
     }
@@ -125,49 +111,6 @@ pub(crate) fn is_git_reserved_name(name: &[u8]) -> bool {
     }
     let trimmed = &name[..end];
     trimmed.eq_ignore_ascii_case(b".git") || trimmed.eq_ignore_ascii_case(b"git~1")
-}
-
-#[cfg(unix)]
-fn os_str_to_bytes(s: &OsStr) -> Result<Vec<u8>, UndoError> {
-    use std::os::unix::ffi::OsStrExt;
-    Ok(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_str_to_bytes(s: &OsStr) -> Result<Vec<u8>, UndoError> {
-    s.to_str()
-        .map(|text| text.as_bytes().to_vec())
-        .ok_or_else(|| UndoError::InvalidPath("non-UTF-8 path component on Windows".into()))
-}
-
-#[cfg(unix)]
-fn bytes_to_os_string(bytes: &[u8]) -> Result<OsString, UndoError> {
-    use std::os::unix::ffi::OsStrExt;
-    Ok(OsStr::from_bytes(bytes).to_os_string())
-}
-
-#[cfg(not(unix))]
-fn bytes_to_os_string(bytes: &[u8]) -> Result<OsString, UndoError> {
-    std::str::from_utf8(bytes)
-        .map(OsString::from)
-        .map_err(|_| UndoError::InvalidPath("non-UTF-8 path component on Windows".into()))
-}
-
-/// Strips Windows verbatim prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\a\b` -> `\\a\b`) so `git`
-/// accepts `--work-tree` and `--git-dir` on Windows while keeping canonical identity.
-pub(crate) fn normalize_canonical_path(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(s) = path.to_str() {
-            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-                return PathBuf::from(format!(r"\\{rest}"));
-            }
-            if let Some(rest) = s.strip_prefix(r"\\?\") {
-                return PathBuf::from(rest);
-            }
-        }
-    }
-    path
 }
 
 /// Verifies `ragon_home` and creates/verifies `<ragon_home>/desk/undo/<folder_id>` with private
@@ -245,7 +188,6 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), UndoError> {
     }
 }
 
-#[cfg(unix)]
 fn verify_owner(meta: &fs::Metadata, path: &Path) -> Result<(), UndoError> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: `geteuid` has no preconditions and reads process credentials only.
@@ -261,12 +203,7 @@ fn verify_owner(meta: &fs::Metadata, path: &Path) -> Result<(), UndoError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn verify_owner(_meta: &fs::Metadata, _path: &Path) -> Result<(), UndoError> {
-    Ok(())
-}
 
-#[cfg(unix)]
 fn tighten_dir_0700(path: &Path, meta: &fs::Metadata) -> Result<(), UndoError> {
     use std::os::unix::fs::PermissionsExt;
     if meta.permissions().mode() & 0o077 != 0 {
@@ -282,25 +219,14 @@ fn tighten_dir_0700(path: &Path, meta: &fs::Metadata) -> Result<(), UndoError> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn tighten_dir_0700(_path: &Path, _meta: &fs::Metadata) -> Result<(), UndoError> {
-    Ok(())
-}
 
-#[cfg(unix)]
 fn create_dir_0700_recursive(path: &Path) -> Result<(), UndoError> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn create_dir_0700_recursive(path: &Path) -> Result<(), UndoError> {
-    fs::create_dir_all(path)?;
-    Ok(())
-}
 
-#[cfg(unix)]
 fn create_dir_0700_single(path: &Path) -> Result<(), UndoError> {
     use std::os::unix::fs::DirBuilderExt;
     match fs::DirBuilder::new().mode(0o700).create(path) {
@@ -310,14 +236,6 @@ fn create_dir_0700_single(path: &Path) -> Result<(), UndoError> {
     }
 }
 
-#[cfg(not(unix))]
-fn create_dir_0700_single(path: &Path) -> Result<(), UndoError> {
-    match fs::create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(err) => Err(UndoError::Io(err)),
-    }
-}
 
 /// Exclusive per-folder file lock (`<store_dir>/.lock`), released on drop.
 pub(crate) struct StoreLock {
@@ -343,7 +261,6 @@ impl StoreLock {
     }
 }
 
-#[cfg(unix)]
 fn try_open_and_lock(lock_path: &Path) -> Result<Option<File>, UndoError> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
@@ -370,34 +287,7 @@ fn try_open_and_lock(lock_path: &Path) -> Result<Option<File>, UndoError> {
     }
 }
 
-#[cfg(windows)]
-fn try_open_and_lock(lock_path: &Path) -> Result<Option<File>, UndoError> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    match OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(lock_path)
-    {
-        Ok(file) => Ok(Some(file)),
-        Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
-        Err(err) => Err(UndoError::Io(err)),
-    }
-}
 
-#[cfg(not(any(unix, windows)))]
-fn try_open_and_lock(lock_path: &Path) -> Result<Option<File>, UndoError> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock_path)?;
-    Ok(Some(file))
-}
 
 /// Atomically writes `bytes` to `path` inside the private store (`0o600` on Unix, never following symlinks).
 pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), UndoError> {
@@ -437,6 +327,8 @@ pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(),
         let _ = fs::remove_file(&tmp_path);
         return Err(UndoError::Io(err));
     }
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
     Ok(())
 }
 
@@ -464,7 +356,7 @@ pub(crate) fn ensure_bare_repo(store_dir: &Path) -> Result<(), UndoError> {
     write_private_file_atomic(&store_dir.join("empty.gitconfig"), b"")?;
 
     if !store_dir.join("HEAD").exists() {
-        let mut cmd = git_command(store_dir, None, &["init", "--bare", "--template=", "-q"]);
+        let mut cmd = git_command(store_dir, &["init", "--bare", "--template=", "-q"]);
         cmd.arg(store_dir);
         let out = run_git_with_stdin(cmd, &[], GIT_TIMEOUT)?;
         if !out.status.success() {
@@ -487,7 +379,7 @@ pub(crate) fn ensure_bare_repo(store_dir: &Path) -> Result<(), UndoError> {
     Ok(())
 }
 
-fn git_command(store_dir: &Path, work_tree: Option<&Path>, args: &[&str]) -> Command {
+fn git_command(store_dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(ragon_safegit::config_args(None));
     let hooks_arg = format!("core.hooksPath={}", store_dir.join("empty-hooks").display());
@@ -506,9 +398,6 @@ fn git_command(store_dir: &Path, work_tree: Option<&Path>, args: &[&str]) -> Com
         &hooks_arg,
     ]);
     cmd.arg("--git-dir").arg(store_dir);
-    if let Some(wt) = work_tree {
-        cmd.arg("--work-tree").arg(wt);
-    }
     cmd.args(ragon_safegit::safe_flags(args));
     ragon_safegit::apply_env(&mut cmd);
     for key in REMOVED_GIT_REPO_ENV {
@@ -522,23 +411,21 @@ fn git_command(store_dir: &Path, work_tree: Option<&Path>, args: &[&str]) -> Com
     cmd
 }
 
-fn run_git_with_stdin(mut cmd: Command, input: &[u8], timeout: Duration) -> Result<Output, UndoError> {
-    let has_stdin = !input.is_empty();
-    cmd.stdin(if has_stdin { Stdio::piped() } else { Stdio::null() })
+fn run_git_with_stdin(cmd: Command, input: &[u8], timeout: Duration) -> Result<Output, UndoError> {
+    run_git_with_reader(cmd, io::Cursor::new(input.to_vec()), timeout)
+}
+
+fn run_git_with_reader(
+    mut cmd: Command,
+    mut input: impl Read + Send + 'static,
+    timeout: Duration,
+) -> Result<Output, UndoError> {
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
-    let writer = if has_stdin {
-        let payload = input.to_vec();
-        let mut pipe = child.stdin.take();
-        Some(std::thread::spawn(move || {
-            if let Some(ref mut w) = pipe {
-                let _ = w.write_all(&payload);
-            }
-        }))
-    } else {
-        None
-    };
+    let mut pipe = child.stdin.take().expect("piped git stdin");
+    let writer = std::thread::spawn(move || io::copy(&mut input, &mut pipe));
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -548,8 +435,18 @@ fn run_git_with_stdin(mut cmd: Command, input: &[u8], timeout: Duration) -> Resu
             buf
         })
     };
-    let out_handle = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err_handle = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out_handle = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_handle = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -558,9 +455,7 @@ fn run_git_with_stdin(mut cmd: Command, input: &[u8], timeout: Duration) -> Resu
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(w) = writer {
-                let _ = w.join();
-            }
+            let _ = writer.join();
             let _ = (out_handle.join(), err_handle.join());
             return Err(UndoError::Git(format!(
                 "git command timed out after {}s",
@@ -569,8 +464,11 @@ fn run_git_with_stdin(mut cmd: Command, input: &[u8], timeout: Duration) -> Resu
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    if let Some(w) = writer {
-        let _ = w.join();
+    let written = writer
+        .join()
+        .map_err(|_| UndoError::Git("git input worker panicked".into()))?;
+    if status.success() {
+        written?;
     }
     Ok(Output {
         status,
@@ -579,13 +477,12 @@ fn run_git_with_stdin(mut cmd: Command, input: &[u8], timeout: Duration) -> Resu
     })
 }
 
-fn run_git_checked(
+pub(super) fn run_git_checked(
     store_dir: &Path,
-    work_tree: Option<&Path>,
     args: &[&str],
     input: &[u8],
 ) -> Result<Vec<u8>, UndoError> {
-    let out = run_git_with_stdin(git_command(store_dir, work_tree, args), input, GIT_TIMEOUT)?;
+    let out = run_git_with_stdin(git_command(store_dir, args), input, GIT_TIMEOUT)?;
     if !out.status.success() {
         return Err(UndoError::Git(format!(
             "git {:?} failed: {}",
@@ -596,136 +493,43 @@ fn run_git_checked(
     Ok(out.stdout)
 }
 
-/// Summary of scanning the desk folder prior to indexing.
-pub(crate) struct FolderWalk {
-    pub(crate) present: BTreeSet<RelPath>,
-    pub(crate) empty_dirs: Vec<String>,
-    pub(crate) oversized: Vec<OversizedFile>,
-}
-
-/// Walks `folder` with `symlink_metadata` only: never follows directory symlinks, skips `.git`,
-/// skips special files (FIFOs/sockets/devices), and records files strictly larger than `max_file_bytes`.
-pub(crate) fn walk_folder(folder: &Path, max_file_bytes: u64) -> Result<FolderWalk, UndoError> {
-    let mut walk = FolderWalk {
-        present: BTreeSet::new(),
-        empty_dirs: Vec::new(),
-        oversized: Vec::new(),
-    };
-    let _ = walk_dir_inner(folder, None, max_file_bytes, &mut walk)?;
-    walk.empty_dirs.sort();
-    walk.oversized.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(walk)
-}
-
-/// Returns whether this directory contained any entry at all on disk.
-fn walk_dir_inner(
-    dir: &Path,
-    prefix: Option<&RelPath>,
-    max_file_bytes: u64,
-    walk: &mut FolderWalk,
-) -> Result<bool, UndoError> {
-    let mut entries: Vec<(Vec<u8>, PathBuf)> = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = os_str_to_bytes(&entry.file_name())?;
-        entries.push((name, entry.path()));
-    }
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut had_any_entry = false;
-    for (name, path) in entries {
-        if is_git_reserved_name(&name) {
-            had_any_entry = true;
-            continue;
-        }
-        let rel = match prefix {
-            Some(parent) => parent.child(&name)?,
-            None => RelPath::root_child(&name)?,
-        };
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(UndoError::Io(err)),
-        };
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            had_any_entry = true;
-            walk.present.insert(rel);
-        } else if ft.is_dir() {
-            had_any_entry = true;
-            let non_empty = walk_dir_inner(&path, Some(&rel), max_file_bytes, walk)?;
-            if !non_empty {
-                walk.empty_dirs.push(rel.display_lossy());
-            }
-        } else if ft.is_file() {
-            had_any_entry = true;
-            let size = meta.len();
-            if size > max_file_bytes {
-                walk.oversized.push(OversizedFile {
-                    path: rel.display_lossy(),
-                    bytes: size,
-                });
-            } else {
-                walk.present.insert(rel);
-            }
-        }
-        // FIFOs, sockets and device nodes are ignored so opening them can never hang or fail indexing.
-    }
-    Ok(had_any_entry)
-}
-
-/// Updates `<store_dir>/index` from `walk`, writes a tree object, and stores `refs/snapshots/<id>`.
-pub(crate) fn write_snapshot_tree(
-    store_dir: &Path,
-    folder: &Path,
-    id: u64,
-    walk: &FolderWalk,
+pub(super) fn hash_blob(
+    store: &Path,
+    input: impl Read + Send + 'static,
 ) -> Result<String, UndoError> {
-    let current_raw = run_git_checked(store_dir, None, &["ls-files", "-z"], &[])?;
-    let mut current_index: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for item in current_raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-        current_index.insert(item.to_vec());
+    let cmd = git_command(store, &["hash-object", "-w", "--no-filters", "--stdin"]);
+    let output = run_git_with_reader(cmd, input, GIT_TIMEOUT)?;
+    let oid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || !is_valid_oid(&oid) {
+        return Err(UndoError::Git(format!(
+            "cannot hash snapshot blob: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
     }
+    Ok(oid)
+}
 
-    let present_raw: BTreeSet<&[u8]> = walk.present.iter().map(RelPath::as_bytes).collect();
-    let mut remove_stdin = Vec::new();
-    for old_path in &current_index {
-        if !present_raw.contains(old_path.as_slice()) {
-            remove_stdin.extend_from_slice(old_path);
-            remove_stdin.push(0);
-        }
+/// Feed checked object IDs to the private index. Git never resolves workspace paths.
+pub(super) fn write_snapshot_tree(
+    store_dir: &Path,
+    id: u64,
+    entries: &BTreeMap<RelPath, TreeEntry>,
+) -> Result<String, UndoError> {
+    reset_index_empty(store_dir)?;
+    let mut index = Vec::new();
+    for (rel, entry) in entries {
+        write!(index, "{} {}\t", entry.mode, entry.oid)?;
+        index.extend_from_slice(rel.as_bytes());
+        index.push(0);
     }
-    if !remove_stdin.is_empty() {
-        let empty_wt = store_dir.join("empty-hooks");
-        run_git_checked(
-            store_dir,
-            Some(&empty_wt),
-            &["update-index", "--force-remove", "-z", "--stdin"],
-            &remove_stdin,
-        )?;
-    }
-
-    if !walk.present.is_empty() {
-        let mut add_stdin = Vec::new();
-        for path in &walk.present {
-            add_stdin.extend_from_slice(path.as_bytes());
-            add_stdin.push(0);
-        }
-        run_git_checked(
-            store_dir,
-            Some(folder),
-            &["update-index", "--add", "--replace", "-z", "--stdin"],
-            &add_stdin,
-        )?;
-    }
-
-    let tree_out = run_git_checked(store_dir, None, &["write-tree"], &[])?;
+    run_git_checked(store_dir, &["update-index", "-z", "--index-info"], &index)?;
+    let tree_out = run_git_checked(store_dir, &["write-tree"], &[])?;
     let tree = String::from_utf8_lossy(&tree_out).trim().to_string();
     if !is_valid_oid(&tree) {
         return Err(UndoError::Git(format!("unexpected tree oid {tree:?}")));
     }
     let ref_name = snapshot_ref(id);
-    run_git_checked(store_dir, None, &["update-ref", &ref_name, &tree], &[])?;
+    run_git_checked(store_dir, &["update-ref", &ref_name, &tree], &[])?;
     Ok(tree)
 }
 
@@ -739,33 +543,26 @@ fn is_valid_oid(oid: &str) -> bool {
 
 pub(crate) fn tree_exists(store_dir: &Path, id: u64) -> bool {
     let spec = format!("{}^{{tree}}", snapshot_ref(id));
-    run_git_checked(store_dir, None, &["cat-file", "-e", &spec], &[]).is_ok()
+    run_git_checked(store_dir, &["cat-file", "-e", &spec], &[]).is_ok()
 }
 
 pub(crate) fn delete_snapshot_ref(store_dir: &Path, id: u64) -> Result<(), UndoError> {
     let ref_name = snapshot_ref(id);
-    let _ = run_git_checked(store_dir, None, &["update-ref", "-d", &ref_name], &[])?;
+    let _ = run_git_checked(store_dir, &["update-ref", "-d", &ref_name], &[])?;
     Ok(())
 }
 
 pub(crate) fn reset_index_empty(store_dir: &Path) -> Result<(), UndoError> {
-    let _ = run_git_checked(store_dir, None, &["read-tree", "--empty"], &[])?;
+    let _ = run_git_checked(store_dir, &["read-tree", "--empty"], &[])?;
     Ok(())
 }
 
 pub(crate) fn sync_index_to_snapshot(
     store_dir: &Path,
-    folder: &Path,
     id: u64,
 ) -> Result<(), UndoError> {
     let ref_name = snapshot_ref(id);
-    run_git_checked(store_dir, None, &["read-tree", &ref_name], &[])?;
-    // Best-effort stat-cache refresh so the next snapshot sees unchanged files without re-reading.
-    let _ = run_git_with_stdin(
-        git_command(store_dir, Some(folder), &["update-index", "-q", "--refresh"]),
-        &[],
-        GIT_TIMEOUT,
-    );
+    run_git_checked(store_dir, &["read-tree", &ref_name], &[])?;
     Ok(())
 }
 
@@ -778,12 +575,11 @@ pub(crate) fn prune_unreachable_objects(store_dir: &Path) -> Result<(), UndoErro
     if has_packs {
         run_git_checked(
             store_dir,
-            None,
             &["repack", "-ad", "-q", "--window=0", "--depth=0"],
             &[],
         )?;
     }
-    run_git_checked(store_dir, None, &["prune", "--expire=now"], &[])?;
+    run_git_checked(store_dir, &["prune", "--expire=now"], &[])?;
     Ok(())
 }
 
@@ -819,7 +615,7 @@ pub(crate) fn read_snapshot_tree(
     id: u64,
 ) -> Result<BTreeMap<RelPath, TreeEntry>, UndoError> {
     let ref_name = snapshot_ref(id);
-    let raw = run_git_checked(store_dir, None, &["ls-tree", "-r", "-z", &ref_name], &[])?;
+    let raw = run_git_checked(store_dir, &["ls-tree", "-r", "-z", &ref_name], &[])?;
     let mut entries = BTreeMap::new();
     for record in raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
         let Some(tab_pos) = record.iter().position(|&b| b == b'\t') else {
@@ -849,283 +645,21 @@ pub(crate) fn read_snapshot_tree(
     Ok(entries)
 }
 
-/// Restores `folder` to `target` without touching `.git` or traversing symlinks.
-/// Returns relative paths of `> max_file_bytes` files left in place because they cannot be stored.
-pub(crate) fn restore_snapshot_to_folder(
-    store_dir: &Path,
-    folder: &Path,
-    target: &SnapshotRecord,
-    present_id: u64,
-    limits: Limits,
-) -> Result<Vec<String>, UndoError> {
-    let target_entries = read_snapshot_tree(store_dir, target.id)?;
-    let present_entries = read_snapshot_tree(store_dir, present_id)?;
-
-    let mut target_dirs: BTreeSet<RelPath> = BTreeSet::new();
-    for rel in target_entries.keys() {
-        for anc in rel.ancestors() {
-            target_dirs.insert(anc);
-        }
-    }
-    for empty in &target.empty_dirs {
-        let rel = RelPath::from_bytes(empty.as_bytes())?;
-        for anc in rel.ancestors() {
-            target_dirs.insert(anc);
-        }
-        target_dirs.insert(rel);
-    }
-    for dir in &target_dirs {
-        if target_entries.contains_key(dir) {
-            return Err(UndoError::Git(format!(
-                "snapshot #{} has conflicting file and directory at {}",
-                target.id,
-                dir.display_lossy()
-            )));
-        }
-    }
-
-    let target_oversized: BTreeSet<&str> = target.oversized.iter().map(|o| o.path.as_str()).collect();
-    let mut preserved_oversized: Vec<String> = Vec::new();
-
-    clean_worktree_dir(
-        folder,
-        None,
-        &target_entries,
-        &target_dirs,
-        &target_oversized,
-        limits.max_file_bytes,
-        &mut preserved_oversized,
-    )?;
-
-    let mut ordered_dirs: Vec<&RelPath> = target_dirs.iter().collect();
-    ordered_dirs.sort_by_key(|p| p.depth());
-    for dir_rel in ordered_dirs {
-        let _ = ensure_verified_subdir(folder, dir_rel)?;
-    }
-
-    // Write all regular files first, then symlinks.
-    for (rel, entry) in &target_entries {
-        if entry.mode == "120000" {
-            continue;
-        }
-        let leaf_path = verified_leaf_path(folder, rel)?;
-        if present_entries.get(rel) == Some(entry)
-            && fs::symlink_metadata(&leaf_path).is_ok_and(|m| m.file_type().is_file())
-        {
-            ensure_file_mode(&leaf_path, &entry.mode)?;
-            continue;
-        }
-        stream_blob_to_leaf(
-            store_dir,
-            &entry.oid,
-            &leaf_path,
-            &entry.mode,
-            limits.max_file_bytes,
-        )?;
-    }
-
-    for (rel, entry) in &target_entries {
-        if entry.mode != "120000" {
-            continue;
-        }
-        let leaf_path = verified_leaf_path(folder, rel)?;
-        if present_entries.get(rel) == Some(entry)
-            && fs::symlink_metadata(&leaf_path).is_ok_and(|m| m.file_type().is_symlink())
-        {
-            continue;
-        }
-        let link_bytes = run_git_checked(store_dir, None, &["cat-file", "blob", &entry.oid], &[])?;
-        write_symlink_leaf(&leaf_path, &link_bytes)?;
-    }
-
-    preserved_oversized.sort();
-    Ok(preserved_oversized)
-}
-
-fn clean_worktree_dir(
-    dir: &Path,
-    prefix: Option<&RelPath>,
-    target_entries: &BTreeMap<RelPath, TreeEntry>,
-    target_dirs: &BTreeSet<RelPath>,
-    target_oversized: &BTreeSet<&str>,
-    max_file_bytes: u64,
-    preserved_oversized: &mut Vec<String>,
-) -> Result<bool, UndoError> {
-    let mut kept_any = false;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = os_str_to_bytes(&entry.file_name())?;
-        if is_git_reserved_name(&name) {
-            kept_any = true;
-            continue;
-        }
-        let rel = match prefix {
-            Some(parent) => parent.child(&name)?,
-            None => RelPath::root_child(&name)?,
-        };
-        let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(UndoError::Io(err)),
-        };
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            let stays_symlink = target_entries.get(&rel).is_some_and(|e| e.mode == "120000");
-            if stays_symlink {
-                kept_any = true;
-            } else {
-                remove_symlink_entry(&path)?;
-            }
-        } else if ft.is_dir() {
-            #[cfg(unix)]
-            make_dir_owner_writable(&path, &meta);
-            let child_kept = clean_worktree_dir(
-                &path,
-                Some(&rel),
-                target_entries,
-                target_dirs,
-                target_oversized,
-                max_file_bytes,
-                preserved_oversized,
-            )?;
-            if target_dirs.contains(&rel) {
-                kept_any = true;
-            } else if child_kept {
-                if target_entries.contains_key(&rel) {
-                    return Err(UndoError::UnsafeFolder(format!(
-                        "cannot replace directory {} with a file because it retains unstored items (.git or >200 MiB file)",
-                        rel.display_lossy()
-                    )));
-                }
-                kept_any = true;
-            } else {
-                remove_dir_writable(&path)?;
-            }
-        } else if ft.is_file() {
-            if target_entries.get(&rel).is_some_and(|e| e.mode != "120000") {
-                kept_any = true;
-            } else if target_dirs.contains(&rel) || target_entries.get(&rel).is_some_and(|e| e.mode == "120000") {
-                if meta.len() > max_file_bytes {
-                    return Err(UndoError::UnsafeFolder(format!(
-                        "refusing to delete unstored >200 MiB file at {}",
-                        rel.display_lossy()
-                    )));
-                }
-                remove_file_writable(&path)?;
-            } else {
-                let rel_str = rel.display_lossy();
-                if target_oversized.contains(rel_str.as_str()) {
-                    kept_any = true;
-                } else if meta.len() > max_file_bytes {
-                    preserved_oversized.push(rel_str);
-                    kept_any = true;
-                } else {
-                    remove_file_writable(&path)?;
-                }
-            }
-        } else {
-            remove_file_writable(&path)?;
-        }
-    }
-    Ok(kept_any)
-}
-
-/// Walks components of `dir_rel` from `folder`, creating missing directories and refusing symlinks.
-fn ensure_verified_subdir(folder: &Path, dir_rel: &RelPath) -> Result<PathBuf, UndoError> {
-    let mut cur = folder.to_path_buf();
-    for comp in dir_rel.components_os()? {
-        cur.push(&comp);
-        match fs::symlink_metadata(&cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    remove_symlink_entry(&cur)?;
-                    fs::create_dir(&cur)?;
-                } else if !meta.is_dir() {
-                    remove_file_writable(&cur)?;
-                    fs::create_dir(&cur)?;
-                } else {
-                    #[cfg(unix)]
-                    make_dir_owner_writable(&cur, &meta);
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&cur)?;
-            }
-            Err(err) => return Err(UndoError::Io(err)),
-        }
-        let checked = fs::symlink_metadata(&cur)?;
-        if checked.file_type().is_symlink() || !checked.is_dir() {
-            return Err(UndoError::UnsafeFolder(format!(
-                "ancestor {} inside desk folder is not a real directory",
-                cur.display()
-            )));
-        }
-    }
-    Ok(cur)
-}
-
-fn verified_leaf_path(folder: &Path, rel: &RelPath) -> Result<PathBuf, UndoError> {
-    let comps = rel.components_os()?;
-    let (leaf, parents) = comps
-        .split_last()
-        .ok_or_else(|| UndoError::InvalidPath("empty relative path".into()))?;
-    let mut parent_dir = folder.to_path_buf();
-    if !parents.is_empty() {
-        let ancestors = rel.ancestors();
-        if let Some(deepest_dir) = ancestors.last() {
-            parent_dir = ensure_verified_subdir(folder, deepest_dir)?;
-        }
-    } else {
-        let checked = fs::symlink_metadata(&parent_dir)?;
-        if checked.file_type().is_symlink() || !checked.is_dir() {
-            return Err(UndoError::UnsafeFolder(format!(
-                "desk folder {} is not a real directory",
-                parent_dir.display()
-            )));
-        }
-    }
-    Ok(parent_dir.join(leaf))
-}
-
-/// Streams `<oid>` from git directly into a sibling temporary file (8 KiB copy buffer, bounded by
-/// `max_file_bytes` and `GIT_TIMEOUT`) and renames atomically onto `leaf_path`, never following a
-/// symlink at `leaf_path`.
-fn stream_blob_to_leaf(
-    store_dir: &Path,
-    oid: &str,
-    leaf_path: &Path,
-    mode: &str,
-    max_file_bytes: u64,
-) -> Result<(), UndoError> {
-    let parent = leaf_path
-        .parent()
-        .ok_or_else(|| UndoError::InvalidPath("leaf has no parent".into()))?;
-    let parent_meta = fs::symlink_metadata(parent)?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(UndoError::UnsafeFolder(format!(
-            "refusing write through non-directory parent {}",
-            parent.display()
-        )));
-    }
-
-    let (tmp_path, tmp_file) = open_leaf_temp(parent, mode)?;
-
-    let mut cmd = git_command(store_dir, None, &["cat-file", "blob", oid]);
+/// Stream a bounded blob into an exclusively opened private file.
+pub(super) fn stream_blob(store_dir: &Path, oid: &str, tmp_file: File, max_file_bytes: u64) -> Result<(), UndoError> {
+    let mut cmd = git_command(store_dir, &["cat-file", "blob", oid]);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
             return Err(UndoError::Io(err));
         }
     };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        let _ = fs::remove_file(&tmp_path);
         return Err(UndoError::Git("missing git cat-file stdout".into()));
     };
     let stderr_handle = child.stderr.take().map(|mut err_pipe| {
@@ -1159,7 +693,6 @@ fn stream_blob_to_leaf(
                 if let Some(h) = stderr_handle {
                     let _ = h.join();
                 }
-                let _ = fs::remove_file(&tmp_path);
                 return Err(UndoError::Io(err));
             }
         }
@@ -1173,7 +706,6 @@ fn stream_blob_to_leaf(
                     if let Some(h) = stderr_handle {
                         let _ = h.join();
                     }
-                    let _ = fs::remove_file(&tmp_path);
                     return Err(UndoError::Git(format!(
                         "snapshot blob {oid} exceeds max_file_bytes ({max_file_bytes})"
                     )));
@@ -1185,7 +717,6 @@ fn stream_blob_to_leaf(
                     if let Some(h) = stderr_handle {
                         let _ = h.join();
                     }
-                    let _ = fs::remove_file(&tmp_path);
                     return Err(UndoError::Io(err));
                 }
                 Err(_) => {
@@ -1194,7 +725,6 @@ fn stream_blob_to_leaf(
                     if let Some(h) = stderr_handle {
                         let _ = h.join();
                     }
-                    let _ = fs::remove_file(&tmp_path);
                     return Err(UndoError::Git("stream copy worker panicked".into()));
                 }
             }
@@ -1208,7 +738,6 @@ fn stream_blob_to_leaf(
             if let Some(h) = stderr_handle {
                 let _ = h.join();
             }
-            let _ = fs::remove_file(&tmp_path);
             return Err(UndoError::Git(format!(
                 "git cat-file timed out after {}s",
                 GIT_TIMEOUT.as_secs()
@@ -1225,14 +754,12 @@ fn stream_blob_to_leaf(
                 if let Some(h) = stderr_handle {
                     let _ = h.join();
                 }
-                let _ = fs::remove_file(&tmp_path);
                 return Err(UndoError::Io(err));
             }
             _ => {
                 if let Some(h) = stderr_handle {
                     let _ = h.join();
                 }
-                let _ = fs::remove_file(&tmp_path);
                 return Err(UndoError::Git("stream copy worker panicked".into()));
             }
         },
@@ -1240,188 +767,18 @@ fn stream_blob_to_leaf(
     let err_bytes = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
     if copied > max_file_bytes {
-        let _ = fs::remove_file(&tmp_path);
         return Err(UndoError::Git(format!(
             "snapshot blob {oid} exceeds max_file_bytes ({max_file_bytes})"
         )));
     }
     if !status.success() {
-        let _ = fs::remove_file(&tmp_path);
         return Err(UndoError::Git(format!(
             "git cat-file blob {oid} failed: {}",
             String::from_utf8_lossy(&err_bytes).trim()
         )));
     }
 
-    ensure_file_mode(&tmp_path, mode)?;
-
-    // On Windows, clear readonly or existing symlink at destination before rename.
-    #[cfg(windows)]
-    if let Ok(existing) = fs::symlink_metadata(leaf_path) {
-        if existing.file_type().is_symlink() {
-            remove_symlink_entry(leaf_path)?;
-        } else if existing.permissions().readonly() {
-            let mut perms = existing.permissions();
-            perms.set_readonly(false);
-            let _ = fs::set_permissions(leaf_path, perms);
-        }
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, leaf_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(UndoError::Io(err));
-    }
     Ok(())
-}
-
-fn open_leaf_temp(parent: &Path, mode: &str) -> Result<(PathBuf, File), UndoError> {
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = parent.join(format!(".ragon-undo-tmp-{pid}-{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let unix_mode = if mode == "100755" { 0o755 } else { 0o644 };
-            opts.mode(unix_mode).custom_flags(libc::O_NOFOLLOW);
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        match opts.open(&tmp_path) {
-            Ok(f) => return Ok((tmp_path, f)),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(UndoError::Io(err)),
-        }
-    }
-    Err(UndoError::Io(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate unique temporary file in desk folder",
-    )))
-}
-
-#[cfg(unix)]
-fn ensure_file_mode(path: &Path, mode: &str) -> Result<(), UndoError> {
-    use std::os::unix::fs::PermissionsExt;
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        return Err(UndoError::UnsafeFolder(format!(
-            "unexpected symlink at {}",
-            path.display()
-        )));
-    }
-    let want_exec = mode == "100755";
-    let cur = meta.permissions().mode() & 0o777;
-    let has_exec = (cur & 0o100) != 0;
-    if want_exec != has_exec {
-        let next = if want_exec {
-            (cur | 0o111) & 0o755
-        } else {
-            (cur & !0o111) | 0o600
-        };
-        fs::set_permissions(path, fs::Permissions::from_mode(next))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn ensure_file_mode(_path: &Path, _mode: &str) -> Result<(), UndoError> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn write_symlink_leaf(leaf_path: &Path, link_bytes: &[u8]) -> Result<(), UndoError> {
-    use std::os::unix::ffi::OsStrExt;
-    if link_bytes.is_empty() || link_bytes.contains(&0) {
-        return Err(UndoError::InvalidPath("invalid symlink target in snapshot".into()));
-    }
-    if fs::symlink_metadata(leaf_path).is_ok() {
-        remove_any_leaf(leaf_path)?;
-    }
-    std::os::unix::fs::symlink(OsStr::from_bytes(link_bytes), leaf_path)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_symlink_leaf(leaf_path: &Path, link_bytes: &[u8]) -> Result<(), UndoError> {
-    // On Windows where unprivileged symlinks may be disabled, store only UTF-8 file symlinks when permitted.
-    let target = std::str::from_utf8(link_bytes)
-        .map_err(|_| UndoError::InvalidPath("non-UTF-8 symlink target on Windows".into()))?;
-    if fs::symlink_metadata(leaf_path).is_ok() {
-        remove_any_leaf(leaf_path)?;
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(target, leaf_path)?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (leaf_path, target);
-        Err(UndoError::InvalidPath("symlinks unsupported on target".into()))
-    }
-}
-
-fn remove_any_leaf(path: &Path) -> Result<(), UndoError> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        remove_symlink_entry(path)
-    } else if meta.is_dir() {
-        remove_dir_writable(path)
-    } else {
-        remove_file_writable(path)
-    }
-}
-
-fn remove_symlink_entry(path: &Path) -> Result<(), UndoError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        #[cfg(windows)]
-        Err(_) => Ok(fs::remove_dir(path)?),
-        #[cfg(not(windows))]
-        Err(err) => Err(UndoError::Io(err)),
-    }
-}
-
-fn remove_file_writable(path: &Path) -> Result<(), UndoError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(first_err) => {
-            if let Ok(meta) = fs::symlink_metadata(path)
-                && !meta.file_type().is_symlink()
-                && meta.permissions().readonly()
-            {
-                let mut perms = meta.permissions();
-                perms.set_readonly(false);
-                let _ = fs::set_permissions(path, perms);
-                if fs::remove_file(path).is_ok() {
-                    return Ok(());
-                }
-            }
-            Err(UndoError::Io(first_err))
-        }
-    }
-}
-
-fn remove_dir_writable(path: &Path) -> Result<(), UndoError> {
-    #[cfg(unix)]
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        make_dir_owner_writable(path, &meta);
-    }
-    fs::remove_dir(path)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_dir_owner_writable(path: &Path, meta: &fs::Metadata) {
-    use std::os::unix::fs::PermissionsExt;
-    if !meta.file_type().is_symlink() {
-        let mode = meta.permissions().mode() & 0o777;
-        if (mode & 0o700) != 0o700 {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
-        }
-    }
 }
 
 /// Resolves `candidate` relative to `canonical_folder` without following symlinks at any component,
@@ -1433,16 +790,6 @@ pub(crate) fn resolve_candidate_inside_folder(
     if candidate.is_absolute() {
         if let Ok(rel_tail) = candidate.strip_prefix(canonical_folder) {
             return walk_candidate_components(canonical_folder, rel_tail.components());
-        }
-        let mut prefix = PathBuf::new();
-        let mut comps = candidate.components();
-        while let Some(comp) = comps.next() {
-            prefix.push(comp.as_os_str());
-            if let Ok(canon) = fs::canonicalize(&prefix)
-                && normalize_canonical_path(canon) == canonical_folder
-            {
-                return walk_candidate_components(canonical_folder, comps);
-            }
         }
         Ok(None)
     } else {
@@ -1478,11 +825,11 @@ fn walk_candidate_components<'a>(
                 if !cur_is_dir {
                     return Ok(None);
                 }
-                let part_bytes = os_str_to_bytes(part)?;
-                if is_git_reserved_name(&part_bytes) {
+                let part_bytes = part.as_encoded_bytes();
+                if is_git_reserved_name(part_bytes) {
                     return Ok(None);
                 }
-                validate_component_bytes(&part_bytes)?;
+                validate_component_bytes(part_bytes)?;
                 cur.push(part);
                 match fs::symlink_metadata(&cur) {
                     Ok(meta) => {
@@ -1497,7 +844,7 @@ fn walk_candidate_components<'a>(
                     Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
                     Err(err) => return Err(UndoError::Io(err)),
                 }
-                stack.push(part_bytes);
+                stack.push(part_bytes.to_vec());
             }
         }
     }
