@@ -33,8 +33,8 @@ from dreamference.admin.catalogue import AdminRefusalError
 from dreamference.admin.jobs import (
     FINAL_STATES,
     NO_CANCEL_ACTIONS,
+    NODE_ID,
     OPEN_STATES,
-    RECEIPT_LIFE,
     STATE_CANCELLED,
     STATE_RUNNING,
     AdminJobs,
@@ -179,8 +179,11 @@ Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 class AdminRunner:
     """Checks and runs one Admin mode action on this node."""
 
-    _once: ClassVar[contextvars.ContextVar[dict[str, Any] | None]] = contextvars.ContextVar(
-        "admin_runner_once", default=None
+    # The once-only values by the name the page shows, and every scalar ever registered: a name
+    # used twice shows its last value, yet both stay registered, so neither reaches a log, a
+    # summary or a typed result field.
+    _once: ClassVar[contextvars.ContextVar[tuple[dict[str, Any], list[object]] | None]] = (
+        contextvars.ContextVar("admin_runner_once", default=None)
     )
 
     # Actions with their own result function, added to the built-in ones; the rest go through
@@ -267,9 +270,12 @@ class AdminRunner:
             key: The name the page shows it under.
             value: The secret; it never reaches the log, a record or the audit.
         """
-        bag = cls._once.get()
-        if bag is not None:
+        state = cls._once.get()
+        if state is not None:
+            bag, registered = state
             bag[key] = value
+            # The scalars are copied now, so a later change to a registered collection drops none.
+            registered.extend(AdminJobs.secret_values(value))
 
     @classmethod
     def _refused(cls, why: str, **extra: object) -> dict[str, Any]:
@@ -697,7 +703,9 @@ class AdminRunner:
             OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
             OP_JOB_LOG: lambda: cls._job_log(request.get("job"), request.get("from", 0)),
             OP_JOB_INDEX: lambda: cls._job_index(
-                request.get("record"), refresh=request.get("refresh") is True
+                request.get("record"),
+                refresh=request.get("refresh") is True,
+                request_key=request.get("requestKey"),
             ),
         }
         selected = handlers.get(op)
@@ -837,21 +845,13 @@ class AdminRunner:
                     NodeServe.admin_executable(),
                     before_unit=lambda record: cls._bind_start(db, request_key, record),
                 )
-        return {"ok": True, "job": record["id"], "record": AdminJobs.present(record)}
+        # A new start carries its record; a receipt hit (above) carries only the node and the id.
+        return {"ok": True, "job": record["id"], "node": node, "record": AdminJobs.present(record)}
 
     @staticmethod
     def _bind_start(db: sqlite3.Connection, key: str, record: Mapping[str, Any]) -> None:
         AdminJobs.index_record(record)
-        db.execute(
-            "INSERT INTO receipts VALUES (?, ?, ?, ?)",
-            (
-                key,
-                record["node"],
-                record["id"],
-                int((AdminJobs.now() + RECEIPT_LIFE).timestamp()),
-            ),
-        )
-        db.commit()
+        AdminJobs.bind_receipt(db, key, record)
 
     @staticmethod
     def _valid_request_key(key: object) -> TypeGuard[str]:
@@ -859,29 +859,39 @@ class AdminRunner:
 
     @classmethod
     def _read_receipt(cls, db: sqlite3.Connection, key: object, node: str) -> dict[str, Any] | None:
-        row = db.execute(
-            "SELECT job FROM receipts WHERE request = ? AND node = ?", (key, node)
-        ).fetchone()
-        if row is None:
+        """The receipt hit for `node`: `ok`, `job`, `node` and `action`, never a record.
+
+        Raises:
+            ValueError: When the request is bound to another node, or the index names another
+                owner for the job.
+        """
+        if not cls._valid_request_key(key):
             return None
-        owner = AdminJobs.job_owner(row[0], AdminJobs.index_entries(strict=True))
+        found = AdminJobs.receipt(db, key)
+        if found is None:
+            return None
+        if found["node"] != node:
+            raise ValueError("request bound to another node")
+        owner = AdminJobs.job_owner(found["job"], AdminJobs.index_entries(strict=True))
         if owner is not None and owner != node:
             raise ValueError("ambiguous job receipt")
-        return {"ok": True, "job": row[0], "node": node}
+        return {"ok": True, "job": found["job"], "node": node, "action": found["action"]}
 
     @classmethod
     def _local_receipt(cls, request: Mapping[str, Any]) -> dict[str, Any]:
-        from dreamference.node.node_identity import NodeIdentity
-
+        """`job.receipt`: the job a request started, on this node or bound to a member here."""
         key, node = request.get("requestKey"), request.get("node")
         if (
             not cls._valid_request_key(key)
             or not isinstance(node, str)
-            or node != NodeIdentity.read()
+            or not NODE_ID.fullmatch(node)
         ):
             return cls._refused(cls._text("bad_request"), refused="request")
-        with AdminJobs.request_receipts() as db:
-            return cls._read_receipt(db, key, node) or {"ok": True, "job": None}
+        try:
+            with AdminJobs.request_receipts() as db:
+                return cls._read_receipt(db, key, node) or {"ok": True, "job": None}
+        except (OSError, ValueError, sqlite3.Error):
+            return cls._refused(cls._text("busy_unreadable"), refused="ownership")
 
     @classmethod
     def _job_list(cls, node: object) -> dict[str, Any]:
@@ -977,13 +987,27 @@ class AdminRunner:
         return {"ok": False, "local": False, "refused": "no_job", "summary": cls._text("no_job")}
 
     @classmethod
-    def _job_index(cls, record: object, *, refresh: bool = False) -> dict[str, Any]:
-        """Records or updates one job entry in the primary's index."""
+    def _job_index(
+        cls, record: object, *, refresh: bool = False, request_key: object = None
+    ) -> dict[str, Any]:
+        """Records or updates one job entry in the primary's index.
+
+        With a request key (a member start), the entry and the request's receipt are bound in
+        one claim: an existing entry is kept as it is, and a request already bound to another
+        job is refused, so a retried start recovers the same binding and never a second one.
+        """
         if not isinstance(record, Mapping):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
-            entry = AdminJobs.index_record(record, refresh=refresh)
-        except (ValueError, OSError):
+            if request_key is None:
+                entry = AdminJobs.index_record(record, refresh=refresh)
+            elif refresh or not cls._valid_request_key(request_key):
+                return cls._refused(cls._text("bad_request"), refused="request")
+            else:
+                with AdminJobs.request_receipts() as db:
+                    entry = AdminJobs.index_record(record, keep=True)
+                    AdminJobs.bind_receipt(db, request_key, entry)
+        except (ValueError, KeyError, OSError, sqlite3.Error):
             return cls._refused(cls._text("bad_request"), refused="request")
         return {"ok": True, "entry": entry}
 
@@ -1043,7 +1067,8 @@ class AdminRunner:
     def _run_queued_action(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Runs a vetted queued action inside `AdminJobs.unit_output` without temporary files."""
         bag: dict[str, Any] = {}
-        token = cls._once.set(bag)
+        registered: list[object] = []
+        token = cls._once.set((bag, registered))
         try:
             handler = cls.handler(action)
             if handler is not None:
@@ -1059,10 +1084,12 @@ class AdminRunner:
                 ok, summary, fields = True, cls._text("done"), {}
         finally:
             cls._once.reset(token)
+        # Every value registered during the whole call, in every JSON type the fields may hold.
+        hidden = {str(number): value for number, value in enumerate(registered)}
         return {
             "ok": ok,
-            "summary": str(AdminJobs.scrub(summary, bag)),
-            "fields": AdminJobs.scrub(fields, bag),
+            "summary": str(AdminJobs.scrub(summary, hidden)),
+            "fields": AdminJobs.scrub(fields, hidden),
         }
 
     @classmethod
@@ -1187,7 +1214,8 @@ class AdminRunner:
             except AdminRefusalError as error:
                 return cls._refused(str(error), refused="inputs")
         bag: dict[str, Any] = {}
-        token = cls._once.set(bag)
+        registered: list[object] = []
+        token = cls._once.set((bag, registered))
         result: dict[str, Any] = {"fields": {}}
         ok, summary = True, ""
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as sink:
@@ -1204,7 +1232,7 @@ class AdminRunner:
             sink.flush()
             sink.seek(0)
             text = sink.read()
-        hidden = [*secrets, *[str(v) for v in bag.values()]]
+        hidden = [*secrets, *[t for v in registered for t in AdminJobs.secret_texts(v)]]
         log = cls._clean(text, hidden)
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
         return {
@@ -1212,7 +1240,7 @@ class AdminRunner:
             "summary": cls._scrub(summary, hidden),
             "fields": result.get("fields", {}) if ok else {},
             "log": log,
-            "once": bag if ok else {},
+            "once": dict(bag) if ok else {},
         }
 
     @classmethod

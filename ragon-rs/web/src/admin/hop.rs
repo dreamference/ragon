@@ -136,7 +136,7 @@ impl Hop {
     pub async fn envelope(&self, request: &RunRequest, nonce: &str) -> Option<String> {
         let now = self.clock.now();
         let ticket = self.ticket.clone().unwrap_or_default();
-        let claims = json!({
+        let mut claims = json!({
             "iss": ISSUER,
             "sub": request.admin_id,
             "name": request.admin_name,
@@ -149,17 +149,22 @@ impl Hop {
             "iat": now,
             "exp": now + ENVELOPE_LIFE,
         });
-        let token = self.signer.sign(claims).await?;
-        Some(
-            json!({
-                "token": token,
-                "action": request.action,
-                "inputs": request.inputs,
-                "admin": { "id": request.admin_id, "username": request.admin_name },
-                "ticket": ticket,
-            })
-            .to_string(),
-        )
+        let mut body = json!({
+            "token": Value::Null,
+            "action": request.action,
+            "inputs": request.inputs,
+            "admin": { "id": request.admin_id, "username": request.admin_name },
+            "ticket": ticket,
+        });
+        // A job start also binds the caller's request key: the same on every retry of one
+        // request, while each envelope keeps its own single-use nonce. The member keeps the key's
+        // receipt, so a retry finds the job the first try started (§10.2).
+        if request.job {
+            claims["rk"] = json!(request.request_key);
+            body["requestKey"] = json!(request.request_key);
+        }
+        body["token"] = json!(self.signer.sign(claims).await?);
+        Some(body.to_string())
     }
 
     /// Looks for the node by its id until `RESOLVE_FOR` has passed on the clock.
@@ -199,13 +204,12 @@ impl Hop {
             {
                 RunAnswer::Done { result: value }
             }
-            Some(Reply::Result(value)) if request.job => match value["job"].as_str() {
-                Some(job) if value["ok"] == true && super::jobs::is_job_id(job)
-                    && value["record"]["node"] == request.node && value["record"]["id"] == job => {
-                    RunAnswer::Started { job: job.to_string(), member: true }
+            Some(Reply::Result(value)) if request.job => {
+                match super::jobs::started_job(&value, &request.node, &request.action) {
+                    Some(job) => RunAnswer::Started { job, member: true },
+                    None => RunAnswer::Failed { reason: text("hop.garbled", &name) },
                 }
-                _ => RunAnswer::Failed { reason: text("hop.garbled", &name) },
-            },
+            }
             Some(Reply::Result(value)) => RunAnswer::Done { result: value },
         }
     }
@@ -278,7 +282,7 @@ mod tests {
             inputs: json!({"b": 1, "a": [true, "x"]}),
             risk: "read".into(),
             job,
-            request_key: String::new(),
+            request_key: "ab".repeat(32),
             admin_id: "u1".into(),
             admin_name: "ann".into(),
         }
@@ -328,9 +332,24 @@ mod tests {
         let reply = r#"{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"other"}}"#;
         let (wrong_owner, _, _) = hop(Arc::new(Here), reply);
         assert!(matches!(wrong_owner.run(request(true)).await, RunAnswer::Failed { .. }));
-        let (hop1, _, transport) = hop(Arc::new(Here), r#"{"ok":true,"job":"0123456789abcdef","record":{"node":"member","id":"0123456789abcdef"}}"#);
+        let (hop1, _, transport) = hop(Arc::new(Here), r#"{"ok":true,"job":"0123456789abcdef","record":{"node":"member","id":"0123456789abcdef","action":"status"}}"#);
         assert!(matches!(hop1.run(request(true)).await, RunAnswer::Started { ref job, member: true } if job == "0123456789abcdef"));
         assert_eq!(transport.1.lock().unwrap()[0].0, "admin-job start");
+        // A receipt hit (the retry of a request that already started a job) carries no record.
+        let (hit, _, _) = hop(Arc::new(Here), r#"{"ok":true,"job":"0123456789abcdef","node":"member","action":"status"}"#);
+        assert!(matches!(hit.run(request(true)).await, RunAnswer::Started { ref job, member: true } if job == "0123456789abcdef"));
+        // Every identity a reply supplies must agree, whichever shape it has.
+        for reply in [
+            r#"{"ok":true,"job":"0123456789abcdef","record":{"node":"member","id":"0123456789abcdef"}}"#,
+            r#"{"ok":true,"job":"0123456789abcdef","record":{"node":"member","id":"0123456789abcdef","action":"other"}}"#,
+            r#"{"ok":true,"job":"0123456789abcdef","node":"other","record":{"node":"member","id":"0123456789abcdef","action":"status"}}"#,
+            r#"{"ok":true,"job":"0123456789abcdef","node":"member","record":null}"#,
+            r#"{"ok":true,"job":"0123456789abcdef"}"#,
+            r#"{"ok":true,"job":"0123456789abcdef","node":"member","action":"other"}"#,
+        ] {
+            let (garbled, _, _) = hop(Arc::new(Here), reply);
+            assert!(matches!(garbled.run(request(true)).await, RunAnswer::Failed { .. }), "{reply}");
+        }
         let (hop2, _, _) = hop(
             Arc::new(Here),
             r#"{"ok":false,"refused":"update_node","summary":"This node runs 0.9.1; update it to use this page."}"#,
@@ -386,6 +405,13 @@ mod tests {
             assert_eq!(claims["act"], sent["action"]);
             assert_eq!(claims["sub"], sent["admin"]["id"]);
             assert_eq!(claims["name"], sent["admin"]["username"]);
+            // Only a job start binds the caller's request key, the same as the body names.
+            if job {
+                assert_eq!(claims["rk"], "ab".repeat(32));
+                assert_eq!(sent["requestKey"], claims["rk"]);
+            } else {
+                assert!(claims.get("rk").is_none() && sent.get("requestKey").is_none());
+            }
         }
     }
 }

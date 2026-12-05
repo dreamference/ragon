@@ -91,10 +91,14 @@ impl Runner for LocalRuntime {
         let runtime = self.clone();
         let (node, key) = (node.to_owned(), key.to_owned());
         Box::pin(async move {
-            if runtime.ready().ok()?.id != node {
+            // The primary also keeps the receipts of the member jobs it bound in its index.
+            if runtime.ready().ok()?.id != node && !(runtime.is_primary() && runtime.member(&node).is_some()) {
                 return None;
             }
             let answer = runtime.exec_json(json!({ "op": "job.receipt", "node": node, "requestKey": key }), CONTROL_CAP).await.ok()?;
+            if answer.get("record").is_some() {
+                return None;
+            }
             let job = answer["job"].as_str()?;
             (answer["ok"] == true && answer["node"] == node && super::jobs::is_job_id(job)).then(|| job.to_owned())
         })
@@ -146,6 +150,8 @@ impl Runner for LocalRuntime {
             }
             .run(request.clone())
             .await;
+            // The member committed the request's receipt before it started the unit, so a retry of
+            // this request after a failure here recovers the same job and binds it then.
             if let RunAnswer::Started { ref job, member: true } = answer
                 && runtime.record_member_start(&request, job).await.is_err()
             {
@@ -321,12 +327,12 @@ impl LocalRuntime {
         });
         let result = self.exec_json(payload, RESPONSE_CAP).await;
         if let Ok(ref reply) = result
-            && reply["ok"] == true
-            && let Some(id) = reply["job"].as_str().filter(|id| super::jobs::is_job_id(id))
-            && (valid_job_record(&reply["record"], &request.node, id) || reply["node"] == request.node)
+            && let Some(job) = super::jobs::started_job(reply, &request.node, &request.action)
         {
-            return RunAnswer::Started { job: id.to_owned(), member: false };
+            return RunAnswer::Started { job, member: false };
         }
+        // No answer, a malformed one, or a start whose identities conflict: only the durable
+        // receipt says which job (if any) this request started; the reply's id is never taken.
         let result = match result {
             Ok(reply) if reply["ok"] == false => reply,
             _ => return match self.local_receipt(&request.node, &request.request_key).await {
@@ -389,6 +395,9 @@ impl LocalRuntime {
         }
     }
 
+    /// Binds a member start in the primary's index with the request's receipt, in one claim: an
+    /// existing entry (a recovered start) is kept as it is, and the receipt lets the same request
+    /// find the job before its step-up after a restart of `ragon web`.
     async fn record_member_start(&self, request: &RunRequest, job: &str) -> Result<(), JobError> {
         let entry = json!({
             "id": job,
@@ -399,7 +408,12 @@ impl LocalRuntime {
             "ended": Value::Null,
             "state": "queued",
         });
-        self.persist_member(&entry, false).await
+        let payload = json!({ "op": "job.index", "record": entry, "requestKey": request.request_key });
+        let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
+        if answer["ok"] != true || answer["entry"]["node"] != entry["node"] || answer["entry"]["id"] != entry["id"] {
+            return Err(JobError::Unreadable);
+        }
+        Ok(())
     }
 
     async fn persist_member(&self, entry: &Value, refresh: bool) -> Result<(), JobError> {
@@ -990,7 +1004,7 @@ esac
 case "$1:$request" in
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
-  'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222"}}' ;;
+  'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222","action":"server.stop"}}' ;;
   *) exit 3 ;;
 esac
 "#)?;

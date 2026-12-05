@@ -200,6 +200,33 @@ pub(super) fn is_job_id(text: &str) -> bool {
     text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// The job a start reply names, when the reply has one of the two shapes a start may answer
+/// and every identity it supplies agrees with the request (§10.2).
+///
+/// A new start carries its `record`, which must name this `job`, `node` and `action`. A receipt
+/// hit (a retry of a request that already started a job) carries no record and must name the
+/// `node`. In both, a top-level `node` or `action`, when present, must be the request's.
+pub(super) fn started_job(reply: &Value, node: &str, action: &str) -> Option<String> {
+    if reply.get("ok") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let job = reply.get("job").and_then(Value::as_str).filter(|id| is_job_id(id))?;
+    let agrees = |field: &str, want: &str| reply.get(field).is_none_or(|value| value.as_str() == Some(want));
+    if !agrees("node", node) || !agrees("action", action) {
+        return None;
+    }
+    let shaped = match reply.get("record") {
+        Some(record) => {
+            record.is_object()
+                && record.get("id").and_then(Value::as_str) == Some(job)
+                && record.get("node").and_then(Value::as_str) == Some(node)
+                && record.get("action").and_then(Value::as_str) == Some(action)
+        }
+        None => reply.get("node").and_then(Value::as_str) == Some(node),
+    };
+    shaped.then(|| job.to_owned())
+}
+
 fn active(state: &str) -> bool {
     ACTIVE.contains(&state)
 }

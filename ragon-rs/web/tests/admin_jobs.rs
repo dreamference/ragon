@@ -855,6 +855,12 @@ if op is None:
     sys.exit(1)
 
 if op == "job.start":
+    conflict = (store / "conflict").read_text() if (store / "conflict").exists() else ""
+    claimed = "ffffffffffffffff"
+    if conflict == "garbage":
+        # Claims a job it never started: right node on top, a record naming another action.
+        print(json.dumps({{"ok": True, "job": claimed, "node": req["node"], "record": {{"id": claimed, "node": req["node"], "action": "labs.set"}}}}))
+        sys.exit(0)
     seq_file = store / "seq"
     n = int(seq_file.read_text()) + 1 if seq_file.exists() else 1
     seq_file.write_text(str(n))
@@ -886,7 +892,11 @@ if op == "job.start":
     (store / req["requestKey"]).write_text(jid)
     if n == 1:
         sys.exit(1)
-    print(json.dumps({{"ok": True, "job": jid, "record": shown}}))
+    if conflict == "record":
+        # Started the job, then answered another id whose record names another node.
+        print(json.dumps({{"ok": True, "job": claimed, "node": req["node"], "record": {{"id": claimed, "node": {n3:?}, "action": req["action"]}}}}))
+        sys.exit(0)
+    print(json.dumps({{"ok": True, "job": jid, "node": req["node"], "record": shown}}))
 elif op == "job.receipt":
     receipt = store / req["requestKey"]
     print(json.dumps({{"ok": True, "node": req["node"], "job": receipt.read_text() if receipt.exists() else None}}))
@@ -933,6 +943,7 @@ else:
 "#,
             store = store,
             calls = calls_file,
+            n3 = N3,
         ),
     )
     .unwrap();
@@ -1040,6 +1051,26 @@ else:
     assert_eq!(cancelled.0, StatusCode::OK, "{}", cancelled.1);
     assert_eq!(json_of(&cancelled.1)["state"], "cancelled");
     assert!(lock_of(&env, N1).await.is_null());
+
+    // A start reply whose record conflicts with the request is never acknowledged as it stands.
+    // With no durable receipt (nothing started), the request fails and caches nothing.
+    std::fs::write(store.join("conflict"), "garbage").unwrap();
+    let garbage = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 11))).await;
+    assert_eq!(garbage.0, StatusCode::SERVICE_UNAVAILABLE, "{}", garbage.1);
+    assert!(!garbage.1.contains("ffffffffffffffff"));
+    assert!(lock_of(&env, N1).await.is_null());
+    // With a receipt (the job did start), the receipt's job is acknowledged, never the reply's id.
+    std::fs::write(store.join("conflict"), "record").unwrap();
+    let conflicted = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 11))).await;
+    assert_eq!(conflicted.0, StatusCode::ACCEPTED, "{}", conflicted.1);
+    let seq: u64 = std::fs::read_to_string(store.join("seq")).unwrap().trim().parse().unwrap();
+    let recovered = format!("{seq:016x}");
+    assert_eq!(json_of(&conflicted.1)["job"], recovered);
+    assert_eq!(lock_of(&env, N1).await["action"], "server.stop");
+    std::fs::remove_file(store.join("conflict")).unwrap();
+    let cached = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 11))).await;
+    assert_eq!((cached.0, json_of(&cached.1)["job"].as_str()), (StatusCode::OK, Some(recovered.as_str())));
+    assert_eq!(std::fs::read_to_string(store.join("seq")).unwrap().trim(), seq.to_string());
 }
 
 #[cfg(unix)]
@@ -1106,16 +1137,33 @@ if sys.argv[1:] == ["node", "admin-hop"]:
 if sys.argv[1:] == ["admin-exec"]:
     items = json.loads(idx_path.read_text()) if idx_path.exists() else []
     op = req.get("op")
+    receipts_path = store / "primary-receipts.json"
+    receipts = json.loads(receipts_path.read_text()) if receipts_path.exists() else {{}}
     if op == "job.index":
         if (store / "mode").read_text().strip() == "index-failure":
             print(json.dumps({{"ok": False}}))
             sys.exit(0)
         rec = req["record"]
         proj = {{k: rec.get(k) for k in ("id", "node", "action", "admin", "started", "ended", "state")}}
+        key = req.get("requestKey")
+        if key is not None:
+            if receipts.get(key, [proj["node"], proj["id"]]) != [proj["node"], proj["id"]]:
+                print(json.dumps({{"ok": False}}))
+                sys.exit(0)
+            receipts[key] = [proj["node"], proj["id"]]
+            receipts_path.write_text(json.dumps(receipts))
+            old = next((i for i in items if (i["node"], i["id"]) == (proj["node"], proj["id"])), None)
+            if old is not None:
+                print(json.dumps({{"ok": True, "entry": old}}))
+                sys.exit(0)
         items = [i for i in items if (i["node"], i["id"]) != (proj["node"], proj["id"])]
         items.insert(0, proj)
         idx_path.write_text(json.dumps(items))
         print(json.dumps({{"ok": True, "entry": proj}}))
+    elif op == "job.receipt":
+        bound = receipts.get(req["requestKey"])
+        job = bound[1] if bound and bound[0] == req["node"] else None
+        print(json.dumps({{"ok": True, "node": req["node"], "job": job}}))
     elif op == "job.unknown":
         for i in items:
             if i["node"] == req["node"] and i["state"] in ("queued", "running"):
@@ -1163,10 +1211,28 @@ claims = json.loads(env["token"])
 assert claims["iss"] == "ragon-primary" and claims["node"] == {n2:?}
 jid = "abcdef0123456789"
 mode = (store / "mode").read_text().strip()
+with (store / "member-calls.log").open("a") as calls:
+    calls.write(json.dumps([op, claims["nonce"]]) + "\n")
 
 if op == "admin-job start":
     assert claims["op"] == "admin-job.start" and claims["sub"] == "u1" and claims["name"] == "ana"
-    print(json.dumps({{"ok": True, "job": jid, "record": {{"node": {n2:?}, "id": jid}}}}))
+    # The member's receipt is keyed on the signed request key, never on the envelope's nonce.
+    key = claims["rk"]
+    assert len(key) == 64 and env["requestKey"] == key
+    receipts_path = store / "member-receipts.json"
+    receipts = json.loads(receipts_path.read_text()) if receipts_path.exists() else {{}}
+    if key in receipts:
+        print(json.dumps({{"ok": True, "job": receipts[key], "node": {n2:?}, "action": claims["act"]}}))
+        sys.exit(0)
+    starts_path = store / "member-starts.json"
+    starts = json.loads(starts_path.read_text()) if starts_path.exists() else []
+    started = jid if not starts else f"{{len(starts) + 1:016x}}"
+    receipts[key] = started
+    receipts_path.write_text(json.dumps(receipts))
+    starts_path.write_text(json.dumps(starts + [started]))
+    if mode == "lost-ack":
+        sys.exit(1)  # the unit started; the reply never reaches the primary
+    print(json.dumps({{"ok": True, "job": started, "node": {n2:?}, "record": {{"node": {n2:?}, "id": started, "action": claims["act"]}}}}))
 elif op == f"admin-job log {{jid}}":
     assert claims["op"] == "admin-job.log" and env["inputs"] == {{"job": jid, "offset": 0}}
     print(json.dumps({{"ok": True, "job": jid, "node": {n2:?}, "text": "finished", "offset": 8}}))
@@ -1211,16 +1277,45 @@ else:
     assert!(lock_of(&env, N1).await.is_null());
     assert!(lock_of(&env, N2).await.is_null());
 
+    // §10.2: one request (nonce 8) is retried with the same nonce and starts one member job.
+    let member_starts = || -> Vec<String> {
+        std::fs::read_to_string(store.join("member-starts.json")).map_or_else(|_| vec![], |text| serde_json::from_str(&text).unwrap())
+    };
+    let member_calls = || std::fs::read_to_string(store.join("member-calls.log")).unwrap_or_default().lines().count();
+    // The member started the unit, then its reply was lost.
+    std::fs::write(&mode_file, "lost-ack").unwrap();
+    let lost = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!(lost.0, StatusCode::BAD_GATEWAY, "{}", lost.1);
+    assert!(json_of(&lost.1).get("job").is_none());
+    assert!(lock_of(&env, N2).await.is_null());
+    // The retry finds the member's job, but the primary cannot write its index.
     std::fs::write(&mode_file, "index-failure").unwrap();
     let failed = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!(failed.0, StatusCode::BAD_GATEWAY);
     assert!(json_of(&failed.1).get("job").is_none());
+    // The next retry binds it: the first job, no second start.
     std::fs::write(&mode_file, "running").unwrap();
-    let (status, started_raw) = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 1))).await;
+    let (status, started_raw) = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{started_raw}");
     let job_id = json_of(&started_raw)["job"].as_str().unwrap().to_string();
     assert_eq!(job_id, "abcdef0123456789");
+    assert_eq!(member_starts(), [job_id.clone()]);
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(store.join("index.json")).unwrap()).unwrap();
+    assert_eq!((index[0]["node"].as_str(), index[0]["id"].as_str()), (Some(N2), Some(job_id.as_str())));
+    // Each envelope kept its own single-use nonce.
+    let nonces: std::collections::HashSet<String> = std::fs::read_to_string(store.join("member-calls.log")).unwrap()
+        .lines().map(|line| serde_json::from_str::<Value>(line).unwrap()[1].as_str().unwrap().to_owned()).collect();
+    assert_eq!(nonces.len(), 3);
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop", "member lock is held until terminal state");
+    // After a restart of `ragon web`, the same request answers the first job from the primary's
+    // receipt, before any step-up, and nothing reaches the member.
+    let restarted = crate::env("prod-member-replay", true, &[]).await;
+    ragon_web_server::admin::runtime::install(&restarted.server, &home);
+    let calls_before = member_calls();
+    let replay = send(&restarted, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())), "{}", replay.1);
+    assert_eq!(member_calls(), calls_before);
+    assert_eq!(member_starts(), [job_id.clone()]);
 
     // Replace the runtime to discard all process-local routing state.
     ragon_web_server::admin::runtime::install(&env.server, &home);
@@ -1249,6 +1344,19 @@ else:
     assert_eq!(done_job["state"], "done");
     assert!(done_job["result"].get("once").is_none());
     assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
+    // After the job ended, a restarted primary that lost its own receipt retries through the
+    // member: its receipt answers the first job, and the index entry keeps its end.
+    std::fs::remove_file(store.join("primary-receipts.json")).unwrap();
+    let after = crate::env("prod-member-after", true, &[]).await;
+    ragon_web_server::admin::runtime::install(&after.server, &home);
+    let calls_before = member_calls();
+    let late = send(&after, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!((late.0, json_of(&late.1)["job"].as_str()), (StatusCode::ACCEPTED, Some(job_id.as_str())), "{}", late.1);
+    assert_eq!(member_calls(), calls_before + 1);
+    assert_eq!(member_starts(), [job_id.clone()]);
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(store.join("index.json")).unwrap()).unwrap();
+    assert_eq!(index.as_array().unwrap().len(), 1);
+    assert_eq!(index[0]["state"], "done", "a recovered start never turns an ended job back to queued");
     let port = serve(&env).await;
     let ticket = ticket_for(&env, ANA, &job_id).await;
     let mut socket = open(port, &job_id, &format!("ticket={ticket}"), Some(OWN)).await.unwrap();

@@ -938,3 +938,166 @@ def test_two_member_routes_with_the_same_id_fail_closed_after_restart(monkeypatc
     for op in ("job.status", "job.cancel", "job.log"):
         assert _exec_json({"op": op, "job": job, "admin": admin})["refused"] == "ownership"
     assert path.read_bytes() == before
+
+
+# ---- review-2 of A19/A4: once-only values in typed fields, member start bindings ---------------
+
+
+def test_queued_result_scrubs_every_once_value_in_typed_fields(monkeypatch, tmp_path):
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    monkeypatch.setattr(
+        ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
+    )
+    node_id, states, _ = _fake_job_units(monkeypatch, Path.home())
+    code, ratio = 482913, 2718.2818
+    elements = ["alpha_element_secret_1", "beta_element_secret_2"]
+
+    def handler(inputs):
+        AdminRunner.emit_once("token", "first_reused_key_secret_77")
+        AdminRunner.emit_once("token", "second_reused_key_secret_88")  # the same name again
+        AdminRunner.emit_once("code", code)
+        AdminRunner.emit_once("ratio", ratio)
+        held = list(elements)
+        AdminRunner.emit_once("codes", held)
+        AdminRunner.emit_once("pair", {"password": "nested_once_secret_99", "pin": 7731})
+        held.clear()  # a later change to a registered collection drops none of its values
+        return {
+            "ok": True,
+            "summary": f"code {code}, first first_reused_key_secret_77",
+            "fields": {
+                "code": code,
+                "codeText": f"code={code}",
+                "ratio": ratio,
+                "element": elements[1],
+                "elements": [elements[0], "plain"],
+                "first": "first_reused_key_secret_77",
+                "second": "second_reused_key_secret_88",
+                "nested": {"deep": [7731, "nested_once_secret_99"], "count": 3},
+                "kept": 42,
+                "flag": True,
+                "none": None,
+            },
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "adapter.install", handler)
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "adapter.install",
+            "inputs": {"repo": "sample-org/sample-adapter", "thirdParty": False},
+            "admin": {"id": "u1", "username": "ana"},
+        }
+    )
+    job_id = started["job"]
+    with pytest.raises(SystemExit) as stop:
+        DreamferenceCLIController.run_cli(["admin-exec", "--job", job_id])
+    assert stop.value.code == 0
+    states[AdminJobs.unit_name(job_id)] = "inactive"
+    record = AdminJobs.read(job_id)
+    assert record["state"] == "done"
+    fields = record["result"]["fields"]
+    hidden = "<secret>"
+    assert fields == {
+        "code": hidden,
+        "codeText": f"code={hidden}",
+        "ratio": hidden,
+        "element": hidden,
+        "elements": [hidden, "plain"],
+        "first": hidden,
+        "second": hidden,
+        "nested": {"deep": [hidden, hidden], "count": 3},
+        "kept": 42,
+        "flag": True,
+        "none": None,
+    }
+    assert record["result"]["summary"] == f"code {hidden}, first {hidden}"
+    text = (AdminJobs.job_dir(job_id) / "record.json").read_text()
+    for secret in (
+        str(code),
+        str(ratio),
+        *elements,
+        "first_reused_key_secret_77",
+        "second_reused_key_secret_88",
+        "nested_once_secret_99",
+        "7731",
+    ):
+        assert secret not in text
+
+
+def test_typed_scrubbing_compares_scalars_by_type():
+    from dreamference.admin.jobs import AdminJobs
+
+    fields = {"flag": True, "one": 1, "real": 1.0, "zero": 0, "off": False, "text": "1 True"}
+    # A secret number hides numbers holding its text, never a boolean equal to it in Python.
+    assert AdminJobs.scrub(fields, {"code": 1}) == {
+        **fields,
+        "one": "<secret>",
+        "real": "<secret>",
+        "text": "<secret> True",
+    }
+    # A secret boolean hides booleans equal to it, never `1`, `1.0` or the word in text.
+    assert AdminJobs.scrub(fields, {"flag": True}) == {**fields, "flag": "<secret>"}
+    # `1.0` holds the text `0`: a number whose text holds a secret number is hidden too.
+    assert AdminJobs.scrub(fields, {"zero": 0}) == {
+        **fields,
+        "zero": "<secret>",
+        "real": "<secret>",
+    }
+    assert AdminJobs.scrub(fields, {"off": False}) == {**fields, "off": "<secret>"}
+    # None and empty text hold no secret.
+    assert AdminJobs.scrub(fields, {"a": None, "b": "", "c": []}) == fields
+
+
+def test_local_start_answers_a_record_and_a_receipt_hit_answers_none(monkeypatch):
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "d" * 64,
+        "action": "server.stop",
+        "inputs": {},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    first = _exec_json(request)
+    assert first["node"] == first["record"]["node"] == node
+    assert (first["record"]["id"], first["record"]["action"]) == (first["job"], "server.stop")
+    hit = _exec_json(request)
+    assert hit == {"ok": True, "job": first["job"], "node": node, "action": "server.stop"}
+    assert sum(args[0] == "start" for args in calls) == 1
+
+
+def test_member_start_binding_is_idempotent_and_answers_its_receipt(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    member, key, job = "22222222-2222-4222-8222-222222222222", "c" * 64, "abcdef0123456789"
+    entry = {
+        "id": job,
+        "node": member,
+        "action": "server.stop",
+        "admin": {"id": "u1", "username": "ana"},
+        "started": "2026-12-05T00:00:00Z",
+        "ended": None,
+        "state": "queued",
+    }
+    bind = {"op": "job.index", "record": entry, "requestKey": key}
+    assert _exec_json(bind)["entry"]["state"] == "queued"
+    receipt = {"op": "job.receipt", "node": member, "requestKey": key}
+    assert _exec_json(receipt) == {"ok": True, "job": job, "node": member, "action": "server.stop"}
+    # A status read settles the entry; a recovered start keeps it and never turns it back.
+    AdminJobs.index_record({**entry, "state": "done", "ended": "2026-12-05T00:01:00Z"})
+    assert _exec_json(bind)["entry"]["state"] == "done"
+    assert [item["state"] for item in AdminJobs.index_entries()] == ["done"]
+    # The same request never binds another job, nor names a job of another node.
+    other = {**entry, "id": "0123456789abcdef"}
+    assert _exec_json({**bind, "record": other})["refused"] == "request"
+    assert _exec_json({**receipt, "node": node})["ok"] is False
+    assert _exec_json({**bind, "refresh": True})["refused"] == "request"
+    assert _exec_json({**bind, "requestKey": "not-a-key"})["refused"] == "request"
+    # A binding whose index entry was pruned is restored by the retried start.
+    AdminJobs.index_path().write_text(json.dumps({"jobs": []}))
+    assert _exec_json(bind)["entry"]["state"] == "queued"
+    assert [item["id"] for item in AdminJobs.index_entries()] == [job]
