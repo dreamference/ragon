@@ -1307,9 +1307,16 @@ class DreamferenceCLIController:
         import json
         from pathlib import Path
 
-        from dreamference.night_shift import NightShiftQueue, NightShiftRecurring
+        from dreamference.night_shift import (
+            NightShiftAutomations,
+            NightShiftQueue,
+            NightShiftRecurring,
+            NightShiftScheduler,
+        )
 
         night_dir = NightShiftQueue.night_dir()
+        codex_home = NightShiftAutomations.codex_home(night_dir)
+        use_auto = NightShiftScheduler._uses_automations()
         match args.night_every_command:
             case "add":
                 cadence, value = next(
@@ -1320,11 +1327,24 @@ class DreamferenceCLIController:
                     ),
                     ("daily", None),
                 )
+                best_of = getattr(args, "best_of", None)
                 try:
-                    template = NightShiftRecurring.add(
-                        night_dir, Path.cwd(), " ".join(args.task), cadence, value, args.test
+                    template = (
+                        NightShiftAutomations.add_template(
+                            codex_home,
+                            Path.cwd(),
+                            " ".join(args.task),
+                            cadence,
+                            value,
+                            args.test,
+                            best_of,
+                        )
+                        if use_auto
+                        else NightShiftRecurring.add(
+                            night_dir, Path.cwd(), " ".join(args.task), cadence, value, args.test
+                        )
                     )
-                except ValueError as error:
+                except (OSError, ValueError) as error:
                     print(f"❌ {error}")
                     return 1
                 when = NightShiftRecurring.describe(template)
@@ -1333,17 +1353,42 @@ class DreamferenceCLIController:
                 )
                 return 0
             case "list":
-                for template in NightShiftRecurring.templates(night_dir):
+                items = (
+                    NightShiftAutomations.list_templates(codex_home)
+                    if use_auto
+                    else NightShiftRecurring.templates(night_dir)
+                )
+                for template in items:
                     print(json.dumps(template))
                 return 0
             case "drop":
-                if NightShiftRecurring.drop(night_dir, args.id):
+                dropped = (
+                    NightShiftAutomations.drop_template(codex_home, args.id)
+                    if use_auto
+                    else NightShiftRecurring.drop(night_dir, args.id)
+                )
+                if dropped:
                     print(f"✅ Repeating task {args.id} dropped; what it already queued stays.")
                     return 0
                 print(f"❌ No repeating task {args.id}.")
                 return 1
         print("usage: ragon-admin night every {add,list,drop}")
         return 2
+
+    @classmethod
+    def handle_night_migrate(cls, undo: bool) -> int:
+        """`ragon-admin night migrate [--undo]`: migrate Night Shift timer and templates (§4.8).
+
+        Args:
+            undo: Restore templates and timer and pause night automations when True.
+
+        Returns:
+            int: 0 on success (including deferred retry while `runner.lock` is held), 1 on failure.
+        """
+        from dreamference.night_shift import NightShiftMigrate
+
+        outcome = NightShiftMigrate.undo() if undo else NightShiftMigrate.migrate()
+        return 0 if outcome.get("ok") else 1
 
     @classmethod
     def handle_night_autofill(cls, dry_run: bool, maximum: int | None) -> int:
@@ -2336,12 +2381,28 @@ class DreamferenceCLIController:
         night_every_add_parser.add_argument(
             "--test", default=None, help="The test command each run uses"
         )
+        night_every_add_parser.add_argument(
+            "--best-of",
+            type=int,
+            default=None,
+            metavar="N",
+            help="Attempts per run (1 or more; default: [night] best_of)",
+        )
         night_every_add_parser.add_argument("task", nargs="+", help="What to do, in words")
         night_every_subparsers.add_parser("list", help="The repeating tasks, as JSON lines")
         night_every_drop_parser = night_every_subparsers.add_parser(
             "drop", help="Stop repeating a task (what it already queued stays)"
         )
         night_every_drop_parser.add_argument("id", help="The repeating task's id (r...)")
+        night_migrate_parser = night_subparsers.add_parser(
+            "migrate",
+            help="Convert Night Shift timer and repeating templates into scheduled automations",
+        )
+        night_migrate_parser.add_argument(
+            "--undo",
+            action="store_true",
+            help="Restore templates and timer and pause night automations",
+        )
         from dreamference.night_shift.night_shift_archive import DEFAULT_ARCHIVE_WEEKS
 
         night_archive_parser = night_subparsers.add_parser(
@@ -5236,10 +5297,12 @@ class DreamferenceCLIController:
                 sys.exit(cls.handle_night_autofill(args.dry_run, args.max))
             if args.night_command in ("every",):
                 sys.exit(cls.handle_night_every(args))
+            if args.night_command in ("migrate",):
+                sys.exit(cls.handle_night_migrate(args.undo))
             if args.night_command in ("archive",):
                 sys.exit(cls.handle_night_archive(args.weeks))
             print(
-                "usage: ragon-admin night {enable,disable,status,run,autofill,every,archive,pause,resume}"
+                "usage: ragon-admin night {enable,disable,status,run,autofill,every,migrate,archive,pause,resume}"
             )
             sys.exit(2)
 
