@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.night_shift.night_shift_automations import (
     ISO_DATE_RE,
     KIND_NIGHT,
@@ -47,6 +48,8 @@ from dreamference.night_shift.night_shift_scheduler import (
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
 MIGRATION_FILE: Final[str] = "migration.json"
+UPDATE_MIGRATION_DONE: Final[str] = ".update-migration-done"
+MIGRATED: Final[str] = "migrated"
 RETRY_UNIT: Final[str] = "ragon-night-migrate-retry"
 SCHEDULER_STALE_MS: Final[int] = 60_000
 SCHEDULER_WAIT_S: Final[float] = 1.5
@@ -154,21 +157,19 @@ class NightShiftMigrate:
         return from_auto[1] if from_auto else NightShiftSettings().window
 
     @classmethod
-    def _schedule_retry_after_window(cls, window: str) -> int:
+    def _schedule_retry_after_window(cls, window: str, *, update_home: Path | None = None) -> int:
         from dreamference.night_shift.night_shift_runner import NightShiftRunner
 
         now = datetime.now().astimezone()
         end = NightShiftRunner.window_end(now, None, None, window)
         delay_s = max(RETRY_BUFFER_S, int((end - now).total_seconds()) + RETRY_BUFFER_S)
-        cls.systemd_run(
-            [
-                f"--on-active={delay_s}s",
-                f"--unit={RETRY_UNIT}",
-                NightShiftScheduler.admin_executable(),
-                "night",
-                "migrate",
-            ]
-        )
+        args = [f"--on-active={delay_s}s", f"--unit={RETRY_UNIT}"]
+        if update_home is not None:
+            args.append(f"--setenv=CODEX_HOME={update_home.resolve()}")
+        args.extend([NightShiftScheduler.admin_executable(), "night", "migrate"])
+        if update_home is not None:
+            args.append("--from-update")
+        cls.systemd_run(args)
         return delay_s
 
     @classmethod
@@ -402,12 +403,34 @@ class NightShiftMigrate:
         return converted, None
 
     @classmethod
+    def run_command(cls, *, undo: bool, from_update: bool) -> int:
+        """Serializes CLI cutovers and records completion for the Linux updater."""
+        if from_update and not NightShiftScheduler._uses_automations():
+            return 0
+        night_dir = NightShiftQueue.night_dir()
+        completed = night_dir / UPDATE_MIGRATION_DONE
+        # Keep completion separate from the undo manifest, which can record partial work and
+        # is removed by an explicit undo. A completed cutover makes a later automatic run moot.
+        night_dir.mkdir(parents=True, exist_ok=True)
+        with (night_dir / ".migration.lock").open("a", encoding="utf-8") as lock:
+            FileLock.lock(lock)
+            if from_update and completed.is_file():
+                return 0
+            outcome = (
+                cls.undo(night_dir) if undo else cls.migrate(night_dir, from_update=from_update)
+            )
+            if outcome["status"] == MIGRATED:
+                NightShiftAutomations.atomic_write_bytes(completed, b"")
+            return 0 if outcome["ok"] else 1
+
+    @classmethod
     def migrate(
         cls,
         night_dir: Path | None = None,
         codex_home: Path | None = None,
         *,
         now: datetime | None = None,
+        from_update: bool = False,
     ) -> dict[str, Any]:
         """Migrates `ragon-night.timer` and `night/recurring/r*.json` to automations (§4.8)."""
         resolved_night = night_dir or NightShiftQueue.night_dir()
@@ -416,7 +439,8 @@ class NightShiftMigrate:
 
         if NightShiftQueue.runner_active(resolved_night):
             delay_s = cls._schedule_retry_after_window(
-                cls._window_for_retry(resolved_home, unit_dir)
+                cls._window_for_retry(resolved_home, unit_dir),
+                update_home=resolved_home if from_update else None,
             )
             cls._say(
                 f"⏳ A night run holds runner.lock; migration did nothing and will retry in {delay_s}s."
@@ -465,7 +489,7 @@ class NightShiftMigrate:
         )
         return {
             "ok": True,
-            "status": "migrated",
+            "status": MIGRATED,
             "window": window,
             "active": target_active,
             "converted_templates": converted,
