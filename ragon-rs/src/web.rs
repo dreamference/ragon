@@ -33,8 +33,17 @@ pub async fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
     };
+    let gate_home = codex_home.clone();
+    let gate = ragon_web_server::RunnerGate::new(std::sync::Arc::new(move || {
+        let home = gate_home.clone();
+        Box::pin(async move {
+            crate::update::reconcile_missing_runner(&home)
+                .await
+                .can_admit_runs()
+        })
+    }));
     let environment = ragon_web_server::Environment { codex_home, home, ragon, child_env: child_env() };
-    ragon_web_server::run_cli(args, environment).await
+    ragon_web_server::run_cli_with_runner_gate(args, environment, gate).await
 }
 
 #[cfg(test)]
