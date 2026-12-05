@@ -29,7 +29,14 @@ from typing import Any, ClassVar, Final, TextIO
 
 from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
-from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.jobs import (
+    FINAL_STATES,
+    ONCE_FIELD,
+    OPEN_STATES,
+    STATE_CANCELLED,
+    STATE_RUNNING,
+    AdminJobs,
+)
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
@@ -50,6 +57,13 @@ TEXT: Final[dict[str, str]] = {
     "not_choice": "`{field}` is not one of the choices.",
     "unplaceable": "`{field}` cannot be placed on this command.",
     "unknown_action": "This node does not know that action. Update it to use this page.",
+    "not_long": "This action does not run as a job.",
+    "root_unavailable": "This action needs the root helper ticket path.",
+    "wrong_node": "This node is not the requested target.",
+    "busy_now": "Another changing action is starting on this node right now. Try again in a moment.",
+    "busy": "{admin} is running {action} on this node since {since}.",
+    "busy_unreadable": "Could not read the running job store on this node.",
+    "no_job": "No such job on this node.",
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
@@ -59,7 +73,31 @@ QUIET_HOURS: Final[str] = "quiet-hours.set"
 _ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
 LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
+READ_RISK: Final[str] = "read"
 OP_SHOW: Final[str] = "show"
+OP_JOB_START: Final[str] = "job.start"
+OP_JOB_LIST: Final[str] = "job.list"
+OP_JOB_STATUS: Final[str] = "job.status"
+OP_JOB_CANCEL: Final[str] = "job.cancel"
+OP_JOB_LOG: Final[str] = "job.log"
+OP_JOB_INDEX: Final[str] = "job.index"
+OP_JOB_UNKNOWN: Final[str] = "job.unknown"
+JOB_OPS: Final[frozenset[str]] = frozenset(
+    {
+        OP_JOB_START,
+        OP_JOB_LIST,
+        OP_JOB_STATUS,
+        OP_JOB_CANCEL,
+        OP_JOB_LOG,
+        OP_JOB_INDEX,
+        OP_JOB_UNKNOWN,
+    }
+)
+NO_CANCEL_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"}
+)
+STATE_UNKNOWN: Final[str] = "unknown"
+NO_SUCH_JOB_TEXT: Final[str] = "no such job"
 PLANNED: Final[str] = "planned"
 AIRGAP_OFF: Final[str] = "off"
 ON: Final[str] = "on"
@@ -531,31 +569,451 @@ class AdminRunner:
             `{"ok", "summary", "fields", "log", "once"}`, plus `refused` or `greyed` when it did
             not run. Nothing in it ever holds a secret input.
         """
+        op = request.get("op")
+        if isinstance(op, str) and op in JOB_OPS:
+            return cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
         action, inputs = request.get("action"), request.get("inputs", {})
         if not isinstance(action, str) or not isinstance(inputs, dict):
             return cls._refused(cls._text("bad_request"), refused="request")
-        if lists is None and action in (ENERGY, QUIET_HOURS):
-            from dreamference.node.node_identity import NodeIdentity
-
-            node_id = NodeIdentity.read()
-            lists = {"node.list": [node_id] if node_id else []}
         section = catalogue.load_catalogue()
         if action not in section["actions"]:
-            return cls._unlisted(action, inputs, request.get("op"))
-        picker_lists = dict(lists or {})
-        if action == LABS_SET:
-            picker_lists.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
+            return cls._unlisted(action, inputs, op)
+        picker_lists = cls._picker_lists(action, lists)
         try:
             catalogue.vet_action_inputs(action, inputs, picker_lists, section)
         except AdminRefusalError as error:
             return cls._refused(str(error), refused="inputs")
-        if request.get("op") == OP_SHOW:
+        if op == OP_SHOW:
             return cls._show(action, inputs)
         blocked = cls._blocked(action, inputs, section, platform, airgapped)
         blocked = blocked or cls._unsafe_inputs(action, inputs, picker_lists, section)
-        if blocked is not None:
+        return blocked or cls._execute_checked(action, inputs, section, platform)
+
+    @classmethod
+    def _execute_checked(
+        cls,
+        action: str,
+        inputs: Mapping[str, Any],
+        section: Mapping[str, Any],
+        platform: str | None,
+    ) -> dict[str, Any]:
+        """Runs a checked inline action, taking the node's change lock when changing on Linux."""
+        spec = section["actions"][action]["inputs"]
+        changing = (platform or cls.platform_name()) == LINUX and (
+            catalogue.effective(action, inputs, section)["risk"] != READ_RISK
+        )
+        if not changing:
+            return cls._execute(action, inputs, spec)
+        with cls._node_exclusive() as busy:
+            return busy or cls._execute(action, inputs, spec)
+
+    @classmethod
+    def _picker_lists(cls, action: str, lists: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Builds the picker lists for an action, adding local defaults when absent."""
+        resolved = dict(lists or {})
+        if lists is None and action in (ENERGY, QUIET_HOURS):
+            from dreamference.node.node_identity import NodeIdentity
+
+            node_id = NodeIdentity.read()
+            resolved["node.list"] = [node_id] if node_id else []
+        if action == LABS_SET:
+            resolved.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
+        return resolved
+
+    @staticmethod
+    def _record_changing(record: Mapping[str, Any]) -> bool:
+        """Whether a stored job record holds the node's change lock; unknown actions fail closed."""
+        action, inputs = record.get("action"), record.get("inputs")
+        try:
+            return (
+                catalogue.effective(str(action), inputs if isinstance(inputs, dict) else {})["risk"]
+                != READ_RISK
+            )
+        except (KeyError, TypeError, ValueError):
+            return True
+
+    @classmethod
+    @contextlib.contextmanager
+    def _node_exclusive(cls) -> Iterator[dict[str, Any] | None]:
+        """Holds the node's change lock and yields a refusal if an open changing job holds it."""
+        with AdminJobs.change_lock() as held:
+            if not held:
+                yield cls._refused(cls._text("busy_now"), refused="busy_now")
+                return
+            try:
+                holder = AdminJobs.change_holder(cls._record_changing)
+            except OSError:
+                yield cls._refused(cls._text("busy_unreadable"), refused="busy_unreadable")
+                return
+            if holder is not None:
+                admin = holder.get("admin")
+                who = admin.get("username") if isinstance(admin, dict) else None
+                yield cls._refused(
+                    cls._text(
+                        "busy",
+                        admin=str(who or "An admin"),
+                        action=str(holder.get("action", "")),
+                        since=str(holder.get("started", "")),
+                    ),
+                    refused="busy",
+                )
+                return
+            yield None
+
+    @staticmethod
+    def _valid_admin(admin: object) -> bool:
+        """Whether `admin` names a non-empty `id` and `username`."""
+        return (
+            isinstance(admin, Mapping)
+            and isinstance(admin.get("id"), str)
+            and bool(admin["id"])
+            and isinstance(admin.get("username"), str)
+            and bool(admin["username"])
+        )
+
+    @staticmethod
+    def _present_job(record: Mapping[str, Any]) -> dict[str, Any]:
+        """Returns a job record stripped of `once` and kept `running` while a cancelled unit stops."""
+        shown = dict(record)
+        result = shown.get("result")
+        if isinstance(result, Mapping):
+            shown["result"] = {key: val for key, val in result.items() if key != ONCE_FIELD}
+        if shown.get("state") == STATE_CANCELLED and AdminJobs.holds_node(record):
+            shown["state"] = STATE_RUNNING
+        return shown
+
+    @staticmethod
+    def _member_node_of(job_id: str, own_node: str | None) -> str | None:
+        """Finds the member node recorded for `job_id` in the primary's index, if any."""
+        for entry in AdminJobs.index_entries():
+            node = entry.get("node")
+            if entry.get("id") == job_id and isinstance(node, str) and node and node != own_node:
+                return node
+        return None
+
+    @classmethod
+    def _job_op(
+        cls,
+        op: str,
+        request: Mapping[str, Any],
+        *,
+        platform: str | None = None,
+        airgapped: bool | None = None,
+        lists: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Dispatches one local job store or primary index operation."""
+        if op == OP_JOB_START:
+            return cls._job_start(request, platform=platform, airgapped=airgapped, lists=lists)
+        handlers: dict[str, Callable[[], dict[str, Any]]] = {
+            OP_JOB_LIST: lambda: cls._job_list(request.get("node")),
+            OP_JOB_STATUS: lambda: cls._job_status(request.get("job")),
+            OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
+            OP_JOB_LOG: lambda: cls._job_log(request.get("job"), request.get("from", 0)),
+            OP_JOB_INDEX: lambda: cls._job_index(request.get("record")),
+        }
+        selected = handlers.get(op)
+        return selected() if selected is not None else cls._job_unknown(request.get("node"))
+
+    @classmethod
+    def _job_vet(
+        cls,
+        action: str,
+        inputs: Mapping[str, Any],
+        section: Mapping[str, Any],
+        *,
+        platform: str | None = None,
+        airgapped: bool | None = None,
+        lists: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Validates a primary-local job action before creating a record or starting a unit."""
+        from dreamference.node.node_serve import NodeServe
+
+        effective = catalogue.effective(action, inputs, section)
+        if not (effective["long"] or effective["cuts"]):
+            return cls._refused(cls._text("not_long"), refused="not_long")
+        if effective["root"] != NO_ROOT:
+            return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
+        picker_lists = cls._picker_lists(action, lists)
+        try:
+            catalogue.vet_action_inputs(action, inputs, picker_lists, section)
+        except AdminRefusalError as error:
+            return cls._refused(str(error), refused="inputs")
+        blocked = (
+            NodeServe.admin_platform_answer(action, job=True, platform=platform)
+            or cls._blocked(action, inputs, section, platform, airgapped)
+            or cls._unsafe_inputs(action, inputs, picker_lists, section)
+        )
+        if blocked is not None or cls.handler(action) is not None:
             return blocked
-        return cls._execute(action, inputs, section["actions"][action]["inputs"])
+        try:
+            cls.build_namespace(action, inputs)
+        except AdminRefusalError as error:
+            return cls._refused(str(error), refused="inputs")
+        return None
+
+    @classmethod
+    def _job_start(
+        cls,
+        request: Mapping[str, Any],
+        *,
+        platform: str | None = None,
+        airgapped: bool | None = None,
+        lists: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Validates and starts a primary-local job in its user unit and records it in the index."""
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_serve import NodeServe
+
+        own_node = NodeIdentity.read()
+        node = request.get("node")
+        if not isinstance(node, str) or not own_node or node != own_node:
+            return cls._refused(cls._text("wrong_node"), refused="wrong_node")
+        action, inputs, admin = (
+            request.get("action"),
+            request.get("inputs", {}),
+            request.get("admin"),
+        )
+        if (
+            not isinstance(action, str)
+            or not isinstance(inputs, dict)
+            or not cls._valid_admin(admin)
+        ):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        assert isinstance(admin, Mapping)
+        section = catalogue.load_catalogue()
+        entry = section["actions"].get(action)
+        if entry is None:
+            return cls._refused(cls._text("unknown_action"), refused="unknown_action")
+        refusal = cls._job_vet(
+            action, inputs, section, platform=platform, airgapped=airgapped, lists=lists
+        )
+        if refusal is not None:
+            return refusal
+        changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
+        job_request = {
+            "node": own_node,
+            "action": action,
+            "inputs": inputs,
+            "admin": {"id": str(admin["id"]), "username": str(admin["username"])},
+            "secret_fields": [
+                name for name, kind in entry["inputs"].items() if str(kind).startswith("secret")
+            ],
+            "cancellable": action not in NO_CANCEL_ACTIONS,
+        }
+        admin_bin = NodeServe.admin_executable()
+        if changing:
+            with cls._node_exclusive() as busy:
+                if busy is not None:
+                    return busy
+                record = AdminJobs.start(job_request, admin_bin)
+        else:
+            record = AdminJobs.start(job_request, admin_bin)
+        AdminJobs.index_record(record)
+        return {"ok": True, "job": record["id"], "record": cls._present_job(record)}
+
+    @classmethod
+    def _job_list(cls, node: object) -> dict[str, Any]:
+        """Settles local jobs into the primary's index and returns the filtered index entries."""
+        from dreamference.node.node_identity import NodeIdentity
+
+        if node is not None and not isinstance(node, str):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        own_node = NodeIdentity.read()
+        for local_record in AdminJobs.records():
+            settled = AdminJobs.status(str(local_record["id"])) or local_record
+            with contextlib.suppress(ValueError, OSError):
+                AdminJobs.index_record(settled)
+        entries: list[dict[str, Any]] = []
+        for item in AdminJobs.index_list(node=node):
+            projected = dict(item)
+            if projected.get("unknown") is True and projected.get("state") in OPEN_STATES:
+                projected["state"] = STATE_UNKNOWN
+            elif projected.get("node") == own_node and projected.get("state") == STATE_CANCELLED:
+                raw = AdminJobs.read(str(projected.get("id", "")))
+                if raw is not None and AdminJobs.holds_node(raw):
+                    projected["state"] = STATE_RUNNING
+            entries.append(projected)
+        return {"ok": True, "jobs": entries}
+
+    @classmethod
+    def _job_status(cls, job_id: object) -> dict[str, Any]:
+        """Reads a local job record (settling stale units) or locates a member job in the index."""
+        from dreamference.node.node_identity import NodeIdentity
+
+        if not isinstance(job_id, str):
+            return cls._refused(cls._text("no_job"), refused="no_job", local=False)
+        record = AdminJobs.status(job_id)
+        if record is not None:
+            with contextlib.suppress(ValueError, OSError):
+                AdminJobs.index_record(record)
+            return {"ok": True, "local": True, "record": cls._present_job(record)}
+        member = cls._member_node_of(job_id, NodeIdentity.read())
+        if member is not None:
+            return {"ok": True, "local": False, "memberNode": member}
+        return {"ok": False, "local": False, "refused": "no_job", "summary": cls._text("no_job")}
+
+    @classmethod
+    def _job_cancel(cls, job_id: object, admin: object) -> dict[str, Any]:
+        """Cancels a local job or locates its member node in the index."""
+        from dreamference.node.node_identity import NodeIdentity
+
+        if not isinstance(job_id, str) or not cls._valid_admin(admin):
+            return cls._refused(cls._text("bad_request"), refused="request", local=False)
+        assert isinstance(admin, Mapping)
+        if AdminJobs.read(job_id) is not None:
+            try:
+                record = AdminJobs.cancel(
+                    job_id, {"id": str(admin["id"]), "username": str(admin["username"])}
+                )
+            except ValueError as error:
+                message = str(error)
+                kind = "no_job" if NO_SUCH_JOB_TEXT in message else "cancel"
+                return {"ok": False, "local": True, "refused": kind, "summary": message}
+            with contextlib.suppress(ValueError, OSError):
+                AdminJobs.index_record(record)
+            return {"ok": True, "local": True, "record": cls._present_job(record)}
+        member = cls._member_node_of(job_id, NodeIdentity.read())
+        if member is not None:
+            return {"ok": True, "local": False, "memberNode": member}
+        return {"ok": False, "local": False, "refused": "no_job", "summary": cls._text("no_job")}
+
+    @classmethod
+    def _job_log(cls, job_id: object, from_line: object) -> dict[str, Any]:
+        """Reads a local job's scrubbed log lines from `from_line`, settling status first."""
+        from dreamference.node.node_identity import NodeIdentity
+
+        if (
+            not isinstance(job_id, str)
+            or isinstance(from_line, bool)
+            or not isinstance(from_line, int)
+        ):
+            return cls._refused(cls._text("bad_request"), refused="request", local=False)
+        record = AdminJobs.status(job_id)
+        if record is not None:
+            with contextlib.suppress(ValueError, OSError):
+                AdminJobs.index_record(record)
+            shown = cls._present_job(record)
+            ended = shown.get("state") in FINAL_STATES
+            text, _ = AdminJobs.read_log(job_id, 0)
+            all_lines = text.splitlines()
+            start = from_line if 0 <= from_line <= len(all_lines) else 0
+            return {"ok": True, "local": True, "lines": all_lines[start:], "ended": ended}
+        member = cls._member_node_of(job_id, NodeIdentity.read())
+        if member is not None:
+            return {"ok": True, "local": False, "memberNode": member}
+        return {"ok": False, "local": False, "refused": "no_job", "summary": cls._text("no_job")}
+
+    @classmethod
+    def _job_index(cls, record: object) -> dict[str, Any]:
+        """Records or updates one job entry in the primary's index."""
+        if not isinstance(record, Mapping):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        try:
+            entry = AdminJobs.index_record(record)
+        except (ValueError, OSError):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        return {"ok": True, "entry": entry}
+
+    @classmethod
+    def _job_unknown(cls, node: object) -> dict[str, Any]:
+        """Marks open entries for `node` unknown in the primary's index."""
+        if not isinstance(node, str) or not node:
+            return cls._refused(cls._text("bad_request"), refused="request")
+        try:
+            marked = AdminJobs.index_unknown(node)
+        except OSError:
+            return cls._refused(cls._text("bad_request"), refused="request")
+        return {"ok": True, "marked": marked}
+
+    @classmethod
+    def execute_job(cls, job_id: str) -> int:
+        """Executes a queued job record inside its unit (`ragon-admin admin-exec --job <id>`).
+
+        Args:
+            job_id: The queued job's 16-hex identifier.
+
+        Returns:
+            0 when the job completed with `done`, 1 otherwise.
+        """
+        once_secrets: dict[str, str] = {}
+
+        def work(
+            inputs: Mapping[str, Any],
+            *,
+            progress: Callable[[int | None, str], None],
+            log: Callable[[str], None],
+        ) -> Mapping[str, Any]:
+            del progress, log
+            current = AdminJobs.read(job_id)
+            if current is None:
+                return {"ok": False, "summary": cls._text("failed")}
+            action = current.get("action")
+            if not isinstance(action, str):
+                return {"ok": False, "summary": cls._text("bad_request")}
+            section = catalogue.load_catalogue()
+            if action not in section["actions"]:
+                return {"ok": False, "summary": cls._text("unknown_action")}
+            refusal = cls._job_vet(action, inputs, section)
+            if refusal is not None:
+                return {"ok": False, "summary": str(refusal.get("summary", cls._text("failed")))}
+            return cls._run_queued_action(action, inputs, once_secrets)
+
+        status = cls.run_job(job_id, work)
+        if once_secrets:
+            cls._scrub_job_log(job_id, once_secrets)
+        if AdminJobs.index_path().exists():
+            settled = AdminJobs.read(job_id)
+            if settled is not None:
+                with contextlib.suppress(ValueError, OSError):
+                    AdminJobs.index_record(settled)
+        return status
+
+    @classmethod
+    def _scrub_job_log(cls, job_id: str, secrets_map: Mapping[str, str]) -> None:
+        """Scrubs any `emit_once` secrets from `log.txt` after unit output pipes drain."""
+        path = AdminJobs.job_dir(job_id) / "log.txt"
+        if not path.is_file():
+            return
+        with AdminJobs.locked(job_id), contextlib.suppress(OSError):
+            original = path.read_text(encoding="utf-8", errors="replace")
+            cleaned = str(AdminJobs.scrub(original, secrets_map))
+            if cleaned != original:
+                staging = path.with_name(f".log.txt.{os.getpid()}.tmp")
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                with os.fdopen(
+                    AdminJobs.private_open(staging, flags), "w", encoding="utf-8"
+                ) as handle:
+                    handle.write(cleaned)
+                staging.replace(path)
+
+    @classmethod
+    def _run_queued_action(
+        cls, action: str, inputs: Mapping[str, Any], once_out: dict[str, str]
+    ) -> dict[str, Any]:
+        """Runs a vetted queued action inside `AdminJobs.unit_output` without temporary files."""
+        bag: dict[str, Any] = {}
+        token = cls._once.set(bag)
+        try:
+            handler = cls.handler(action)
+            if handler is not None:
+                raw = handler(inputs)
+                ok = bool(raw.get("ok", True))
+                summary = str(raw.get("summary", "")) or (
+                    cls._text("done") if ok else cls._text("failed")
+                )
+                fields = raw.get("fields", {}) if ok else {}
+            else:
+                namespace = cls.build_namespace(action, inputs)
+                cls._call_command(namespace)
+                ok, summary, fields = True, cls._text("done"), {}
+        finally:
+            cls._once.reset(token)
+        once_out.update({str(key): str(val) for key, val in bag.items() if val})
+        return {
+            "ok": ok,
+            "summary": str(AdminJobs.scrub(summary, once_out)),
+            "fields": AdminJobs.scrub(fields, once_out),
+        }
 
     @classmethod
     def run_job(cls, job_id: str, function: Callable[..., Mapping[str, Any]]) -> int:
@@ -846,16 +1304,25 @@ class AdminRunner:
     # ---- the command ---------------------------------------------------------------------------
 
     @classmethod
-    def main(cls, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
-        """`ragon-admin admin-exec`: one request on standard input, one result on standard output.
+    def main(
+        cls,
+        stdin: TextIO | None = None,
+        stdout: TextIO | None = None,
+        *,
+        job_id: str | None = None,
+    ) -> int:
+        """`ragon-admin admin-exec`: one request on standard input, or `--job <id>` in a unit.
 
         Args:
             stdin: The input stream; `sys.stdin` when absent.
             stdout: The output stream; `sys.stdout` when absent.
+            job_id: The queued job's id when launched by `ragon-admin-job@<id>.service`.
 
         Returns:
-            0 whenever an answer was written (a refusal is an answer), 1 when none could be.
+            0 whenever an answer was written (or `--job` ended `done`), 1 otherwise.
         """
+        if job_id is not None:
+            return cls.execute_job(job_id)
         from dreamference.node.move_primary import MAX_STEP_BYTES, MovePrimary
 
         source, sink = stdin or sys.stdin, stdout or sys.stdout
