@@ -554,6 +554,56 @@ def test_the_signal_bridge_is_installed_beside_ragon_without_a_link(tmp_path, re
     assert (tmp_path / ".local/bin/ragon-delegate").is_symlink()
 
 
+def test_omitting_runner_archive_listed_in_signed_manifest_fails_without_partial_install(
+    tmp_path, release_server
+):
+    names = (
+        "ragon",
+        "codex-code-mode-host",
+        "ragon-signal",
+        "ragon-automation-run-one",
+    )
+    assets = binaries(names)
+    del assets[f"ragon-automation-run-one-{TARGET}.gz"]
+    result = run_install(tmp_path, release_server(assets), "--role", "client")
+    assert result.returncode == 1
+    assert f"missing ragon-automation-run-one-{TARGET}.gz" in result.stderr
+    assert "nothing was installed" in result.stderr
+    assert nothing_installed(tmp_path)
+
+    # An existing client installation is not partially replaced when the signed runner archive is missing.
+    existing = tmp_path / "existing"
+    existing.mkdir()
+    bin_dir = existing / ".local/share/dreamference/ragon/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "ragon").write_text("#!/bin/sh\necho old-ragon\n")
+    result_existing = run_install(existing, release_server(assets), "--role", "client")
+    assert result_existing.returncode == 1
+    assert (bin_dir / "ragon").read_text() == "#!/bin/sh\necho old-ragon\n"
+    assert not (bin_dir / "ragon-automation-run-one").exists()
+
+
+def test_corrupt_runner_archive_in_signed_release_fails_without_partial_install(
+    tmp_path, release_server
+):
+    names = ("ragon", "codex-code-mode-host", "ragon-automation-run-one")
+    assets = binaries(names, corrupt="ragon-automation-run-one")
+    result = run_install(tmp_path, release_server(assets), "--role", "client")
+    assert result.returncode == 1
+    assert f"ragon-automation-run-one-{TARGET}.gz does not match its checksum" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
+def test_older_signed_release_manifest_without_runner_still_installs(tmp_path, release_server):
+    names = ("ragon", "codex-code-mode-host", "ragon-signal")
+    result = run_install(tmp_path, release_server(binaries(names)), "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    bin_dir = tmp_path / ".local/share/dreamference/ragon/bin"
+    assert (bin_dir / "ragon").is_file()
+    assert (bin_dir / "ragon-signal").is_file()
+    assert not (bin_dir / "ragon-automation-run-one").exists()
+
+
 @pytest.mark.parametrize(
     "repo, env_token, sent",
     [
