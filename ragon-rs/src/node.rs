@@ -2424,7 +2424,7 @@ mod tests {
         assert!(matches!(resolve(&inputs, &Fixed::new(vec![])), Resolution::Refused(line) if line.contains("different network")));
         write_node_file(&path, &node).unwrap();
         crate::destination::update_record(&path, |record| {
-            record["netbird_network"] = serde_json::json!(["100.64.0.1/24"]);
+            record["netbird_network"] = "100.64.0.1/24".into();
             record["netbird_domain"] = "vpn.example".into();
             Ok(())
         }).unwrap();
@@ -2437,7 +2437,7 @@ mod tests {
         forget(&path);
         let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(record, serde_json::json!({
-            "netbird_network": ["100.64.0.1/24"],
+            "netbird_network": "100.64.0.1/24",
             "netbird_domain": "vpn.example",
         }));
     }
