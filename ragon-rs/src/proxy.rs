@@ -171,7 +171,10 @@ pub fn overlay_binding() -> Option<OverlayBinding> {
 pub fn bound_for(url: &str, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     match overlay_binding() {
         Some(bound) if bound.covers(url) => bound.apply(builder),
-        _ => builder,
+        _ => match parsed_host(url).and_then(|host| crate::destination::checked_name(&host)) {
+            Some(route) => route.apply(builder),
+            None => builder,
+        },
     }
 }
 
