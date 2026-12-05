@@ -140,6 +140,19 @@ impl<S: Spawner> Runner<S> {
         self.shutdown();
     }
 
+    /// [`Runner::run`] woken early by `wake` when a submission or cancel arrives over the socket.
+    #[cfg(unix)]
+    pub fn run_with_wake(&mut self, stop: &AtomicBool, wake: &crate::job_socket::Wake) {
+        self.start();
+        while !stop.load(Ordering::SeqCst) {
+            let due = Instant::now() + self.tick();
+            while Instant::now() < due && !stop.load(Ordering::SeqCst) {
+                wake.wait_timeout(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
+            }
+        }
+        self.shutdown();
+    }
+
     /// Kills every running job and records it failed (the service is stopping).
     pub fn shutdown(&mut self) {
         for mut active in std::mem::take(&mut self.active) {
@@ -264,13 +277,73 @@ pub fn exec_prefix(exe: PathBuf) -> Vec<String> {
     vec![exe.display().to_string(), "server".into(), "job".into(), "exec".into()]
 }
 
+/// Runs `job_exec::execute` on a thread of this process instead of spawning `<exe> server job exec`
+/// (for tests inside a library binary whose `current_exe()` is the test harness, not `ragon`).
+pub struct InProcessSpawner {
+    pub store: Store,
+    pub sandbox: Sandbox,
+}
+
+struct ThreadJob {
+    store: Store,
+    id: String,
+    result: std::sync::Arc<std::sync::Mutex<Option<i32>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RunningJob for ThreadJob {
+    fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        let code = *self.result.lock().unwrap_or_else(|e| e.into_inner());
+        if code.is_some()
+            && let Some(h) = self.handle.take()
+        {
+            let _ = h.join();
+        }
+        Ok(code)
+    }
+
+    fn memory_tripped(&mut self) -> bool {
+        false
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        if let Ok(dir) = self.store.job_dir(&self.id) {
+            let _ = std::fs::write(dir.join(JOB_STOP_FILE), b"stopped\n");
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        Ok(())
+    }
+
+    fn peak_memory(&mut self) -> Option<u64> {
+        None
+    }
+}
+
+impl Spawner for InProcessSpawner {
+    fn spawn(&self, argv: &[String], _memory_bytes: u64, _log: &Path) -> io::Result<Box<dyn RunningJob>> {
+        let id = argv.last().cloned().ok_or_else(|| io::Error::other("missing job id"))?;
+        let store = self.store.clone();
+        let sandbox = self.sandbox.clone();
+        let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let out = std::sync::Arc::clone(&result);
+        let run_id = id.clone();
+        let handle = std::thread::spawn(move || {
+            let code = job_exec::execute(&store, &run_id, &sandbox);
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+        });
+        Ok(Box::new(ThreadJob { store: self.store.clone(), id, result, handle: Some(handle) }))
+    }
+}
+
 #[cfg(unix)]
 pub mod unix {
-    //! The Unix host: `exec` leads a process group; its memory is the RSS summed over every
-    //! descendant (each command in a job leads a group of its own, so the tree, not the group,
-    //! is the job). The Mac node needs its own memory reading (no /proc there).
+    //! The Unix host: `exec` leads a process group; its memory is sampled over the group and every
+    //! descendant (`ri_phys_footprint` on macOS, `VmRSS` on Linux; src/footprint.rs).
 
     use super::*;
+    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, Stdio};
 
@@ -294,40 +367,6 @@ pub mod unix {
         Ok(Box::new(UnixJob { child, cap: memory_bytes, peak: 0, tripped: false, exited: None }))
     }
 
-    /// (pid, parent pid, resident bytes) of every process.
-    fn processes() -> Vec<(u32, u32, u64)> {
-        let mut all = Vec::new();
-        let Ok(entries) = std::fs::read_dir("/proc") else { return all };
-        for entry in entries.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-            // The fields after the command name, which ends at the last ')'.
-            let Some(rest) = stat.rfind(')').map(|i| &stat[i + 2..]) else { continue };
-            let fields: Vec<&str> = rest.split_whitespace().collect();
-            let ppid = fields.get(1).and_then(|f| f.parse().ok()).unwrap_or(0);
-            let rss_pages: u64 = fields.get(21).and_then(|f| f.parse().ok()).unwrap_or(0);
-            all.push((pid, ppid, rss_pages * 4096));
-        }
-        all
-    }
-
-    /// The process and every descendant.
-    pub fn tree(root: u32) -> Vec<(u32, u64)> {
-        let all = processes();
-        let mut found = vec![root];
-        let mut i = 0;
-        while i < found.len() {
-            let parent = found[i];
-            found.extend(all.iter().filter(|(_, ppid, _)| *ppid == parent).map(|(pid, _, _)| *pid));
-            i += 1;
-        }
-        found.iter().map(|pid| (*pid, all.iter().find(|p| p.0 == *pid).map_or(0, |p| p.2))).collect()
-    }
-
-    fn signal(pid: u32, sig: &str) {
-        let _ = Command::new("kill").args([sig, &pid.to_string()]).stderr(Stdio::null()).status();
-    }
-
     impl RunningJob for UnixJob {
         fn try_wait(&mut self) -> io::Result<Option<i32>> {
             if let Some(code) = self.exited {
@@ -337,14 +376,17 @@ pub mod unix {
             self.exited = status.map(|s| s.code().unwrap_or(-1));
             if self.exited.is_some() {
                 // Whatever the job left behind (a daemon) goes with it, as with KILL_ON_JOB_CLOSE.
-                let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", self.child.id())]).stderr(Stdio::null()).status();
+                let pid = self.child.id() as i32;
+                let rest = SystemFootprint.pids(pid, 0);
+                signal_job(pid, &rest, SIGKILL);
             }
             Ok(self.exited)
         }
 
         fn memory_tripped(&mut self) -> bool {
             if !self.tripped && self.exited.is_none() {
-                let used: u64 = tree(self.child.id()).iter().map(|p| p.1).sum();
+                let pid = self.child.id() as i32;
+                let used = SystemFootprint.total(pid, pid);
                 self.peak = self.peak.max(used);
                 self.tripped = self.cap > 0 && used > self.cap;
             }
@@ -352,11 +394,10 @@ pub mod unix {
         }
 
         fn kill(&mut self) -> io::Result<()> {
+            let pid = self.child.id() as i32;
             for _ in 0..3 {
-                let pids = tree(self.child.id());
-                for (pid, _) in pids.iter().rev() {
-                    signal(*pid, "-KILL");
-                }
+                let pids = SystemFootprint.pids(pid, pid);
+                signal_job(pid, &pids, SIGKILL);
                 if pids.len() <= 1 {
                     break;
                 }

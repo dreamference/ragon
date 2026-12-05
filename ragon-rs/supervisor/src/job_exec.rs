@@ -29,6 +29,8 @@ pub enum Sandbox {
     None,
     /// `<ragon> -c windows.sandbox="unelevated" sandbox -P <profile> -C <tree> -- <command>`.
     Unelevated { ragon: PathBuf, profile: String },
+    /// `/usr/bin/sandbox-exec -f <job>/sandbox.sb -- <command>` (macOS; src/seatbelt.rs).
+    Seatbelt,
 }
 
 pub const DEFAULT_PERMISSION_PROFILE: &str = ":workspace";
@@ -38,6 +40,7 @@ impl Sandbox {
         match self {
             Sandbox::None => "none",
             Sandbox::Unelevated { .. } => "unelevated",
+            Sandbox::Seatbelt => "seatbelt",
         }
     }
 
@@ -60,6 +63,10 @@ impl Sandbox {
                 argv.extend(command.iter().cloned());
                 argv
             }
+            Sandbox::Seatbelt => {
+                let profile = tree.parent().unwrap_or(tree).join("sandbox.sb");
+                crate::seatbelt::wrap(&profile, command)
+            }
         }
     }
 
@@ -75,6 +82,7 @@ impl Sandbox {
                 "--permission-profile".into(),
                 profile.clone(),
             ],
+            Sandbox::Seatbelt => vec!["--sandbox".into(), "seatbelt".into()],
         }
     }
 }
@@ -238,8 +246,10 @@ fn exit_code(status: ExitStatus) -> i32 {
 fn end(child: &mut Child) {
     #[cfg(unix)]
     {
-        let group = format!("-{}", child.id());
-        let _ = Command::new("kill").args(["-TERM", "--", &group]).stderr(Stdio::null()).status();
+        use crate::footprint::{Footprint, SIGKILL, SIGTERM, SystemFootprint, signal_job};
+        let pid = child.id() as i32;
+        let pids = SystemFootprint.pids(pid, pid);
+        signal_job(pid, &pids, SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
@@ -247,13 +257,14 @@ fn end(child: &mut Child) {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = Command::new("kill").args(["-KILL", "--", &group]).stderr(Stdio::null()).status();
+        let pids = SystemFootprint.pids(pid, pid);
+        signal_job(pid, &pids, SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
-fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path) -> Ended {
+fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path) -> Ended {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -265,6 +276,9 @@ fn run(argv: &[String], tree: &Path, log: &File, job_id: &str, stop_file: &Path)
         .env("CUDA_VISIBLE_DEVICES", "")
         .env("NVIDIA_VISIBLE_DEVICES", "none")
         .env("HIP_VISIBLE_DEVICES", "");
+    if let Some(tmp) = tmpdir {
+        command.env("TMPDIR", tmp);
+    }
     let streams = log.try_clone().and_then(|out| Ok((out, log.try_clone()?)));
     let Ok((out, err)) = streams else { return Ended::Exited(127) };
     command.stdout(out).stderr(err);
@@ -410,11 +424,36 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     if sandbox == &Sandbox::None && cfg!(windows) {
         let _ = writeln!(&*log, "--- note: no sandbox beside the Job Object (the drill binary)");
     }
+    let job_tmp = if sandbox == &Sandbox::Seatbelt {
+        let tmp = stop_file.with_file_name("tmp");
+        if let Err(e) = std::fs::create_dir_all(&tmp) {
+            record.set("note", Value::str(format!("cannot create the job's temporary folder: {e}")));
+            return 1;
+        }
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let real_tmp = real(&tmp);
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/empty"));
+        let network = record.get("airgapped").and_then(Value::as_str) == Some("off");
+        let profile = crate::seatbelt::profile(&crate::seatbelt::JobSandbox {
+            tree: real(tree),
+            tmp: real_tmp.clone(),
+            home: real(&home),
+            readable: Vec::new(),
+            network,
+        });
+        if let Err(e) = std::fs::write(stop_file.with_file_name("sandbox.sb"), profile) {
+            record.set("note", Value::str(format!("cannot write the sandbox profile: {e}")));
+            return 1;
+        }
+        Some(real_tmp)
+    } else {
+        None
+    };
     let run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, log, &id, stop_file) {
+        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file) {
             Ended::Exited(code) => Ok(code),
             Ended::Stopped(note) => Err(note),
         }
@@ -590,6 +629,12 @@ mod tests {
         );
         assert_eq!(Sandbox::None.wrap(Path::new("t"), &["x".into()]), ["x"]);
         assert_eq!(sandbox.to_args()[..2], ["--sandbox", "unelevated"]);
+        assert_eq!(Sandbox::Seatbelt.name(), "seatbelt");
+        assert_eq!(Sandbox::Seatbelt.to_args(), ["--sandbox", "seatbelt"]);
+        assert_eq!(
+            Sandbox::Seatbelt.wrap(Path::new("/j/tree"), &["make".into(), "test".into()]),
+            ["/usr/bin/sandbox-exec", "-f", "/j/sandbox.sb", "--", "make", "test"]
+        );
     }
 
     #[test]

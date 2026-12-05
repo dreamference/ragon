@@ -361,3 +361,161 @@ fn the_senders_operations_reach_the_same_jobs() {
     assert_eq!(serve("job-logs", &[&id, "x"]), None);
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
+
+#[test]
+fn a_git_job_without_the_command_line_tools_is_refused_with_the_command_to_run() {
+    let (jobs, commit) = jobs_dir("xcode");
+    let req = request(&commit, &[STANDIN, "print", "unreached"], &[]);
+    let id = jobs::id_of(&req).to_string();
+    // STANDIN exits 2 on `-p`, standing in for an `xcode-select -p` with no developer folder.
+    let out = job_cmd(&jobs, &["submit", "--xcode-select", STANDIN], Some(&req.to_json()));
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("xcode-select --install"), "{stderr}");
+    assert!(!jobs.join(&id).exists());
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+#[cfg(unix)]
+fn alive(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: signal 0 checks process existence without sending a signal.
+    unsafe { kill(pid, 0) == 0 }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_ignores_sigterm_gets_sigkill_after_the_grace() {
+    let (jobs, commit) = jobs_dir("stubborn");
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "stubborn", "60000"], &[("time", "1s")]));
+    let mut runner = exec_runner(&jobs);
+    let started = Instant::now();
+    drive(&mut runner, 30, "SIGTERM then SIGKILL", |r| r.active_ids().is_empty());
+    let took = started.elapsed();
+    let rec = record(&jobs, &id);
+    assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
+    assert_eq!(text(&rec, "stop_reason"), "time limit");
+    // 1 s limit + 3 s SIGTERM grace in job_exec::end before SIGKILL.
+    assert!(took >= Duration::from_secs(4) && took < Duration::from_secs(12), "took {took:?}");
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_stops_the_whole_group_and_stays_cancelled() {
+    let (jobs, commit) = jobs_dir("group");
+    let id = submit(&jobs, &request(&commit, &[STANDIN, "spawn", "60000"], &[]));
+    let mut runner = exec_runner(&jobs);
+    let mut child_pid: i32 = 0;
+    drive(&mut runner, 20, "the grandchild", |_| {
+        let log = std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
+        child_pid = log.lines().find_map(|l| l.strip_prefix("child ")?.trim().parse().ok()).unwrap_or(0);
+        child_pid > 0
+    });
+    assert!(job_cmd(&jobs, &["cancel", &id], None).status.success());
+    drive(&mut runner, 20, "the cancel", |r| r.active_ids().is_empty());
+    assert_eq!(text(&record(&jobs, &id), "status"), "cancelled");
+    wait_until(5, "the grandchild to exit", || !alive(child_pid));
+    let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_job_socket_serves_the_supervisor() {
+    use ragon_supervisor::job_socket;
+    // Short path under /tmp so sun_path fits on macOS (104 bytes).
+    let root = PathBuf::from("/tmp").join(format!("rsj-sk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let work = root.join("w");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    std::fs::write(work.join("README"), "socket\n").unwrap();
+    git(&work, &["add", "README"]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    let jobs = root.join("j");
+    std::fs::create_dir_all(jobs.join("repos")).unwrap();
+    git(&root, &["clone", "-q", "--bare", work.to_str().unwrap(), jobs.join("repos/demo.git").to_str().unwrap()]);
+    let sock = jobs.join(job_socket::SOCKET_NAME);
+
+    let mut child = Command::new(SUPERVISOR)
+        .args(["server", "job", "runner", "--jobs-dir"])
+        .arg(&jobs)
+        .arg("--socket")
+        .arg(&sock)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until(10, "the job socket", || sock.exists());
+
+    let req = request(&commit, &[STANDIN, "print", "via socket"], &[]);
+    let id = jobs::id_of(&req).to_string();
+    let encoded = base64_url(req.to_json().as_bytes());
+    let submitted = job_socket::parse_json_answer(&job_socket::request(&sock, &format!("submit off {encoded}")).unwrap()).unwrap();
+    assert_eq!(jobs::id_of(&submitted), id);
+
+    wait_until(20, "socket job to finish", || {
+        let ans = job_socket::request(&sock, &format!("status {id}")).unwrap();
+        let rec = job_socket::parse_json_answer(&ans).unwrap();
+        jobs::is_final(jobs::status_of(&rec))
+    });
+    let logs_ans = job_socket::request(&sock, &format!("logs {id} 0")).unwrap();
+    let logs = String::from_utf8_lossy(job_socket::parse_logs_answer(&logs_ans).unwrap());
+    assert!(logs.contains("via socket"), "{logs}");
+    let listed = job_socket::parse_lines_answer(&job_socket::request(&sock, "list").unwrap()).unwrap();
+    assert_eq!(listed.len(), 1);
+    job_socket::parse_unit_answer(&job_socket::request(&sock, &format!("fetched {id}")).unwrap()).unwrap();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_runner_sandboxes_the_job() {
+    use std::os::unix::fs::PermissionsExt;
+    // Outside /Users: the Seatbelt profile hides every home.
+    let root = PathBuf::from("/private/tmp").join(format!("rsj-sb-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    std::fs::write(work.join("README"), "demo\n").unwrap();
+    git(&work, &["add", "README"]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    let jobs = root.join("jobs");
+    std::fs::create_dir_all(jobs.join("repos")).unwrap();
+    git(&root, &["clone", "-q", "--bare", work.to_str().unwrap(), jobs.join("repos/demo.git").to_str().unwrap()]);
+    let standin = root.join("standin");
+    std::fs::copy(STANDIN, &standin).unwrap();
+    std::fs::set_permissions(&standin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let standin_str = standin.to_str().unwrap();
+
+    let mut runner = Runner::new(
+        Store::new(&jobs),
+        ProcessSpawner,
+        job_runner::exec_prefix(PathBuf::from(SUPERVISOR)),
+        Sandbox::Seatbelt,
+    );
+    runner.start();
+    let home = std::env::var("HOME").unwrap();
+    let denied_id = submit(&jobs, &request(&commit, &[standin_str, "list", &home], &[]));
+    drive(&mut runner, 20, "sandboxed home denial", |r| r.active_ids().is_empty());
+    let rec = record(&jobs, &denied_id);
+    assert_eq!(text(&rec, "status"), "failed", "{}", rec.to_json());
+    assert_eq!(text(&rec, "sandbox"), "seatbelt");
+    let log = std::fs::read_to_string(jobs.join(&denied_id).join("output.log")).unwrap_or_default();
+    assert!(log.contains("denied: list"), "{log}");
+    let profile = std::fs::read_to_string(jobs.join(&denied_id).join("sandbox.sb")).unwrap();
+    assert!(profile.contains("(deny default)"));
+
+    let ok_id = submit(&jobs, &request(&commit, &[standin_str, "write", "inside.txt", "sandboxed"], &[]));
+    drive(&mut runner, 20, "sandboxed write and commit", |r| r.active_ids().is_empty());
+    assert_eq!(text(&record(&jobs, &ok_id), "status"), "done");
+    assert_eq!(git(&jobs.join("repos/demo.git"), &["show", &format!("job/{ok_id}:inside.txt")]), "sandboxed");
+    let _ = std::fs::remove_dir_all(&root);
+}

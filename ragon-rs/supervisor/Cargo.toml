@@ -7,7 +7,7 @@
 # src/windows_service.rs (the `ragon-node` service) are the Windows parts. A crate of its own so
 # `cargo test` in a copy of this folder needs no Codex workspace; versions are the Codex
 # workspace's, so building inside it adds no second copy of any crate. The launcher links it on
-# Windows only (src/supervisor_windows.rs, `ragon server ...`).
+# Windows and macOS (src/supervisor_windows.rs, src/node_job_macos.rs).
 [package]
 name = "ragon-supervisor"
 version = "0.1.0"
