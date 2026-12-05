@@ -49,6 +49,9 @@ _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
 RECEIPT_LIFE: Final = timedelta(minutes=10)
+# A destination reserved before a member start outlives the member's own receipt, which the
+# member writes up to an envelope's life (two minutes) and a hop's timeout after the reservation.
+RESERVATION_LIFE: Final = timedelta(minutes=15)
 
 NO_CANCEL_ACTIONS: Final[frozenset[str]] = frozenset(
     {"forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"}
@@ -595,15 +598,39 @@ class AdminJobs:
             hit = any(needle in text for text in texts for needle in needles)
             return SECRET_PLACEHOLDER if hit else value
         if isinstance(value, Mapping):
+            # A key becomes the text JSON writes for it first, so a secret number used as a key
+            # is hidden as its text is, and no key type can stop the record being written.
             return {
-                (cls._scrub_with(key, needles, flags) if isinstance(key, str) else key): (
-                    cls._scrub_with(item, needles, flags)
-                )
+                cls._scrub_key(key, needles, flags): cls._scrub_with(item, needles, flags)
                 for key, item in value.items()
             }
         if isinstance(value, (list, tuple, set, frozenset)):
             return [cls._scrub_with(item, needles, flags) for item in value]
         return value
+
+    @classmethod
+    def _scrub_key(cls, key: object, needles: Sequence[str], flags: set[bool]) -> str:
+        """A mapping key as `scrub` leaves it: its JSON text, scrubbed; a secret boolean hidden."""
+        if isinstance(key, bool) and key in flags:
+            return SECRET_PLACEHOLDER
+        return str(cls._scrub_with(cls._key_text(key), needles, flags))
+
+    @staticmethod
+    def _key_text(key: object) -> str:
+        """A mapping key as JSON writes it: text as it is, `true`, `null`, a number's text.
+
+        A boolean is tested before a number (it is one in Python); any other key becomes its
+        text, which JSON would refuse to write at all.
+        """
+        if isinstance(key, str):
+            return key
+        if isinstance(key, bool) or key is None:
+            return json.dumps(key)
+        if isinstance(key, int):
+            return str(key)
+        if isinstance(key, float):
+            return json.dumps(key)
+        return str(key)
 
     @classmethod
     def new_id(cls) -> str:
@@ -754,7 +781,9 @@ class AdminJobs:
 
         One row binds a caller's request (the digest of the user and the run nonce) to the job
         it started, for ten minutes: the primary's own jobs and member bindings on the primary,
-        and the jobs a member started for a signed request on the member.
+        and the jobs a member started for a signed request on the member. On the primary a
+        second table reserves a request's destination (node and action) before a member hop,
+        so a retry whose first outcome is unknown can only go where the first attempt went.
         """
         directory = cls.private_dir(cls.jobs_dir())
         path = directory / ".requests.sqlite"
@@ -764,10 +793,14 @@ class AdminJobs:
                 "CREATE TABLE IF NOT EXISTS start_receipts "
                 "(request TEXT PRIMARY KEY, node TEXT, job TEXT, action TEXT, expires INTEGER)"
             )
-            db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "DELETE FROM start_receipts WHERE expires <= ?", (int(cls.now().timestamp()),)
+                "CREATE TABLE IF NOT EXISTS start_reservations "
+                "(request TEXT PRIMARY KEY, node TEXT, action TEXT, expires INTEGER)"
             )
+            db.execute("BEGIN IMMEDIATE")
+            now = int(cls.now().timestamp())
+            db.execute("DELETE FROM start_receipts WHERE expires <= ?", (now,))
+            db.execute("DELETE FROM start_reservations WHERE expires <= ?", (now,))
             yield db
             db.commit()
 
@@ -779,23 +812,84 @@ class AdminJobs:
         ).fetchone()
         return None if row is None else {"node": row[0], "job": row[1], "action": row[2]}
 
+    @staticmethod
+    def reservation(db: sqlite3.Connection, key: str) -> dict[str, str] | None:
+        """The live reservation of a request: the `node` and `action` it may start, or None."""
+        row = db.execute(
+            "SELECT node, action FROM start_reservations WHERE request = ?", (key,)
+        ).fetchone()
+        return None if row is None else {"node": row[0], "action": row[1]}
+
+    @classmethod
+    def check_request(
+        cls, db: sqlite3.Connection, key: str, node: str, action: str, job: str | None = None
+    ) -> dict[str, str] | None:
+        """Checks a request's whole destination against its receipt and its reservation.
+
+        Args:
+            db: The open receipt store (`request_receipts`).
+            key: The request key.
+            node: The node the request goes to now.
+            action: The action it runs.
+            job: The job it is being bound to, when there is one.
+
+        Returns:
+            Optional[Dict[str, str]]: The live receipt (same node and action), or None.
+
+        Raises:
+            ValueError: When the receipt names another node, action or job, or the reservation
+                another node or action.
+        """
+        found = cls.receipt(db, key)
+        if found is not None:
+            other_job = job is not None and job != found["job"]
+            if (found["node"], found["action"]) != (node, action) or other_job:
+                raise ValueError("request bound to another job")
+            return found
+        reserved = cls.reservation(db, key)
+        if reserved is not None and (reserved["node"], reserved["action"]) != (node, action):
+            raise ValueError("request reserved for another destination")
+        return None
+
+    @classmethod
+    def reserve(
+        cls, db: sqlite3.Connection, key: str, node: str, action: str
+    ) -> dict[str, str] | None:
+        """Commits a request's destination before it is sent anywhere, unless it has one.
+
+        Returns:
+            Optional[Dict[str, str]]: The live receipt when the request already started a job.
+
+        Raises:
+            ValueError: When the request is bound or reserved to another node or action.
+        """
+        found = cls.check_request(db, key, node, action)
+        if found is None and cls.reservation(db, key) is None:
+            db.execute(
+                "INSERT INTO start_reservations VALUES (?, ?, ?, ?)",
+                (key, node, action, int((cls.now() + RESERVATION_LIFE).timestamp())),
+            )
+            db.commit()
+        return found
+
     @classmethod
     def bind_receipt(cls, db: sqlite3.Connection, key: str, record: Mapping[str, Any]) -> None:
         """Commits a request's receipt for a job (before its unit starts), ten minutes long.
 
+        The receipt replaces the request's reservation in the same commit.
+
         Raises:
-            ValueError: When the request already names another job.
+            ValueError: When the request already names another job, or is reserved for another
+                node or action.
         """
         bound = (str(record["node"]), str(record["id"]), str(record["action"]))
-        previous = cls.receipt(db, key)
-        if previous is not None:
-            if (previous["node"], previous["job"], previous["action"]) != bound:
-                raise ValueError("request bound to another job")
+        if cls.check_request(db, key, bound[0], bound[2], bound[1]) is not None:
             return
         db.execute(
             "INSERT INTO start_receipts VALUES (?, ?, ?, ?, ?)",
             (key, *bound, int((cls.now() + RECEIPT_LIFE).timestamp())),
         )
+        db.execute("DELETE FROM start_reservations WHERE request = ?", (key,))
         db.commit()
 
     @classmethod
@@ -1801,6 +1895,8 @@ class AdminJobs:
                 None,
             )
             if keep and bound is not None:
+                if bound.get("action") != entry["action"]:
+                    raise ValueError("job bound to another action")
                 return dict(bound)
             entries[:] = [
                 old
