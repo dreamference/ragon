@@ -237,6 +237,7 @@
 
 # Nodes & Remote Access
 /dreamference/node/                             @dreamference/nodes
+/dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
 /tests/test_node_serve_admin.py                  @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
@@ -267,6 +268,7 @@
 /ragon-rs/node-monitor/                          @dreamference/nodes
 /ragon-rs/node-monitor/src/child_probe.rs         @dreamference/nodes
 /ragon-rs/node-monitor/src/fleet.rs              @dreamference/nodes
+/ragon-rs/node-monitor/src/paired_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
