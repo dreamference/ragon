@@ -820,6 +820,112 @@ def test_failed_update_cutover_retries_with_original_enablement(
     assert NightShiftAutomations.window_from_automation(home) == ("ACTIVE", WINDOW_CUSTOM)
 
 
+@pytest.mark.parametrize(
+    ("fault", "owner_cmd", "expected"),
+    [
+        ("unlink", ["disable"], ("PAUSED", WINDOW_CUSTOM)),
+        ("unlink", ["enable", "--window", WINDOW_RETIMED], ("ACTIVE", WINDOW_RETIMED)),
+        ("disable-refused", ["enable", "--window", WINDOW_RETIMED], ("ACTIVE", WINDOW_RETIMED)),
+    ],
+)
+def test_owner_enable_or_disable_voids_stale_cutover_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    owner_cmd: list[str],
+    expected: tuple[str, str],
+) -> None:
+    home = Path.home() / ".ragon"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    NightShiftRecurring.add(home / "night", repo, "Audit cache keys", "daily")
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir(), WINDOW_CUSTOM)
+    service = timer.with_suffix(".service")
+    pending = home / "night" / PENDING_CUTOVER
+    inject = True
+    unlink = Path.unlink
+
+    def fake_unlink(path: Path, missing_ok: bool = False) -> None:
+        if inject and fault == "unlink" and path == service:
+            raise PermissionError("injected service removal failure")
+        unlink(path, missing_ok=missing_ok)
+
+    def fake_systemctl(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if inject and fault == "disable-refused" and args[0] == "disable":
+            return subprocess.CompletedProcess(args, 1, "", "injected disable refusal")
+        return subprocess.CompletedProcess(
+            args, 0, "enabled" if args[0] == "is-enabled" else "", ""
+        )
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake_systemctl))
+    with _live_scheduler_standin(home):
+        assert _update_migrate() == 1
+        assert pending.is_file()
+        if fault == "disable-refused":
+            assert NightShiftScheduler.disable() is False
+            assert pending.is_file()
+        inject = False
+        with pytest.raises(SystemExit) as owner_exit:
+            DreamferenceCLIController.run_cli(["night", *owner_cmd])
+        assert owner_exit.value.code == 0
+        assert not pending.exists() and not timer.exists() and not service.exists()
+        assert NightShiftAutomations.window_from_automation(home) == expected
+        assert _update_migrate() == 0
+        assert NightShiftAutomations.window_from_automation(home) == expected
+
+
+def test_failed_unit_restore_and_unsettled_commands_preserve_recovery_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Path.home() / ".ragon"
+    alt = tmp_path / "alternate"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    unit_dir = NightShiftScheduler.unit_dir()
+    timer = _install_legacy_timer(unit_dir, WINDOW_CUSTOM)
+    service = timer.with_suffix(".service")
+    pending = home / "night" / PENDING_CUTOVER
+    fail_reload = True
+    fail_restore = True
+    orig_write = NightShiftAutomations.atomic_write_bytes
+
+    def guarded_write(path: Path, payload: bytes) -> None:
+        if fail_restore and path.parent == unit_dir:
+            raise PermissionError("injected unit restore write failure")
+        orig_write(path, payload)
+
+    def fake_systemctl(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "is-enabled":
+            return subprocess.CompletedProcess(args, 0, "enabled", "")
+        if fail_reload and args[0] == "daemon-reload":
+            return subprocess.CompletedProcess(args, 1, "", "injected reload failure")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(NightShiftAutomations, "atomic_write_bytes", staticmethod(guarded_write))
+    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake_systemctl))
+    with _live_scheduler_standin(home):
+        assert _update_migrate() == 1
+        assert not timer.exists() and not service.exists()
+        assert NightShiftAutomations.window_from_automation(home) == ("PAUSED", WINDOW_CUSTOM)
+        assert pending.is_file()
+
+        monkeypatch.setenv("CODEX_HOME", str(alt))
+        assert NightShiftScheduler.enable(WINDOW_RETIMED) is True
+        assert pending.is_file()
+
+        monkeypatch.setenv("CODEX_HOME", str(home))
+        fail_reload = False
+        fail_restore = False
+        assert _update_migrate() == 0
+        assert NightShiftAutomations.window_from_automation(home) == ("ACTIVE", WINDOW_CUSTOM)
+        assert not pending.exists()
+
+
 def test_alternate_store_cannot_cut_over_the_users_legacy_timer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
