@@ -25,7 +25,7 @@ pub mod key_actions;
 pub mod keys;
 mod lock;
 pub mod placement;
-pub(crate) mod runtime;
+pub mod runtime;
 mod seams;
 mod text;
 
@@ -131,7 +131,7 @@ pub struct Admin {
     /// The job store and the live-log tickets (row A19).
     pub jobs: jobs::Jobs,
     parts: RwLock<Parts>,
-    state: Mutex<lock::State>,
+    state: Arc<Mutex<lock::State>>,
 }
 
 impl Admin {
@@ -152,7 +152,7 @@ impl Admin {
                 directory: Arc::new(seams::NoDirectory),
                 audit,
             }),
-            state: Mutex::new(lock::State::default()),
+            state: Arc::new(Mutex::new(lock::State::default())),
             clock,
         }
     }
@@ -171,6 +171,10 @@ impl Admin {
     /// primary holds every node's).
     pub fn finished(&self, node: &str, job: &str) {
         self.state().release_job(node, job);
+    }
+
+    pub(super) fn shared_state(&self) -> Arc<Mutex<lock::State>> {
+        self.state.clone()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, lock::State> {
@@ -854,6 +858,23 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         vec![node.clone()]
     };
     if changing {
+        let held_jobs: Vec<String> = {
+            let state = admin.state();
+            let mut seen = Vec::new();
+            for each in &locked {
+                if let Some(job) = state.holder(each).and_then(|held| held.job)
+                    && !seen.contains(&job)
+                {
+                    seen.push(job);
+                }
+            }
+            seen
+        };
+        for held_job in held_jobs {
+            if let Ok(record) = admin.jobs.board().job(&held_job).await {
+                jobs::release_ended(server, std::slice::from_ref(&record));
+            }
+        }
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
         if let Err((busy, held)) = taken {

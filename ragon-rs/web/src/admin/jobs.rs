@@ -192,7 +192,7 @@ impl Default for Jobs {
     }
 }
 
-fn is_job_id(text: &str) -> bool {
+pub(super) fn is_job_id(text: &str) -> bool {
     text.len() == 16 && text.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
@@ -200,7 +200,7 @@ fn active(state: &str) -> bool {
     ACTIVE.contains(&state)
 }
 
-fn ended(state: &str) -> bool {
+pub(super) fn ended(state: &str) -> bool {
     ENDED.contains(&state)
 }
 
@@ -221,7 +221,7 @@ fn board_failure(error: &JobError) -> Response {
 /// A job that has ended lets go of its node's change lock (the runner tells the board, the board
 /// tells the next read). Only a state that names the end does; the lock is the job's own, so an
 /// entry of another job, or one that names a node its job does not hold, lets nothing go.
-fn release_ended(server: &Server, entries: &[Value]) {
+pub(super) fn release_ended(server: &Server, entries: &[Value]) {
     for entry in entries {
         if !entry.get("state").and_then(Value::as_str).is_some_and(ended) {
             continue;

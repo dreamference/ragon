@@ -115,7 +115,7 @@ pub fn reply(line: &str) -> Option<Reply> {
 }
 
 /// A random single-use nonce.
-fn fresh_nonce() -> String {
+pub(super) fn fresh_nonce() -> String {
     hex(&rand::random::<[u8; 16]>())
 }
 
@@ -200,7 +200,9 @@ impl Hop {
                 RunAnswer::Done { result: value }
             }
             Some(Reply::Result(value)) if request.job => match value["job"].as_str() {
-                Some(job) if value["ok"] == true => RunAnswer::Started { job: job.to_string(), member: true },
+                Some(job) if value["ok"] == true && super::jobs::is_job_id(job) => {
+                    RunAnswer::Started { job: job.to_string(), member: true }
+                }
                 _ => RunAnswer::Failed { reason: text("hop.garbled", &name) },
             },
             Some(Reply::Result(value)) => RunAnswer::Done { result: value },

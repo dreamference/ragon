@@ -791,3 +791,406 @@ async fn a_ticket_opens_only_from_the_reach_it_was_issued_to() {
     let node = ticket_for(&env, ANA, JOB1).await;
     assert!(open(port, JOB1, &format!("ticket={node}"), Some(OWN)).await.is_ok());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn production_primary_local_job_yields_id_streams_scrubbed_logs_and_reaches_terminal_state() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = env("prod-local-dispatch", true, &[]).await;
+    let home = env._dir.0.join("runtime-home");
+    let config = home.join(".config/dreamference");
+    let bin = home.join(".local/bin");
+    let store = home.join("fake-store");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary"}"#).unwrap();
+
+    let calls_file = store.join("calls.log");
+    let admin = bin.join("ragon-admin");
+    std::fs::write(
+        &admin,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+store = Path({store:?})
+calls = Path({calls:?})
+req = json.loads(sys.stdin.read())
+with calls.open("a") as fh:
+    fh.write(json.dumps({{"argv": sys.argv[1:], "op": req.get("op"), "action": req.get("action")}}) + "\n")
+
+idx_path = store / "index.json"
+def load_idx():
+    return json.loads(idx_path.read_text()) if idx_path.exists() else []
+def save_idx(items):
+    idx_path.write_text(json.dumps(items))
+def proj(r):
+    return {{k: r.get(k) for k in ("id", "node", "action", "admin", "started", "ended", "state")}}
+
+op = req.get("op")
+if op is None:
+    if req.get("action") == "labs.list":
+        print(json.dumps({{"ok": True, "summary": "ok", "fields": {{"switches": []}}, "log": [], "once": {{}}}}))
+        sys.exit(0)
+    sys.exit(1)
+
+if op == "job.start":
+    seq_file = store / "seq"
+    n = int(seq_file.read_text()) + 1 if seq_file.exists() else 1
+    seq_file.write_text(str(n))
+    jid = f"{{n:016x}}"
+    inputs = dict(req.get("inputs", {{}}))
+    secret = inputs.get("hfToken")
+    if "hfToken" in inputs:
+        inputs["hfToken"] = "<secret>"
+    rec = {{
+        "id": jid,
+        "node": req["node"],
+        "action": req["action"],
+        "inputs": inputs,
+        "admin": req["admin"],
+        "started": f"2026-12-05T00:00:{{n:02d}}Z",
+        "ended": None,
+        "state": "running",
+        "cancellable": True,
+        "result": {{"ok": True, "summary": "running", "once": {{"leak": "never-expose"}}}},
+    }}
+    (store / f"{{jid}}.json").write_text(json.dumps(rec))
+    line = "installing adapter (<secret>)\n" if secret else "stopping server\n"
+    (store / f"{{jid}}.log").write_text(line)
+    items = [i for i in load_idx() if i["id"] != jid]
+    items.insert(0, proj(rec))
+    save_idx(items)
+    shown = dict(rec)
+    shown["result"] = {{"ok": True, "summary": "running"}}
+    print(json.dumps({{"ok": True, "job": jid, "record": shown}}))
+elif op == "job.status":
+    p = store / f"{{req['job']}}.json"
+    if not p.exists():
+        print(json.dumps({{"ok": False, "local": False, "refused": "no_job", "summary": "No such job."}}))
+    else:
+        rec = json.loads(p.read_text())
+        items = [proj(rec) if i["id"] == rec["id"] else i for i in load_idx()]
+        save_idx(items)
+        print(json.dumps({{"ok": True, "local": True, "record": rec}}))
+elif op == "job.log":
+    p = store / f"{{req['job']}}.json"
+    if not p.exists():
+        print(json.dumps({{"ok": False, "local": False, "refused": "no_job", "summary": "No such job."}}))
+    else:
+        rec = json.loads(p.read_text())
+        lines = (store / f"{{req['job']}}.log").read_text().splitlines()
+        fr = req.get("from", 0)
+        ended = rec["state"] in ("done", "failed", "cancelled", "interrupted")
+        print(json.dumps({{"ok": True, "local": True, "lines": lines[fr:], "ended": ended}}))
+elif op == "job.list":
+    items = []
+    for i in load_idx():
+        p = store / f"{{i['id']}}.json"
+        rec = json.loads(p.read_text()) if p.exists() else i
+        if req.get("node") in (None, rec["node"]):
+            items.append(proj(rec))
+    print(json.dumps({{"ok": True, "jobs": items}}))
+elif op == "job.cancel":
+    p = store / f"{{req['job']}}.json"
+    if not p.exists():
+        print(json.dumps({{"ok": False, "local": False, "refused": "no_job", "summary": "No such job."}}))
+    else:
+        rec = json.loads(p.read_text())
+        rec["state"] = "cancelled"
+        rec["ended"] = "2026-12-05T00:05:00Z"
+        p.write_text(json.dumps(rec))
+        save_idx([proj(rec) if i["id"] == rec["id"] else i for i in load_idx()])
+        print(json.dumps({{"ok": True, "local": True, "record": rec}}))
+else:
+    print(json.dumps({{"ok": True}}))
+"#,
+            store = store,
+            calls = calls_file,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+    env.server.admin.jobs.set_poll(std::time::Duration::from_millis(40));
+
+    // Auth & cross-origin gates: non-admin and foreign Origin do zero work.
+    let unauth = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 1)).as_token(CY)).await;
+    assert_eq!((unauth.0, unauth.1.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    let mut foreign = Spec::post("run", run_body(N1, "server.stop", json!({}), 2));
+    foreign.origin = Some("https://evil.example");
+    assert_eq!(send(&env, &foreign).await.0, StatusCode::FORBIDDEN);
+    assert!(!calls_file.exists(), "unauthorized requests never reach the runner");
+
+    // Privileged Start/Restart (`server.start`) and `node.reboot` remain unavailable without root tickets.
+    let start_inputs = json!({
+        "noGate": false,
+        "tensorize": false,
+        "noDiffusion": true,
+        "enableAutoToolChoice": false,
+    });
+    let priv_start = send(&env, &Spec::post("run", run_body(N1, "server.start", start_inputs, 3))).await;
+    assert_eq!(priv_start.0, StatusCode::SERVICE_UNAVAILABLE, "{}", priv_start.1);
+    let reboot = json!({ "node": N1, "action": "node.reboot", "inputs": { "name": "Primary", "force": false }, "nonce": uuid(4), "stepUp": "good" });
+    assert_eq!(send(&env, &Spec::post("run", reboot)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(lock_of(&env, N1).await.is_null(), "unavailable privileged requests release the lock");
+    assert!(!calls_file.exists(), "privileged root actions are refused before spawning the runner");
+
+    // Authorized primary-local job yields a 16-hex job ID, scrubs secrets, holds the lock, streams logs, and reaches `done`.
+    let planted_secret = "hf_super_secret_token_4242";
+    let body = run_body(
+        N1,
+        "adapter.install",
+        json!({ "repo": "sample-org/sample-adapter", "thirdParty": false, "hfToken": planted_secret }),
+        5,
+    );
+    let (status, started_raw) = send(&env, &Spec::post("run", body.clone())).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started_raw}");
+    let started = json_of(&started_raw);
+    let job_id = started["job"].as_str().unwrap().to_string();
+    assert_eq!(job_id, "0000000000000001");
+    assert!(!started_raw.contains(planted_secret));
+
+    // Repeated nonce returns cached answer without starting a second job.
+    let replay = send(&env, &Spec::post("run", body)).await;
+    assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())));
+
+    // Change lock held while running; reads still pass.
+    assert_eq!(lock_of(&env, N1).await["action"], "adapter.install");
+    let busy = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 6)).as_token(BO)).await;
+    assert_eq!(busy.0, StatusCode::CONFLICT, "{}", busy.1);
+    assert_eq!(json_of(&busy.1)["holder"]["admin"], "ana");
+    let read_ok = send(&env, &Spec::post("run", run_body(N1, "labs.list", json!({}), 7)).as_token(BO)).await;
+    assert_eq!(read_ok.0, StatusCode::OK, "{}", read_ok.1);
+
+    // Follow live scrubbed log over WebSocket until job transitions to `done`.
+    let port = serve(&env).await;
+    let ticket = ticket_for(&env, ANA, &job_id).await;
+    let mut socket = open(port, &job_id, &format!("ticket={ticket}"), Some(OWN)).await.unwrap();
+    assert_eq!(socket.next().await.unwrap().unwrap().into_text().unwrap().as_str(), "installing adapter (<secret>)");
+
+    let rec_path = store.join(format!("{job_id}.json"));
+    let mut rec: Value = serde_json::from_str(&std::fs::read_to_string(&rec_path).unwrap()).unwrap();
+    rec["state"] = json!("done");
+    rec["ended"] = json!("2026-12-05T00:01:00Z");
+    std::fs::write(&rec_path, rec.to_string()).unwrap();
+    std::fs::write(store.join(format!("{job_id}.log")), "installing adapter (<secret>)\nadapter ready (<secret>)\n").unwrap();
+
+    assert_eq!(lines(&mut socket).await, ["adapter ready (<secret>)"]);
+    assert!(lock_of(&env, N1).await.is_null(), "terminal log observation releases the primary lock");
+
+    let (one_status, one_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
+    assert_eq!(one_status, StatusCode::OK, "{one_raw}");
+    let one = json_of(&one_raw)["job"].clone();
+    assert_eq!(one["state"], "done");
+    assert!(one["result"].get("once").is_none(), "once-only output is never exposed in job records");
+    assert!(!one_raw.contains(planted_secret));
+    assert!(!serde_json::to_string(&last_audit(&env)).unwrap().contains(planted_secret));
+
+    // Pre-take_all refresh: a finished job releases its lock on the next changing request even without polling `jobs` first.
+    let second = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 8))).await;
+    assert_eq!(second.0, StatusCode::ACCEPTED, "{}", second.1);
+    let job2 = json_of(&second.1)["job"].as_str().unwrap().to_string();
+    let rec2_path = store.join(format!("{job2}.json"));
+    let mut rec2: Value = serde_json::from_str(&std::fs::read_to_string(&rec2_path).unwrap()).unwrap();
+    rec2["state"] = json!("done");
+    rec2["ended"] = json!("2026-12-05T00:02:00Z");
+    std::fs::write(&rec2_path, rec2.to_string()).unwrap();
+
+    let third = send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 9)).as_token(BO)).await;
+    assert_eq!(third.0, StatusCode::ACCEPTED, "{}", third.1);
+    let job3 = json_of(&third.1)["job"].as_str().unwrap().to_string();
+    assert_eq!(lock_of(&env, N1).await["admin"], "bo");
+
+    // Cancel transitions the third job to `cancelled` and releases the lock.
+    let cancelled = send(&env, &Spec::post("cancel", json!({ "job": job3, "nonce": uuid(10) })).as_token(BO)).await;
+    assert_eq!(cancelled.0, StatusCode::OK, "{}", cancelled.1);
+    assert_eq!(json_of(&cancelled.1)["state"], "cancelled");
+    assert!(lock_of(&env, N1).await.is_null());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn production_member_job_hop_tracks_signed_status_spoof_rejection_and_terminal_lock_release() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Secondary node refuses local job dispatch and board queries fail-closed.
+    let sec_env = env("prod-secondary-guard", true, &[]).await;
+    let sec_home = sec_env._dir.0.join("sec-home");
+    std::fs::create_dir_all(sec_home.join(".config/dreamference")).unwrap();
+    std::fs::create_dir_all(sec_home.join(".local/bin")).unwrap();
+    std::fs::write(sec_home.join(".config/dreamference/node-id"), N2).unwrap();
+    std::fs::write(
+        sec_home.join(".config/dreamference/node-advertise.json"),
+        json!({ "name": "Member", "primary": N1 }).to_string(),
+    )
+    .unwrap();
+    ragon_web_server::admin::runtime::install(&sec_env.server, &sec_home);
+    assert_eq!(send(&sec_env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 1))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(send(&sec_env, &Spec::get("jobs")).await.0, StatusCode::NOT_IMPLEMENTED);
+
+    // Primary with paired member N2: signed start, signed status, spoof rejection, and terminal lock release.
+    let env = env("prod-member-hop", true, &[]).await;
+    let home = env._dir.0.join("primary-home");
+    let config = home.join(".config/dreamference");
+    let bin = home.join(".local/bin");
+    let store = home.join("member-sim");
+    std::fs::create_dir_all(config.join("nodes")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary"}"#).unwrap();
+    std::fs::write(
+        config.join(format!("nodes/{N2}.json")),
+        json!({ "node": N2, "name": "Member", "user": "sample" }).to_string(),
+    )
+    .unwrap();
+
+    let ssh = bin.join("fixture-ssh");
+    let admin = bin.join("ragon-admin");
+    let mode_file = store.join("mode");
+    std::fs::write(&mode_file, "running").unwrap();
+    std::fs::write(
+        &admin,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+store = Path({store:?})
+idx_path = store / "index.json"
+req = json.loads(sys.stdin.read())
+if sys.argv[1:] == ["node", "admin-hop"]:
+    if req.get("op") == "resolve" and req.get("node") == {n2:?}:
+        mode = (store / "mode").read_text().strip()
+        print("null" if mode == "offline" else json.dumps([{ssh:?}]))
+        sys.exit(0)
+    if req.get("op") == "sign":
+        print(json.dumps(json.dumps(req["claims"], sort_keys=True)))
+        sys.exit(0)
+    sys.exit(1)
+
+if sys.argv[1:] == ["admin-exec"]:
+    items = json.loads(idx_path.read_text()) if idx_path.exists() else []
+    op = req.get("op")
+    if op == "job.index":
+        rec = req["record"]
+        proj = {{k: rec.get(k) for k in ("id", "node", "action", "admin", "started", "ended", "state")}}
+        items = [i for i in items if (i["node"], i["id"]) != (proj["node"], proj["id"])]
+        items.insert(0, proj)
+        idx_path.write_text(json.dumps(items))
+        print(json.dumps({{"ok": True, "entry": proj}}))
+    elif op == "job.unknown":
+        for i in items:
+            if i["node"] == req["node"] and i["state"] in ("queued", "running"):
+                i["unknown"] = True
+        idx_path.write_text(json.dumps(items))
+        print(json.dumps({{"ok": True, "marked": 1}}))
+    elif op == "job.list":
+        out = []
+        for i in items:
+            if req.get("node") in (None, i["node"]):
+                c = dict(i)
+                if c.get("unknown") and c["state"] in ("queued", "running"):
+                    c["state"] = "unknown"
+                out.append(c)
+        print(json.dumps({{"ok": True, "jobs": out}}))
+    elif op in ("job.status", "job.cancel", "job.log"):
+        found = next((i["node"] for i in items if i["id"] == req.get("job") and i["node"] != {n1:?}), None)
+        if found:
+            print(json.dumps({{"ok": True, "local": False, "memberNode": found}}))
+        else:
+            print(json.dumps({{"ok": False, "local": False, "refused": "no_job", "summary": "No such job."}}))
+    else:
+        sys.exit(1)
+    sys.exit(0)
+sys.exit(1)
+"#,
+            store = store,
+            ssh = ssh.display().to_string(),
+            n1 = N1,
+            n2 = N2,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &ssh,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+store = Path({store:?})
+op = sys.argv[1]
+env = json.loads(sys.stdin.read())
+claims = json.loads(env["token"])
+assert claims["iss"] == "ragon-primary" and claims["node"] == {n2:?}
+jid = "abcdef0123456789"
+mode = (store / "mode").read_text().strip()
+
+if op == "admin-job start":
+    assert claims["op"] == "admin-job.start" and claims["sub"] == "u1" and claims["name"] == "ana"
+    print(json.dumps({{"ok": True, "job": jid}}))
+elif op == f"admin-job status {{jid}}":
+    assert claims["op"] == "admin-job.status" and claims["act"] == "admin-job.status"
+    assert env["inputs"] == {{"job": jid}}
+    if mode == "spoof":
+        print(json.dumps({{"ok": True, "record": {{"id": jid, "node": {n1:?}, "action": "server.stop", "state": "done"}}}}))
+    else:
+        rec = {{
+            "id": jid,
+            "node": {n2:?},
+            "action": "server.stop",
+            "admin": {{"id": "u1", "username": "ana"}},
+            "started": "2026-12-05T00:00:00Z",
+            "ended": "2026-12-05T00:01:00Z" if mode == "done" else None,
+            "state": mode,
+            "result": {{"ok": True, "once": {{"secret": "strip-me"}}}},
+        }}
+        print(json.dumps({{"ok": True, "record": rec}}))
+else:
+    sys.exit(2)
+"#,
+            store = store,
+            n1 = N1,
+            n2 = N2,
+        ),
+    )
+    .unwrap();
+    for script in [&admin, &ssh] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    let (status, started_raw) = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 1))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started_raw}");
+    let job_id = json_of(&started_raw)["job"].as_str().unwrap().to_string();
+    assert_eq!(job_id, "abcdef0123456789");
+    assert_eq!(lock_of(&env, N2).await["action"], "server.stop", "member lock is held until terminal state");
+
+    // Offline member marks job `unknown` in list and keeps lock held.
+    std::fs::write(&mode_file, "offline").unwrap();
+    let (_, list_raw) = send(&env, &Spec::get("jobs")).await;
+    assert_eq!(json_of(&list_raw)["jobs"][0]["state"], "unknown");
+    assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
+
+    // Spoofed member status naming primary N1 is rejected as unreadable and releases nothing.
+    std::fs::write(&mode_file, "spoof").unwrap();
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
+
+    // Authentic member `done` status strips `once` and releases N2's lock.
+    std::fs::write(&mode_file, "done").unwrap();
+    let (done_status, done_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
+    assert_eq!(done_status, StatusCode::OK, "{done_raw}");
+    let done_job = json_of(&done_raw)["job"].clone();
+    assert_eq!(done_job["state"], "done");
+    assert!(done_job["result"].get("once").is_none());
+    assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
+}

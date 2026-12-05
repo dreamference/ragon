@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -580,3 +581,249 @@ def test_t15_invalid_labs_config_fails_closed_and_is_not_overwritten(monkeypatch
     assert labs_request("labs.list", {})["ok"] is False
     assert labs_request("labs.set", {"switch": "diffusion_sidecar", "on": True})["ok"] is False
     assert path.read_text() == broken
+
+
+def _exec_json(payload: dict) -> dict:
+    sink = io.StringIO()
+    assert AdminRunner.main(io.StringIO(json.dumps(payload)), sink) == 0
+    return json.loads(sink.getvalue())
+
+
+def _fake_job_units(monkeypatch, home):
+    import subprocess as sp
+
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.node.node_identity import NodeIdentity
+
+    node_id = "11111111-1111-4111-8111-111111111111"
+    cfg = home / ".config" / "dreamference"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "node-id").write_text(node_id)
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    admin_bin = bin_dir / "ragon-admin"
+    admin_bin.write_text("#!/bin/sh\nexit 0\n")
+    admin_bin.chmod(0o700)
+    assert NodeIdentity.read() == node_id
+
+    states: dict[str, str] = {}
+    calls: list[list[str]] = []
+
+    def fake_systemctl(_cls, arguments):
+        calls.append(list(arguments))
+        if arguments[0] == "daemon-reload":
+            return sp.CompletedProcess(arguments, 0, "", "")
+        if arguments[0] == "start":
+            states[arguments[-1]] = "active"
+            return sp.CompletedProcess(arguments, 0, "", "")
+        if arguments[0] == "stop":
+            unit = arguments[-1]
+            if states.get(unit) != "deactivating":
+                states[unit] = "inactive"
+            return sp.CompletedProcess(arguments, 0, "", "")
+        if arguments[0] == "is-active":
+            state = states.get(arguments[-1], "inactive")
+            return sp.CompletedProcess(arguments, 0 if state == "active" else 3, f"{state}\n", "")
+        return sp.CompletedProcess(arguments, 0, "", "")
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(fake_systemctl))
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda cls: "linux"))
+    monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda cls: "off"))
+    return node_id, states, calls
+
+
+def test_local_job_dispatch_runs_cli_worker_scrubs_secrets_and_releases_lock(monkeypatch, tmp_path):
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    monkeypatch.setattr(
+        ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
+    )
+    node_id, states, _ = _fake_job_units(monkeypatch, Path.home())
+    planted_in = "hf_secret_input_marker_9911"
+    planted_once = "once_secret_output_marker_8822"
+
+    def fake_download(inputs):
+        print(f"downloading with {inputs.get('hfToken')} and {planted_once}")
+        AdminRunner.emit_once("token", planted_once)
+        return {
+            "ok": True,
+            "summary": f"downloaded ({inputs.get('hfToken')} / {planted_once})",
+            "fields": {"note": f"used {inputs.get('hfToken')} and {planted_once}"},
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "adapter.install", fake_download)
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "adapter.install",
+            "inputs": {
+                "repo": "sample-org/sample-adapter",
+                "thirdParty": False,
+                "hfToken": planted_in,
+            },
+            "admin": {"id": "u1", "username": "ana"},
+        }
+    )
+    assert started["ok"] is True
+    job_id = started["job"]
+    assert len(job_id) == 16
+    assert started["record"]["inputs"]["hfToken"] == "<secret>"
+    assert planted_in not in json.dumps(started)
+
+    # While active, both a second changing job and an inline changing action are refused, while reads pass.
+    busy_job = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "server.stop",
+            "inputs": {},
+            "admin": {"id": "u2", "username": "bo"},
+        }
+    )
+    assert busy_job["ok"] is False and busy_job["refused"] == "busy"
+    assert "ana is running adapter.install" in busy_job["summary"]
+    busy_inline = _exec_json(
+        {"action": "labs.set", "inputs": {"switch": "diffusion_sidecar", "on": True}}
+    )
+    assert busy_inline["ok"] is False and busy_inline["refused"] == "busy"
+    assert _exec_json({"action": "labs.list", "inputs": {}})["ok"] is True
+
+    # Run the exact CLI worker command installed in ragon-admin-job@.service.
+    with pytest.raises(SystemExit) as stop:
+        DreamferenceCLIController.run_cli(["admin-exec", "--job", job_id])
+    assert stop.value.code == 0
+    states[AdminJobs.unit_name(job_id)] = "inactive"
+
+    status = _exec_json({"op": "job.status", "job": job_id})
+    assert status["ok"] is True and status["local"] is True
+    record = status["record"]
+    assert record["state"] == "done"
+    assert "once" not in record.get("result", {})
+    assert not (AdminJobs.job_dir(job_id) / ".secrets.json").exists()
+
+    log = _exec_json({"op": "job.log", "job": job_id, "from": 0})
+    assert log["ok"] is True and log["ended"] is True
+    assert log["lines"] == ["downloading with <secret> and <secret>"]
+    for secret in (planted_in, planted_once):
+        assert secret not in json.dumps(record)
+        assert secret not in "\n".join(log["lines"])
+        assert secret not in (AdminJobs.job_dir(job_id) / "record.json").read_text()
+        assert secret not in (AdminJobs.job_dir(job_id) / "log.txt").read_text()
+
+    listed = _exec_json({"op": "job.list", "node": node_id})
+    assert listed["ok"] is True and listed["jobs"][0]["id"] == job_id
+    assert listed["jobs"][0]["state"] == "done"
+
+    # Terminal state releases the node's change lock for subsequent changing actions.
+    after = _exec_json(
+        {"action": "labs.set", "inputs": {"switch": "diffusion_sidecar", "on": True}}
+    )
+    assert after["ok"] is True
+
+
+def test_local_job_dispatch_refuses_privileged_and_unsupported_requests_without_side_effects(
+    monkeypatch,
+):
+    from dreamference.admin.jobs import AdminJobs
+
+    node_id, _, calls = _fake_job_units(monkeypatch, Path.home())
+    for payload, expected in [
+        (
+            {
+                "op": "job.start",
+                "node": node_id,
+                "action": "server.start",
+                "inputs": {
+                    "noGate": False,
+                    "tensorize": False,
+                    "noDiffusion": True,
+                    "enableAutoToolChoice": False,
+                },
+                "admin": {"id": "u1", "username": "ana"},
+            },
+            "root_unavailable",
+        ),
+        (
+            {
+                "op": "job.start",
+                "node": node_id,
+                "action": "node.reboot",
+                "inputs": {"force": False},
+                "admin": {"id": "u1", "username": "ana"},
+            },
+            "root_unavailable",
+        ),
+        (
+            {
+                "op": "job.start",
+                "node": "22222222-2222-4222-8222-222222222222",
+                "action": "server.stop",
+                "inputs": {},
+                "admin": {"id": "u1", "username": "ana"},
+            },
+            "wrong_node",
+        ),
+        (
+            {
+                "op": "job.start",
+                "node": node_id,
+                "action": "labs.list",
+                "inputs": {},
+                "admin": {"id": "u1", "username": "ana"},
+            },
+            "not_long",
+        ),
+    ]:
+        out = _exec_json(payload)
+        assert out["ok"] is False and out["refused"] == expected
+    grey = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "clear.model-cache",
+            "inputs": {},
+            "admin": {"id": "u1", "username": "ana"},
+        },
+        platform="darwin",
+    )
+    assert grey["ok"] is False and grey["greyed"] is True
+    assert AdminJobs.records() == []
+    assert calls == []
+
+
+def test_local_job_cancel_holds_lock_while_stopping_then_releases(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node_id, states, _ = _fake_job_units(monkeypatch, Path.home())
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "server.stop",
+            "inputs": {},
+            "admin": {"id": "u1", "username": "ana"},
+        }
+    )
+    job_id = started["job"]
+    unit = AdminJobs.unit_name(job_id)
+    states[unit] = "deactivating"
+    cancelled = _exec_json(
+        {"op": "job.cancel", "job": job_id, "admin": {"id": "u1", "username": "ana"}}
+    )
+    assert cancelled["ok"] is True and cancelled["record"]["state"] == "running"
+    still_busy = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "server.stop",
+            "inputs": {},
+            "admin": {"id": "u2", "username": "bo"},
+        }
+    )
+    assert still_busy["ok"] is False and still_busy["refused"] == "busy"
+    states[unit] = "inactive"
+    settled = _exec_json({"op": "job.status", "job": job_id})
+    assert settled["ok"] is True and settled["record"]["state"] == "cancelled"
