@@ -631,67 +631,86 @@ def test_creation_base_expired_scoped_key_reuse_requires_retirement_before_succe
     )
 
 
-def test_creation_base_colliding_ordinary_key_survives_unbind_and_rebind(tmp_path):
-    """Finding 2: a pre-existing ordinary key that collided with legacy bind() is never revoked."""
-    db_path = tmp_path / "f2_colliding_ordinary.db"
-    pre = _CreationBaseAccounts(db_path)
-    first = pre.store.create_user("collide-first", "pw-collide-1")
-    second = pre.store.create_user("collide-second", "pw-collide-2")
-    pre.store.set_role(second["username"], "admin")
-    first_key = pre.mint_key(first["username"], "setup")
-    second_key = pre.mint_key(second["username"], "setup")
+@pytest.mark.parametrize("transition", ["remove", "transfer"])
+def test_older_unmarked_key_requires_explicit_rotation(oauth, store, world, transition):
+    first_key, second_key, service = world
+    me, bindings = "/ragon/v1/users/me", "/ragon/v1/bindings"
+    owner = call(oauth, "GET", me, first_key)[2]
+    recipient = call(oauth, "GET", me, second_key)[2]
+    kind, chat = "signal", "legacy-chat"
+    name = AccountsBindings.key_name(kind, chat)
 
-    kind = "signal"
-    unbind_chat, rebind_chat = "collide-unbind", "collide-rebind"
-    ordinary_unbind = pre.mint_key(first["username"], AccountsBindings.key_name(kind, unbind_chat))
-    ordinary_rebind = pre.mint_key(first["username"], AccountsBindings.key_name(kind, rebind_chat))
-    for chat in (unbind_chat, rebind_chat):
-        with pytest.raises(AccountsError, match="already has a key named"):
-            pre.bind(first, kind, chat)
-        row = pre.store.db.execute(
-            "SELECT user_id, created FROM bindings WHERE chat_kind = ? AND chat_identity = ?",
-            (kind, chat),
-        ).fetchone()
-        assert row is not None and row["user_id"] == first["user_id"]
-    pre.close()
+    # Stored legacy state: the live digest predates the binding and has no issuance marker.
+    with store.db:
+        legacy = store._insert_key(store._row(owner["username"]), name, 1)
+        store.db.execute("INSERT INTO bindings VALUES (?, ?, ?, 2)", (kind, chat, owner["user_id"]))
+    original = call(oauth, "GET", bindings, first_key)[2]["bindings"]
+    (binding,) = original
+    _, _, code = call(oauth, "POST", bindings, second_key, {"chat_kind": kind})
+    fields = {"code": code["code"], "chat_kind": kind, "chat_identity": chat}
+    if transition == "transfer":
+        request = ("POST", f"{bindings}/redeem", service, fields)
+        refused = 400
+    else:
+        request = ("DELETE", f"{bindings}/{binding['id']}", first_key)
+        refused = 409
 
     audit = []
-    store = AccountsStore(db_path, primary_name="box", audit_sink=audit.append)
-    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
-    oauth = AccountsOauth(store, signer)
-    service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
-    me = "/ragon/v1/users/me"
+    store.audit_sink = audit.append
+    status, _, error = call(oauth, *request)
+    assert status == refused and "revoke key" in error["error"]["message"]
+    assert not any(line.endswith(" result=ok") for line in audit)
+    assert call(oauth, "GET", bindings, first_key)[2]["bindings"] == original
+    assert call(oauth, "GET", bindings, second_key)[2]["bindings"] == []
+    assert store.verify_key(legacy)["user_id"] == owner["user_id"]
+    assert call(oauth, "GET", me, legacy)[2]["binding_verified"] is False
+    consumed = "SELECT consumed FROM pairing_codes WHERE code = ?"
+    assert store.db.execute(consumed, (code["code"],)).fetchone()[0] == 0
 
-    # Unbind removes the orphan binding row without revoking the pre-existing ordinary key.
+    assert call(oauth, "DELETE", f"{me}/keys/{name}", first_key)[0] == 200
+    assert store.verify_key(legacy) is None and call(oauth, "GET", me, legacy)[0] == 401
+    _, _, rotated = call(oauth, "POST", f"{me}/keys", first_key, {"name": name})
     audit.clear()
-    unbind_id = AccountsBindings.binding_id(kind, unbind_chat)
-    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)[0] == 200
-    assert not any("event=revoke " in line for line in audit)
-    assert store.verify_key(ordinary_unbind)["user_id"] == first["user_id"]
-    profile_u = call(oauth, "GET", me, ordinary_unbind)[2]
-    assert (profile_u["user_id"], profile_u["binding_verified"]) == (first["user_id"], False)
-
-    # Same-account rebind rolls back because first's ordinary key still holds the key name.
-    _, _, self_code = call(oauth, "POST", "/ragon/v1/bindings", first_key, {"chat_kind": kind})
-    self_fields = {"code": self_code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
-    audit.clear()
-    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, self_fields)[0] == 400
-    assert not any("event=revoke " in line for line in audit)
-    assert store.verify_key(ordinary_rebind)["user_id"] == first["user_id"]
-
-    # Cross-account rebind moves the orphan binding to second while preserving first's ordinary key.
-    audit.clear()
-    status, _, moved = pair(oauth, second_key, service, kind=kind, identity=rebind_chat)
+    status, _, result = call(oauth, *request)
     assert status == 200
     assert not any("event=revoke " in line for line in audit)
-    assert store.verify_key(ordinary_rebind)["user_id"] == first["user_id"]
-    profile_r = call(oauth, "GET", me, ordinary_rebind)[2]
-    assert (profile_r["user_id"], profile_r["binding_verified"]) == (first["user_id"], False)
-    moved_profile = call(oauth, "GET", me, moved["key"])[2]
-    assert (moved_profile["user_id"], moved_profile["binding_verified"]) == (
-        second["user_id"],
-        True,
+    assert call(oauth, "GET", bindings, first_key)[2]["bindings"] == []
+    profile = call(oauth, "GET", me, rotated["key"])[2]
+    assert (profile["user_id"], profile["binding_verified"]) == (owner["user_id"], False)
+    if transition == "transfer":
+        profile = call(oauth, "GET", me, result["key"])[2]
+        assert (profile["user_id"], profile["binding_verified"]) == (recipient["user_id"], True)
+        assert call(oauth, *request)[0] == 400
+    assert store.db.execute(consumed, (code["code"],)).fetchone()[0] == int(
+        transition == "transfer"
     )
+
+
+@pytest.mark.parametrize("transition", ["remove", "transfer"])
+def test_other_binding_digest_survives_legacy_transition(oauth, store, world, transition):
+    first_key, second_key, service = world
+    me, bindings = "/ragon/v1/users/me", "/ragon/v1/bindings"
+    owner_id = call(oauth, "GET", me, first_key)[2]["user_id"]
+    kind, chat = "signal", "legacy-chat"
+    other = pair(oauth, first_key, service, kind=kind, identity="tracked-chat")[2]
+    # The display name also matches the legacy row. The tracked digest belongs to the other chat.
+    with store.db:
+        store.db.execute(
+            "UPDATE keys SET key_name = ? WHERE key_hash = ?",
+            (AccountsBindings.key_name(kind, chat), store._hash(other["key"])),
+        )
+        store.db.execute("INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, chat, owner_id))
+
+    if transition == "remove":
+        binding_id = AccountsBindings.binding_id(kind, chat)
+        assert call(oauth, "DELETE", f"{bindings}/{binding_id}", first_key)[0] == 200
+    else:
+        assert pair(oauth, second_key, service, kind=kind, identity=chat)[0] == 200
+    profile = call(oauth, "GET", me, other["key"])[2]
+    assert (profile["user_id"], profile["binding_verified"]) == (owner_id, True)
+    assert [b["id"] for b in call(oauth, "GET", bindings, first_key)[2]["bindings"]] == [
+        other["id"]
+    ]
 
 
 def test_creation_base_ambiguous_post_binding_key_fails_closed_until_resolved(tmp_path):
