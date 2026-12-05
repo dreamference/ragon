@@ -236,7 +236,7 @@ class AdminBackups:
             payload = dict(inputs)
             operation = f"{ADMIN_JOB}.{verb}" if verb else ADMIN_ACTION
             act_claim = operation if verb and verb != START else action
-            claims = {
+            claims: dict[str, object] = {
                 "iss": ENVELOPE_ISSUER,
                 "sub": admin["id"],
                 "name": admin["username"],
@@ -249,16 +249,19 @@ class AdminBackups:
                 "iat": now,
                 "exp": now + ENVELOPE_LIFETIME_S,
             }
-            return (
-                {
-                    "token": AccountsJwt(signing_key, issuer="").sign(claims),
-                    "action": action,
-                    "inputs": payload,
-                    "admin": {"id": admin["id"], "username": admin["username"]},
-                    "ticket": "",
-                },
-                None,
-            )
+            request_key = secrets.token_hex(32) if verb == START else None
+            if request_key is not None:
+                claims["rk"] = request_key
+            envelope: dict[str, object] = {
+                "token": AccountsJwt(signing_key, issuer="").sign(claims),
+                "action": action,
+                "inputs": payload,
+                "admin": {"id": admin["id"], "username": admin["username"]},
+                "ticket": "",
+            }
+            if request_key is not None:
+                envelope["requestKey"] = request_key
+            return envelope, None
 
         def _try_ssh(
             self, record: dict[str, object], request: str, envelope: Mapping[str, object]
@@ -320,12 +323,11 @@ class AdminBackups:
                 return True
             return False
 
-        def _mark_member_unknown(self, node: str) -> int:
+        def _mark_member_unknown(self, node: str, job_id: str) -> None:
             from dreamference.admin.jobs import AdminJobs
 
             with contextlib.suppress(OSError, ValueError):
-                return AdminJobs.index_unknown(node, home=self._index_home())
-            return 0
+                AdminJobs.index_unknown(node, job_id, home=self._index_home())
 
         @staticmethod
         def _terminal_job_answer(job_id: str, record: Mapping[str, object]) -> dict[str, object]:
@@ -376,7 +378,7 @@ class AdminBackups:
                 }
             polled, reachable = self._try_ssh(record, f"{ADMIN_JOB} {STATUS} {job_id}", status_env)
             if not reachable:
-                self._mark_member_unknown(node)
+                self._mark_member_unknown(node, job_id)
                 return POLL_UNREACHABLE, {
                     "ok": False,
                     "job": job_id,
@@ -484,10 +486,7 @@ class AdminBackups:
             if start_env is None:
                 return {"ok": False, "summary": why or MESSAGES["backup.no_hop"]}
             started, reachable = self._try_ssh(record, f"{ADMIN_JOB} {START}", start_env)
-            if not reachable:
-                self._mark_member_unknown(node)
-                return self._start_failure(started)
-            if started.get("ok") is not True:
+            if not reachable or started.get("ok") is not True:
                 return self._start_failure(started)
             job_id = started.get("job")
             if not isinstance(job_id, str) or not JOB_ID_PATTERN.fullmatch(job_id):
@@ -1255,8 +1254,7 @@ class AdminBackups:
 
     def status(self) -> dict[str, Any]:
         """The last result, the next UTC run and the verified backup entries (``backup.status``)."""
-        with self._run_lock():
-            state = self._state()
+        state = self._state()
         nxt = self._next_from_state(state)
         key = self.held_key()
         last = state.get("last") if isinstance(state.get("last"), dict) else None
@@ -1709,7 +1707,7 @@ class AdminBackups:
             raise BackupError(MESSAGES["backup.unknown_node"])
         # Check the signer before a mixed fleet request can start its local backup.
         if (
-            own in targets
+            any(target in (own, OWN_NAME) for target in targets)
             and isinstance(self.transport, self.Wire)
             and any(target != own and target != OWN_NAME for target in targets)
             and self._remote_platform_reason() is None

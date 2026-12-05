@@ -859,9 +859,11 @@ def _build_paired_backup_fleet(
         primary_home / ".local" / "share" / "dreamference" / "accounts" / KEY_FILE,
         issuer="",
     )
+    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
     public_pem = signer.public.public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    ).decode("ascii")
+    )
     (primary_home / ".config" / "dreamference" / "nodes" / f"{member_id}.json").write_text(
         json.dumps({"node": member_id, "name": "spark-member", "user": "owner", "ssh_port": 22}),
         encoding="utf-8",
@@ -871,8 +873,8 @@ def _build_paired_backup_fleet(
     (member_home / ".config" / "dreamference" / "node-id").write_text(
         f"{member_id}\n", encoding="utf-8"
     )
-    (member_home / ".config" / "dreamference" / PRIMARY_KEY_FILE).write_text(
-        public_pem, encoding="utf-8"
+    (member_home / ".config" / "dreamference" / PRIMARY_KEY_FILE).write_bytes(
+        NodeAdminRuntime.pin_bytes(primary_id, public_pem)
     )
     (member_home / ".config" / "dreamference" / "config.toml").write_text(
         f'[admin]\nbackup_roots = ["{member_share.parent}"]\n', encoding="utf-8"
@@ -1057,20 +1059,74 @@ def test_runner_refuses_unknown_and_inactive_accounts_and_allows_accounts_off_ow
     sent_hops = _install_member_hop_harness(monkeypatch, member_home, member_id)[0]
     admin_actor = {"id": "admin-u1", "username": "alice"}
     other_actor = {"id": "admin-u2", "username": "bob"}
+    demoted_actor = {"id": "demoted-u3", "username": "charlie"}
+    service_user_actor = {"id": "svc-u4", "username": "ragon-node-peer"}
+    service_admin_actor = {"id": "svc-u5", "username": "ragon-node-elevated"}
+    assert _call_runner_at(
+        primary_home,
+        {
+            "action": "backup.destination",
+            "inputs": {"destination": "this-node", "passphrase": PASS},
+        },
+    )["ok"]
     request = {"action": "backup.now", "inputs": {"nodes": [primary_id, member_id]}}
+    read_request = {"action": "backup.destinations", "inputs": {"node": member_id}}
     with contextlib.closing(sqlite3.connect(AdminBackups(primary_home).accounts_path)) as db, db:
         db.execute("UPDATE users SET removed = 1 WHERE user_id = ?", (other_actor["id"],))
+        db.executemany(
+            "INSERT INTO users (user_id, username, username_lower, password_hash, role, service, created) "
+            "VALUES (?, ?, ?, '', ?, ?, 0)",
+            [
+                (demoted_actor["id"], demoted_actor["username"], "charlie", "admin", 0),
+                (
+                    service_user_actor["id"],
+                    service_user_actor["username"],
+                    "ragon-node-peer",
+                    "user",
+                    1,
+                ),
+                (
+                    service_admin_actor["id"],
+                    service_admin_actor["username"],
+                    "ragon-node-elevated",
+                    "admin",
+                    1,
+                ),
+            ],
+        )
+        db.execute("UPDATE users SET role = 'user' WHERE user_id = ?", (demoted_actor["id"],))
     for caller in (
         {"id": "missing"},
         {"id": other_actor["id"]},
         other_actor,
+        {"id": demoted_actor["id"]},
+        demoted_actor,
+        {"id": service_user_actor["id"]},
+        service_user_actor,
+        {"id": service_admin_actor["id"]},
+        service_admin_actor,
         {"username": admin_actor["username"]},
         {"id": admin_actor["id"], "username": "different"},
     ):
-        refused = _call_runner_at(primary_home, {**request, "admin": caller})
-        assert refused["ok"] is False and "admin account" in refused["summary"]
-        assert not sent_hops
+        for candidate in (request, read_request):
+            refused = _call_runner_at(primary_home, {**candidate, "admin": caller})
+            assert refused["ok"] is False and "admin account" in refused["summary"]
+            assert not sent_hops
     assert AdminBackups(primary_home).status()["fields"]["last"] is None
+    assert AdminBackups(primary_home).backups() == []
+
+    # N4: literal `this-node` in a mixed local/member request also hits the signer preflight
+    # before any local backup runs.
+    literal_mixed = AdminBackups(
+        primary_home,
+        fleet_nodes=lambda: ["this-node", member_id],
+        admin=demoted_actor,
+    )
+    refused_literal = literal_mixed.run_nodes(["this-node", member_id])
+    assert refused_literal["ok"] is False and "admin account" in refused_literal["summary"]
+    assert not sent_hops
+    assert AdminBackups(primary_home).status()["fields"]["last"] is None
+    assert AdminBackups(primary_home).backups() == []
     with AdminBackups(primary_home).settings_path.open("a") as settings:
         settings.write("\n[accounts]\nenabled = false\n")
     sent_hops.clear()
@@ -1593,7 +1649,10 @@ def _assert_authorized_job_read(
 
     monkeypatch.setattr(sp, "run", read_status)
     request = {"op": "job.status", "job": lost_job}
-    assert not _call_runner_at(primary_home, request)["ok"]
+    routed = _call_runner_at(primary_home, request)
+    assert routed.get("local") is False and "record" not in routed
+    assert not _call_runner_at(primary_home, {**request, "admin": None})["ok"]
+    assert not _call_runner_at(primary_home, {**request, "admin": {}})["ok"]
     assert not _call_runner_at(primary_home, {**request, "admin": {"id": "missing"}})["ok"]
     assert not read_commands
     response = _call_runner_at(primary_home, {**request, "admin": admin_actor})
@@ -1646,3 +1705,70 @@ def test_fifo_special_file_on_share_uses_nonblock_nofollow_and_rejects_without_b
     assert elapsed_restore < 2.0
     assert seen_flags
     assert all((flags & expected_mask) == expected_mask for flags in seen_flags)
+
+
+def test_backup_status_returns_promptly_while_backup_and_tick_hold_run_lock(
+    world, monkeypatch: pytest.MonkeyPatch
+):
+    import threading
+    import time as time_mod
+
+    backups, _roots, _mounted, _sources, _calls, now, _db = world
+    backups.set_destination("this-node", PASS)
+    first = backups.run()
+    assert first["ok"] is True
+    first_file = first["fields"]["file"]
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_publish = AdminBackups._publish_exclusive
+
+    def stalling_publish(self, path: Path, data: bytes) -> None:
+        entered.set()
+        assert release.wait(timeout=5.0)
+        real_publish(self, path, data)
+
+    monkeypatch.setattr(AdminBackups, "_publish_exclusive", stalling_publish)
+
+    # 1. Manual backup holds `_run_lock` while writing to a slow share; `backup.status` does not block.
+    now[0] = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
+    manual_result: list[dict] = []
+    manual_worker = threading.Thread(target=lambda: manual_result.append(backups.run()))
+    manual_worker.start()
+    assert entered.wait(timeout=5.0)
+
+    t0 = time_mod.monotonic()
+    via_method = backups.status()
+    via_runner = _call_runner_at(backups.home, {"action": "backup.status", "inputs": {}})
+    elapsed_manual = time_mod.monotonic() - t0
+    assert elapsed_manual < 1.0
+    assert via_method["fields"]["last"]["file"] == first_file
+    assert via_runner["ok"] is True and via_runner["fields"]["last"]["file"] == first_file
+
+    release.set()
+    manual_worker.join(timeout=5.0)
+    assert manual_result and manual_result[0]["ok"] is True
+    second_file = manual_result[0]["fields"]["file"]
+
+    # 2. Scheduled `tick()` holds `_run_lock`; `backup.status` still returns promptly.
+    monkeypatch.setattr(backups, "systemctl", lambda _args: 0)
+    backups.set_schedule("day", "04:00")
+    now[0] = datetime(2026, 12, 5, 4, 5, tzinfo=UTC)
+    entered.clear()
+    release.clear()
+    tick_result: list[dict | None] = []
+    tick_worker = threading.Thread(target=lambda: tick_result.append(backups.tick()))
+    tick_worker.start()
+    assert entered.wait(timeout=5.0)
+
+    t1 = time_mod.monotonic()
+    during_tick = _call_runner_at(backups.home, {"action": "backup.status", "inputs": {}})
+    elapsed_tick = time_mod.monotonic() - t1
+    assert elapsed_tick < 1.0
+    assert during_tick["ok"] is True and during_tick["fields"]["last"]["file"] == second_file
+
+    release.set()
+    tick_worker.join(timeout=5.0)
+    assert tick_result and tick_result[0] is not None and tick_result[0]["ok"] is True
+    after_tick = backups.status()
+    assert after_tick["fields"]["last"]["file"] == tick_result[0]["fields"]["file"]
