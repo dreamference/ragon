@@ -3,7 +3,7 @@
 # Versions match `codex/codex-rs/Cargo.toml` and `codex-patches/Cargo.lock` so building inside
 # the Codex workspace adds no second copy of any crate.
 [package]
-name = "ragon-automations"
+name = "ragon-automations-contract"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
