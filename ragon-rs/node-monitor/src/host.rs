@@ -526,9 +526,12 @@ impl Host for RealHost {
     }
 
     fn list_dir(&self, path: &str) -> io::Result<Vec<String>> {
-        let mut names: Vec<String> = std::fs::read_dir(path)?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .collect();
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            if let Ok(name) = entry?.file_name().into_string() {
+                names.push(name);
+            }
+        }
         names.sort();
         Ok(names)
     }

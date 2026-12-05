@@ -264,16 +264,17 @@ fn run_sampler(args: Vec<String>) -> i32 {
             return 1;
         }
     }
-    if host.root == std::path::Path::new("/") {
-        std::thread::spawn(move || {
+    let mut fleet_worker = (host.root == std::path::Path::new("/")).then(|| {
+        let db = db.clone();
+        std::thread::spawn(move || -> io::Result<()> {
             let fleet_host = RealHost::new(PathBuf::from("/"));
-            match Store::open(&db) {
-                Ok(store) => RealFleetHost::new(&fleet_host).run(store),
-                Err(error) => eprintln!("cannot open fleet reach store: {error}"),
-            }
-        });
-    }
+            RealFleetHost::new(&fleet_host).run_db(&db)
+        })
+    });
     loop {
+        if let Some(code) = check_fleet_worker(&mut fleet_worker) {
+            return code;
+        }
         if let Err(e) = sampler.tick(now(), &host, &config, &mut store) {
             eprintln!("sample not stored: {e}");
         }
@@ -282,6 +283,20 @@ fn run_sampler(args: Vec<String>) -> i32 {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
+}
+
+fn check_fleet_worker(
+    worker: &mut Option<std::thread::JoinHandle<io::Result<()>>>,
+) -> Option<i32> {
+    if !worker.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+        return None;
+    }
+    match worker.take().expect("checked worker handle").join() {
+        Ok(Err(error)) => eprintln!("fleet monitor stopped: {error}"),
+        Ok(Ok(())) => eprintln!("fleet monitor exited unexpectedly"),
+        Err(_) => eprintln!("fleet monitor panicked"),
+    }
+    Some(1)
 }
 
 /// `history`: prints the stored series of a window, oldest first.
@@ -363,7 +378,8 @@ fn default_db() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{UnixDatagram, connect_notifier, parse_window};
+    use super::{UnixDatagram, check_fleet_worker, connect_notifier, parse_window};
+    use std::io;
 
     #[test]
     fn connects_to_the_service_manager_notification_socket() {
@@ -378,6 +394,27 @@ mod tests {
         let mut bytes = [0; 32];
         let length = listener.recv(&mut bytes).unwrap();
         assert_eq!(&bytes[..length], b"READY=1");
+    }
+
+    #[test]
+    fn stopped_fleet_worker_exits_sampler_before_watchdog_heartbeat() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("notify");
+        let listener = UnixDatagram::bind(&path).unwrap();
+        listener
+            .set_read_timeout(Some(std::time::Duration::from_millis(50)))
+            .unwrap();
+        let socket = connect_notifier(path.as_os_str()).unwrap();
+        let mut worker = Some(std::thread::spawn(|| -> io::Result<()> {
+            Err(io::Error::other("persistent checkpoint failure"))
+        }));
+        while !worker.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        assert_eq!(check_fleet_worker(&mut worker), Some(1));
+        let mut bytes = [0; 32];
+        assert!(listener.recv(&mut bytes).is_err());
+        let _ = socket;
     }
 
     #[test]

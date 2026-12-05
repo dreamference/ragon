@@ -33,6 +33,7 @@ pub struct FakeHost {
     pub dirs: HashMap<String, Vec<String>>,
     pub stats: HashMap<String, PathStat>,
     pub stat_errors: HashMap<String, io::ErrorKind>,
+    pub read_errors: HashMap<String, io::ErrorKind>,
     pub backup_starts: RefCell<Vec<Vec<String>>>,
     pub hung_backups: Vec<String>,
     pub backup_delay: HashMap<String, Duration>,
@@ -159,6 +160,9 @@ impl Host for FakeHost {
     }
 
     fn read_file(&self, path: &str) -> io::Result<String> {
+        if let Some(&kind) = self.read_errors.get(path) {
+            return Err(kind.into());
+        }
         self.files
             .get(path)
             .cloned()
