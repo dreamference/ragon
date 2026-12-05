@@ -2,6 +2,7 @@ import { en } from "./english";
 import { accountsText } from "./pages/accounts/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
 import { backupsText } from "./pages/backups/english";
+import { forgeText } from "./pages/forge/english";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 type ObjectValue = Record<string, unknown>;
@@ -156,8 +157,25 @@ const accountsActions: Action[] = [
     effect: (node, inputs) => accountsText.demoteEffect(String(inputs.name ?? ""), node, false), command: () => "" },
 ];
 
+const forgeActions: Action[] = [
+  { id: "forge.status", area: "forge", label: en.forgeStatus, risk: "read", inputs: {},
+    effect: node => en.page(en.forgeStatus, node), command: () => "ragon-admin forge status" },
+  { id: "forge.storage", area: "forge", label: en.forgeStorage, risk: "read", inputs: {},
+    effect: node => en.page(en.forgeStorage, node), command: () => "" },
+  { id: "forge.on", area: "forge", label: forgeText.turnOn, risk: "change", inputs: {},
+    effect: forgeText.turnOnEffect, command: () => "ragon-admin forge on" },
+  { id: "forge.off", area: "forge", label: forgeText.turnOff, risk: "risky", inputs: {},
+    effect: forgeText.turnOffEffect, command: () => "ragon-admin forge off" },
+];
+
 function allowsOnce(request: Request): boolean {
-  if (request.action.startsWith("backup.") || request.action.startsWith("node.group.")) return false;
+  if (
+    request.action.startsWith("backup.") ||
+    request.action.startsWith("node.group.") ||
+    (request.action.startsWith("forge.") && request.action !== "forge.password")
+  ) {
+    return false;
+  }
   if (!request.action.startsWith("node.user.")) return true;
   if (request.action === "node.user.invite") return true;
   if (request.action === "node.user.key") return Boolean(request.inputs.keyName);
@@ -174,7 +192,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions, ...accountsActions].filter(action =>
+  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();

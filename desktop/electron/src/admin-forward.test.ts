@@ -122,6 +122,30 @@ describe("the forwarder checks in the main process", () => {
     expect(allowed.status).toBe(200);
     expect(seen).toHaveLength(3);
   });
+
+  it("forwards selected-node Forge status, storage, on and off actions and rejects unknown Forge inputs", async () => {
+    const member = "323e4567-e89b-42d3-a456-426614174222";
+    const { seen, forwarder } = recorder();
+    for (const action of ["forge.status", "forge.storage", "forge.on", "forge.off"]) {
+      const reply = await forwarder.forward({
+        type: "admin/run",
+        node: member,
+        action,
+        inputs: {},
+        nonce: NONCE,
+      });
+      expect(reply.status).toBe(200);
+    }
+    expect(seen).toHaveLength(4);
+    await expect(forwarder.forward({
+      type: "admin/run",
+      node: member,
+      action: "forge.status",
+      inputs: { show: true },
+      nonce: NONCE,
+    })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(4);
+  });
 });
 
 describe("the session and the trust root", () => {

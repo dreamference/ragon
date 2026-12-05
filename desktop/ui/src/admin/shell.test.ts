@@ -54,6 +54,13 @@ describe("T15 shared renderer", () => {
           expect(html).toContain('<button disabled="">Restart server</button>');
           continue;
         }
+        if (area === "forge") {
+          expect(html).toContain(`<h2>Forge · ${node.name}</h2>`);
+          expect(html).toContain("Turn on Forge");
+          expect(html).toContain("Turn off Forge");
+          expect(html).toContain("Show command");
+          continue;
+        }
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
         for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
@@ -271,5 +278,29 @@ describe("A27 model server production projection", () => {
     expect(html).toContain('<button disabled="">Restart server</button>');
     expect(html).toContain('<button disabled="">Stop server</button>');
     expect(html).toContain("Server lifecycle jobs are unavailable on this node.");
+  });
+});
+
+describe("A52 Forge mount in AdminPage", () => {
+  it("mounts the Forge card when forge.status and forge.storage are in the catalogue and falls back when absent", async () => {
+    const withForge = mockPrimary();
+    const mounted = render(h(AdminPage, {
+      area: "forge", node: withForge.nodes[0], session: admin, transport: withForge, openJob: noop,
+    }));
+    expect(mounted).toContain("Forge on Primary");
+    expect(mounted).toContain("Forge · Primary");
+    expect(mounted).toContain("Turn on Forge");
+    expect(mounted).toContain("Turn off Forge");
+
+    const withoutForge = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online" }] } };
+      }
+      return { status: 200, body: { actions: { status: { risk: "read" } } } };
+    }, true);
+    const fallback = render(h(AdminPage, {
+      area: "forge", node: withoutForge.nodes[0], session: admin, transport: withoutForge, openJob: noop,
+    }));
+    expect(fallback).toContain("This node offers no actions in this area.");
   });
 });
