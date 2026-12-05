@@ -505,6 +505,8 @@ impl SnapshotStore {
         meta.next_id = id_after(meta.next_id)?;
         let present_tree = write_snapshot_tree(&self.store_dir, present_id, &present_walk.entries)?;
 
+        git_store::sync_recovery(&self.store_dir, present_id)?;
+
         let saved_present = SnapshotRecord {
             id: present_id,
             tree: present_tree,

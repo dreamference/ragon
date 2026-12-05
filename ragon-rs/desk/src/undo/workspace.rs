@@ -10,9 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
     self as at, AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, mkdirat, openat, readlinkat,
-    renameat, statat, symlinkat, unlinkat,
+    statat, symlinkat, unlinkat,
 };
 use serde::{Deserialize, Serialize};
+
+mod mutation;
+use mutation::{Mutation, PrivateStage, move_exclusive};
 
 use super::git_store::{self, RelPath, TreeEntry};
 use super::{OversizedFile, SnapshotKind, SnapshotRecord, UndoError};
@@ -66,6 +69,10 @@ pub(super) struct Stamp {
     size: u64,
     changed: i64,
     nanos: i64,
+    #[serde(default)]
+    modified: i64,
+    #[serde(default)]
+    modified_nanos: i64,
 }
 
 impl From<Stat> for Stamp {
@@ -78,6 +85,8 @@ impl From<Stat> for Stamp {
             size: s.st_size as u64,
             changed: s.st_ctime as i64,
             nanos: s.st_ctime_nsec as i64,
+            modified: s.st_mtime as i64,
+            modified_nanos: s.st_mtime_nsec as i64,
         }
     }
 }
@@ -353,6 +362,9 @@ impl Workspace {
             .iter()
             .map(|o| RelPath::from_bytes(o.path.as_bytes()))
             .collect::<Result<_, _>>()?;
+        for rel in &omitted {
+            dirs.extend(rel.ancestors());
+        }
         let mut kept = Vec::new();
         for o in &scan.oversized {
             let rel = RelPath::from_bytes(o.path.as_bytes())?;
@@ -375,9 +387,6 @@ impl Workspace {
                 )));
             }
         }
-        for rel in &omitted {
-            scan.protected_dirs.extend(rel.ancestors());
-        }
 
         // A byte-exact miss can still resolve on a case- or normalization-insensitive volume.
         // Check each reachable destination against the captured identity before any cleanup.
@@ -394,7 +403,7 @@ impl Workspace {
 
         // Children sort after their parent. Remove leaves first; never recurse into a name
         // discovered after the recovery snapshot.
-        let mut remove = Vec::new();
+        let mut remove = BTreeSet::new();
         for (rel, s) in &scan.seen {
             let keep = match s.kind() {
                 FileType::Directory => dirs.contains(rel) || scan.protected_dirs.contains(rel),
@@ -405,63 +414,97 @@ impl Workspace {
                 _ => false,
             };
             if !keep {
-                remove.push(rel.clone());
+                remove.insert(rel.clone());
             }
         }
-        for rel in remove.into_iter().rev() {
-            let dir = self.parent(&rel, &scan)?;
-            let s = scan.seen[&rel];
-            verify(&dir, leaf(&rel), Some(s))?;
-            let flags = if s.kind() == FileType::Directory {
-                AtFlags::REMOVEDIR
-            } else {
-                AtFlags::empty()
-            };
-            // A read-only directory scheduled for deletion may need owner write access.
-            // Reinstate its mode immediately, including when a later removal fails.
-            let mode = Stamp::for_file(&dir)?.mode & 0o7777;
-            let change_mode = mode & 0o300 != 0o300
-                && rel
-                    .ancestors()
-                    .last()
-                    .is_some_and(|p| !dirs.contains(p) && !scan.protected_dirs.contains(p));
-            if change_mode {
-                at::fchmod(&dir, Mode::from_raw_mode((mode | 0o300) as _))?;
-            }
-            let removed = unlinkat(&dir, leaf(&rel), flags);
-            if change_mode {
-                at::fchmod(&dir, Mode::from_raw_mode(mode as _))?;
-            }
-            removed?;
-            scan.seen.remove(&rel);
-        }
-        for rel in dirs {
-            let dir = self.parent(&rel, &scan)?;
-            verify(&dir, leaf(&rel), scan.seen.get(&rel).copied())?;
-            if !scan.seen.contains_key(&rel) {
-                mkdirat(&dir, leaf(&rel), Mode::RWXU)?;
-                let child = directory(&dir, leaf(&rel))?;
-                scan.seen.insert(rel, Stamp::for_file(&child)?);
-                if let Some(pins) = &mut scan.pinned_dirs {
-                    pins.push(child);
+        // A cross-parent directory move may require write access to change "..".
+        // Refuse the whole plan before removing any unrelated document.
+        #[cfg(target_os = "linux")]
+        for rel in &remove {
+            if scan.seen[rel].kind() == FileType::Directory {
+                let parent = self.parent(rel, &scan)?;
+                let dir = directory(&parent, leaf(rel))?;
+                if let Err(err) = at::accessat(&dir, ".", at::Access::WRITE_OK, AtFlags::EACCESS) {
+                    return Err(UndoError::UnsafeFolder(format!(
+                        "cannot safely move directory {} into private undo storage ({err})",
+                        rel.display_lossy()
+                    )));
                 }
             }
         }
-        for (rel, entry) in files {
-            let dir = self.parent(&rel, &scan)?;
-            let expected = scan.seen.get(&rel).copied();
-            verify(&dir, leaf(&rel), expected)?;
-            if scan.entries.get(&rel) == Some(&entry) {
-                continue;
-            }
-            let temp = Temporary::create(&dir, leaf(&rel), store, &entry, expected, max)?;
-            let parent = self.parent(&rel, &scan)?;
-            if !Stamp::for_file(&dir)?.same_dir(Stamp::for_file(&parent)?) {
-                return Err(changed());
-            }
-            verify(&dir, leaf(&rel), expected)?;
-            temp.install(leaf(&rel))?;
-        }
+        let roots: Vec<_> = remove
+            .iter()
+            .filter(|rel| !rel.ancestors().iter().any(|a| remove.contains(a)))
+            .cloned()
+            .collect();
+
+        // Restrict only this scoped worker. The caller still needs access to its store.
+        let private = PrivateStage::new(store)?;
+        let result = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut mutation = Mutation::new(&private, &self.root)?;
+                    for rel in roots
+                        .iter()
+                        .chain(dirs.iter().filter(|r| {
+                            !scan
+                                .seen
+                                .get(r)
+                                .is_some_and(|s| s.kind() == FileType::Directory)
+                        }))
+                        .chain(
+                            files
+                                .iter()
+                                .filter(|(r, e)| scan.entries.get(r) != Some(e))
+                                .map(|(r, _)| r),
+                        )
+                    {
+                        mutation.require_parent(rel)?;
+                    }
+                    for rel in roots {
+                        let parent = self.parent(&rel, &scan)?;
+                        mutation.remove(&parent, &rel, &mut scan, &remove)?;
+                    }
+                    for rel in dirs {
+                        let dir = self.parent(&rel, &scan)?;
+                        verify(&dir, leaf(&rel), scan.seen.get(&rel).copied())?;
+                        if !scan.seen.contains_key(&rel) {
+                            let child = mutation.install_directory(&dir, leaf(&rel))?;
+                            scan.seen.insert(rel, Stamp::for_file(&child)?);
+                            if let Some(pins) = &mut scan.pinned_dirs {
+                                pins.push(child);
+                            }
+                        }
+                    }
+                    for (rel, entry) in files {
+                        let dir = self.parent(&rel, &scan)?;
+                        let expected = mutation.expected(&scan, &rel);
+                        verify(&dir, leaf(&rel), expected)?;
+                        if scan.entries.get(&rel) == Some(&entry) {
+                            continue;
+                        }
+                        let temp = Temporary::create(
+                            &mutation.stage,
+                            leaf(&rel),
+                            store,
+                            &entry,
+                            expected,
+                            max,
+                        )?;
+                        // Finish reading and setting permissions in private storage before publishing.
+                        let parent = self.parent(&rel, &scan)?;
+                        verify(&parent, leaf(&rel), expected)?;
+                        if expected.is_some() {
+                            mutation.remove(&parent, &rel, &mut scan, &remove)?;
+                        }
+                        temp.install(&parent, leaf(&rel))?;
+                    }
+                    Ok::<_, UndoError>(())
+                })
+                .join()
+        })
+        .unwrap_or_else(|_| Err(changed()));
+        private.finish(result)?;
         self.verify_root()?;
         Ok(kept)
     }
@@ -474,15 +517,15 @@ fn leaf(rel: &RelPath) -> &OsStr {
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// A temp is unlinked only if the name still identifies the inode we created.
-struct Temporary<'a> {
-    dir: &'a File,
+struct Temporary {
+    dir: File,
     name: String,
     id: Stamp,
 }
 
-impl<'a> Temporary<'a> {
+impl Temporary {
     fn create(
-        dir: &'a File,
+        dir: &File,
         destination: &OsStr,
         store: &Path,
         entry: &TreeEntry,
@@ -541,7 +584,11 @@ impl<'a> Temporary<'a> {
                 Some(f) => Stamp::for_file(f)?,
                 None => stamp(dir, name.as_ref())?.ok_or_else(changed)?,
             };
-            let temp = Self { dir, name, id };
+            let temp = Self {
+                dir: dir.try_clone()?,
+                name,
+                id,
+            };
             if let Some(file) = file {
                 git_store::stream_blob(store, &entry.oid, file.try_clone()?, max)?;
                 // A new inode cannot inherit the destination's ACL safely. Restore at most
@@ -560,25 +607,25 @@ impl<'a> Temporary<'a> {
     }
 
     fn still_owned(&self) -> bool {
-        stamp(self.dir, self.name.as_ref())
+        stamp(&self.dir, self.name.as_ref())
             .ok()
             .flatten()
             .is_some_and(|s| s.dev == self.id.dev && s.ino == self.id.ino)
     }
 
-    fn install(self, name: &OsStr) -> Result<(), UndoError> {
+    fn install(self, parent: &File, name: &OsStr) -> Result<(), UndoError> {
         if !self.still_owned() {
             return Err(changed());
         }
-        renameat(self.dir, self.name.as_str(), self.dir, name)?;
+        move_exclusive(&self.dir, self.name.as_ref(), parent, name)?;
         Ok(())
     }
 }
 
-impl Drop for Temporary<'_> {
+impl Drop for Temporary {
     fn drop(&mut self) {
         if self.still_owned() {
-            let _ = unlinkat(self.dir, self.name.as_str(), AtFlags::empty());
+            let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
         }
     }
 }

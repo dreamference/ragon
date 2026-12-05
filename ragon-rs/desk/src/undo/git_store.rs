@@ -387,6 +387,10 @@ fn git_command(store_dir: &Path, args: &[&str]) -> Command {
         "-c",
         "core.sharedRepository=0600",
         "-c",
+        "core.fsync=all",
+        "-c",
+        "core.fsyncMethod=fsync",
+        "-c",
         "core.autocrlf=false",
         "-c",
         "core.safecrlf=false",
@@ -531,6 +535,41 @@ pub(super) fn write_snapshot_tree(
     let ref_name = snapshot_ref(id);
     run_git_checked(store_dir, &["update-ref", &ref_name, &tree], &[])?;
     Ok(tree)
+}
+
+/// Git syncs newly written object data, but may reuse loose objects from an older
+/// store. Flush those files and their directory entries before publishing a recovery ID.
+pub(super) fn sync_recovery(store: &Path, id: u64) -> Result<(), UndoError> {
+    fn sync_objects(path: &Path) -> Result<(), UndoError> {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                sync_objects(&entry.path())?;
+            } else if kind.is_file() {
+                File::open(entry.path())?.sync_all()?;
+            } else {
+                return Err(UndoError::UnsafeStore("unexpected entry in Git object store".into()));
+            }
+        }
+        File::open(path)?.sync_all()?;
+        Ok(())
+    }
+
+    sync_objects(&store.join("objects"))?;
+    let reference = store.join(snapshot_ref(id));
+    match File::open(&reference) {
+        Ok(file) => file.sync_all()?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            run_git_checked(store, &["show-ref", "--verify", &snapshot_ref(id)], &[])?;
+            File::open(store.join("packed-refs"))?.sync_all()?;
+        }
+        Err(err) => return Err(err.into()),
+    }
+    for dir in ["refs/snapshots", "refs", "."] {
+        File::open(store.join(dir))?.sync_all()?;
+    }
+    Ok(())
 }
 
 pub(crate) fn snapshot_ref(id: u64) -> String {

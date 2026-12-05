@@ -920,7 +920,7 @@ fn task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals() {
 
 #[test]
 fn oversized_replacement_is_refused_before_any_cleanup() {
-    for old_kind in ["regular", "parent", "directory", "link"] {
+    for old_kind in ["regular", "parent", "directory", "omission-only", "link"] {
         let fx = Fixture::new();
         let store = SnapshotStore::open_with_limits(
             &fx.ragon_home,
@@ -934,12 +934,16 @@ fn oversized_replacement_is_refused_before_any_cleanup() {
         let doc = fx.folder.join("document");
         match old_kind {
             "directory" => fs::create_dir(&doc).unwrap(),
+            "omission-only" => {
+                fs::create_dir_all(doc.join("nested")).unwrap();
+                fs::write(doc.join("nested/large"), b"omitted document").unwrap();
+            }
             "link" => std::os::unix::fs::symlink("old", &doc).unwrap(),
             _ => fs::write(&doc, b"old").unwrap(),
         }
         let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
-        if old_kind == "directory" {
-            fs::remove_dir(&doc).unwrap();
+        if matches!(old_kind, "directory" | "omission-only") {
+            fs::remove_dir_all(&doc).unwrap();
         } else {
             fs::remove_file(&doc).unwrap();
         }
@@ -958,6 +962,30 @@ fn oversized_replacement_is_refused_before_any_cleanup() {
         assert_eq!(fs::read(&large).unwrap(), b"grown document");
         assert_eq!(fs::read(fx.folder.join("another")).unwrap(), b"keep");
     }
+}
+
+#[test]
+fn recovery_barrier_failure_preserves_metadata_and_live_documents() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let doc = fx.folder.join("document");
+    fs::write(&doc, b"before").unwrap();
+    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
+    fs::write(&doc, b"present").unwrap();
+    let metadata = store.store_dir().join(METADATA_FILE);
+    let initial = fs::read(&metadata).unwrap();
+    let unexpected = store.store_dir().join("objects/pack/unexpected");
+    std::os::unix::fs::symlink("missing", &unexpected).unwrap();
+    assert!(matches!(store.undo_at(UndoTarget::Change(target), 2), Err(UndoError::UnsafeStore(_))));
+    assert!(git_store::tree_exists(store.store_dir(), target + 1));
+    assert_eq!(fs::read(&metadata).unwrap(), initial);
+    assert_eq!(fs::read(&doc).unwrap(), b"present");
+
+    fs::remove_file(unexpected).unwrap();
+    let recovery = store.undo_at(UndoTarget::Change(target), 3).unwrap().saved_present;
+    assert_eq!(recovery.id, target + 1);
+    fx.store().undo_at(UndoTarget::Change(recovery.id), 4).unwrap();
+    assert_eq!(fs::read(doc).unwrap(), b"present");
 }
 
 #[test]
@@ -996,6 +1024,56 @@ fn reopen_selects_recovery_after_a_late_blob_read_error() {
     assert!(restored.saved_present.id > recovery.id);
     assert_eq!(fs::read(doc).unwrap(), b"present");
     assert_eq!(fs::read(draft).unwrap(), b"recover me");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_directory_move_is_detected_before_other_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = Fixture::new();
+    let store = fx.store();
+    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
+    let unrelated = fx.folder.join("a-live-document");
+    let locked = fx.folder.join("z-read-only");
+    fs::write(&unrelated, b"preserve on refusal").unwrap();
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("child"), b"keep").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let movable = rustix::fs::accessat(
+        rustix::fs::CWD, &locked, rustix::fs::Access::WRITE_OK, rustix::fs::AtFlags::EACCESS,
+    ).is_ok();
+    let result = store.undo_at(UndoTarget::Change(target), 2);
+    if !movable {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(result, Err(UndoError::UnsafeFolder(_))));
+        assert_eq!(fs::read(unrelated).unwrap(), b"preserve on refusal");
+        assert_eq!(fs::read(locked.join("child")).unwrap(), b"keep");
+    } else {
+        result.unwrap();
+        assert!(!unrelated.exists());
+        assert!(!locked.exists());
+    }
+}
+
+#[test]
+fn surplus_hardlinks_are_removed_without_losing_surviving_document_bytes() {
+    let fx = Fixture::new();
+    let store = fx.store();
+    let doc = fx.folder.join("document");
+    fs::write(&doc, b"keep").unwrap();
+    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
+    let section = fx.folder.join("surplus");
+    fs::create_dir(&section).unwrap();
+    let first = section.join("first");
+    let second = fx.folder.join("second");
+    fs::hard_link(&doc, &first).unwrap();
+    fs::hard_link(&doc, &second).unwrap();
+    store.undo_at(UndoTarget::Change(target), 2).unwrap();
+    assert!(!section.exists());
+    assert!(!second.exists());
+    assert_eq!(fs::read(&doc).unwrap(), b"keep");
+    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&fs::metadata(doc).unwrap()), 1);
 }
 
 #[test]
