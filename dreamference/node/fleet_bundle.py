@@ -278,9 +278,7 @@ class FleetBundle:
         target_sums = (bundle / f"ragon-{target}.sha256sums").read_bytes()
         for sibling_name in ("ragon-automation-run-one", "ragon-automations"):
             sibling_asset = f"{sibling_name}-{target}.gz"
-            sibling_pattern = (
-                rb"^\S+[ \t]+\*?" + re.escape(sibling_asset.encode()) + rb"[ \t]*\r?$"
-            )
+            sibling_pattern = rb"^\S+[ \t]+\*?" + re.escape(sibling_asset.encode()) + rb"[ \t]*\r?$"
             if (
                 re.search(sibling_pattern, manifest, re.MULTILINE) is not None
                 or re.search(sibling_pattern, target_sums, re.MULTILINE) is not None
