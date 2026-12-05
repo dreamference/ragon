@@ -2043,15 +2043,20 @@ def test_forge_structured_reads_scrub_secrets_and_preserve_password_and_platform
         assert marker not in combined
 
 
-def test_forge_mirror_projection_password_gate_and_platform_refusals(monkeypatch):
+def test_forge_mirror_projection_password_gate_and_platform_refusals(tmp_path, monkeypatch):
     from dreamference.forge.forge_backup import ForgeBackup
     from dreamference.forge.forge_container import ForgeContainer
+    from dreamference.forge.forge_phone import ForgePhone
     from dreamference.forge.forge_repositories import ForgeRepositories
     from dreamference.forge.forge_service import ForgeService
     from dreamference.forge.forge_settings import ForgeSettings
+    from dreamference.node.node_identity import NodeIdentity
 
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     ForgeSettings.set_enabled(True)
     ForgeSettings.update_state(role="mirror", record_name="gx10-1a2b")
+    ForgeSettings.write_secret("record-mirror-token", "mirror-token-secret-777")
+    ForgePhone.write_token("phone-token-secret-888")
     received = ForgeBackup.received_dir() / "forge-20261204-063000"
     received.mkdir(parents=True)
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-b"))
@@ -2066,6 +2071,26 @@ def test_forge_mirror_projection_password_gate_and_platform_refusals(monkeypatch
     assert mirror_status["fields"]["recordName"] == "gx10-1a2b"
     assert mirror_status["fields"]["githubMirror"] is None
     assert mirror_status["fields"]["backup"]["latestHeld"] == "forge-20261204-063000"
+    mirror_dumped = json.dumps(mirror_status)
+    assert "mirror-token-secret-777" not in mirror_dumped
+    assert "phone-token-secret-888" not in mirror_dumped
+
+    def _echoing_node_id(cls) -> str:
+        print("probe mirror-token-secret-777 phone-token-secret-888")
+        return "mirror-token-secret-777.phone-token-secret-888"
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(_echoing_node_id))
+    scrubbed_status = AdminRunner.run(
+        {"action": "forge.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert scrubbed_status["ok"] is True
+    assert scrubbed_status["fields"]["role"] == "mirror"
+    assert scrubbed_status["fields"]["nodeId"] == "<secret>.<secret>"
+    assert scrubbed_status["log"] == ["probe <secret> <secret>"]
+    scrubbed_dumped = json.dumps(scrubbed_status)
+    assert "mirror-token-secret-777" not in scrubbed_dumped
+    assert "phone-token-secret-888" not in scrubbed_dumped
+    assert "<secret>" in scrubbed_dumped
 
     # forge.password stays behind the one-time secret-output gate; non-Linux platforms refuse greyed.
     pw_out = AdminRunner.run(
@@ -2080,14 +2105,15 @@ def test_forge_mirror_projection_password_gate_and_platform_refusals(monkeypatch
             assert refused["ok"] is False and refused.get("greyed") is True
 
 
-def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(monkeypatch):
+def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(tmp_path, monkeypatch):
     from dreamference.admin.jobs import AdminJobs
-    from dreamference.forge.forge_container import ForgeContainer
-    from dreamference.forge.forge_service import ForgeService
-    from dreamference.forge.forge_settings import ForgeSettings
+    from dreamference.forge import forge_container, forge_phone, forge_service, forge_settings
 
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     node_id, _states, _ = _fake_job_units(monkeypatch, Path.home())
     admin = {"id": "u1", "username": "ana"}
+    forge_settings.ForgeSettings.write_secret("record-mirror-token", "mirror-token-secret-777")
+    forge_phone.ForgePhone.write_token("phone-token-secret-888")
 
     # Platform refusal on job.start creates no job record.
     mac_refused = AdminRunner.run(
@@ -2109,22 +2135,30 @@ def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(monkey
 
     def fake_on(cls, show_password: bool = True) -> int:
         seen_show_password.append(show_password)
-        ForgeSettings.set_enabled(True)
-        ForgeSettings.update_state(role="record")
-        ForgeSettings.write_secret("owner-password", "newly-minted-forge-secret-999")
-        print("raw output with newly-minted-forge-secret-999")
+        forge_settings.ForgeSettings.set_enabled(True)
+        forge_settings.ForgeSettings.update_state(role="record")
+        forge_settings.ForgeSettings.write_secret("owner-password", "newly-minted-forge-secret-999")
+        print(
+            "raw output with newly-minted-forge-secret-999 "
+            "mirror-token-secret-777 phone-token-secret-888"
+        )
         running[0] = True
         return 0
 
     def fake_off(cls) -> int:
-        ForgeSettings.set_enabled(False)
-        print("raw stop output newly-minted-forge-secret-999")
+        forge_settings.ForgeSettings.set_enabled(False)
+        print(
+            "raw stop output newly-minted-forge-secret-999 "
+            "mirror-token-secret-777 phone-token-secret-888"
+        )
         running[0] = False
         return 0
 
-    monkeypatch.setattr(ForgeService, "on", classmethod(fake_on))
-    monkeypatch.setattr(ForgeService, "off", classmethod(fake_off))
-    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: running[0]))
+    monkeypatch.setattr(forge_service.ForgeService, "on", classmethod(fake_on))
+    monkeypatch.setattr(forge_service.ForgeService, "off", classmethod(fake_off))
+    monkeypatch.setattr(
+        forge_container.ForgeContainer, "running", classmethod(lambda cls: running[0])
+    )
 
     on_start = _exec_json(
         {
@@ -2147,8 +2181,6 @@ def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(monkey
         "summary": "Forge is on.",
         "fields": {"state": "on", "enabled": True, "running": True, "role": "record"},
     }
-    assert AdminJobs.read_log(on_job)[0] == ""
-    assert "newly-minted-forge-secret-999" not in json.dumps(on_record)
 
     off_start = _exec_json(
         {
@@ -2170,5 +2202,15 @@ def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(monkey
         "summary": "Forge is off.",
         "fields": {"state": "off", "enabled": False, "running": False, "role": "record"},
     }
-    assert AdminJobs.read_log(off_job)[0] == ""
-    assert "newly-minted-forge-secret-999" not in json.dumps(off_record)
+
+    for job_id, record in ((on_job, on_record), (off_job, off_record)):
+        log_text = AdminJobs.read_log(job_id)[0]
+        assert log_text == ""
+        dumped = json.dumps(record)
+        for secret in (
+            "newly-minted-forge-secret-999",
+            "mirror-token-secret-777",
+            "phone-token-secret-888",
+        ):
+            assert secret not in dumped
+            assert secret not in log_text
