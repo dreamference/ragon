@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.admin.backup_error import BackupError
 from dreamference.config.file_lock import FileLock
+from dreamference.config.unit_log_directives import UnitLogDirectives
 
 if TYPE_CHECKING:
     from dreamference.admin.fleet_transport import FleetTransport
@@ -1054,8 +1055,9 @@ class AdminBackups:
             "[Service]\nType=oneshot\n"
             f"ExecStart={exe} -m dreamference.admin.backups\n"
             "MemoryMax=512M\nMemorySwapMax=0\nNice=10\n"
+            "LimitCORE=0\n"
         )
-        return timer, service
+        return timer, UnitLogDirectives.inject(service, "admin")
 
     @classmethod
     def run_systemctl(cls, arguments: Sequence[str]) -> int:
