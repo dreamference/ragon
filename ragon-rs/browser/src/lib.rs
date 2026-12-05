@@ -10,7 +10,7 @@ pub mod snapshot;
 pub mod tools;
 
 #[cfg(unix)]
-mod turn;
+pub mod turn;
 
 #[cfg(unix)]
 pub use turn::CHANNEL_ENV;

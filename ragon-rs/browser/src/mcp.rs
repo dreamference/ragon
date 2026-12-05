@@ -59,28 +59,72 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
-/// The protocol loop with browser use enabled, for in-memory clients.
-pub fn run(input: impl BufRead, output: impl Write) -> io::Result<()> {
+const SCOPE_REQUIRED: &str = "browser tools require a live Codex turn";
+
+/// The protocol loop used by the browser process.
+pub fn run(input: impl BufRead, output: impl Write) -> std::io::Result<()> {
     run_with_feature(input, output, || Ok(true))
 }
 
 fn run_with_feature(
     input: impl BufRead,
-    mut output: impl Write,
+    output: impl Write,
     enabled: impl Fn() -> io::Result<bool>,
 ) -> io::Result<()> {
     #[cfg(unix)]
-    let mut turns = turn::Session::new(std::env::var(turn::CHANNEL_ENV).ok());
+    return run_with_feature_and_dispatcher(
+        input,
+        output,
+        std::env::var(turn::CHANNEL_ENV).ok(),
+        enabled,
+        |name, _arguments, _turn| format!("{name} is not implemented yet."),
+    );
+
+    #[cfg(not(unix))]
+    run_messages(input, output, enabled, |_, _| SCOPE_REQUIRED.into())
+}
+
+/// Dispatches managed browser calls with an owned lifecycle independent of stdio.
+#[cfg(unix)]
+pub fn run_with_dispatcher(
+    input: impl BufRead,
+    output: impl Write,
+    channel: Option<String>,
+    dispatch: impl FnMut(&str, &Value, std::sync::Arc<turn::TurnLifecycle>) -> String,
+) -> io::Result<()> {
+    run_with_feature_and_dispatcher(input, output, channel, || Ok(true), dispatch)
+}
+
+#[cfg(unix)]
+fn run_with_feature_and_dispatcher(
+    input: impl BufRead,
+    output: impl Write,
+    channel: Option<String>,
+    enabled: impl Fn() -> io::Result<bool>,
+    mut dispatch: impl FnMut(&str, &Value, std::sync::Arc<turn::TurnLifecycle>) -> String,
+) -> std::io::Result<()> {
+    let mut turns = turn::Session::new(channel);
+    run_messages(input, output, enabled, |name, params| {
+        match turns.before_call(params) {
+            Ok(turn) => dispatch(name, &params["arguments"], turn),
+            Err(_) => SCOPE_REQUIRED.into(),
+        }
+    })
+}
+
+fn run_messages(
+    input: impl BufRead,
+    mut output: impl Write,
+    enabled: impl Fn() -> io::Result<bool>,
+    mut dispatch: impl FnMut(&str, &Value) -> String,
+) -> std::io::Result<()> {
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            #[cfg(unix)]
-            Ok(message) => handle_with_feature(&message, &enabled, |params| turns.before_call(params)),
-            #[cfg(not(unix))]
-            Ok(message) => handle_with_feature(&message, &enabled, |_| Ok(())),
+            Ok(message) => handle_with(&message, &enabled, &mut dispatch),
             Err(_) => Some(
                 json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}),
             ),
@@ -95,16 +139,19 @@ fn run_with_feature(
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &Value) -> Option<Value> {
-    handle_with_feature(message, &|| Ok(true), |_| Ok(()))
+    handle_with(message, &|| Ok(true), |_, _| SCOPE_REQUIRED.into())
 }
 
-fn handle_with_feature(
+fn handle_with(
     message: &Value,
     enabled: &impl Fn() -> io::Result<bool>,
-    before_call: impl FnOnce(&Value) -> io::Result<()>,
+    dispatch: impl FnOnce(&str, &Value) -> String,
 ) -> Option<Value> {
     let id = message.get("id")?.clone();
-    let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let feature = if matches!(method, "tools/list" | "tools/call") {
         enabled()
@@ -112,20 +159,30 @@ fn handle_with_feature(
         Ok(true)
     };
     let result: Result<Value, Value> = match (method, feature) {
-        (_, Err(_)) => Err(json!({"code": -32603, "message": "could not read browser configuration"})),
+        (_, Err(_)) => {
+            Err(json!({"code": -32603, "message": "could not read browser configuration"}))
+        }
         ("tools/list", Ok(false)) => Ok(json!({"tools": []})),
-        ("tools/call", Ok(false)) => Err(json!({"code": -32602, "message": "browser use is disabled"})),
+        ("tools/call", Ok(false)) => {
+            Err(json!({"code": -32602, "message": "browser use is disabled"}))
+        }
         ("initialize", Ok(true)) => Ok(json!({
             "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "ragon-browser", "version": env!("CARGO_PKG_VERSION")},
         })),
         ("ping", Ok(true)) => Ok(json!({})),
-        ("tools/list", Ok(true)) => Ok(json!({"tools": tools::all().iter().map(tools::Tool::to_json).collect::<Vec<_>>()})),
+        ("tools/list", Ok(true)) => {
+            Ok(json!({"tools": tools::all().iter().map(tools::Tool::to_json).collect::<Vec<_>>()}))
+        }
         ("tools/call", Ok(true)) => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             if tools::all().iter().any(|t| t.name == name) {
-                Ok(json!({"isError": true, "content": [{"type": "text", "text": format!("{name} is not implemented yet.")}]}))
+                let text = dispatch(name, &params);
+                Ok(json!({"isError": true, "content": [{"type": "text", "text": text}]}))
             } else {
                 Err(json!({"code": -32602, "message": format!("unknown tool: {name}")}))
             }
@@ -146,7 +203,11 @@ mod tests {
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
         let mut out = Vec::new();
         run(input.as_bytes(), &mut out).unwrap();
-        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     }
 
     #[test]
@@ -163,13 +224,19 @@ mod tests {
     }
 
     #[test]
-    fn a_call_is_a_not_implemented_error_and_an_unknown_tool_is_a_protocol_error() {
+    fn an_unscoped_call_is_denied_and_an_unknown_tool_is_a_protocol_error() {
         let out = ask(&[
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_open", "arguments": {"url": "https://example.com"}}}),
             json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "nope"}}),
         ]);
         assert_eq!(out[0]["result"]["isError"], true);
-        assert!(out[1]["error"]["message"].as_str().unwrap().contains("unknown tool"));
+        assert_eq!(out[0]["result"]["content"][0]["text"], SCOPE_REQUIRED);
+        assert!(
+            out[1]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("unknown tool")
+        );
     }
 
     #[test]

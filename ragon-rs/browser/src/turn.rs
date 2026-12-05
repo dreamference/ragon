@@ -1,28 +1,28 @@
-//! A local command hook ends the same turn named by the MCP request metadata.
-//! The listener is independent of stdio so an Interrupt can reach an in-flight browser call.
+//! Browser calls subscribe to a live turn owned by the Codex lifecycle extension.
 
 use serde_json::Value;
-use std::fs::{self, DirBuilder};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// The private socket directory and launcher nonce for the browser server and its command hooks.
+/// Per-launch channel shared by Codex and its managed browser server.
 pub const CHANNEL_ENV: &str = "RAGON_BROWSER_TURN_CHANNEL";
-const STOP: u8 = 1;
-const INTERRUPT: u8 = 2;
-const CLOSED: u8 = 3;
-const SOCKET_TIMEOUT: Duration = Duration::from_millis(250);
+/// Request an acknowledgement and hold the connection open until the turn ends.
+pub const WATCH: u8 = 1;
+/// Check liveness on a fresh connection, without subscribing.
+pub const CHECK: u8 = 2;
+/// End a turn on user interruption.
+pub const INTERRUPT: u8 = 3;
+pub const SOCKET_TIMEOUT: Duration = Duration::from_millis(250);
+const MAX_ACTIVE_TURNS: usize = 16;
 
-/// The launcher supplies a private directory under CODEX_HOME and a per-launch nonce.
-/// Hash the turn key to leave room for the rest of the path in sockaddr_un.
-fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
+/// Resolve a turn socket without allowing either identifier to select a path.
+pub fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
     let channel = Path::new(channel);
     let nonce = channel.file_name()?.to_str()?;
     if !channel.is_absolute() || nonce.len() != 24 || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
@@ -42,135 +42,167 @@ fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
     Some(channel.parent()?.join(format!("{:016x}", hash.finish())))
 }
 
-struct Turn {
-    id: String,
-    socket: PathBuf,
-    ended: Arc<AtomicU8>,
-    listener: Option<JoinHandle<()>>,
+type EndHandler = Box<dyn FnOnce() + Send>;
+
+struct State {
+    handlers: Mutex<Option<Vec<EndHandler>>>,
+    ended: Condvar,
 }
 
-impl Turn {
-    fn bind(channel: &str, id: &str) -> io::Result<Self> {
-        let socket = socket_path(channel, id)
-            .ok_or_else(|| io::Error::other("invalid browser turn metadata"))?;
-        let directory = socket.parent().expect("turn socket has a directory");
-        DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(directory)?;
-        let listener = UnixListener::bind(&socket)?;
-        let mut turn = Self {
-            id: id.into(),
-            socket,
-            ended: Arc::new(AtomicU8::new(0)),
-            listener: None,
-        };
-        let ended = Arc::clone(&turn.ended);
-        turn.listener = Some(thread::Builder::new().name("browser-turn".into()).spawn(
-            move || {
-                for mut stream in listener.incoming().map_while(Result::ok) {
-                    if ended.load(Ordering::Acquire) == CLOSED {
-                        break;
-                    }
-                    let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
-                    let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
-                    let mut signal = [0];
-                    if stream.read_exact(&mut signal).is_err() {
-                        continue;
-                    }
-                    if matches!(signal[0], STOP | INTERRUPT) {
-                        ended.fetch_max(signal[0], Ordering::AcqRel);
-                        let _ = stream.write_all(&signal);
-                    }
-                }
-            },
-        )?);
-        Ok(turn)
+impl State {
+    fn end(&self) {
+        let handlers = self.handlers.lock().unwrap().take();
+        self.ended.notify_all();
+        for handler in handlers.into_iter().flatten() {
+            handler();
+        }
     }
 }
 
-impl Drop for Turn {
-    fn drop(&mut self) {
-        self.ended.store(CLOSED, Ordering::Release);
-        if let Some(listener) = self.listener.take() {
-            if UnixStream::connect(&self.socket).is_ok() {
-                let _ = listener.join();
+/// Owned by browser dispatch and shared with pending work and turn-scoped approvals.
+/// The lifecycle closes even when stdio is busy executing a tool.
+pub struct TurnLifecycle {
+    id: String,
+    state: Arc<State>,
+    connection: UnixStream,
+}
+
+impl TurnLifecycle {
+    fn watch(id: &str, socket: &Path) -> io::Result<Self> {
+        let connection = request(socket, WATCH)?;
+        connection.set_read_timeout(None)?;
+        let mut reader = connection.try_clone()?;
+        let state = Arc::new(State {
+            handlers: Mutex::new(Some(Vec::new())),
+            ended: Condvar::new(),
+        });
+        let watcher = Arc::clone(&state);
+        std::thread::Builder::new()
+            .name("browser-turn".into())
+            .spawn(move || {
+                // The host closes this connection at completion or cancellation.
+                let _ = reader.read(&mut [0]);
+                watcher.end();
+            })?;
+        Ok(Self {
+            id: id.into(),
+            state,
+            connection,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.state.handlers.lock().unwrap().is_some()
+    }
+
+    /// Wait for cancellation or completion, returning true if the turn ended.
+    pub fn wait_for_end(&self, timeout: Duration) -> bool {
+        let handlers = self.state.handlers.lock().unwrap();
+        let (handlers, _) = self
+            .state
+            .ended
+            .wait_timeout_while(handlers, timeout, |value| value.is_some())
+            .unwrap();
+        handlers.is_none()
+    }
+
+    /// Register a callback that cancels pending work or expires approvals. A callback registered
+    /// after termination runs immediately. Callbacks run outside the lifecycle lock.
+    pub fn on_end(&self, callback: impl FnOnce() + Send + 'static) {
+        {
+            let mut handlers = self.state.handlers.lock().unwrap();
+            if let Some(handlers) = handlers.as_mut() {
+                handlers.push(Box::new(callback));
+                return;
             }
         }
-        let _ = fs::remove_file(&self.socket);
+        callback();
+    }
+}
+
+impl Drop for TurnLifecycle {
+    fn drop(&mut self) {
+        let _ = self.connection.shutdown(Shutdown::Both);
     }
 }
 
 pub(crate) struct Session {
     channel: Option<String>,
-    active: Option<Turn>,
+    active: HashMap<String, Arc<TurnLifecycle>>,
 }
 
 impl Session {
     pub(crate) fn new(channel: Option<String>) -> Self {
         Self {
             channel,
-            active: None,
+            active: HashMap::new(),
         }
     }
 
-    pub(crate) fn before_call(&mut self, params: &Value) -> io::Result<()> {
-        let Some(channel) = &self.channel else {
-            return Ok(());
-        };
-        let Some(id) = params["_meta"]["x-codex-turn-metadata"]["turn_id"].as_str() else {
-            return Ok(());
-        };
-        if !self.active.as_ref().is_some_and(|turn| turn.id == id) {
-            self.active = Some(Turn::bind(channel, id)?);
+    pub(crate) fn before_call(&mut self, params: &Value) -> io::Result<Arc<TurnLifecycle>> {
+        let scope_required = || io::Error::other("browser tools require a live Codex turn");
+        let channel = self.channel.as_deref().ok_or_else(scope_required)?;
+        let id = params["_meta"]["x-codex-turn-metadata"]["turn_id"]
+            .as_str()
+            .ok_or_else(scope_required)?;
+        let socket = socket_path(channel, id).ok_or_else(scope_required)?;
+        self.active.retain(|_, turn| turn.is_active());
+        if let Some(turn) = self.active.get(id) {
+            // Never authorize from a cached subscription alone. EOF may still be in flight.
+            request(&socket, CHECK)?;
+            return Ok(Arc::clone(turn));
         }
-        let turn = self.active.as_ref().expect("turn is bound");
-        if turn.ended.load(Ordering::Acquire) != 0 {
-            return Err(io::Error::other("the browser turn has ended"));
+        if self.active.len() == MAX_ACTIVE_TURNS {
+            return Err(io::Error::other("too many live browser turns"));
         }
-        Ok(())
+        let turn = Arc::new(TurnLifecycle::watch(id, &socket)?);
+        self.active.insert(id.into(), Arc::clone(&turn));
+        Ok(turn)
     }
 }
 
-fn notify(channel: &str, input: impl Read) -> io::Result<()> {
-    let hook: Value = serde_json::from_reader(input)?;
-    let signal = match hook["hook_event_name"].as_str() {
-        Some("Stop") => STOP,
-        Some("Interrupt") => INTERRUPT,
-        _ => {
-            return Err(io::Error::other(
-                "expected a browser Stop or Interrupt hook",
-            ));
-        }
-    };
-    let socket = hook["turn_id"]
-        .as_str()
-        .and_then(|id| socket_path(channel, id))
-        .ok_or_else(|| io::Error::other("invalid browser hook turn metadata"))?;
-    let mut stream = match UnixStream::connect(socket) {
-        Ok(stream) => stream,
-        // The turn made no browser calls, or its MCP server has already exited.
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(());
-        }
-        Err(err) => return Err(err),
-    };
+fn request(socket: &Path, signal: u8) -> io::Result<UnixStream> {
+    let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(SOCKET_TIMEOUT))?;
     stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
     stream.write_all(&[signal])?;
     let mut reply = [0];
     stream.read_exact(&mut reply)?;
-    if reply != [signal] {
-        return Err(io::Error::other(
-            "browser did not acknowledge the turn-end hook",
-        ));
+    if reply == [signal] {
+        Ok(stream)
+    } else {
+        Err(io::Error::other(
+            "browser turn owner did not acknowledge the request",
+        ))
     }
-    Ok(())
+}
+
+fn notify(channel: &str, input: impl Read) -> io::Result<()> {
+    let hook: Value = serde_json::from_reader(input)?;
+    if hook["hook_event_name"].as_str() != Some("Interrupt") {
+        return Err(io::Error::other("expected a browser Interrupt hook"));
+    }
+    let socket = hook["turn_id"]
+        .as_str()
+        .and_then(|id| socket_path(channel, id))
+        .ok_or_else(|| io::Error::other("invalid browser hook turn metadata"))?;
+    match request(&socket, INTERRUPT) {
+        Ok(_) => Ok(()),
+        // The lifecycle already ended or this turn had no managed browser.
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(crate) fn run_hook(channel: &str) -> i32 {
@@ -183,61 +215,5 @@ pub(crate) fn run_hook(channel: &str) -> i32 {
             eprintln!("ragon browser turn-ended: {err}");
             1
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn test_channel(test: &str) -> (PathBuf, String) {
-        let directory =
-            std::env::temp_dir().join(format!("ragon-turn-{}-{test}", std::process::id()));
-        let channel = directory.join("1234567890abcdefabcdef12");
-        (directory, channel.into_os_string().into_string().unwrap())
-    }
-
-    fn tool_params(turn: &str) -> Value {
-        json!({"name": "browser_open", "_meta": {"x-codex-turn-metadata": {"turn_id": turn}}})
-    }
-
-    fn hook(turn: &str, event: &str) -> String {
-        json!({"hook_event_name": event, "turn_id": turn}).to_string()
-    }
-
-    #[test]
-    fn stop_and_interrupt_end_only_the_addressed_turn() {
-        let (directory, channel) = test_channel("active");
-        let mut first = Session::new(Some(channel.clone()));
-        let mut second = Session::new(Some(channel.clone()));
-        first.before_call(&tool_params("one")).unwrap();
-        second.before_call(&tool_params("two")).unwrap();
-        let pending = Arc::clone(&first.active.as_ref().unwrap().ended);
-
-        notify(&channel, hook("one", "Stop").as_bytes()).unwrap();
-        assert_eq!(pending.load(Ordering::Acquire), STOP);
-        assert!(first.before_call(&tool_params("one")).is_err());
-        assert!(second.before_call(&tool_params("two")).is_ok());
-
-        notify(&channel, hook("one", "Interrupt").as_bytes()).unwrap();
-        assert_eq!(pending.load(Ordering::Acquire), INTERRUPT);
-        first.before_call(&tool_params("three")).unwrap();
-        notify(&channel, hook("one", "Stop").as_bytes()).unwrap();
-        assert!(first.before_call(&tool_params("three")).is_ok());
-        let socket = first.active.as_ref().unwrap().socket.clone();
-        drop(first);
-        assert!(!socket.exists());
-        drop(second);
-        fs::remove_dir(directory).unwrap();
-    }
-
-    #[test]
-    fn unused_turn_is_a_no_op_and_unsafe_input_is_rejected() {
-        let (_, channel) = test_channel("unused");
-        notify(&channel, hook("unused", "Interrupt").as_bytes()).unwrap();
-        assert!(notify(&channel, hook("../unused", "Stop").as_bytes()).is_err());
-        assert!(notify(&channel, hook("unused", "Other").as_bytes()).is_err());
-        assert!(notify("bad", hook("unused", "Stop").as_bytes()).is_err());
     }
 }

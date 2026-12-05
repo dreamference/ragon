@@ -1,0 +1,5 @@
+--- a/codex-rs/codex-mcp/src/runtime.rs
++++ b/codex-rs/codex-mcp/src/runtime.rs
+@@ -654 +654,2 @@
++        anyhow::ensure!(server != "ragon_browser");
+         self.latest_connections()
