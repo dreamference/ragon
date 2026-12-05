@@ -1823,6 +1823,7 @@ class AdminRunner:
     @classmethod
     def _register_forge_secrets(cls) -> None:
         """Registers stored Forge secrets for log/field scrubbing without emitting `once`."""
+        from dreamference.forge.forge_phone import ForgePhone
         from dreamference.forge.forge_settings import ForgeSettings
 
         state = cls._once.get()
@@ -1833,6 +1834,12 @@ class AdminRunner:
             secret = ForgeSettings.read_secret(name)
             if secret:
                 registered.extend(AdminJobs.secret_values(secret))
+        try:
+            phone_secret = ForgePhone.token_path().read_text().strip()
+        except OSError:
+            phone_secret = ""
+        if phone_secret:
+            registered.extend(AdminJobs.secret_values(phone_secret))
 
     @classmethod
     def _forge_backup_fields(cls, role: str | None) -> dict[str, Any]:
