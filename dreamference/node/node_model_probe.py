@@ -1,18 +1,53 @@
 """Publish the model gate's public leaf from a normal, host-key-pinned pairing info exchange."""
 
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 from dreamference.node.node_pairing import NodePairing
 
 MIN_KEY_FIELDS: Final[int] = 3
 MAX_LEAF: Final[int] = 8192
+MAX_PROOF: Final[int] = 16 * 1024
 MAX_PORT: Final[int] = 65535
+
+
+def _read_regular_bytes(path: Path, limit: int) -> bytes | None:
+    """Read at most `limit` bytes from a non-symlink regular file without blocking."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            return None
+        raw = source.read(limit + 1)
+    return raw if len(raw) <= limit else None
+
+
+def _valid_proof_fields(
+    proof: object, node: str, record_stamp: list[int], identity: list[int]
+) -> TypeGuard[dict[str, Any]]:
+    if not isinstance(proof, dict):
+        return False
+    port = proof.get("port")
+    leaf = proof.get("leaf")
+    keys = proof.get("keys")
+    return (
+        proof.get("node") == node
+        and type(port) is int
+        and 1 <= port <= MAX_PORT
+        and isinstance(leaf, str)
+        and 0 < len(leaf) <= MAX_LEAF
+        and proof.get("record") == record_stamp
+        and proof.get("identity") == identity
+        and isinstance(keys, list)
+        and bool(keys)
+        and all(isinstance(item, str) for item in keys)
+    )
 
 
 def _stamp(path: Path) -> list[int]:
@@ -94,6 +129,45 @@ class PairedModelTrust:
         except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
             return None
         return cls(node, generation, identity, keys) if keys else None
+
+    @classmethod
+    def enrolled_port(cls, node: str, record_stamp: list[int]) -> int | None:
+        """Return the enrolled model port when the cached proof matches the current pairing.
+
+        Args:
+            node: Stable paired node ID.
+            record_stamp: Device, inode and ctime stamp of the validated pairing record.
+
+        Returns:
+            The enrolled model gate port, or None when no currently valid proof is cached.
+        """
+        cache = NodePairing.nodes_dir() / "model-probe" / f"{node}.json"
+        try:
+            record_path = NodePairing.record_path(node)
+            identity_path = NodePairing.key_path()
+            known_hosts = NodePairing.known_hosts()
+            before = (
+                _stamp(cache),
+                _stamp(record_path),
+                _stamp(identity_path),
+                _stamp(known_hosts),
+            )
+            raw = _read_regular_bytes(cache, MAX_PROOF) if before[1] == record_stamp else None
+            proof = json.loads(raw) if raw is not None else None
+            if not _valid_proof_fields(proof, node, record_stamp, before[2]):
+                return None
+            pinned = _pinned_keys(NodePairing.host_alias(node))
+            after = (
+                _stamp(cache),
+                _stamp(record_path),
+                _stamp(identity_path),
+                _stamp(known_hosts),
+            )
+            if not pinned or set(proof["keys"]) != set(pinned) or after != before:
+                return None
+            return int(proof["port"])
+        except (OSError, TypeError, ValueError, subprocess.SubprocessError):
+            return None
 
     def info(self, argv: list[str]) -> subprocess.CompletedProcess | None:
         """Authenticate with only the snapshotted host pins and the existing paired identity."""

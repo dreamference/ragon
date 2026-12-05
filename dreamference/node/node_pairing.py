@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -336,8 +337,18 @@ class NodePairing:
         Returns:
             At most one fixed socket or an overlay and a LAN socket per paired ID.
         """
-        records = {
-            node: record for node in node_ids if (record := cls._monitor_record(node)) is not None
+        from dreamference.node.node_model_probe import PairedModelTrust
+
+        loaded = {
+            node: item
+            for node in node_ids
+            if (item := cls._monitor_record_with_stamp(node)) is not None
+        }
+        records = {node: item[0] for node, item in loaded.items()}
+        ports = {
+            node: port
+            for node, (_, stamp) in loaded.items()
+            if (port := PairedModelTrust.enrolled_port(node, stamp)) is not None
         }
         names = {}
         for node, record in records.items():
@@ -347,13 +358,14 @@ class NodePairing:
                 names[node] = name
         overlay = cls._monitor_overlay_peers(set(names.values())) if names else {}
         discover = {node for node, record in records.items() if not record.get("address_fixed")}
-        lan = cls._monitor_lan_sockets(discover) if discover else {}
+        lan = cls._monitor_lan_sockets(discover, ports) if discover else {}
 
         candidates = {}
         for node, record in records.items():
-            fixed = cls._model_socket(record.get("address"), DEFAULT_MODEL_PORT)
+            port = ports.get(node, DEFAULT_MODEL_PORT)
+            fixed = cls._model_socket(record.get("address"), port)
             address = overlay.get(names[node]) if node in names else None
-            preferred = cls._model_socket(address, DEFAULT_MODEL_PORT, overlay=True)
+            preferred = cls._model_socket(address, port, overlay=True)
             endpoints = (
                 (fixed, preferred) if record.get("address_fixed") else (preferred, lan.get(node))
             )
@@ -362,19 +374,39 @@ class NodePairing:
 
     @classmethod
     def _monitor_record(cls, node_id: str) -> dict[str, Any] | None:
+        loaded = cls._monitor_record_with_stamp(node_id)
+        return loaded[0] if loaded is not None else None
+
+    @classmethod
+    def _monitor_record_with_stamp(cls, node_id: str) -> tuple[dict[str, Any], list[int]] | None:
         try:
-            record = json.loads(cls.record_path(node_id).read_text())
+            path = cls.record_path(node_id)
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(path, flags), "r", encoding="utf-8") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    return None
+                record = json.loads(handle.read())
         except (OSError, ValueError):
             return None
         if not isinstance(record, dict) or record.get("node") != node_id or not record.get("name"):
             return None
-        return record
+        return record, [info.st_dev, info.st_ino, info.st_ctime_ns]
 
     @classmethod
-    def _monitor_lan_sockets(cls, node_ids: set[str]) -> dict[str, str]:
+    def _monitor_lan_sockets(
+        cls, node_ids: set[str], ports: dict[str, int] | None = None
+    ) -> dict[str, str]:
         sockets = {}
+        enrolled = ports or {}
         adverts = NodeBrowser.browse(merge=False, local_only=True)
-        for advert in sorted(adverts, key=lambda item: NodeBrowser.rank(item["address"])):
+
+        def _advert_rank(item: dict[str, str]) -> tuple[bool, int]:
+            expected = enrolled.get(item.get("node", ""))
+            mismatch = expected is not None and str(expected) != str(item.get("port", ""))
+            return mismatch, NodeBrowser.rank(item["address"])
+
+        for advert in sorted(adverts, key=_advert_rank):
             node = advert.get("node")
             if node is None or node not in node_ids or node in sockets:
                 continue
