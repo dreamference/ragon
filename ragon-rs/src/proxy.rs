@@ -65,7 +65,7 @@ pub fn direct_client(timeout: std::time::Duration) -> reqwest::Result<reqwest::C
 }
 
 pub(crate) fn direct_client_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
-    let mut builder = reqwest::Client::builder().no_proxy().timeout(timeout);
+    let mut builder = crate::destination::apply(reqwest::Client::builder().no_proxy().timeout(timeout));
     if let Some(bound) = overlay_binding() {
         // A session over the overlay trusts the pin and nothing else, reaches the node at the
         // address the launcher resolved, and follows no redirect (REMOTE_ACCESS §16.4.1).
