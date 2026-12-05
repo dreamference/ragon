@@ -312,6 +312,7 @@ Repeat a task in this repository every night, every week, on chosen weekdays, ev
 | `--every` | Every N nights (1 to 365), counted from the night it is set. |
 | `--monthly` | That day of each month, 1 to 31; in a shorter month, the last. |
 | `--test` | The test command each run uses. |
+| `--best-of` | Attempts per run (1 or more; default: [night] best_of) |
 | `task` | What to do, in words. |
 
 #### `ragon-admin night every list`
@@ -325,6 +326,14 @@ Stop repeating a task (what it already queued stays).
 | Option | Description |
 |---|---|
 | `id` | The repeating task's id (r...) |
+
+#### `ragon-admin night migrate`
+
+Convert Night Shift timer and repeating templates into scheduled automations.
+
+| Option | Description |
+|---|---|
+| `--undo` | Restore templates and timer and pause night automations. |
 
 #### `ragon-admin night archive`
 
