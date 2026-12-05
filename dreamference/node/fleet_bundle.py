@@ -28,7 +28,8 @@ BUNDLE_ROOT: Final[str] = str(Path("~/.cache/dreamference/fleet").expanduser())
 
 # The binaries a node needs, as the release names them; the first two are required. The optional
 # ones are `install.sh`'s list on Linux: the local file index, the Signal bridge's daemon,
-# delegation and the automations runner; a bundle without them would leave a node missing siblings.
+# delegation and the automations runner and CLI; a bundle without them would leave a node missing
+# siblings.
 REQUIRED_BINARIES: Final[tuple[str, ...]] = ("ragon", "codex-code-mode-host")
 OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-search",
@@ -38,6 +39,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-signal",
     "ragon-delegate",
     "ragon-automation-run-one",
+    "ragon-automations",
 )
 
 # The default `--from`: this machine's own build (or, on a release install, its release).
@@ -274,13 +276,16 @@ class FleetBundle:
         # This is a completeness check. The provisioner authenticates the manifest and assets.
         manifest = (bundle / "SHA256SUMS").read_bytes()
         target_sums = (bundle / f"ragon-{target}.sha256sums").read_bytes()
-        runner_asset = f"ragon-automation-run-one-{target}.gz"
-        runner_pattern = rb"^\S+[ \t]+\*?" + re.escape(runner_asset.encode()) + rb"[ \t]*\r?$"
-        if (
-            re.search(runner_pattern, manifest, re.MULTILINE) is not None
-            or re.search(runner_pattern, target_sums, re.MULTILINE) is not None
-        ) and not (bundle / runner_asset).is_file():
-            return False
+        for sibling_name in ("ragon-automation-run-one", "ragon-automations"):
+            sibling_asset = f"{sibling_name}-{target}.gz"
+            sibling_pattern = (
+                rb"^\S+[ \t]+\*?" + re.escape(sibling_asset.encode()) + rb"[ \t]*\r?$"
+            )
+            if (
+                re.search(sibling_pattern, manifest, re.MULTILINE) is not None
+                or re.search(sibling_pattern, target_sums, re.MULTILINE) is not None
+            ) and not (bundle / sibling_asset).is_file():
+                return False
         fit_listed = re.search(rb"^\S+[ \t]+\*?fit\.sh[ \t]*\r?$", manifest, re.MULTILINE)
         return fit_listed is None or (bundle / FIT_SCRIPT).is_file()
 
