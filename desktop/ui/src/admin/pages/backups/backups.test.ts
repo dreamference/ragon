@@ -3,8 +3,9 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { submit } from "../../ActionForm";
 import { mockPrimary, type Action, type AdminTransport, type Request, type Result, type StepUpRequired } from "../../transport";
-import { BackupsView, RestoreSelect } from "./BackupsPage";
+import { BackupsView, RestoreSelect, formatRestoreLabel } from "./BackupsPage";
 import {
+  backupNeedsPassphrase,
   destinationRequest,
   formatUtc,
   nowRequest,
@@ -12,6 +13,7 @@ import {
   parseStatus,
   passphraseProblem,
   readStatus,
+  resolvePickerEntries,
   restoreRequest,
   scheduleRequest,
 } from "./backups";
@@ -159,21 +161,64 @@ describe("T15 backups", () => {
     expect(() => restoreRequest("n", FILE, [])).toThrow();
   });
 
-  it("parses backup entries with createdAt and refuses malformed answers", () => {
+  it("parses backup entries with createdAt, distinguishes verified from unverified, and refuses malformed answers", () => {
     expect(parseStatus({ summary: "" })).toBeUndefined();
     expect(parseStatus({ summary: "", fields: { destination: "a", next: "", fingerprint: "", schedule: { every: "hour", at: "02:30" } } } as Result)).toBeUndefined();
     expect(parseStatus({ summary: "", fields: { destination: "a", next: "", fingerprint: "", backups: [{ file: "bad.bak", createdAt: CREATED_AT }] } } as Result)).toBeUndefined();
     expect(parseStatus({ stepUp: "required", risk: "danger" })).toBeUndefined();
+    const olderFile = "ragon-backup-20261203T090000Z.bak";
+    const olderAt = "2026-12-03T09:00:00Z";
+    const largeFile = "ragon-backup-20261204T093000Z.bak";
+    const largeAt = "2026-12-04T09:30:00Z";
     const parsed = parseStatus({
       summary: "",
-      fields: { destination: "nas", next: "", fingerprint: "abcd", timezone: "UTC", backups: [{ file: FILE, createdAt: CREATED_AT, verified: true }] },
+      fields: {
+        destination: "nas",
+        next: "",
+        fingerprint: "abcd",
+        timezone: "UTC",
+        backups: [
+          { file: FILE, createdAt: CREATED_AT, verified: true },
+          { file: largeFile, createdAt: largeAt, verified: false, needsPassphrase: false },
+          { file: olderFile, createdAt: olderAt, verified: false, needsPassphrase: true },
+        ],
+      },
     } as Result);
-    expect(parsed?.backups).toEqual([{ file: FILE, createdAt: CREATED_AT, verified: true }]);
+    expect(parsed?.backups).toEqual([
+      { file: FILE, createdAt: CREATED_AT, verified: true },
+      { file: largeFile, createdAt: largeAt, verified: false, needsPassphrase: false },
+      { file: olderFile, createdAt: olderAt, verified: false, needsPassphrase: true },
+    ]);
     expect(formatUtc(CREATED_AT)).toBe("2026-12-04 10:00 UTC");
     const selectHtml = render(h(RestoreSelect, { entries: parsed!.backups! }));
-    expect(selectHtml).toContain(`value="${FILE}">2026-12-04 10:00 UTC · ${FILE}</option>`);
+    expect(selectHtml).toContain(`value="${FILE}">2026-12-04 10:00 UTC · ${FILE} (verified)</option>`);
+    expect(selectHtml).toContain(`value="${largeFile}">2026-12-04 09:30 UTC (unverified) · ${largeFile}</option>`);
+    expect(selectHtml).toContain(
+      `value="${olderFile}">2026-12-03 09:00 UTC (unverified; passphrase required) · ${olderFile}</option>`,
+    );
+    expect(formatRestoreLabel({ file: FILE, createdAt: "", verified: false })).toBe(`${FILE} (unverified)`);
+    expect(backupNeedsPassphrase(parsed!.backups![0], "abcd")).toBe(false);
+    expect(backupNeedsPassphrase(parsed!.backups![1], "abcd")).toBe(false);
+    expect(backupNeedsPassphrase(parsed!.backups![2], "abcd")).toBe(true);
+    expect(resolvePickerEntries({ destination: "nas", next: "", fingerprint: "" }, [FILE])).toEqual([
+      { file: FILE, createdAt: "", verified: false, needsPassphrase: true },
+    ]);
     expect(parseNames({ summary: "", fields: { items: ["a/b"] } } as Result)).toBeUndefined();
     expect(parseNames({ summary: "", fields: { items: ["a", "b"] } } as Result)).toEqual(["a", "b"]);
+  });
+
+  it("requires step-up authentication before applying backup.restore, including for passphrase-restored backups", async () => {
+    const { calls, transport } = mockNode();
+    const olderFile = "ragon-backup-20261203T090000Z.bak";
+    const req = restoreRequest(transport.primary, olderFile, [FILE, olderFile], "prior backup passphrase");
+    // Without step-up proof, restore is blocked before applying.
+    expect("stepUp" in await submit(transport, req)).toBe(true);
+    // With step-up proof, restore executes with the passphrase.
+    const res = await submit(transport, req, "the admin password");
+    expect("summary" in res && res.summary).toContain("Restored accounts and settings");
+    const restoreCalls = calls.filter(call => call.action === "backup.restore");
+    expect(restoreCalls).toHaveLength(2);
+    expect(restoreCalls[1].inputs).toEqual({ backup: olderFile, passphrase: "prior backup passphrase" });
   });
 
   it("backs up now using nowRequest (list of nodes and default every node) and shows createdAt in status", async () => {

@@ -15,7 +15,12 @@ export const backupsText = {
   last: "Last result", noLast: "No backup has run yet.", lastOk: "Succeeded", lastFailed: "Failed",
   backUpNow: "Back up now", backUpAll: "Back up every node", running: "Backing up…",
   restore: "Restore", restoreChoose: "Choose a backup", restoreNone: "There is no backup in the destination.",
-  restorePassphrase: "Backup passphrase (only if this node does not hold the key)",
+  verified: "verified",
+  unverified: "unverified",
+  passphraseRequired: "passphrase required",
+  unverifiedNote: "Backups marked unverified have not been checked with this node's held key yet; their timestamp and contents are authenticated before restore applies anything.",
+  restorePassphrase: "Backup passphrase (needed when this node does not hold the backup's key)",
+  passphraseNeeded: "Enter the backup passphrase to restore an unverified backup whose key this node does not hold.",
   restoreButton: "Restore…", restoreEffect: (file: string, node: string) =>
     `${node} will replace its accounts and settings with those in ${file}.`,
   failed: "The action could not be completed.",

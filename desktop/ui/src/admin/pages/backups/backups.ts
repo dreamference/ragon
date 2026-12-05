@@ -7,7 +7,7 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const FILE = /^ragon-backup-\d{8}T\d{6}Z\.bak$/;
 
 export interface LastResult { at: string; ok: boolean; message: string; scheduled?: boolean }
-export interface BackupEntry { file: string; createdAt: string; verified?: boolean }
+export interface BackupEntry { file: string; createdAt: string; verified?: boolean; needsPassphrase?: boolean }
 export interface BackupStatus {
   destination: string;
   schedule?: { every: Every; at: string };
@@ -62,7 +62,9 @@ export function parseStatus(answer: Result | StepUpRequired): BackupStatus | und
       if (!rec || typeof rec.file !== "string" || !FILE.test(rec.file) || typeof rec.createdAt !== "string" || !rec.createdAt) {
         return undefined;
       }
-      backups.push({ file: rec.file, createdAt: rec.createdAt, verified: rec.verified === true });
+      const entry: BackupEntry = { file: rec.file, createdAt: rec.createdAt, verified: rec.verified === true };
+      if (typeof rec.needsPassphrase === "boolean") entry.needsPassphrase = rec.needsPassphrase;
+      backups.push(entry);
     }
   }
   return { destination, schedule, timezone, next, last, fingerprint, backups };
@@ -103,6 +105,20 @@ export function nowRequest(node: string, nodes: readonly string[] = [node]): Req
 export function restoreRequest(node: string, backup: string, names: readonly string[], passphrase?: string): Request {
   if (!names.includes(backup) || !FILE.test(backup)) throw new Error("not a listed backup");
   return { node, action: "backup.restore", inputs: passphrase ? { backup, passphrase } : { backup } };
+}
+
+/** True when restoring `entry` requires typing its passphrase before submitting `backup.restore`. */
+export function backupNeedsPassphrase(entry: BackupEntry | undefined, heldFingerprint: string): boolean {
+  if (!entry) return false;
+  if (typeof entry.needsPassphrase === "boolean") return entry.needsPassphrase;
+  return !entry.verified && !heldFingerprint;
+}
+
+/** Merges `status.backups` with `backup.list` fallback entries as explicitly unverified items when `status.backups` is absent. */
+export function resolvePickerEntries(status: BackupStatus | undefined, pickedFiles: readonly string[]): BackupEntry[] {
+  if (status?.backups !== undefined) return [...status.backups];
+  const valid = pickedFiles.filter(file => FILE.test(file));
+  return valid.map(file => ({ file, createdAt: "", verified: false, needsPassphrase: !status?.fingerprint }));
 }
 
 export async function readStatus(transport: AdminTransport, node: string): Promise<BackupStatus | undefined> {

@@ -3,6 +3,7 @@ import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
 import { backupsText as text } from "./english";
 import {
+  backupNeedsPassphrase,
   destinationRequest,
   everyChoices,
   formatUtc,
@@ -10,6 +11,7 @@ import {
   parseNames,
   passphraseProblem,
   readStatus,
+  resolvePickerEntries,
   restoreRequest,
   scheduleRequest,
   type BackupEntry,
@@ -30,12 +32,25 @@ export function BackupsView({ status, node }: { status: BackupStatus; node: stri
   </section>;
 }
 
-/** Pick list of restorable backups, showing each backup's `createdAt` in UTC beside its file name. */
+/** Formats a backup picker label, distinguishing authenticated (`verified`) from unverified header timestamps. */
+export function formatRestoreLabel(entry: BackupEntry): string {
+  if (!entry.createdAt) {
+    return `${entry.file} (${entry.verified ? text.verified : text.unverified})`;
+  }
+  const when = formatUtc(entry.createdAt);
+  if (entry.verified) {
+    return `${when} · ${entry.file} (${text.verified})`;
+  }
+  const state = entry.needsPassphrase ? `${text.unverified}; ${text.passphraseRequired}` : text.unverified;
+  return `${when} (${state}) · ${entry.file}`;
+}
+
+/** Pick list of restorable backups, showing `createdAt` in UTC and verified vs unverified status. */
 export function RestoreSelect({ entries }: { entries: readonly BackupEntry[] }) {
   return <select name="backup" required defaultValue="">
     <option value="">{text.restoreChoose}</option>
     {entries.map(entry => <option key={entry.file} value={entry.file}>
-      {entry.createdAt ? `${formatUtc(entry.createdAt)} · ${entry.file}` : entry.file}
+      {formatRestoreLabel(entry)}
     </option>)}
   </select>;
 }
@@ -57,8 +72,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     const next = await readStatus(transport, node.id);
     const names = parseNames(await transport.run({ node: node.id, action: "backup.destinations", inputs: { node: node.id } }));
     setPlaces(names ?? []);
-    const fallback = transport.picks(node.id, "backup.list").map(file => ({ file, createdAt: "" }));
-    setEntries(next?.backups ?? fallback);
+    setEntries(resolvePickerEntries(next, transport.picks(node.id, "backup.list")));
     setStatus(next);
   }
   useEffect(() => {
@@ -137,11 +151,20 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     {form("backup.restore") && <form onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
-      try { start("backup.restore", restoreRequest(node.id, String(data.get("backup") ?? ""), files, String(data.get("passphrase") ?? "") || undefined)); }
+      const chosen = String(data.get("backup") ?? "");
+      const selected = entries.find(entry => entry.file === chosen);
+      const passphrase = String(data.get("passphrase") ?? "") || undefined;
+      if (backupNeedsPassphrase(selected, status.fingerprint) && !passphrase) {
+        setProblem(text.passphraseNeeded);
+        return;
+      }
+      setProblem("");
+      try { start("backup.restore", restoreRequest(node.id, chosen, files, passphrase)); }
       catch { setProblem(text.failed); }
     }}>
       <h3>{text.restore}</h3>
       {entries.length === 0 ? <p>{text.restoreNone}</p> : <>
+        {entries.some(entry => !entry.verified) && <p>{text.unverifiedNote}</p>}
         <label><RestoreSelect entries={entries} /></label>
         <label>{text.restorePassphrase} <input name="passphrase" type="password" autoComplete="off" /></label>
         <button disabled={busy}>{text.restoreButton}</button></>}
