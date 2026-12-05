@@ -550,6 +550,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             .context("could not resolve CODEX_HOME")?
             .as_path()
             .to_path_buf();
+        update::reconcile_missing_runner(&codex_home).await;
         ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, configured_vllm_host()).await?;
         std::process::exit(0);
     }
@@ -558,6 +559,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "web"
     {
+        #[cfg(target_os = "linux")]
+        if user_args.get(index + 1).is_some_and(|arg| arg == "serve")
+            && let Ok(codex_home) = codex_utils_home_dir::find_codex_home()
+        {
+            update::reconcile_missing_runner(codex_home.as_path()).await;
+        }
         std::process::exit(web::run_cli(&user_args[index + 1..]).await);
     }
     // `chat` is the messenger bridge: Matrix and Telegram, through `ragon web` (chat.rs;
