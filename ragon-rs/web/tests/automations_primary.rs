@@ -97,6 +97,7 @@ fn write_paired_node_record(primary_home: &Path, member_id: &str) {
 fn standalone_create(id: &str, cwd: &Path, node: Option<&str>) -> Value {
     let mut body = json!({
         "id": id,
+        "kind": "cron",
         "name": format!("Task {id}"),
         "prompt": "check status",
         "status": "ACTIVE",
@@ -145,6 +146,7 @@ fn authed_req(method: &str, uri: &str, cookie: &str, body: Option<Value>) -> Req
 struct RunningOwner {
     port: u16,
     ca_pem: String,
+    codex_home: PathBuf,
     server: Arc<Server>,
     control: Arc<Control>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -196,6 +198,7 @@ async fn spawn_https_owner(root: &Path, node_id: &str, primary_id: &str) -> Runn
     RunningOwner {
         port,
         ca_pem,
+        codex_home: owner_codex,
         server,
         control,
         stop: Some(stop_tx),
@@ -381,7 +384,25 @@ async fn client_primary_owner_https_lifecycle_filters_copied_entries_and_preserv
     assert_eq!(run_res["accepted"], true);
     let run_id = run_res["run_id"].as_str().unwrap();
     assert!(run_id.starts_with("run-"));
-    assert_eq!(owner.control.take_requested(), vec![("srv-task".to_string(), run_id.to_string())]);
+    // Second manual run while the first is queued in `owner.control` relays owner's 409 conflict.
+    let (dup_st, _, dup_res) = call_router(
+        &primary,
+        authed_req(
+            "POST",
+            "/api/automations/owners/node-member/entries/srv-task/run",
+            &client_cookie,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(dup_st, StatusCode::CONFLICT, "{dup_res}");
+    assert!(
+        dup_res["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("already waiting"),
+        "{dup_res}"
+    );
 
     // Primary-local automation with valid ID `owners` coexists with `/owners/<peer>/entries/...`.
     let (st, _, _) = call_router(

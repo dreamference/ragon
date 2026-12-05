@@ -841,26 +841,66 @@ impl ProductionPairedOwners<'_> {
 }
 
 fn verify_node_record(nodes_dir: &Path, owner: &str) -> Result<Option<String>, ApiResponse> {
-    if !crate::policy::admin_node_id(owner) {
+    if owner.is_empty()
+        || owner.len() > 256
+        || matches!(owner, "." | "..")
+        || owner
+            .bytes()
+            .any(|b| matches!(b, b'/' | b'\\' | 0) || b < 0x20 || b == 0x7f)
+    {
         return Ok(None);
     }
-    let path = nodes_dir.join(format!("{owner}.json"));
-    let Some(raw) = read_regular_file(&path, MAX_NODE_RECORD_BYTES, false)
-        .map_err(|_| api_error(503, "paired node record is unreadable"))?
-    else {
-        return Ok(None);
-    };
-    let record: Value =
-        serde_json::from_slice(&raw).map_err(|_| api_error(503, "paired node record is malformed"))?;
-    if record.get("node").and_then(Value::as_str) != Some(owner)
-        || record
+    let record_matches = |record: &Value| {
+        let user_ok = record
             .get("user")
             .and_then(Value::as_str)
-            .is_none_or(|u| u.trim().is_empty())
+            .is_some_and(|u| !u.trim().is_empty());
+        let id_ok = record.get("node").and_then(Value::as_str) == Some(owner)
+            || record.get("name").and_then(Value::as_str) == Some(owner);
+        user_ok && id_ok
+    };
+
+    let direct_path = nodes_dir.join(format!("{owner}.json"));
+    if let Some(raw) = read_regular_file(&direct_path, MAX_NODE_RECORD_BYTES, false)
+        .map_err(|_| api_error(503, "paired node record is unreadable"))?
     {
-        return Err(api_error(503, "paired node record does not match owner"));
+        let record: Value = serde_json::from_slice(&raw)
+            .map_err(|_| api_error(503, "paired node record is malformed"))?;
+        if !record_matches(&record) {
+            return Err(api_error(503, "paired node record does not match owner"));
+        }
+        return Ok(Some(hex_sha256(&raw)));
     }
-    Ok(Some(hex_sha256(&raw)))
+
+    let entries = std::fs::read_dir(nodes_dir)
+        .map_err(|_| api_error(503, "could not read node pairings directory"))?;
+    let mut matches = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| api_error(503, "could not read node pairing entry"))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let path = nodes_dir.join(&name);
+        let Some(raw) = read_regular_file(&path, MAX_NODE_RECORD_BYTES, false)
+            .map_err(|_| api_error(503, "paired node record is unreadable"))?
+        else {
+            continue;
+        };
+        let record: Value = serde_json::from_slice(&raw)
+            .map_err(|_| api_error(503, "paired node record is malformed"))?;
+        if record_matches(&record) {
+            matches.push((name, hex_sha256(&raw)));
+        }
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0));
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(_, digest)] => Ok(Some(digest.clone())),
+        _ => Err(api_error(503, "multiple paired node records match owner")),
+    }
 }
 
 fn fetch_owner_views(pairing: &VerifiedPairing) -> Result<Vec<Value>, OwnerFetchError> {
