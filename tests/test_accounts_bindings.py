@@ -1,13 +1,21 @@
 """Pairing codes, bindings and node registration (AUTH §5.6, §9, §14.1)."""
 
+import argparse
 import contextlib
 import json
+import os
+import subprocess
+import sys
+import tarfile
 import time
 import urllib.parse
+from io import BytesIO
+from pathlib import Path
 
 import pytest
 
 from dreamference.accounts import (
+    AccountsAdmin,
     AccountsBindings,
     AccountsError,
     AccountsJwt,
@@ -352,7 +360,7 @@ def test_profile_denies_binding_revoked_after_caller_lookup(oauth, store, world,
     assert profile["binding_verified"] is False
 
 
-def test_legacy_binding_unbind_retires_credential_and_audits_revoke(tmp_path):
+def test_legacy_binding_unbind_requires_explicit_retirement_before_success(tmp_path):
     db_path = tmp_path / "legacy_unbind.db"
     pre = _CreationBaseAccounts(db_path)
     owner = pre.store.create_user("legacy-owner", "")
@@ -360,6 +368,7 @@ def test_legacy_binding_unbind_retires_credential_and_audits_revoke(tmp_path):
     owner_key = pre.mint_key(owner["username"], "setup")
     other_key = pre.mint_key(other["username"], "setup")
     kind, identity = "signal", "legacy-unbind"
+    name = AccountsBindings.key_name(kind, identity)
     legacy = pre.bind(owner, kind, identity)["key"]
     pre.close()
 
@@ -375,6 +384,20 @@ def test_legacy_binding_unbind_retires_credential_and_audits_revoke(tmp_path):
     assert call(oauth, "DELETE", f"/ragon/v1/bindings/{binding_id}", other_key)[0] == 404
     assert store.verify_key(legacy)["user_id"] == owner["user_id"]
 
+    # Unbind refuses while the unrecorded creation-base credential remains live.
+    audit.clear()
+    status, _, err = call(oauth, "DELETE", f"/ragon/v1/bindings/{binding_id}", owner_key)
+    assert status == 409 and err["error"]["code"] == "binding_conflict"
+    assert "revoke key" in err["error"]["message"] and audit == []
+    assert store.verify_key(legacy)["user_id"] == owner["user_id"]
+    assert len(call(oauth, "GET", "/ragon/v1/bindings", owner_key)[2]["bindings"]) == 1
+
+    # Explicit retirement revokes the legacy bridge key, after which unbind succeeds.
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/keys/{name}", owner_key)[0] == 200
+    assert store.verify_key(legacy) is None
+    assert call(oauth, "GET", me, legacy)[0] == 401
+    assert audit == [f"user={owner['username']} event=revoke client=ragon result=ok"]
+
     audit.clear()
     assert call(oauth, "DELETE", f"/ragon/v1/bindings/{binding_id}", owner_key) == (
         200,
@@ -382,15 +405,10 @@ def test_legacy_binding_unbind_retires_credential_and_audits_revoke(tmp_path):
         {"deleted": True},
     )
     assert call(oauth, "GET", "/ragon/v1/bindings", owner_key)[2]["bindings"] == []
-    assert store.verify_key(legacy) is None
-    assert call(oauth, "GET", me, legacy)[0] == 401
-    assert audit == [
-        f"user={owner['username']} event=revoke client=admin result=ok",
-        f"user={owner['username']} event=unpair client={kind} result=ok",
-    ]
+    assert audit == [f"user={owner['username']} event=unpair client={kind} result=ok"]
 
 
-def test_legacy_binding_rebind_retires_old_credential_with_rollback_safety(tmp_path):
+def test_legacy_binding_rebind_requires_explicit_retirement_with_rollback_safety(tmp_path):
     db_path = tmp_path / "legacy_rebind.db"
     pre = _CreationBaseAccounts(db_path)
     first = pre.store.create_user("legacy-first", "")
@@ -401,6 +419,7 @@ def test_legacy_binding_rebind_retires_old_credential_with_rollback_safety(tmp_p
     name = AccountsBindings.key_name(kind, identity)
     legacy = pre.bind(first, kind, identity)["key"]
     same_identity = "legacy-same"
+    same_name = AccountsBindings.key_name(kind, same_identity)
     same_legacy = pre.bind(first, kind, same_identity)["key"]
     pre.close()
 
@@ -409,34 +428,46 @@ def test_legacy_binding_rebind_retires_old_credential_with_rollback_safety(tmp_p
     signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
     oauth = AccountsOauth(store, signer)
     service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
-    me = "/ragon/v1/users/me"
-    redeem = "/ragon/v1/bindings/redeem"
+    me, redeem = "/ragon/v1/users/me", "/ragon/v1/bindings/redeem"
 
     assert store.verify_key(legacy)["user_id"] == first["user_id"]
-    collision = store.mint_key(second["username"], name)
     _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
     fields = {"code": code["code"], "chat_kind": kind, "chat_identity": identity}
 
+    # Cross-account transfer refuses while first's legacy credential is still live.
+    audit.clear()
+    status, _, err = call(oauth, "POST", redeem, service, fields)
+    assert status == 400 and "revoke key" in err["error"]["message"] and audit == []
+    assert call(oauth, "GET", me, legacy)[2]["binding_verified"] is False
+    assert (
+        store.db.execute(
+            "SELECT consumed FROM pairing_codes WHERE code = ?", (code["code"],)
+        ).fetchone()["consumed"]
+        == 0
+    )
+
+    # Explicit retirement of first's legacy key still rolls back on second's own name collision.
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/keys/{name}", first_key)[0] == 200
+    assert store.verify_key(legacy) is None and call(oauth, "GET", me, legacy)[0] == 401
+    collision = store.mint_key(second["username"], name)
     audit.clear()
     assert call(oauth, "POST", redeem, service, fields)[0] == 400
     assert not any("event=revoke " in line for line in audit)
-    assert store.verify_key(legacy)["user_id"] == first["user_id"]
-    assert call(oauth, "GET", me, legacy)[2]["binding_verified"] is False
     assert call(oauth, "GET", me, collision)[2]["binding_verified"] is False
 
     store.revoke_key(second["username"], name)
     audit.clear()
     status, _, issued = call(oauth, "POST", redeem, service, fields)
-    assert status == 200
-    assert f"user={first['username']} event=revoke client=admin result=ok" in audit
-    assert store.verify_key(legacy) is None
-    assert call(oauth, "GET", me, legacy)[0] == 401
+    assert status == 200 and not any("event=revoke " in line for line in audit)
     profile = call(oauth, "GET", me, issued["key"])[2]
     assert (profile["user_id"], profile["binding_verified"]) == (second["user_id"], True)
 
-    reissued = pair(oauth, first_key, service, kind=kind, identity=same_identity)[2]["key"]
-    assert store.verify_key(same_legacy) is None
-    assert call(oauth, "GET", me, same_legacy)[0] == 401
+    _, _, same_code = call(oauth, "POST", "/ragon/v1/bindings", first_key, {"chat_kind": kind})
+    same_fields = {"code": same_code["code"], "chat_kind": kind, "chat_identity": same_identity}
+    assert call(oauth, "POST", redeem, service, same_fields)[0] == 400
+    store.revoke_key(first["username"], same_name)
+    assert store.verify_key(same_legacy) is None and call(oauth, "GET", me, same_legacy)[0] == 401
+    reissued = call(oauth, "POST", redeem, service, same_fields)[2]["key"]
     assert call(oauth, "GET", me, reissued)[2]["binding_verified"] is True
 
 
@@ -505,8 +536,8 @@ def test_ordinary_same_name_keys_survive_unbind_and_cross_account_rebind(tmp_pat
     assert store.verify_key(scoped, allow_admin=True)["user_id"] == first["user_id"]
 
 
-def test_creation_base_expired_scoped_key_reuse_retires_legacy_bridge_key(tmp_path):
-    """Finding 1: an auto-revoked expired scoped admin key never exempts a genuine legacy bridge key."""
+def test_creation_base_expired_scoped_key_reuse_requires_retirement_before_success(tmp_path):
+    """Expired scoped predecessor release requires explicit retirement before unbind or rebind succeeds."""
     db_path = tmp_path / "f1_expired_scoped.db"
     pre = _CreationBaseAccounts(db_path)
     first = pre.store.create_user("scoped-first", "pw-scoped-1")
@@ -527,26 +558,17 @@ def test_creation_base_expired_scoped_key_reuse_retires_legacy_bridge_key(tmp_pa
         )
         pre.store.db.commit()
 
-    # Also exercise an older non-scoped predecessor on rebind_chat via creation-base same-user re-pair.
     legacy_unbind = pre.bind(first, kind, unbind_chat)["key"]
     older_rebind = pre.bind(first, kind, rebind_chat)["key"]
     legacy_rebind = pre.bind(first, kind, rebind_chat)["key"]
     assert pre.store.verify_key(older_rebind) is None
     for chat, key in ((unbind_chat, legacy_unbind), (rebind_chat, legacy_rebind)):
-        b_created = pre.store.db.execute(
-            "SELECT created FROM bindings WHERE chat_kind = ? AND chat_identity = ?",
-            (kind, chat),
-        ).fetchone()["created"]
-        k_created = pre.store.db.execute(
-            "SELECT created FROM keys WHERE key_hash = ?", (pre.store._hash(key),)
-        ).fetchone()["created"]
-        scoped_revoked = pre.store.db.execute(
-            "SELECT k.revoked FROM keys k JOIN admin_key_expiry a USING (key_hash)"
-            " WHERE k.user_id = ? AND k.key_name = ?",
-            (first["user_id"], AccountsBindings.key_name(kind, chat)),
-        ).fetchone()["revoked"]
-        assert scoped_revoked >= b_created or chat == rebind_chat
-        assert k_created >= b_created
+        row = pre.store.db.execute(
+            "SELECT b.created AS b_ts, k.created AS k_ts FROM bindings b JOIN keys k"
+            " ON k.key_hash = ? WHERE b.chat_kind = ? AND b.chat_identity = ?",
+            (pre.store._hash(key), kind, chat),
+        ).fetchone()
+        assert row["k_ts"] >= row["b_ts"]
     pre.close()
 
     audit = []
@@ -554,25 +576,53 @@ def test_creation_base_expired_scoped_key_reuse_retires_legacy_bridge_key(tmp_pa
     signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
     oauth = AccountsOauth(store, signer)
     service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
-    me = "/ragon/v1/users/me"
+    me, redeem = "/ragon/v1/users/me", "/ragon/v1/bindings/redeem"
 
-    assert store.verify_key(legacy_unbind)["user_id"] == first["user_id"]
     assert call(oauth, "GET", me, legacy_unbind)[2]["binding_verified"] is False
     audit.clear()
     unbind_id = AccountsBindings.binding_id(kind, unbind_chat)
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)[0] == 409
+    assert audit == [] and store.verify_key(legacy_unbind)["user_id"] == first["user_id"]
+    assert (
+        call(
+            oauth,
+            "DELETE",
+            f"/ragon/v1/users/me/keys/{AccountsBindings.key_name(kind, unbind_chat)}",
+            first_key,
+        )[0]
+        == 200
+    )
+    assert (
+        store.verify_key(legacy_unbind) is None and call(oauth, "GET", me, legacy_unbind)[0] == 401
+    )
     assert call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)[0] == 200
-    assert store.verify_key(legacy_unbind) is None
-    assert call(oauth, "GET", me, legacy_unbind)[0] == 401
-    assert f"user={first['username']} event=revoke client=admin result=ok" in audit
 
-    assert store.verify_key(legacy_rebind)["user_id"] == first["user_id"]
     assert call(oauth, "GET", me, legacy_rebind)[2]["binding_verified"] is False
+    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
     audit.clear()
-    status, _, moved = pair(oauth, second_key, service, kind=kind, identity=rebind_chat)
+    assert call(oauth, "POST", redeem, service, fields)[0] == 400
+    assert audit == [] and store.verify_key(legacy_rebind)["user_id"] == first["user_id"]
+    assert (
+        store.db.execute(
+            "SELECT consumed FROM pairing_codes WHERE code = ?", (code["code"],)
+        ).fetchone()["consumed"]
+        == 0
+    )
+    assert (
+        call(
+            oauth,
+            "DELETE",
+            f"/ragon/v1/users/me/keys/{AccountsBindings.key_name(kind, rebind_chat)}",
+            first_key,
+        )[0]
+        == 200
+    )
+    assert (
+        store.verify_key(legacy_rebind) is None and call(oauth, "GET", me, legacy_rebind)[0] == 401
+    )
+    status, _, moved = call(oauth, "POST", redeem, service, fields)
     assert status == 200
-    assert f"user={first['username']} event=revoke client=admin result=ok" in audit
-    assert store.verify_key(legacy_rebind) is None
-    assert call(oauth, "GET", me, legacy_rebind)[0] == 401
     profile = call(oauth, "GET", me, moved["key"])[2]
     assert (profile["user_id"], profile["role"], profile["binding_verified"]) == (
         second["user_id"],
@@ -748,3 +798,447 @@ def test_creation_base_unexpired_scoped_collision_then_remint_fails_closed(tmp_p
     assert status == 409 and err["error"]["code"] == "binding_conflict"
     assert "revoke key" in err["error"]["message"] and audit == []
     assert store.verify_key(amb_key)["user_id"] == first["user_id"]
+
+
+CREATION_BASE_SHA = "e3c08132bd5227117b3eb684db846db3832b4e69"
+
+
+def _cli_args(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    AccountsAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    return parser.parse_args(["user", *argv])
+
+
+def _run_on_creation_base_or_reconstructed(tmp_path: Path, script: str, db_path: Path) -> dict:
+    """Runs `script` against exported creation-base e3c08132 code when in a full git checkout."""
+    repo_root = Path(__file__).resolve().parents[1]
+    has_commit = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{CREATION_BASE_SHA}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    out_json = tmp_path / f"{db_path.stem}.seed.json"
+    base_dir = tmp_path / f"{db_path.stem}_creation_base"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    if has_commit.returncode == 0:
+        archive = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "archive",
+                CREATION_BASE_SHA,
+                "dreamference",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+        with tarfile.open(fileobj=BytesIO(archive)) as tf:
+            tf.extractall(base_dir, filter="data")
+        env = {
+            **os.environ,
+            "HOME": str(tmp_path),
+            "PYTHONPATH": str(base_dir),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        subprocess.run(
+            [sys.executable, "-B", "-c", script, str(base_dir), str(db_path), str(out_json), "1"],
+            check=True,
+            cwd=str(base_dir),
+            env=env,
+        )
+    else:
+        env = {
+            **os.environ,
+            "HOME": str(tmp_path),
+            "PYTHONPATH": str(repo_root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        subprocess.run(
+            [sys.executable, "-B", "-c", script, str(repo_root), str(db_path), str(out_json), "0"],
+            check=True,
+            cwd=str(tmp_path),
+            env=env,
+        )
+    return json.loads(out_json.read_text())
+
+
+def _verify_refusal_and_resolution(
+    oauth: AccountsOauth,
+    audit: list[str],
+    capsys,
+    seeded: dict,
+    service: str,
+    chats: tuple[str, str],
+) -> None:
+    store = oauth.store
+    first, second = seeded["first"], seeded["second"]
+    first_key, second_key = seeded["first_key"], seeded["second_key"]
+    unbind_chat, rebind_chat = chats
+    ord_u, ord_r = seeded["cases"][unbind_chat], seeded["cases"][rebind_chat]
+    kind = "signal"
+    me, redeem = "/ragon/v1/users/me", "/ragon/v1/bindings/redeem"
+    unbind_id = AccountsBindings.binding_id(kind, unbind_chat)
+    unbind_name = AccountsBindings.key_name(kind, unbind_chat)
+    rebind_name = AccountsBindings.key_name(kind, rebind_chat)
+
+    audit.clear()
+    status, _, err = call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)
+    assert status == 409 and err["error"]["code"] == "binding_conflict"
+    assert "revoke key" in err["error"]["message"] and audit == []
+    assert AccountsAdmin.run(_cli_args("unbind", first["username"], kind, unbind_chat), store) == 1
+    capsys.readouterr()
+    assert audit == [] and store.verify_key(ord_u)["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, ord_u)[2]["binding_verified"] is False
+    assert unbind_id in {
+        b["id"] for b in call(oauth, "GET", "/ragon/v1/bindings", first_key)[2]["bindings"]
+    }
+
+    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
+    audit.clear()
+    status, _, err = call(oauth, "POST", redeem, service, fields)
+    assert status == 400 and "revoke key" in err["error"]["message"] and audit == []
+    assert AccountsAdmin.run(_cli_args("bind", second["username"], kind, rebind_chat), store) == 1
+    capsys.readouterr()
+    assert audit == [] and store.verify_key(ord_r)["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, ord_r)[2]["binding_verified"] is False
+    assert (
+        store.db.execute(
+            "SELECT consumed FROM pairing_codes WHERE code = ?", (code["code"],)
+        ).fetchone()["consumed"]
+        == 0
+    )
+
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/keys/{unbind_name}", first_key)[0] == 200
+    _, _, rotated_u = call(
+        oauth, "POST", "/ragon/v1/users/me/keys", first_key, {"name": unbind_name}
+    )
+    audit.clear()
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)[0] == 200
+    assert not any("event=revoke " in line for line in audit)
+    assert call(oauth, "GET", me, rotated_u["key"])[2]["binding_verified"] is False
+
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/keys/{rebind_name}", first_key)[0] == 200
+    _, _, rotated_r = call(
+        oauth, "POST", "/ragon/v1/users/me/keys", first_key, {"name": rebind_name}
+    )
+    audit.clear()
+    status, _, moved = call(oauth, "POST", redeem, service, fields)
+    assert status == 200 and not any("event=revoke " in line for line in audit)
+    assert call(oauth, "GET", me, rotated_r["key"])[2]["binding_verified"] is False
+    moved_profile = call(oauth, "GET", me, moved["key"])[2]
+    assert (moved_profile["user_id"], moved_profile["binding_verified"]) == (
+        second["user_id"],
+        True,
+    )
+
+
+def test_creation_base_interrupted_and_gap_ordinary_mints_fail_closed(tmp_path, capsys):
+    """Interrupted creation-base bind() and gap ordinary mints never revoke ordinary credentials."""
+    db_path = tmp_path / "interrupted_and_gap.db"
+    seed_script = """
+import json, sys, time
+from pathlib import Path
+from dreamference.accounts import AccountsBindings, AccountsError, AccountsJwt, AccountsOauth, AccountsStore
+from dreamference.accounts.accounts_service import AccountsService
+
+root, db_path, out_json, exact_base = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1"
+if exact_base:
+    assert Path(sys.modules[AccountsStore.__module__].__file__).resolve().is_relative_to(root / "dreamference")
+    assert Path(sys.modules[AccountsBindings.__module__].__file__).resolve().is_relative_to(root / "dreamference")
+
+store = AccountsStore(db_path, primary_name="box", audit_sink=lambda _: None)
+if not exact_base:
+    store.db.executescript(
+        "DROP TRIGGER IF EXISTS forget_deleted_binding;"
+        "DROP TRIGGER IF EXISTS forget_updated_binding;"
+        "DROP TRIGGER IF EXISTS revoke_binding_credential;"
+        "DROP TRIGGER IF EXISTS delete_non_binding_key;"
+        "DROP TABLE IF EXISTS binding_credentials;"
+        "DROP TABLE IF EXISTS non_binding_keys;"
+    )
+
+def raw_mint(target_store, username, key_name):
+    if exact_base:
+        return target_store.mint_key(username, key_name)
+    row = target_store._row(username)
+    with target_store.db:
+        return target_store._insert_key(row, key_name, time.time())
+
+def raw_bind(user, kind, identity, mint_fn):
+    if exact_base:
+        bindings = AccountsBindings(store)
+        orig = store.mint_key
+        store.mint_key = mint_fn
+        try:
+            return bindings.bind(user, kind, identity)
+        finally:
+            store.mint_key = orig
+    store.db.execute(
+        "INSERT INTO bindings (chat_kind, chat_identity, user_id, created) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(chat_kind, chat_identity) DO UPDATE SET user_id = excluded.user_id,"
+        " created = excluded.created",
+        (kind, identity, user["user_id"], time.time()),
+    )
+    store.db.commit()
+    mint_fn(user["username"], AccountsBindings.key_name(kind, identity))
+
+first = store.create_user("int-first", "pw-int-1")
+second = store.create_user("int-second", "pw-int-2")
+store.set_role(second["username"], "admin")
+first_key = raw_mint(store, first["username"], "setup")
+second_key = raw_mint(store, second["username"], "setup")
+_, sid = store.open_session(first["username"], "app_EMoamEEZ73f0CkXaXp7hrann", "box")
+
+kind = "signal"
+seeded = {"first": first, "second": second, "first_key": first_key, "second_key": second_key, "cases": {}}
+
+def crash_after_commit(_u, _n, client="admin"):
+    raise RuntimeError("interrupted_after_bindings_commit")
+
+# (a) Interrupted creation-base bind() followed later by ordinary mint_key (CLI and HTTP).
+signer = AccountsJwt(db_path.parent / "base_k.pem", AccountsService.issuer("box"), "node-1", "box")
+for idx, chat in enumerate(("int-unbind", "int-rebind")):
+    try:
+        raw_bind(first, kind, chat, crash_after_commit)
+    except RuntimeError:
+        pass
+    name = AccountsBindings.key_name(kind, chat)
+    if exact_base and idx == 1:
+        base_oauth = AccountsOauth(store, signer)
+        status, _, body = base_oauth.handle(
+            "POST",
+            "/ragon/v1/users/me/keys",
+            {"authorization": f"Bearer {first_key}", "content-type": "application/json"},
+            json.dumps({"name": name}).encode(),
+        )
+        assert status == 200
+        seeded["cases"][chat] = body["key"]
+    else:
+        seeded["cases"][chat] = raw_mint(store, first["username"], name)
+
+# (b) Interrupted creation-base bind() where the subsequent ordinary mint releases an expired scoped predecessor.
+for chat in ("int-exp-unbind", "int-exp-rebind"):
+    name = AccountsBindings.key_name(kind, chat)
+    scoped = store.mint_admin_key(first["user_id"], sid, name, 1)
+    store.db.execute(
+        "UPDATE admin_key_expiry SET expires = ? WHERE key_hash = ?",
+        (time.time() - 5, store._hash(scoped)),
+    )
+    store.db.commit()
+    try:
+        raw_bind(first, kind, chat, crash_after_commit)
+    except RuntimeError:
+        pass
+    seeded["cases"][chat] = raw_mint(store, first["username"], name)
+
+# (c) Concurrent ordinary mint committing in the gap before bind()'s mint_key hits live-name uniqueness.
+peer_store = AccountsStore(db_path, primary_name="box", audit_sink=lambda _: None)
+for chat in ("gap-unbind", "gap-rebind"):
+    name = AccountsBindings.key_name(kind, chat)
+    holder = {}
+    orig_store_mint = store.mint_key
+    def race_mint(username, key_name="default", client="admin"):
+        holder["key"] = raw_mint(peer_store, username, key_name)
+        if exact_base:
+            return orig_store_mint(username, key_name, client=client)
+        return raw_mint(store, username, key_name)
+    try:
+        raw_bind(first, kind, chat, race_mint)
+    except AccountsError:
+        pass
+    else:
+        raise AssertionError("expected live-name collision")
+    seeded["cases"][chat] = holder["key"]
+peer_store.db.close()
+
+tables = {r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+assert "binding_credentials" not in tables and "non_binding_keys" not in tables
+store.db.close()
+out_json.write_text(json.dumps(seeded))
+"""
+    seeded = _run_on_creation_base_or_reconstructed(tmp_path, seed_script, db_path)
+
+    audit: list[str] = []
+    store = AccountsStore(db_path, primary_name="box", audit_sink=audit.append)
+    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = AccountsOauth(store, signer)
+    service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
+
+    for chats in (
+        ("int-unbind", "int-rebind"),
+        ("int-exp-unbind", "int-exp-rebind"),
+        ("gap-unbind", "gap-rebind"),
+    ):
+        _verify_refusal_and_resolution(oauth, audit, capsys, seeded, service, chats)
+
+
+def test_creation_base_same_second_role_loss_revocation_fails_closed(tmp_path, capsys):
+    """Whole-second role-loss revocation in the binding's creation second fails closed."""
+    db_path = tmp_path / "role_loss_same_second.db"
+    seed_script = """
+import json, math, sys, time
+from pathlib import Path
+from dreamference.accounts import AccountsBindings, AccountsError, AccountsStore
+
+root, db_path, out_json, exact_base = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1"
+store = AccountsStore(db_path, primary_name="box", audit_sink=lambda _: None)
+if not exact_base:
+    store.db.executescript(
+        "DROP TRIGGER IF EXISTS forget_deleted_binding;"
+        "DROP TRIGGER IF EXISTS forget_updated_binding;"
+        "DROP TRIGGER IF EXISTS revoke_binding_credential;"
+        "DROP TRIGGER IF EXISTS delete_non_binding_key;"
+        "DROP TABLE IF EXISTS binding_credentials;"
+        "DROP TABLE IF EXISTS non_binding_keys;"
+    )
+
+def raw_mint(username, key_name):
+    if exact_base:
+        return store.mint_key(username, key_name)
+    row = store._row(username)
+    with store.db:
+        return store._insert_key(row, key_name, time.time())
+
+def collide_bind(user, kind, identity):
+    if exact_base:
+        return AccountsBindings(store).bind(user, kind, identity)
+    store.db.execute(
+        "INSERT INTO bindings (chat_kind, chat_identity, user_id, created) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(chat_kind, chat_identity) DO UPDATE SET user_id = excluded.user_id,"
+        " created = excluded.created",
+        (kind, identity, user["user_id"], time.time()),
+    )
+    store.db.commit()
+    raw_mint(user["username"], AccountsBindings.key_name(kind, identity))
+
+anchor = store.create_user("role-anchor", "pw-anchor")
+first = store.create_user("role-first", "pw-first")
+second = store.create_user("role-second", "pw-second")
+store.set_role(first["username"], "admin")
+store.set_role(second["username"], "admin")
+first_key = raw_mint(first["username"], "setup")
+second_key = raw_mint(second["username"], "setup")
+
+kind = "telegram"
+ordinary_keys = {}
+for target in ("role-unbind", "role-rebind"):
+    for attempt in range(5):
+        chat = target if attempt == 0 else f"{target}-{attempt}"
+        name = AccountsBindings.key_name(kind, chat)
+        store.set_role(first["username"], "admin")
+        _, sid = store.open_session(first["username"], "app_EMoamEEZ73f0CkXaXp7hrann", "box")
+        scoped = store.mint_admin_key(first["user_id"], sid, name, 60)
+        while True:
+            frac = time.time() % 1.0
+            if 0.02 <= frac <= 0.55:
+                break
+            time.sleep(0.01)
+        try:
+            collide_bind(first, kind, chat)
+        except AccountsError:
+            pass
+        else:
+            raise AssertionError("expected live scoped collision")
+        store.set_role(first["username"], "user")
+        b_created = store.db.execute(
+            "SELECT created FROM bindings WHERE chat_kind = ? AND chat_identity = ?", (kind, chat)
+        ).fetchone()["created"]
+        revoked = store.db.execute(
+            "SELECT revoked FROM keys WHERE key_hash = ?", (store._hash(scoped),)
+        ).fetchone()["revoked"]
+        if revoked == math.floor(b_created) and revoked < b_created:
+            store.set_role(first["username"], "admin")
+            minted_key = raw_mint(first["username"], name)
+            if target == "role-rebind":
+                # Also exercise whole-second revocation ambiguity when a skewed clock stamps
+                # k.created between floor(b_created) and fractional b_created.
+                store.db.execute(
+                    "UPDATE keys SET created = ? WHERE key_hash = ?",
+                    ((revoked + b_created) / 2.0, store._hash(minted_key)),
+                )
+                store.db.commit()
+            ordinary_keys[target] = (chat, minted_key)
+            break
+    else:
+        raise RuntimeError(f"could not hit same-second window for {target}")
+
+tables = {r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+assert "binding_credentials" not in tables and "non_binding_keys" not in tables
+store.db.close()
+out_json.write_text(json.dumps({
+    "first": first,
+    "second": second,
+    "first_key": first_key,
+    "second_key": second_key,
+    "unbind": ordinary_keys["role-unbind"],
+    "rebind": ordinary_keys["role-rebind"],
+}))
+"""
+    seeded = _run_on_creation_base_or_reconstructed(tmp_path, seed_script, db_path)
+    first, second = seeded["first"], seeded["second"]
+    first_key, second_key = seeded["first_key"], seeded["second_key"]
+    unbind_chat, unbind_ord = seeded["unbind"]
+    rebind_chat, rebind_ord = seeded["rebind"]
+    kind = "telegram"
+
+    audit: list[str] = []
+    store = AccountsStore(db_path, primary_name="box", audit_sink=audit.append)
+    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = AccountsOauth(store, signer)
+    service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
+    me, redeem = "/ragon/v1/users/me", "/ragon/v1/bindings/redeem"
+
+    unbind_id = AccountsBindings.binding_id(kind, unbind_chat)
+    audit.clear()
+    status, _, err = call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)
+    assert status == 409 and err["error"]["code"] == "binding_conflict"
+    assert "revoke key" in err["error"]["message"] and audit == []
+    assert AccountsAdmin.run(_cli_args("unbind", first["username"], kind, unbind_chat), store) == 1
+    capsys.readouterr()
+    assert audit == []
+    assert store.verify_key(unbind_ord)["user_id"] == first["user_id"]
+    profile_u = call(oauth, "GET", me, unbind_ord)[2]
+    assert (profile_u["user_id"], profile_u["role"], profile_u["binding_verified"]) == (
+        first["user_id"],
+        "admin",
+        False,
+    )
+
+    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    fields = {"code": code["code"], "chat_kind": kind, "chat_identity": rebind_chat}
+    audit.clear()
+    status, _, err = call(oauth, "POST", redeem, service, fields)
+    assert status == 400 and "revoke key" in err["error"]["message"] and audit == []
+    assert AccountsAdmin.run(_cli_args("bind", second["username"], kind, rebind_chat), store) == 1
+    capsys.readouterr()
+    assert audit == []
+    assert store.verify_key(rebind_ord)["user_id"] == first["user_id"]
+    profile_r = call(oauth, "GET", me, rebind_ord)[2]
+    assert (profile_r["user_id"], profile_r["role"], profile_r["binding_verified"]) == (
+        first["user_id"],
+        "admin",
+        False,
+    )
+    assert (
+        store.db.execute(
+            "SELECT consumed FROM pairing_codes WHERE code = ?", (code["code"],)
+        ).fetchone()["consumed"]
+        == 0
+    )
+
+    unbind_name = AccountsBindings.key_name(kind, unbind_chat)
+    rebind_name = AccountsBindings.key_name(kind, rebind_chat)
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/keys/{unbind_name}", first_key)[0] == 200
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{unbind_id}", first_key)[0] == 200
+    assert call(oauth, "DELETE", f"/ragon/v1/users/me/keys/{rebind_name}", first_key)[0] == 200
+    _, _, fresh_ord = call(
+        oauth, "POST", "/ragon/v1/users/me/keys", first_key, {"name": rebind_name}
+    )
+    audit.clear()
+    status, _, moved = call(oauth, "POST", redeem, service, fields)
+    assert status == 200 and not any("event=revoke " in line for line in audit)
+    assert store.verify_key(fresh_ord["key"])["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, fresh_ord["key"])[2]["binding_verified"] is False
+    assert call(oauth, "GET", me, moved["key"])[2]["binding_verified"] is True
