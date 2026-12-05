@@ -265,6 +265,30 @@ class NightShiftScheduler:
         return True
 
     @classmethod
+    def _void_pending_cutover(cls, codex_home: Path) -> bool:
+        from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
+
+        try:
+            NightShiftMigrate.clear_pending_cutover(codex_home)
+        except OSError as error:
+            _say(f"❌ {error}")
+            return False
+        return True
+
+    @classmethod
+    def _settle_enable_cutover(
+        cls,
+        codex_home: Path,
+        window: str,
+        prior: tuple[str, str] | None,
+        *,
+        has_legacy: bool,
+    ) -> bool:
+        if has_legacy and not cls._cutover_legacy_units_on_enable(codex_home, window, prior):
+            return False
+        return cls._void_pending_cutover(codex_home)
+
+    @classmethod
     def _warn_post_enable_linux(cls, codex_home: Path, *, had_legacy: bool) -> None:
         from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
 
@@ -310,11 +334,26 @@ class NightShiftScheduler:
                 _say(f"❌ {error}")
             return False
 
-        if has_legacy and not cls._cutover_legacy_units_on_enable(codex_home, window, prior):
+        if not cls._settle_enable_cutover(codex_home, window, prior, has_legacy=has_legacy):
             return False
 
         _say(f"✅ Night Shift enabled: {window} every night.")
         cls._warn_post_enable_linux(codex_home, had_legacy=has_legacy)
+        return True
+
+    @classmethod
+    def _disable_linux(cls) -> bool:
+        codex_home = NightShiftAutomations.codex_home()
+        try:
+            NightShiftAutomations.pause_window(codex_home)
+        except OSError as error:
+            _say(f"❌ {error}")
+            return False
+        if not cls._remove_legacy_timer_if_present():
+            return False
+        if not cls._void_pending_cutover(codex_home):
+            return False
+        _say("✅ Night Shift disabled.")
         return True
 
     @classmethod
@@ -362,16 +401,7 @@ class NightShiftScheduler:
         """
         if cls._uses_automations():
             with cls.legacy_unit_lock():
-                codex_home = NightShiftAutomations.codex_home()
-                try:
-                    NightShiftAutomations.pause_window(codex_home)
-                except OSError as error:
-                    _say(f"❌ {error}")
-                    return False
-                if not cls._remove_legacy_timer_if_present():
-                    return False
-                _say("✅ Night Shift disabled.")
-                return True
+                return cls._disable_linux()
 
         stopped = cls.systemctl(["disable", "--now", f"{UNIT}.timer"])
         disabled = stopped.returncode == 0 or not (cls.unit_dir() / f"{UNIT}.timer").exists()

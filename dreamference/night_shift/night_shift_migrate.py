@@ -489,6 +489,16 @@ class NightShiftMigrate:
         return codex_home.resolve() == Path("~/.ragon").expanduser().resolve()
 
     @classmethod
+    def clear_pending_cutover(cls, codex_home: Path) -> None:
+        """Voids a pending legacy cutover journal after the owner settles the schedule.
+
+        Args:
+            codex_home: The Codex store directory whose schedule was settled.
+        """
+        if cls._owns_legacy_units(codex_home):
+            (codex_home.resolve() / "night" / PENDING_CUTOVER).unlink(missing_ok=True)
+
+    @classmethod
     def _legacy_store_mismatch(cls) -> dict[str, Any]:
         cls._say("❌ The legacy Night Shift units belong to the default store (~/.ragon).")
         return {"ok": False, "status": "failed", "reason": "legacy store mismatch"}
