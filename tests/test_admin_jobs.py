@@ -955,8 +955,8 @@ def test_status_leaves_a_live_job_alone(manager):
     assert AdminJobs.status(record["id"])["state"] == "running"
 
 
-def finished_job(clock, minutes_ago=0):
-    record = start()
+def finished_job(clock, minutes_ago=0, **options):
+    record = start(**options)
     clock["t"] -= timedelta(minutes=minutes_ago)
     AdminJobs.execute(record["id"], lambda inputs, progress, log: {"ok": True})
     clock["t"] += timedelta(minutes=minutes_ago)
@@ -1358,7 +1358,7 @@ def test_the_index_lists_running_jobs_first_and_filters(manager, clock):
     done = finished_job(clock)
     clock["t"] += timedelta(minutes=1)
     running = start(action="update.apply")
-    member = dict(AdminJobs.read(finished_job(clock)["id"]), node="node-b")
+    member = AdminJobs.read(finished_job(clock, node="node-b")["id"])
     for record in (AdminJobs.read(done["id"]), running, member):
         AdminJobs.index_record(record)
     listed = AdminJobs.index_list()
@@ -1375,7 +1375,7 @@ def test_the_index_lists_running_jobs_first_and_filters(manager, clock):
 
 
 def test_the_index_marks_a_lost_node_unknown_until_its_next_read(manager):
-    record = dict(start(), node="node-b")
+    record = start(node="node-b")
     AdminJobs.index_record(record)
     assert AdminJobs.index_unknown("node-b") == 1
     assert AdminJobs.index_list()[0]["unknown"] is True
@@ -1387,12 +1387,12 @@ def test_the_index_marks_a_lost_node_unknown_until_its_next_read(manager):
 def test_the_index_prunes_per_node(manager, clock):
     for _ in range(3):
         AdminJobs.index_record(
-            dict(finished_job(clock), node="node-b", state="done", ended=AdminJobs.stamp())
+            dict(finished_job(clock, node="node-b"), state="done", ended=AdminJobs.stamp())
         )
-    old = dict(finished_job(clock), node="node-c", state="done", ended=AdminJobs.stamp())
+    old = dict(finished_job(clock, node="node-c"), state="done", ended=AdminJobs.stamp())
     AdminJobs.index_record(old)
     clock["t"] += timedelta(days=91)
-    fresh = dict(finished_job(clock), node="node-c", state="done", ended=AdminJobs.stamp())
+    fresh = dict(finished_job(clock, node="node-c"), state="done", ended=AdminJobs.stamp())
     AdminJobs.index_record(fresh)
     nodes = [entry["node"] for entry in AdminJobs.index_list()]
     # node-c's old entry went with node-c's next update; node-b's wait for theirs.
@@ -1408,3 +1408,16 @@ def test_the_index_refuses_entries_that_are_not_well_formed(manager):
     AdminJobs.index_path().write_text("not json")
     assert AdminJobs.index_list() == []
     assert json.loads(json.dumps(AdminJobs.index_entries())) == []
+
+
+def test_running_worker_cannot_be_claimed_again(manager):
+    job = start()
+    calls = []
+
+    def work(inputs, **hooks):
+        calls.append("first")
+        assert AdminJobs.execute(job["id"], lambda *args, **kw: calls.append("second")) == 1
+        return {"ok": True}
+
+    assert AdminJobs.execute(job["id"], work) == 0
+    assert calls == ["first"]

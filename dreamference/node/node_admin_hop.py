@@ -372,22 +372,34 @@ class NodeAdminHop:
             # Without local job units the file lock alone covers the full changing action.
             if not NodeServe.admin_jobs_supported():
                 return carry(envelope)
-            try:
-                holder = AdminJobs.change_holder(
-                    lambda record: cls.hop_changing(record.get("action"), record.get("inputs"))
-                )
-            except OSError:
-                return cls.hop_refused("busy_unreadable")
-            if holder is not None:
-                admin = holder.get("admin")
-                name = admin.get("username") if isinstance(admin, dict) else None
-                return cls.hop_refused(
-                    "busy",
-                    admin=str(name or "An admin"),
-                    action=str(holder.get("action", "")),
-                    since=str(holder.get("started", "")),
-                )
-            return carry(envelope)
+            refusal = cls._busy_holder()
+            if refusal is not None:
+                return refusal
+            if carry != cls.hop_run:
+                return carry(envelope)
+        # The Linux inline child acquires this same lock and checks holders again.
+        return carry(envelope)
+
+    @classmethod
+    def _busy_holder(cls) -> dict | None:
+        from dreamference.admin.jobs import AdminJobs
+
+        try:
+            holder = AdminJobs.change_holder(
+                lambda record: cls.hop_changing(record.get("action"), record.get("inputs"))
+            )
+        except OSError:
+            return cls.hop_refused("busy_unreadable")
+        if holder is not None:
+            admin = holder.get("admin")
+            name = admin.get("username") if isinstance(admin, dict) else None
+            return cls.hop_refused(
+                "busy",
+                admin=str(name or "An admin"),
+                action=str(holder.get("action", "")),
+                since=str(holder.get("started", "")),
+            )
+        return None
 
     @staticmethod
     def hop_step(action: object) -> bool:
@@ -446,7 +458,7 @@ class NodeAdminHop:
     def hop_job_start(cls, envelope: dict) -> dict:
         """Starts the action's user unit and answers its record at once (the job outlives the SSH call)."""
         from dreamference.admin import catalogue
-        from dreamference.admin.jobs import AdminJobs
+        from dreamference.admin.jobs import NO_CANCEL_ACTIONS, AdminJobs
 
         action = envelope["action"]
         entry = catalogue.load_catalogue()["actions"].get(action)
@@ -468,24 +480,37 @@ class NodeAdminHop:
                 "secret_fields": [
                     n for n, kind in entry["inputs"].items() if str(kind).startswith("secret")
                 ],
-                "cancellable": False,
+                "cancellable": action not in NO_CANCEL_ACTIONS,
             },
             NodeServe.admin_executable(),
         )
-        return {"ok": True, "job": record.get("id"), "record": record}
+        return {"ok": True, "job": record.get("id"), "record": AdminJobs.present(record)}
 
     @classmethod
     def hop_job_read(cls, verb: str, job_id: str, envelope: dict) -> dict:
         """`admin-job status`, `log` (from the offset in the inputs) or `cancel` for a job of this node."""
         from dreamference.admin.jobs import AdminJobs
 
+        local = AdminJobs.read(job_id)
+        if local is None or local.get("node") != NodeIdentity.read():
+            return cls.hop_refused("no_job")
         if verb == LOG:
             offset = envelope["inputs"].get("offset", 0)
             text, position = AdminJobs.read_log(job_id, offset if isinstance(offset, int) else 0)
-            return {"ok": True, "text": text, "offset": position}
+            return {
+                "ok": True,
+                "node": local["node"],
+                "job": job_id,
+                "text": text,
+                "offset": position,
+            }
         if verb == STATUS:
             record = AdminJobs.status(job_id)
-            return {"ok": True, "record": record} if record else cls.hop_refused("no_job")
+            return (
+                {"ok": True, "record": AdminJobs.present(record)}
+                if record
+                else cls.hop_refused("no_job")
+            )
         admin = cls.hop_admin(envelope)
         try:
             record = AdminJobs.cancel(
@@ -493,4 +518,4 @@ class NodeAdminHop:
             )
         except ValueError as error:
             return {"ok": False, "refused": "cancel", "summary": str(error)}
-        return {"ok": True, "record": record}
+        return {"ok": True, "record": AdminJobs.present(record)}

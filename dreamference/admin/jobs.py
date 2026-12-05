@@ -24,11 +24,12 @@ import re
 import secrets
 import selectors
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
 from io import TextIOWrapper
 from pathlib import Path
@@ -47,6 +48,11 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
+RECEIPT_LIFE: Final = timedelta(minutes=10)
+
+NO_CANCEL_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"}
+)
 
 STATE_QUEUED: Final[str] = "queued"
 STATE_RUNNING: Final[str] = "running"
@@ -564,7 +570,9 @@ class AdminJobs:
         """Returns: str: A random job id, 16 hex characters, not used on this node."""
         while True:
             job_id = secrets.token_hex(8)
-            if not cls.job_dir(job_id).exists():
+            if not cls.job_dir(job_id).exists() and all(
+                entry.get("id") != job_id for entry in cls.index_entries(strict=True)
+            ):
                 return job_id
 
     @classmethod
@@ -599,7 +607,11 @@ class AdminJobs:
         if not isinstance(admin.get("id"), str) or not isinstance(admin.get("username"), str):
             raise ValueError("the admin needs an id and a username")
         shown, hidden = cls.redact(inputs, secret_fields)
-        job_id = cls.new_id()
+        cls.private_dir(cls.jobs_dir())
+        with cls._index_guard():
+            job_id = cls.new_id()
+            directory = cls.job_dir(job_id)
+            directory.mkdir(mode=PRIVATE_DIR_MODE)
         record: dict[str, Any] = {
             "id": job_id,
             "node": node,
@@ -612,9 +624,6 @@ class AdminJobs:
             "stage": "",
             "cancellable": bool(cancellable),
         }
-        directory = cls.job_dir(job_id)
-        cls.private_dir(cls.jobs_dir())
-        directory.mkdir(mode=PRIVATE_DIR_MODE)
         try:
             directory.chmod(PRIVATE_DIR_MODE)
         except Exception:
@@ -699,13 +708,37 @@ class AdminJobs:
     # -- starting it -----------------------------------------------------------------------------
 
     @classmethod
-    def start(cls, request: Mapping[str, Any], admin_bin: str) -> dict[str, Any]:
+    @contextmanager
+    def request_receipts(cls) -> Iterator[sqlite3.Connection]:
+        """Serializes local nonce claims and retains durable receipts across history pruning."""
+        directory = cls.private_dir(cls.jobs_dir())
+        path = directory / ".requests.sqlite"
+        os.close(cls.private_open(path, os.O_CREAT | os.O_RDWR))
+        with closing(sqlite3.connect(path)) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS receipts "
+                "(request TEXT PRIMARY KEY, node TEXT, job TEXT, expires INTEGER)"
+            )
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM receipts WHERE expires <= ?", (int(cls.now().timestamp()),))
+            yield db
+            db.commit()
+
+    @classmethod
+    def start(
+        cls,
+        request: Mapping[str, Any],
+        admin_bin: str,
+        *,
+        before_unit: Callable[[Mapping[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Settles stale records, writes the record, prunes the history and starts the job's unit.
 
         Args:
             request: `node`, `action`, `inputs`, `admin` (`{"id": ..., "username": ...}`), and
                 optionally `secret_fields` (the action's `secret` field names) and `cancellable`
                 (True only when the catalogue gives the action a cancel), as `create` takes them.
+            before_unit: Persists primary ownership and the receipt before starting the unit.
             admin_bin: This node's `ragon-admin`, by absolute path.
 
         Returns:
@@ -720,6 +753,13 @@ class AdminJobs:
             request.get("secret_fields", ()),
             request.get("cancellable", False),
         )
+        if before_unit is not None:
+            try:
+                before_unit(record)
+            except Exception:
+                cls.forget_secrets(record["id"])
+                cls.finish(record["id"], STATE_FAILED)
+                raise
         # After the new record, so the 200 the history keeps count the new job too.
         try:
             cls.prune()
@@ -1047,6 +1087,18 @@ class AdminJobs:
 
     @classmethod
     @contextmanager
+    def discard_output(cls) -> Iterator[None]:
+        """Discards a result handler's raw Python and inherited child output at the source."""
+        with Path(os.devnull).open("w", encoding="utf-8") as sink:
+            saved = cls._redirect_standard_fds(((1, sink.fileno()), (2, sink.fileno())))
+            try:
+                with redirect_stdout(sink), redirect_stderr(sink):
+                    yield
+            finally:
+                cls._restore_standard_fds(saved)
+
+    @classmethod
+    @contextmanager
     def unit_output(cls, job_id: str, hidden: Mapping[str, Any] | None = None) -> Iterator[None]:
         """Routes unit stdout and stderr through the locked, scrubbed and capped job log.
 
@@ -1128,7 +1180,13 @@ class AdminJobs:
         return hook
 
     @classmethod
-    def execute(cls, job_id: str, function: Callable[..., Mapping[str, Any]]) -> int:
+    def execute(
+        cls,
+        job_id: str,
+        function: Callable[..., Mapping[str, Any]],
+        *,
+        private_output: bool = False,
+    ) -> int:
         """Runs a queued job's function in the unit and records how it ended.
 
         The runner's job mode calls this with the action's function. The function gets the
@@ -1139,6 +1197,7 @@ class AdminJobs:
 
         Args:
             job_id: The job's id.
+            private_output: Discard raw output and exception details from result handlers.
             function: `function(inputs, progress=..., log=...)`.
 
         Returns:
@@ -1146,23 +1205,33 @@ class AdminJobs:
         """
         hidden: dict[str, Any] = {}
 
+        claimed = False
+
         def begin(record: dict[str, Any]) -> bool:
-            nonlocal hidden
+            nonlocal claimed, hidden
             hidden = cls.forget_secrets(job_id)
             if record.get("state") != STATE_QUEUED:
                 return False
+            claimed = True
             record["state"] = STATE_RUNNING
             return True
 
         record = cls.update(job_id, begin, discard_secrets_if_unreadable=True)
-        if record is None or record.get("state") != STATE_RUNNING:
+        if record is None or not claimed:
             return 1
         inputs = {**record.get("inputs", {}), **hidden}
-        log = cls.log_hook(job_id, hidden)
+        log = (lambda line: None) if private_output else cls.log_hook(job_id, hidden)
+        progress = (
+            (lambda percent, stage: None) if private_output else cls.progress_hook(job_id, hidden)
+        )
         try:
-            with cls.unit_output(job_id, hidden):
-                result = dict(function(inputs, progress=cls.progress_hook(job_id, hidden), log=log))
+            output = cls.discard_output() if private_output else cls.unit_output(job_id, hidden)
+            with output:
+                result = dict(function(inputs, progress=progress, log=log))
         except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
+            if private_output:
+                cls.finish(job_id, STATE_FAILED, {"ok": False})
+                return 1
             message = cls.scrub(str(error), hidden)
             log(f"error: {type(error).__name__}: {message}")
             cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
@@ -1379,6 +1448,17 @@ class AdminJobs:
                 return record
         return None
 
+    @staticmethod
+    def present(record: Mapping[str, Any]) -> dict[str, Any]:
+        """Returns a job record stripped of `once` and kept `running` while a cancelled unit stops."""
+        shown = dict(record)
+        result = shown.get("result")
+        if isinstance(result, Mapping):
+            shown["result"] = {key: val for key, val in result.items() if key != ONCE_FIELD}
+        if shown.get("state") == STATE_CANCELLED and AdminJobs.holds_node(record):
+            shown["state"] = STATE_RUNNING
+        return shown
+
     @classmethod
     def holds_node(cls, record: Mapping[str, Any]) -> bool:
         """Whether a job still holds its node: open and not settled as gone, or cancelled and stopping.
@@ -1416,7 +1496,7 @@ class AdminJobs:
         refused: list[str] = []
 
         def change(record: dict[str, Any]) -> bool:
-            if not record.get("cancellable", False):
+            if not record.get("cancellable", False) or record.get("action") in NO_CANCEL_ACTIONS:
                 refused.append(TEXT["no_cancel"].format(action=record.get("action")))
                 return False
             if record.get("state") not in OPEN_STATES:
@@ -1477,7 +1557,9 @@ class AdminJobs:
                 return [
                     record["id"]
                     for record, name in history
-                    if record["id"] in to_remove and cls._prune_job(store_fd, name, record)
+                    if record["id"] in to_remove
+                    and not cls.holds_node(record)
+                    and cls._prune_job(store_fd, name, record)
                 ]
         except OSError:
             return []
@@ -1532,12 +1614,8 @@ class AdminJobs:
 
     @classmethod
     @contextmanager
-    def index_locked(cls) -> Iterator[list[dict[str, Any]]]:
-        """Holds the index's lock and yields its entries; the list is written back when the block ends.
-
-        Yields:
-            List[Dict[str, Any]]: The entries, to be changed in place.
-        """
+    def _index_guard(cls) -> Iterator[None]:
+        """Serializes local id allocation with primary index writers."""
         path = cls.index_path()
         path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
         path.parent.chmod(PRIVATE_DIR_MODE)
@@ -1547,33 +1625,75 @@ class AdminJobs:
         with os.fdopen(lock, "a") as handle:
             FileLock.lock(handle)
             try:
-                entries = cls.index_entries()
-                yield entries
-                staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.tmp")
-                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-                with os.fdopen(cls.private_open(staging, flags), "w") as out:
-                    out.write(json.dumps({"jobs": entries}, indent=1) + "\n")
-                staging.chmod(PRIVATE_MODE)
-                staging.replace(path)
+                yield
             finally:
                 FileLock.unlock(handle)
 
     @classmethod
-    def index_entries(cls) -> list[dict[str, Any]]:
-        """Returns: List[Dict[str, Any]]: The index as stored; an unreadable index reads as empty."""
-        try:
-            jobs = json.loads(cls.index_path().read_text()).get("jobs", [])
-        except (OSError, ValueError, AttributeError):
-            return []
-        return (
-            [entry for entry in jobs if isinstance(entry, dict)] if isinstance(jobs, list) else []
-        )
+    @contextmanager
+    def index_locked(cls) -> Iterator[list[dict[str, Any]]]:
+        """Holds the index's lock and yields its entries; the list is written back when the block ends.
+
+        Yields:
+            List[Dict[str, Any]]: The entries, to be changed in place.
+        """
+        path = cls.index_path()
+        with cls._index_guard():
+            entries = cls.index_entries(strict=True)
+            yield entries
+            staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.tmp")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            with os.fdopen(cls.private_open(staging, flags), "w") as out:
+                out.write(json.dumps({"jobs": entries}, indent=1) + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+            staging.chmod(PRIVATE_MODE)
+            staging.replace(path)
+            with cls._directory_fd(path.parent) as directory:
+                os.fsync(directory)
 
     @classmethod
-    def index_record(cls, record: Mapping[str, Any]) -> dict[str, Any]:
+    def index_entries(cls, *, strict: bool = False) -> list[dict[str, Any]]:
+        """Reads the index. Routing and updates fail closed on unreadable ownership."""
+        try:
+            jobs = json.loads(cls.index_path().read_text())["jobs"]
+            if not isinstance(jobs, list) or not all(isinstance(item, dict) for item in jobs):
+                raise ValueError("invalid job index")
+            return jobs
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            if strict:
+                raise ValueError("unreadable job index") from error
+            return []
+
+    @classmethod
+    def job_owner(cls, job_id: str, entries: Sequence[Mapping[str, Any]]) -> str | None:
+        """Resolves an id against both stores before allowing a read, update or cancellation."""
+        candidates = [item.get("node") for item in entries if item.get("id") == job_id]
+        local = cls.read(job_id)
+        if local is not None:
+            candidates.append(local.get("node"))
+        else:
+            try:
+                cls.job_dir(job_id).lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError("unreadable local job owner")
+        if (
+            any(not isinstance(node, str) or not NODE_ID.fullmatch(node) for node in candidates)
+            or len(set(candidates)) > 1
+        ):
+            raise ValueError("ambiguous job owner")
+        return next(iter(candidates), None)
+
+    @classmethod
+    def index_record(cls, record: Mapping[str, Any], *, refresh: bool = False) -> dict[str, Any]:
         """Adds or refreshes one job in the primary's index, then prunes that node's history.
 
         Args:
+            refresh: Only update an existing binding, so a late reply cannot restore pruned history.
             record: A record (or `admin-job status` answer) from any node.
 
         Returns:
@@ -1582,11 +1702,16 @@ class AdminJobs:
         Raises:
             ValueError: When the id or the node is not well formed.
         """
-        cls.job_dir(record.get("id"))
+        job_id = cls.job_dir(record.get("id")).name
         if not isinstance(record.get("node"), str) or not NODE_ID.fullmatch(record["node"]):
             raise ValueError("not a node id")
         entry = {field: record.get(field) for field in INDEX_FIELDS}
         with cls.index_locked() as entries:
+            owner = cls.job_owner(job_id, entries)
+            if owner is not None and owner != entry["node"]:
+                raise ValueError("ambiguous job owner")
+            if refresh and not any(old.get("id") == entry["id"] for old in entries):
+                raise ValueError("job expired")
             entries[:] = [
                 old
                 for old in entries

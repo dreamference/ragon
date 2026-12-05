@@ -34,6 +34,9 @@ def _token(claims: dict, key=KEY) -> str:
     return f"{head}.{body}.{_b64(signature)}"
 
 
+REAL_HOP_RUN = Hop.hop_run.__func__
+
+
 def _envelope(  # noqa: PLR0913 - one per field of the envelope
     action="status",
     inputs=None,
@@ -258,10 +261,15 @@ def test_garbage_is_refused(member):
 def test_job_reads_bind_the_job_id(member, monkeypatch):
     job = "0123456789abcdef"
     monkeypatch.setattr(
-        "dreamference.admin.jobs.AdminJobs.status", classmethod(lambda cls, j: {"id": j})
+        "dreamference.admin.jobs.AdminJobs.read",
+        classmethod(lambda cls, j: {"id": j, "node": NODE}),
+    )
+    monkeypatch.setattr(
+        "dreamference.admin.jobs.AdminJobs.status",
+        classmethod(lambda cls, j: {"id": j, "node": NODE}),
     )
     envelope = _envelope("status", {"job": job}, act="admin-job.status")
-    assert _answer(envelope, "status", job)["record"] == {"id": job}
+    assert _answer(envelope, "status", job)["record"] == {"id": job, "node": NODE}
     other = _envelope("status", {"job": job}, act="admin-job.status", nonce="n3")
     assert _answer(other, "status", "fedcba9876543210")["refused"] == "changed"
     assert (
@@ -452,6 +460,9 @@ def test_a_job_token_naming_a_node_step_only_reads_the_job(member, monkeypatch, 
 
     job = "0123456789abcdef"
     read = []
+    monkeypatch.setattr(
+        AdminJobs, "read", classmethod(lambda cls, job_id: {"id": job_id, "node": NODE})
+    )
     monkeypatch.setattr(
         AdminJobs, "status", classmethod(lambda cls, i: read.append(i) or {"id": i})
     )
@@ -852,8 +863,11 @@ def test_a_cancelled_job_holds_the_node_until_its_unit_stopped(member, units):
 
     nonces = _Nonces()
     job = _started(units, nonces)
-    AdminJobs.update(job, lambda record: record.update(cancellable=True) or True)
-    AdminJobs.cancel(job, {"id": "admin-2", "username": "b"})
+    assert AdminJobs.read(job)["cancellable"] is True
+    cancel = _envelope("admin-job.cancel", {"job": job}, op="admin-job.cancel", nonce="cancel")
+    status = _envelope("admin-job.status", {"job": job}, op="admin-job.status", nonce="status")
+    assert _answer(cancel, "cancel", job)["record"]["state"] == "running"
+    assert _answer(status, "status", job)["record"]["state"] == "running"
     # `stop --no-block`: the record says cancelled while the unit still stops.
     assert _answer(nonces("chat.start"))["refused"] == "busy"
     units.active.clear()
@@ -1018,3 +1032,39 @@ def test_a_job_folder_half_pruned_never_holds_the_node(member, units):
     (folder / "record.json").rename(AdminJobs.jobs_dir() / pending)
     units.raises = True  # not even a manager that cannot answer holds a pruned job's node
     assert _answer(nonces("chat.start")) == {"ok": True, "summary": "done"}
+
+
+def test_signed_member_protected_job_refuses_cancellation(member, units):
+    job = _answer(_envelope("forge.restore", {"check": True}, op="admin-job.start"), "start")
+    assert job["record"]["cancellable"] is False
+    job_id = job["job"]
+    cancel = _envelope("admin-job.cancel", {"job": job_id}, op="admin-job.cancel", nonce="cancel")
+    assert _answer(cancel, "cancel", job_id)["refused"] == "cancel"
+
+
+def test_signed_linux_inline_action_locks_in_real_child(member, units, monkeypatch, tmp_path):
+    import os
+
+    monkeypatch.setattr(Hop, "hop_run", classmethod(REAL_HOP_RUN))
+    child = tmp_path / "admin-child"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from dreamference.admin.runner import AdminRunner\n"
+        "from dreamference.admin.jobs import AdminJobs\n"
+        "def change(inputs):\n"
+        "    with AdminJobs.change_lock() as competing:\n"
+        "        assert not competing\n"
+        "    return AdminRunner.labs_set(inputs)\n"
+        "AdminRunner.HANDLERS['labs.set'] = change\n"
+        "sys.exit(AdminRunner.main())\n"
+    )
+    child.chmod(0o700)
+    repo = str(Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([repo, os.environ.get("PYTHONPATH", "")]))
+    monkeypatch.setattr(Serve, "admin_executable", staticmethod(lambda: str(child)))
+    nonces = _Nonces()
+    inputs = {"switch": "diffusion_sidecar", "on": True}
+    assert _answer(nonces("labs.set", inputs))["ok"] is True
+    _started(units, nonces)
+    assert _answer(nonces("labs.set", inputs))["refused"] == "busy"
