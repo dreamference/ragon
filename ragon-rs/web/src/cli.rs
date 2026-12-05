@@ -87,16 +87,17 @@ impl RunnerGate {
 
     pub fn for_ragon_path(ragon: PathBuf) -> Self {
         Self::new(std::sync::Arc::new(move || {
-            let ready = runner_present_beside(&ragon);
+            let ready = executable_runner_beside(&ragon).is_some();
             Box::pin(async move { ready })
         }))
     }
 }
 
-fn runner_present_beside(ragon: &Path) -> bool {
+fn executable_runner_beside(ragon: &Path) -> Option<PathBuf> {
     use ragon_automations_sched::host::{runner_beside_launcher, runner_is_executable};
 
-    runner_is_executable(&runner_beside_launcher(ragon))
+    let runner = runner_beside_launcher(ragon);
+    runner_is_executable(&runner).then_some(runner)
 }
 
 /// Whether this machine is an advertised node that shares its web UI
@@ -740,8 +741,8 @@ fn spawn_gated_scheduler(
                 () = wait_for_stop(&mut stop_rx) => return None,
                 ready = (gate.check)() => ready,
             };
-            if ready && runner_present_beside(&ragon) {
-                return Some(prepared.start_with_runner(&ragon, model_host));
+            if ready && let Some(runner) = executable_runner_beside(&ragon) {
+                return Some(prepared.start_with_runner_path(runner, model_host));
             }
             tokio::select! {
                 () = wait_for_stop(&mut stop_rx) => return None,
@@ -1187,13 +1188,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable()
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::ffi::OsStr;
+        use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let home = scratch("deferred-runner-repair");
         let codex_home = home.join(".ragon");
-        let bin_dir = home.join("bin");
+        let bin_dir = home.join(OsStr::from_bytes(b"bin-\xff"));
         let project_dir = home.join("project");
         std::fs::create_dir_all(&bin_dir).unwrap();
         std::fs::create_dir_all(&project_dir).unwrap();
