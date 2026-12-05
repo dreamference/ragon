@@ -140,6 +140,8 @@ impl Store {
                  PRIMARY KEY(item, ts)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS fleet_alert_state(id INTEGER PRIMARY KEY CHECK(id = 1),
                  snapshot TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS fleet_model_reach(id INTEGER PRIMARY KEY CHECK(id = 1),
+                 snapshot TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS notice_outbox(
                  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
                  recipient TEXT NOT NULL, events TEXT NOT NULL,
@@ -151,6 +153,36 @@ impl Store {
             conn,
             cap_bytes: CAP_BYTES,
         })
+    }
+
+    pub(crate) fn load_fleet_reach(&self, max_bytes: i64) -> io::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let snapshot = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN length(CAST(snapshot AS BLOB)) <= ?1 THEN snapshot END
+             FROM fleet_model_reach WHERE id = 1",
+                [max_bytes],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(err)?;
+        match snapshot {
+            Some(None) => Err(io::Error::other("fleet reach checkpoint too large")),
+            Some(Some(snapshot)) => Ok(Some(snapshot)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn save_fleet_reach(&mut self, snapshot: &str) -> io::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO fleet_model_reach(id, snapshot) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot",
+                [snapshot],
+            )
+            .map_err(err)?;
+        Ok(())
     }
 
     /// Resume fleet alert rules from their last checkpoint.

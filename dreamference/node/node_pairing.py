@@ -60,6 +60,16 @@ ADDRESS_KEY: Final = "address"
 WIPE_TOKEN_PREFIX: Final[str] = "wipe-token "  # `node authorize` prints it once (node_serve)
 
 
+# IPv4 LAN prefixes: RFC 1918 and link-local. The overlay uses a separate peer map.
+MONITOR_LAN_PREFIXES: Final = tuple(
+    bytes(prefix)
+    for prefix in [(10,), (192, 168), (169, 254), *((172, octet) for octet in range(16, 32))]
+)
+MONITOR_ULA: Final = ipaddress.IPv6Network((0xFC << 120, 7))
+MAX_TCP_PORT: Final[int] = (1 << 16) - 1
+MAX_INTERFACE_INDEX: Final[int] = (1 << 32) - 1
+
+
 class NodePairing:
     """Creates the key, installs it on a node, and builds the SSH commands that use it."""
 
@@ -316,45 +326,127 @@ class NodePairing:
         return next((node for node in NodeBrowser.browse() if node.get("node") == node_id), None)
 
     @classmethod
-    def model_probe_address(cls, node_id: str) -> str | None:
-        """Resolve the model socket for a watched pairing without updating pairing files.
+    def model_probe_addresses(cls, node_ids: list[str]) -> dict[str, list[str]]:
+        """Find numeric monitor candidates in preference order, with one LAN browse per batch.
 
         Args:
-            node_id: The stable node ID from the pairing.
+            node_ids: Paired node IDs whose last responding model socket failed or is unknown.
 
         Returns:
-            The numeric model socket, including any IPv6 scope, or None.
+            At most one fixed socket or an overlay and a LAN socket per paired ID.
         """
-        record = next((record for record in cls.paired() if record["node"] == node_id), None)
-        if record is None:
-            return None
-        address = (
-            record.get("address") if record.get("address_fixed") else record.get("overlay_name")
-        )
-        if address:
-            endpoint = cls._model_socket(address, DEFAULT_MODEL_PORT)
-            if endpoint or record.get("address_fixed"):
-                return endpoint
-        advertised = cls._advertised(node_id)
-        if advertised is None:
-            return None
-        return cls._model_socket(advertised["address"], advertised.get("port", DEFAULT_MODEL_PORT))
+        records = {
+            node: record for node in node_ids if (record := cls._monitor_record(node)) is not None
+        }
+        names = {}
+        for node, record in records.items():
+            field = "address" if record.get("address_fixed") else "overlay_name"
+            name = record.get(field)
+            if isinstance(name, str) and cls.is_overlay_name(name):
+                names[node] = name
+        overlay = cls._monitor_overlay_peers(set(names.values())) if names else {}
+        discover = {node for node, record in records.items() if not record.get("address_fixed")}
+        lan = cls._monitor_lan_sockets(discover) if discover else {}
+
+        candidates = {}
+        for node, record in records.items():
+            fixed = cls._model_socket(record.get("address"), DEFAULT_MODEL_PORT)
+            address = overlay.get(names[node]) if node in names else None
+            preferred = cls._model_socket(address, DEFAULT_MODEL_PORT, overlay=True)
+            endpoints = (
+                (fixed, preferred) if record.get("address_fixed") else (preferred, lan.get(node))
+            )
+            candidates[node] = list(dict.fromkeys(ep for ep in endpoints if ep))
+        return candidates
 
     @classmethod
-    def _model_socket(cls, address: str, port: str | int) -> str | None:
+    def _monitor_record(cls, node_id: str) -> dict[str, Any] | None:
         try:
-            addresses = socket.getaddrinfo(address, port, type=socket.SOCK_STREAM)
-        except (OSError, UnicodeError):
+            record = json.loads(cls.record_path(node_id).read_text())
+        except (OSError, ValueError):
             return None
-        if not addresses:
+        if not isinstance(record, dict) or record.get("node") != node_id or not record.get("name"):
             return None
-        _, _, _, _, sock = min(addresses, key=lambda answer: answer[0] != socket.AF_INET)
-        match sock:
-            case (str(host), port):
-                return f"{host}:{port}"
-            case (str(host), port, _, scope_id):
-                scope = f"%{scope_id}" if scope_id else ""
-                return f"[{host}{scope}]:{port}"
+        return record
+
+    @classmethod
+    def _monitor_lan_sockets(cls, node_ids: set[str]) -> dict[str, str]:
+        sockets = {}
+        adverts = NodeBrowser.browse(merge=False, local_only=True)
+        for advert in sorted(adverts, key=lambda item: NodeBrowser.rank(item["address"])):
+            node = advert.get("node")
+            if node is None or node not in node_ids or node in sockets:
+                continue
+            endpoint = cls._model_socket(advert.get("address"), advert.get("port"))
+            if endpoint:
+                sockets[node] = endpoint
+        return sockets
+
+    @classmethod
+    def _monitor_overlay_peers(cls, names: set[str]) -> dict[str, str]:
+        # NetBird's local daemon already has the peer map. Do not send a DNS query.
+        try:
+            result = subprocess.run(
+                ["netbird", "--daemon-addr", "unix:///var/run/netbird.sock", "status", "--json"],
+                capture_output=True,
+                timeout=2,
+                check=True,
+            )
+            peers = json.loads(result.stdout)["peers"]["details"]
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            return {}
+        if not isinstance(peers, list):
+            return {}
+        wanted = {name.lower().rstrip("."): name for name in names}
+        return {
+            wanted[name]: peer["netbirdIp"]
+            for peer in peers
+            if isinstance(peer, dict)
+            and isinstance(fqdn := peer.get("fqdn"), str)
+            and (name := fqdn.lower().rstrip(".")) in wanted
+            and isinstance(peer.get("netbirdIp"), str)
+        }
+
+    @classmethod
+    def _model_socket(cls, address: object, port: object, *, overlay: bool = False) -> str | None:
+        if (
+            not isinstance(address, str)
+            or not isinstance(port, (str, int))
+            or isinstance(port, bool)
+        ):
+            return None
+        try:
+            ip = ipaddress.ip_address(address)
+            number = int(port)
+            if not 0 < number <= MAX_TCP_PORT:
+                return None
+            if isinstance(ip, ipaddress.IPv4Address):
+                if overlay:
+                    from dreamference.remote.remote_enrolment import OVERLAY_RANGE
+
+                    allowed = ip in OVERLAY_RANGE
+                else:
+                    allowed = ip.packed.startswith(MONITOR_LAN_PREFIXES)
+                return f"{ip}:{number}" if allowed else None
+            if not overlay:
+                return cls._model_ipv6_socket(ip, number)
+        except (OSError, ValueError):
+            return None
+        return None
+
+    @classmethod
+    def _model_ipv6_socket(cls, ip: ipaddress.IPv6Address, port: int) -> str | None:
+        interface = ip.scope_id
+        if ip.is_link_local and interface:
+            if interface.isascii() and interface.isdecimal():
+                index = int(interface)
+            else:
+                index = socket.if_nametoindex(interface)
+            if 0 < index <= MAX_INTERFACE_INDEX:
+                address = str(ip).split("%", 1)[0]
+                return f"[{address}%{index}]:{port}"
+        if ip in MONITOR_ULA and interface is None:
+            return f"[{ip}]:{port}"
         return None
 
     @classmethod

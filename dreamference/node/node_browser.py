@@ -187,21 +187,27 @@ class NodeBrowser:
         return cls.parse(result.stdout, service_type)
 
     @classmethod
-    def browse(cls, timeout: int = 6, merge: bool = True) -> list[dict[str, str]]:
+    def browse(
+        cls, timeout: int = 6, merge: bool = True, *, local_only: bool = False
+    ) -> list[dict[str, str]]:
         """Browses the network once.
 
         Args:
             timeout: Seconds to allow the tool.
             merge: See `parse`.
+            local_only: Limit discovery to the multicast DNS domain.
 
         Returns:
             List[Dict[str, str]]: See `parse`; empty when `avahi-browse` is missing or times out.
         """
         if not shutil.which("avahi-browse"):
             return []
+        command = ["avahi-browse", "-rtp"]
+        if local_only:
+            command.extend(("-d", "local"))
         try:
             result = subprocess.run(
-                ["avahi-browse", "-rtp", SERVICE_TYPE],
+                [*command, SERVICE_TYPE],
                 capture_output=True,
                 text=True,
                 timeout=timeout,

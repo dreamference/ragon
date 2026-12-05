@@ -176,6 +176,76 @@ pub fn parse_http_response(raw: &[u8], elapsed: Duration) -> io::Result<HttpResp
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn model_route_device(address: SocketAddr, routes: &str) -> Option<String> {
+    let overlay = match address.ip() {
+        std::net::IpAddr::V4(ip) => {
+            let [first, second, ..] = ip.octets();
+            let overlay = first == 100 && (64..128).contains(&second);
+            if !(overlay || ip.is_private() || ip.is_link_local()) {
+                return None;
+            }
+            overlay
+        }
+        std::net::IpAddr::V6(ip) => {
+            if !(ip.is_unique_local() || ip.is_unicast_link_local()) {
+                return None;
+            }
+            false
+        }
+    };
+    if address.port() == 0 {
+        return None;
+    }
+    let routes: Vec<serde_json::Value> = serde_json::from_str(routes).ok()?;
+    let [route] = routes.as_slice() else {
+        return None;
+    };
+    let dev = route.get("dev")?.as_str()?;
+    let destination = route.get("dst")?.as_str()?;
+    if dev.is_empty()
+        || dev == "lo"
+        || (dev == "wt0") != overlay
+        || destination == "default"
+        || destination.ends_with("/0")
+        || route.get("type").is_some_and(|kind| kind != "unicast")
+        || [
+            "gateway",
+            "via",
+            "multipath",
+            "nexthops",
+            "nhid",
+            "encap",
+            "newdst",
+        ]
+        .iter()
+        .any(|key| route.get(key).is_some())
+    {
+        return None;
+    }
+    Some(dev.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn scope_interface(address: SocketAddr) -> io::Result<Option<String>> {
+    let SocketAddr::V6(address) = address else {
+        return Ok(None);
+    };
+    if address.ip().is_unicast_link_local() != (address.scope_id() != 0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if address.scope_id() == 0 {
+        return Ok(None);
+    }
+    let mut name = [0; libc::IF_NAMESIZE];
+    // The kernel writes at most IF_NAMESIZE bytes, including the terminating NUL.
+    if unsafe { libc::if_indextoname(address.scope_id(), name.as_mut_ptr()) }.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    Ok(Some(name.to_str().map_err(io::Error::other)?.to_owned()))
+}
+
 /// The real machine. `root` is prefixed to every file read, so `--proc-root` can point at a copy.
 pub struct RealHost {
     pub root: PathBuf,
@@ -199,6 +269,64 @@ impl RealHost {
 }
 
 impl RealHost {
+    pub(crate) fn run_model_resolver(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> io::Result<CmdOutput> {
+        use std::os::fd::AsRawFd;
+
+        const MAX_OUTPUT: usize = 16 * 1024;
+        let deadline = Instant::now() + timeout;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdout = child.stdout.take().expect("resolver stdout is piped");
+        let result = (|| {
+            // Drain while the resolver is running, even if its answer exceeds the pipe buffer.
+            let fd = stdout.as_raw_fd();
+            if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut raw = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let left = time_left(deadline)?;
+                match stdout.read(&mut buffer) {
+                    Ok(0) => {
+                        if let Some(status) = child.try_wait()? {
+                            return Ok(CmdOutput {
+                                success: status.success(),
+                                stdout: String::from_utf8(raw).map_err(io::Error::other)?,
+                            });
+                        }
+                    }
+                    Ok(read) if raw.len() + read <= MAX_OUTPUT => {
+                        raw.extend_from_slice(&buffer[..read]);
+                        continue;
+                    }
+                    Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    }
+
     pub(crate) fn model_get(
         &self,
         address: SocketAddr,
@@ -207,7 +335,7 @@ impl RealHost {
     ) -> io::Result<ModelResponse> {
         let start = Instant::now();
         let deadline = start + timeout;
-        let mut stream = TcpStream::connect_timeout(&address, time_left(deadline)?)?;
+        let mut stream = self.connect_model(address, deadline)?;
         let request =
             format!("GET {path} HTTP/1.0\r\nHost: {address}\r\nConnection: close\r\n\r\n");
         let mut pending = request.as_bytes();
@@ -229,12 +357,63 @@ impl RealHost {
             if read == 0 {
                 break;
             }
-            if raw.len() + read > 4 << 20 {
+            if raw.len() + read > 128 << 10 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             raw.extend_from_slice(&buffer[..read]);
         }
         model_response(&raw, start.elapsed())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn connect_model(&self, address: SocketAddr, deadline: Instant) -> io::Result<TcpStream> {
+        let ip = address.ip().to_string();
+        let interface = scope_interface(address)?;
+        let mut args = vec!["-j", "route", "get", "fibmatch", &ip];
+        if let Some(interface) = &interface {
+            args.extend(["oif", interface]);
+        }
+        let route = self.run(
+            "ip",
+            &args,
+            time_left(deadline)?.min(Duration::from_millis(500)),
+        )?;
+        let dev = route
+            .success
+            .then(|| model_route_device(address, &route.stdout))
+            .flatten()
+            .filter(|dev| interface.as_ref().is_none_or(|interface| dev == interface))
+            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let socket = socket2::Socket::new(
+            socket2::Domain::for_address(address),
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )?;
+        socket.bind_device(Some(dev.as_bytes()))?;
+        if dev != "wt0" {
+            use std::os::fd::AsRawFd;
+            let on: libc::c_int = 1;
+            // Keep the LAN connection on-link even if its route changes after the check.
+            if unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_DONTROUTE,
+                    (&on as *const libc::c_int).cast(),
+                    std::mem::size_of_val(&on) as libc::socklen_t,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        socket.connect_timeout(&address.into(), time_left(deadline)?)?;
+        Ok(socket.into())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn connect_model(&self, _address: SocketAddr, _deadline: Instant) -> io::Result<TcpStream> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -397,6 +576,34 @@ mod tests {
             let model = model_response(raw.as_bytes(), Duration::ZERO).unwrap();
             assert_eq!(model.node_id.as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn model_routes_require_the_local_link_or_overlay_device() {
+        let lan = SocketAddr::from((Ipv4Addr::new(192, 168, 1, 12), 9002));
+        let overlay = SocketAddr::from((Ipv4Addr::new(100, 72, 0, 12), 8000));
+        let external = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 12), 8000));
+        let route = |ip: SocketAddr, dev: &str| {
+            serde_json::json!([{"dst": ip.ip().to_string(), "dev": dev}]).to_string()
+        };
+        assert_eq!(
+            model_route_device(lan, &route(lan, "lan0")).as_deref(),
+            Some("lan0")
+        );
+        assert_eq!(
+            model_route_device(overlay, &route(overlay, "wt0")).as_deref(),
+            Some("wt0")
+        );
+        assert_eq!(model_route_device(overlay, &route(overlay, "lan0")), None);
+        assert_eq!(model_route_device(external, &route(external, "lan0")), None);
+        assert_eq!(model_route_device(lan, &route(lan, "wt0")), None);
+        assert_eq!(
+            model_route_device(lan, r#"[{"dst":"default","dev":"lan0"}]"#),
+            None
+        );
+        let via =
+            serde_json::json!([{"dst": lan.ip().to_string(), "dev": "lan0", "gateway": "peer"}]);
+        assert_eq!(model_route_device(lan, &via.to_string()), None);
     }
 
     #[test]

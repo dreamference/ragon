@@ -1,11 +1,6 @@
 use ragon_node_monitor::{
-    Config, child_probe, collect,
-    fleet::{Fleet, FleetHost, RealFleetHost},
-    host::RealHost,
-    metrics,
-    sampler::Sampler,
-    status_json, status_text,
-    store::Store,
+    Config, child_probe, collect, fleet::RealFleetHost, host::RealHost, metrics, sampler::Sampler,
+    status_json, status_text, store::Store,
 };
 use std::ffi::OsStr;
 use std::io;
@@ -252,8 +247,6 @@ fn run_sampler(args: Vec<String>) -> i32 {
     };
     let host = RealHost::new(root);
     let mut sampler = Sampler::new(now());
-    let fleet_host = RealFleetHost::new(&host);
-    let mut fleet = Fleet::default();
     let notifier = match std::env::var_os("NOTIFY_SOCKET")
         .as_deref()
         .map(connect_notifier)
@@ -271,15 +264,18 @@ fn run_sampler(args: Vec<String>) -> i32 {
             return 1;
         }
     }
+    if host.root == std::path::Path::new("/") {
+        std::thread::spawn(move || {
+            let fleet_host = RealHost::new(PathBuf::from("/"));
+            match Store::open(&db) {
+                Ok(store) => RealFleetHost::new(&fleet_host).run(store),
+                Err(error) => eprintln!("cannot open fleet reach store: {error}"),
+            }
+        });
+    }
     loop {
         if let Err(e) = sampler.tick(now(), &host, &config, &mut store) {
             eprintln!("sample not stored: {e}");
-        }
-        let time = fleet_host.now();
-        if fleet.due(time) {
-            let watched = fleet_host.watched_pairings();
-            let paired: Vec<_> = watched.iter().map(String::as_str).collect();
-            fleet.tick(time, &paired, &fleet_host);
         }
         if let Some(socket) = &notifier {
             let _ = socket.send(b"WATCHDOG=1");
