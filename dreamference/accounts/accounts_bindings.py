@@ -7,6 +7,7 @@ re-pairing moves it. Each binding has its own API key for the bridge, revoked wi
 """
 
 import hashlib
+import math
 import re
 import secrets
 import time
@@ -252,7 +253,7 @@ class AccountsBindings:
             return True, deleted["revoked_user"]
         name = self.key_name(kind, identity)
         live = self.store.db.execute(
-            "SELECT k.key_hash, k.created,"
+            "SELECT k.created,"
             " (SELECT u.username FROM users u WHERE u.user_id = k.user_id) AS username,"
             " EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = k.key_hash) AS scoped,"
             " EXISTS (SELECT 1 FROM non_binding_keys n WHERE n.key_hash = k.key_hash) AS ordinary,"
@@ -262,32 +263,25 @@ class AccountsBindings:
             " WHERE prior.user_id = k.user_id AND prior.key_name = k.key_name"
             " AND prior.revoked IS NOT NULL AND prior.revoked >= ?"
             " AND NOT (a.expires IS NOT NULL AND a.expires <= ? AND prior.revoked = k.created)"
-            " ) AS ambiguous"
+            " ) AS uncertain_revocation"
             " FROM keys k WHERE k.user_id = ? AND k.key_name = ? AND k.revoked IS NULL",
-            (deleted["created"], deleted["created"], deleted["user_id"], name),
+            (math.floor(deleted["created"]), deleted["created"], deleted["user_id"], name),
         ).fetchone()
         if live is None:
             return True, None
-        if (
-            live["scoped"]
-            or live["ordinary"]
-            or live["bound"]
-            or live["created"] < deleted["created"]
-        ):
+        # Creation base e3c08132 committed bindings before calling shared store.mint_key() and
+        # kept no SQLite audit/provenance table, while role-loss triggers store whole-second
+        # revocations. Preserve only provably non-binding or strictly older unrevoked keys; any
+        # unrecorded post-binding or whole-second-revoked key fails closed until resolved.
+        if live["scoped"] or live["ordinary"] or live["bound"]:
             return True, None
-        if live["ambiguous"]:
-            owner = live["username"] or deleted["user_id"]
-            raise AccountsError(
-                f"Cannot verify whether live key {name} of {owner} belongs to this legacy binding;"
-                f" revoke key {name} before unbinding or re-pairing."
-            )
-        cursor = self.store.db.execute(
-            "UPDATE keys SET revoked = ? WHERE key_hash = ? AND revoked IS NULL",
-            (time.time(), live["key_hash"]),
+        if live["created"] < deleted["created"] and not live["uncertain_revocation"]:
+            return True, None
+        owner = live["username"] or deleted["user_id"]
+        raise AccountsError(
+            f"Cannot verify whether live key {name} of {owner} belongs to this legacy binding;"
+            f" revoke key {name} before unbinding or re-pairing."
         )
-        if cursor.rowcount != 1:
-            raise AccountsError(f"Could not retire legacy key {name}.")
-        return True, live["username"]
 
     def verified(self, credential: str, user_id: str, role: str) -> bool:
         """Check the profile's recipient and role against the presented live binding key."""
