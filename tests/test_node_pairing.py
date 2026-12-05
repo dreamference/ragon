@@ -15,6 +15,8 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
 
+REAL_BROWSE = NodeBrowser.browse
+
 NODE = "11111111-2222-4333-8444-555555555555"
 
 
@@ -537,25 +539,76 @@ def _browse_shows(monkeypatch, *nodes):
     NodePairing.forget_resolved()
 
 
-def test_model_probe_resolves_the_paired_id_and_advertised_port_without_writes(monkeypatch):
-    address = socket.gethostbyname("localhost")
-    record = {"node": NODE, "name": "paired", "address": address}
+def test_model_probe_uses_overlay_peer_map_and_advertised_numeric_lan(monkeypatch):
+    address = socket.inet_ntoa(bytes((192, 168, 1, 12)))
+    overlay = socket.inet_ntoa(bytes((100, 72, 0, 12)))
+    external = socket.inet_ntoa(bytes((203, 0, 113, 12)))
+    name = f"peer.{NodePairing.overlay_domain()}"
+    record = {"node": NODE, "name": "paired", "overlay_name": name}
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record))
     before = path.read_bytes()
+    commands = []
 
-    monkeypatch.setattr(
-        NodeBrowser,
-        "browse",
-        lambda: [
-            {"node": "other", "name": "paired", "address": address, "port": "9001"},
-            {"node": NODE, "name": "renamed", "address": address, "port": "9002"},
-        ],
-    )
+    def discovery_command(args, **kwargs):
+        commands.append(args)
+        if args[0] == "netbird":
+            peers = {"details": [{"fqdn": name, "netbirdIp": overlay}]}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({"peers": peers}))
+        records = [
+            ("other", address, 9001),
+            (NODE, "off-lan.invalid", 9002),
+            (NODE, external, 9002),
+            (NODE, address, 9002),
+        ]
+        output = "\n".join(
+            f'=;lan0;IPv4;fixture;_ragon-node._tcp;local;fixture.local;{host};{port};"node={node}"'
+            for node, host, port in records
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=output)
 
-    assert NodePairing.model_probe_address(NODE) == f"{address}:9002"
+    def no_dns(*args, **kwargs):
+        pytest.fail("the monitor should never use system DNS")
+
+    monkeypatch.setattr(NodeBrowser, "browse", REAL_BROWSE)
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    monkeypatch.setattr(subprocess, "run", discovery_command)
+    monkeypatch.setattr("dreamference.node.node_browser.shutil.which", lambda cmd: cmd)
+    from dreamference.config.ports import DEFAULT_MODEL_PORT
+
+    assert NodePairing.model_probe_addresses([NODE, "other"]) == {
+        NODE: [f"{overlay}:{DEFAULT_MODEL_PORT}", f"{address}:9002"]
+    }
+    assert commands == [
+        ["netbird", "--daemon-addr", "unix:///var/run/netbird.sock", "status", "--json"],
+        ["avahi-browse", "-rtp", "-d", "local", "_ragon-node._tcp"],
+    ]
     assert path.read_bytes() == before
+
+
+def test_model_probe_refuses_public_overlay_results_and_fixed_dns(monkeypatch):
+    external = socket.inet_ntoa(bytes((203, 0, 113, 12)))
+    name = f"peer.{NodePairing.overlay_domain()}"
+    first = {"node": NODE, "name": "paired", "overlay_name": name}
+    second = {
+        "node": "fixed-test",
+        "name": "fixed",
+        "address_fixed": True,
+        "address": "off-lan.invalid",
+    }
+    for record in (first, second):
+        path = NodePairing.record_path(record["node"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record))
+
+    def no_dns(*args, **kwargs):
+        pytest.fail("the monitor should never use system DNS")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda *, merge, local_only: [])
+    monkeypatch.setattr(NodePairing, "_monitor_overlay_peers", lambda names: {name: external})
+    assert NodePairing.model_probe_addresses([NODE, "fixed-test"]) == {NODE: [], "fixed-test": []}
 
 
 def test_a_record_with_an_ip_is_resolved_by_id_and_rewritten_without_the_address(
