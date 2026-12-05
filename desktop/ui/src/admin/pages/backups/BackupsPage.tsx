@@ -1,0 +1,126 @@
+import { useEffect, useState } from "react";
+import { Confirmation, submit } from "../../ActionForm";
+import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
+import { backupsText as text } from "./english";
+import { destinationRequest, everyChoices, nowRequest, parseNames, passphraseProblem, readStatus, restoreRequest, scheduleRequest, type BackupStatus } from "./backups";
+
+/** Presentation only: the state of the backups as the page shows it. */
+export function BackupsView({ status, node }: { status: BackupStatus; node: string }) {
+  return <section className="admin-backups" aria-label={text.title}>
+    <h2>{text.title} · {node}</h2>
+    <p>{text.destination}: {status.destination || text.noDestination}</p>
+    <p>{status.fingerprint ? text.fingerprint(status.fingerprint) : text.noKey}</p>
+    <p>{text.keyNote}</p>
+    <p>{status.schedule ? `${text.every[status.schedule.every]} · ${status.schedule.at}` : text.noNext}
+      {status.next && ` · ${text.next(status.next)}`}</p>
+    <h3>{text.last}</h3>
+    <p>{status.last ? `${status.last.ok ? text.lastOk : text.lastFailed}: ${status.last.message} (${status.last.at})` : text.noLast}</p>
+  </section>;
+}
+
+type Pending = { request: Request; action: Action };
+
+export function BackupsPage({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
+  const [status, setStatus] = useState<BackupStatus | undefined | null>(null);
+  const [places, setPlaces] = useState<string[]>([]);
+  const [files, setFiles] = useState<string[]>([]);
+  const [pending, setPending] = useState<Pending>();
+  const [required, setRequired] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const catalogue = transport.catalogue(node.id);
+  const find = (id: string) => catalogue.find(entry => entry.id === id);
+  async function load() {
+    const next = await readStatus(transport, node.id);
+    const names = parseNames(await transport.run({ node: node.id, action: "backup.destinations", inputs: { node: node.id } }));
+    setPlaces(names ?? []);
+    setFiles(transport.picks(node.id, "backup.list"));
+    setStatus(next);
+  }
+  useEffect(() => {
+    let live = true;
+    setStatus(null);
+    load().catch(() => { if (live) setStatus(undefined); });
+    return () => { live = false; };
+  }, [transport, node.id]);
+  async function run(item: Pending, proof?: string) {
+    setPending(undefined);
+    setRequired(false);
+    setBusy(true);
+    try {
+      const answer = await submit(transport, item.request, proof);
+      if ("stepUp" in answer) {
+        // Nothing ran: ask for the password in the same dialog; a refusal after a proof is a failure.
+        if (proof !== undefined) throw new Error(text.failed);
+        setRequired(true);
+        setPending(item);
+        return;
+      }
+      setMessage(answer.summary);
+      await load();
+    } catch { setMessage(text.failed); }
+    finally { setBusy(false); }
+  }
+  /** Danger and risky actions go through the dialog; the rest run at once. */
+  function start(id: string, request: Request) {
+    const action = find(id);
+    if (!action) return;
+    if (action.risk === "danger" || action.risk === "risky") setPending({ request, action });
+    else void run({ request, action });
+  }
+  if (status === null) return <p>{text.loading}</p>;
+  if (!status) return <p>{text.unreadable}</p>;
+  const form = (id: string) => find(id) !== undefined;
+  return <>
+    <BackupsView status={status} node={node.name} />
+    {message && <p role="status">{message}</p>}
+    {problem && <p role="alert">{problem}</p>}
+    {form("backup.destination") && <form onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const [first, again] = [String(data.get("first") ?? ""), String(data.get("again") ?? "")];
+      const bad = passphraseProblem(first, again);
+      if (bad) { setProblem(bad === "short" ? text.short : text.mismatch); return; }
+      setProblem("");
+      try { start("backup.destination", destinationRequest(node.id, String(data.get("destination") ?? ""), places, first, again)); }
+      catch { setProblem(text.failed); }
+    }}>
+      <label>{text.destination} <select name="destination" required defaultValue="">
+        <option value="">{text.choose}</option>{places.map(name => <option key={name}>{name}</option>)}</select></label>
+      <label>{text.passphrase} <input name="first" type="password" autoComplete="off" required /></label>
+      <label>{text.again} <input name="again" type="password" autoComplete="off" required /></label>
+      <button disabled={busy}>{text.setDestination}</button>
+    </form>}
+    {form("backup.set") && <form onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      try { start("backup.set", scheduleRequest(node.id, String(data.get("every") ?? ""), String(data.get("at") ?? ""))); }
+      catch { setProblem(text.failed); }
+    }}>
+      <h3>{text.schedule}</h3>
+      <label><select name="every" defaultValue={status.schedule?.every ?? "day"}>
+        {everyChoices.map(choice => <option key={choice} value={choice}>{text.every[choice]}</option>)}</select></label>
+      <label>{text.at} <input name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
+      <button disabled={busy}>{text.setSchedule}</button>
+    </form>}
+    {form("backup.now") && <button disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
+      {busy ? text.running : text.backUpNow}</button>}
+    {form("backup.restore") && <form onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      try { start("backup.restore", restoreRequest(node.id, String(data.get("backup") ?? ""), files, String(data.get("passphrase") ?? "") || undefined)); }
+      catch { setProblem(text.failed); }
+    }}>
+      <h3>{text.restore}</h3>
+      {files.length === 0 ? <p>{text.restoreNone}</p> : <>
+        <label><select name="backup" required defaultValue="">
+          <option value="">{text.restoreChoose}</option>{files.map(name => <option key={name}>{name}</option>)}</select></label>
+        <label>{text.restorePassphrase} <input name="passphrase" type="password" autoComplete="off" /></label>
+        <button disabled={busy}>{text.restoreButton}</button></>}
+    </form>}
+    {pending && <Confirmation action={pending.action} node={node} accounts={session.accounts} stepUp={required}
+      inputs={pending.request.inputs} close={() => { setPending(undefined); setRequired(false); }}
+      confirm={proof => void run(pending, proof === "" ? undefined : proof)} />}
+  </>;
+}
