@@ -5,6 +5,9 @@ use crate::tools;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
+#[cfg(unix)]
+use crate::turn;
+
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// Runs the server on the process's stdin and stdout. Returns the exit code.
@@ -47,6 +50,8 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        #[cfg(unix)]
+        Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
             eprintln!("usage: ragon browser <serve|clear>");
             2
@@ -64,13 +69,18 @@ fn run_with_feature(
     mut output: impl Write,
     enabled: impl Fn() -> io::Result<bool>,
 ) -> io::Result<()> {
+    #[cfg(unix)]
+    let mut turns = turn::Session::new(std::env::var(turn::CHANNEL_ENV).ok());
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => handle_with_feature(&message, &enabled),
+            #[cfg(unix)]
+            Ok(message) => handle_with_feature(&message, &enabled, |params| turns.before_call(params)),
+            #[cfg(not(unix))]
+            Ok(message) => handle_with_feature(&message, &enabled, |_| Ok(())),
             Err(_) => Some(
                 json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}),
             ),
@@ -85,10 +95,14 @@ fn run_with_feature(
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &Value) -> Option<Value> {
-    handle_with_feature(message, &|| Ok(true))
+    handle_with_feature(message, &|| Ok(true), |_| Ok(()))
 }
 
-fn handle_with_feature(message: &Value, enabled: &impl Fn() -> io::Result<bool>) -> Option<Value> {
+fn handle_with_feature(
+    message: &Value,
+    enabled: &impl Fn() -> io::Result<bool>,
+    before_call: impl FnOnce(&Value) -> io::Result<()>,
+) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);

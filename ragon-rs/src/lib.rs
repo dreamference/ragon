@@ -824,7 +824,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = compat_memory::prepare(args, compat_mode.mode, &codex_home);
     // In the mode: the memory hook and the settings files' hooks (compat_hooks.rs), and the
     // agents of .claude/agents as Codex roles (compat_agents.rs), for this session only.
-    let args = if compat_mode.mode == compat::Mode::Claude {
+    let (args, hook_plan) = if compat_mode.mode == compat::Mode::Claude {
         let dir = code_index::session_dir(&user_args);
         // Claude Code's --permission-mode, --allowedTools and --disallowedTools in the TUI, and
         // the rules print mode hands its child (compat_permissions.rs).
@@ -849,7 +849,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             (args, Vec::new())
         };
         extra_rules.extend(compat_permissions::rules_from_env());
-        let (args, hook_plan) = compat_hooks::prepare(args, &codex_home, &dir, &extra_rules);
+        let hook_plan = compat_hooks::prepare(&codex_home, &dir, &extra_rules);
         let (args, agents, agent_notes) = compat_agents::prepare(args, &codex_home, &dir);
         // The approved MCP servers of .mcp.json and ~/.claude.json (compat_mcp.rs).
         let (args, mcp_plan) = compat_mcp::prepare(args, &codex_home, &dir, configured.level == airgapped::Level::On);
@@ -859,9 +859,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 notice::say(&format!("⚠️  {note}."));
             }
         }
-        args
+        (args, hook_plan)
     } else {
-        args
+        (args, compat_hooks::Plan::default())
     };
     // Refine mode's hook for the interactive session; before the notice, which shows its line.
     refine::register_hook(&codex_home, tui);
@@ -930,6 +930,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = node::with_session_node(args);
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
+    let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 
