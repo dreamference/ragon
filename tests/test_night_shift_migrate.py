@@ -37,7 +37,7 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
 )
-from dreamference.night_shift.night_shift_migrate import UPDATE_MIGRATION_DONE
+from dreamference.night_shift.night_shift_migrate import PENDING_CUTOVER, UPDATE_MIGRATION_DONE
 from dreamference.night_shift.night_shift_scheduler import UNIT, WINDOW_MARKER
 from tests.test_automation_vectors import _parse_and_eval_vector
 
@@ -51,7 +51,7 @@ EXPECTED_TWO_RUNS: Final[int] = 2
 def _mock_systemctl(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    stdout: str = "",
+    stdout: str = "disabled",
     fail_verb: str | None = None,
 ) -> list[list[str]]:
     calls: list[list[str]] = []
@@ -60,7 +60,9 @@ def _mock_systemctl(
         calls.append(args)
         if fail_verb is not None and args and args[0] == fail_verb:
             return subprocess.CompletedProcess(args, 1, "", "unit stop failed")
-        return subprocess.CompletedProcess(args, 0, stdout, "")
+        if args[0] == "is-enabled":
+            return subprocess.CompletedProcess(args, int(stdout == "disabled"), stdout, "")
+        return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake))
     return calls
@@ -718,6 +720,104 @@ def test_update_preserves_window_and_undo_from_an_unstamped_migration(
         assert _update_migrate() == 0
     assert timer.read_bytes() == original
     assert WINDOW_CUSTOM in original.decode()
+
+
+def test_update_preserves_pre_guard_undo(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = Path.home() / ".ragon"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    calls = _mock_systemctl(monkeypatch, stdout="enabled")
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir())
+    service = timer.with_suffix(".service")
+    original_units = timer.read_bytes(), service.read_bytes()
+    NightShiftAutomations.write_window(home, WINDOW_CUSTOM, active=False)
+
+    with _live_scheduler_standin(home):
+        assert _update_migrate() == 0
+
+    assert not calls
+    assert "owner rollback or ambiguous cutover" in capsys.readouterr().out
+    assert (timer.read_bytes(), service.read_bytes()) == original_units
+    assert NightShiftAutomations.window_from_automation(home) == ("PAUSED", WINDOW_CUSTOM)
+    assert not (home / "night" / UPDATE_MIGRATION_DONE).exists()
+
+
+def test_update_query_error_leaves_legacy_units_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
+    home = Path.home() / ".ragon"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    calls = _mock_systemctl(monkeypatch, fail_verb="is-enabled")
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir())
+    service = timer.with_suffix(".service")
+    original_units = timer.read_bytes(), service.read_bytes()
+
+    with _live_scheduler_standin(home):
+        assert _update_migrate() == 1
+
+    assert calls == [["is-enabled", timer.name]]
+    assert (timer.read_bytes(), service.read_bytes()) == original_units
+    assert NightShiftAutomations.window_from_automation(home) is None
+    assert not (home / "night" / PENDING_CUTOVER).exists()
+    assert not (home / "night" / UPDATE_MIGRATION_DONE).exists()
+
+
+@pytest.mark.parametrize("fault", ["service-unlink", "reload", "reload-and-recovery"])
+def test_failed_update_cutover_retries_with_original_enablement(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fault: str
+) -> None:
+    home = Path.home() / ".ragon"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir())
+    service = timer.with_suffix(".service")
+    original_units = timer.read_bytes(), service.read_bytes()
+    pending = home / "night" / PENDING_CUTOVER
+    completed = home / "night" / UPDATE_MIGRATION_DONE
+    enabled = True
+    failed = True
+    calls: list[str] = []
+    unlink = Path.unlink
+
+    def fake_unlink(path: Path, missing_ok: bool = False) -> None:
+        if path == service and failed and fault == "service-unlink":
+            raise PermissionError("injected service removal failure")
+        unlink(path, missing_ok=missing_ok)
+
+    def fake_systemctl(args: list[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal enabled
+        verb = args[0]
+        calls.append(verb)
+        if verb == "is-enabled":
+            return subprocess.CompletedProcess(
+                args, int(not enabled), "enabled" if enabled else "disabled", ""
+            )
+        if verb == "disable":
+            assert pending.is_file()
+            enabled = False
+        elif verb == "enable":
+            assert (timer.read_bytes(), service.read_bytes()) == original_units
+            enabled = True
+        elif failed and fault.startswith("reload"):
+            if not timer.exists() or fault == "reload-and-recovery":
+                return subprocess.CompletedProcess(args, 1, "", "injected reload failure")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+    monkeypatch.setattr(NightShiftScheduler, "systemctl", staticmethod(fake_systemctl))
+    with _live_scheduler_standin(home):
+        assert _update_migrate() == 1
+        assert pending.is_file() and not completed.exists()
+        assert (timer.read_bytes(), service.read_bytes()) == original_units
+        assert NightShiftAutomations.window_from_automation(home) == ("PAUSED", WINDOW_CUSTOM)
+        assert enabled == (fault != "reload-and-recovery")
+        if not enabled:
+            assert "legacy recovery incomplete" in capsys.readouterr().out
+        failed = False
+        assert _update_migrate() == 0
+
+    assert calls.count("is-enabled") == 1
+    assert not enabled and not timer.exists() and not service.exists()
+    assert completed.is_file() and not pending.exists()
+    assert NightShiftAutomations.window_from_automation(home) == ("ACTIVE", WINDOW_CUSTOM)
 
 
 def test_alternate_store_cannot_cut_over_the_users_legacy_timer(
