@@ -86,6 +86,14 @@ BEGIN
         WHERE user_id = NEW.user_id AND key_name = NEW.key_name AND revoked IS NULL
         AND key_hash IN (SELECT key_hash FROM admin_key_expiry WHERE expires <= NEW.created);
 END;
+CREATE TABLE IF NOT EXISTS non_binding_keys (
+    key_hash TEXT PRIMARY KEY
+);
+CREATE TRIGGER IF NOT EXISTS delete_non_binding_key
+AFTER DELETE ON keys
+BEGIN
+    DELETE FROM non_binding_keys WHERE key_hash = OLD.key_hash;
+END;
 CREATE TABLE IF NOT EXISTS device_codes (
     code_hash TEXT PRIMARY KEY, user_code TEXT NOT NULL, client_id TEXT NOT NULL,
     expires REAL NOT NULL, approved_user_id TEXT, consumed INTEGER NOT NULL DEFAULT 0
@@ -542,6 +550,10 @@ class AccountsStore:
         row = self._row(name)
         with self.db:
             key = self._insert_key(row, key_name, time.time())
+            self.db.execute(
+                "INSERT INTO non_binding_keys (key_hash) VALUES (?)",
+                (self._hash(key),),
+            )
         self.audit("key", row["username"], client, "ok")
         return key
 

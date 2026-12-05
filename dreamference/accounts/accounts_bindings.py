@@ -229,14 +229,6 @@ class AccountsBindings:
                 return True
         return False
 
-    def record_non_binding_key(self, credential: str) -> None:
-        """Marks a user-minted key as ordinary so pre-provenance binding cleanup preserves it."""
-        with self.store.db:
-            self.store.db.execute(
-                "INSERT OR IGNORE INTO non_binding_keys (key_hash) VALUES (?)",
-                (self.store._hash(credential),),
-            )
-
     def _delete_binding(
         self, kind: str, identity: str, user_id: str | None = None
     ) -> tuple[bool, str | None]:
@@ -258,19 +250,44 @@ class AccountsBindings:
             return False, None
         if deleted["tracked"]:
             return True, deleted["revoked_user"]
-        retired = self.store.db.execute(
-            "UPDATE keys SET revoked = ? WHERE user_id = ? AND key_name = ? AND revoked IS NULL"
-            " AND NOT EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = keys.key_hash)"
-            " AND NOT EXISTS (SELECT 1 FROM non_binding_keys n WHERE n.key_hash = keys.key_hash)"
-            " AND NOT EXISTS (SELECT 1 FROM binding_credentials c WHERE c.key_hash = keys.key_hash)"
-            " AND NOT EXISTS (SELECT 1 FROM keys prior WHERE prior.user_id = keys.user_id"
-            " AND prior.key_name = keys.key_name AND prior.revoked IS NOT NULL"
-            " AND prior.revoked >= ?)"
-            " RETURNING (SELECT u.username FROM users u WHERE u.user_id = keys.user_id)"
-            " AS revoked_user",
-            (time.time(), deleted["user_id"], self.key_name(kind, identity), deleted["created"]),
+        name = self.key_name(kind, identity)
+        live = self.store.db.execute(
+            "SELECT k.key_hash, k.created,"
+            " (SELECT u.username FROM users u WHERE u.user_id = k.user_id) AS username,"
+            " EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = k.key_hash) AS scoped,"
+            " EXISTS (SELECT 1 FROM non_binding_keys n WHERE n.key_hash = k.key_hash) AS ordinary,"
+            " EXISTS (SELECT 1 FROM binding_credentials c WHERE c.key_hash = k.key_hash) AS bound,"
+            " EXISTS ("
+            " SELECT 1 FROM keys prior LEFT JOIN admin_key_expiry a ON a.key_hash = prior.key_hash"
+            " WHERE prior.user_id = k.user_id AND prior.key_name = k.key_name"
+            " AND prior.revoked IS NOT NULL AND prior.revoked >= ?"
+            " AND NOT (a.expires IS NOT NULL AND a.expires <= ? AND prior.revoked = k.created)"
+            " ) AS ambiguous"
+            " FROM keys k WHERE k.user_id = ? AND k.key_name = ? AND k.revoked IS NULL",
+            (deleted["created"], deleted["created"], deleted["user_id"], name),
         ).fetchone()
-        return True, None if retired is None else retired["revoked_user"]
+        if live is None:
+            return True, None
+        if (
+            live["scoped"]
+            or live["ordinary"]
+            or live["bound"]
+            or live["created"] < deleted["created"]
+        ):
+            return True, None
+        if live["ambiguous"]:
+            owner = live["username"] or deleted["user_id"]
+            raise AccountsError(
+                f"Cannot verify whether live key {name} of {owner} belongs to this legacy binding;"
+                f" revoke key {name} before unbinding or re-pairing."
+            )
+        cursor = self.store.db.execute(
+            "UPDATE keys SET revoked = ? WHERE key_hash = ? AND revoked IS NULL",
+            (time.time(), live["key_hash"]),
+        )
+        if cursor.rowcount != 1:
+            raise AccountsError(f"Could not retire legacy key {name}.")
+        return True, live["username"]
 
     def verified(self, credential: str, user_id: str, role: str) -> bool:
         """Check the profile's recipient and role against the presented live binding key."""
