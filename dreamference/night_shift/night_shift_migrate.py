@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ from dreamference.night_shift.night_shift_automations import (
     KIND_NIGHT,
     ROLE_TEMPLATE,
     STATUS_ACTIVE,
+    WINDOW_AUTOMATION_ID,
     NightShiftAutomations,
 )
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
@@ -224,32 +226,42 @@ class NightShiftMigrate:
             return existing_auto[1], False, is_on, is_on
         return NightShiftSettings().window, False, False, False
 
+    @staticmethod
+    def _is_active_template_automation(
+        existing: tuple[dict[str, Any], dict[str, Any]] | None,
+    ) -> bool:
+        return (
+            existing is not None
+            and existing[1].get("kind") == KIND_NIGHT
+            and existing[1].get("role") == ROLE_TEMPLATE
+            and existing[0].get("status") == STATUS_ACTIVE
+        )
+
     @classmethod
     def _migrate_one_template_file(
         cls,
         path: Path,
         codex_home: Path,
-        migrated_dir: Path,
         window: str,
         now: datetime | None,
+        rollback_log: list[tuple[str, str | None, Path, Path]],
     ) -> tuple[str | None, bool]:
         template = json.loads(path.read_text(encoding="utf-8"))
         tid = str(template.get("id", "")) if isinstance(template, dict) else ""
         if not isinstance(template, dict) or not TEMPLATE_ID.match(tid) or path.stem != tid:
             return None, False
         existing = NightShiftAutomations.read_automation(codex_home, tid)
-        already_active = (
-            existing is not None
-            and existing[1].get("kind") == KIND_NIGHT
-            and existing[1].get("role") == ROLE_TEMPLATE
-            and existing[0].get("status") == STATUS_ACTIVE
-        )
+        prior_status = str(existing[0].get("status", "")) if existing is not None else None
+        already_active = cls._is_active_template_automation(existing)
+        migrated_dir = path.parent / "migrated"
+        dest_path = migrated_dir / path.name
+        rollback_log.append((tid, prior_status, path, dest_path))
         converted = False
         if not already_active:
             cls._write_migrated_template(codex_home, tid, template, window, now=now)
             converted = True
         migrated_dir.mkdir(parents=True, exist_ok=True)
-        path.replace(migrated_dir / path.name)
+        path.replace(dest_path)
         return tid, converted
 
     @classmethod
@@ -258,24 +270,50 @@ class NightShiftMigrate:
         codex_home: Path,
         night_dir: Path,
         window: str,
-        prior_ids: list[str],
         now: datetime | None,
+        rollback_log: list[tuple[str, str | None, Path, Path]],
     ) -> tuple[list[str], int]:
         recurring_dir = NightShiftRecurring.folder(night_dir)
         if not recurring_dir.is_dir():
-            return prior_ids, 0
-        migrated_dir = recurring_dir / "migrated"
-        migrated_ids = list(prior_ids)
+            return [], 0
+        found_ids: list[str] = []
         converted = 0
         for path in sorted(recurring_dir.glob("r*.json")):
             tid, did_convert = cls._migrate_one_template_file(
-                path, codex_home, migrated_dir, window, now
+                path, codex_home, window, now, rollback_log
             )
             if tid is not None:
                 converted += int(did_convert)
-                if tid not in migrated_ids:
-                    migrated_ids.append(tid)
-        return migrated_ids, converted
+                found_ids.append(tid)
+        return found_ids, converted
+
+    @classmethod
+    def _remove_new_template_dirs(cls, codex_home: Path, tid: str) -> None:
+        with contextlib.suppress(OSError), NightShiftAutomations.store_lock(codex_home):
+            shutil.rmtree(codex_home / "automations" / tid, ignore_errors=True)
+            shutil.rmtree(codex_home / "ragon-automations" / tid, ignore_errors=True)
+        shutil.rmtree(codex_home / "automations" / tid, ignore_errors=True)
+        shutil.rmtree(codex_home / "ragon-automations" / tid, ignore_errors=True)
+
+    @classmethod
+    def _rollback_templates(
+        cls,
+        codex_home: Path,
+        night_dir: Path,
+        rollback_log: list[tuple[str, str | None, Path, Path]],
+    ) -> None:
+        for tid, prior_status, src_path, dest_path in reversed(rollback_log):
+            if dest_path.is_file() and not src_path.exists():
+                with contextlib.suppress(OSError):
+                    dest_path.replace(src_path)
+            if prior_status is None:
+                cls._remove_new_template_dirs(codex_home, tid)
+            else:
+                with contextlib.suppress(OSError, ValueError):
+                    NightShiftAutomations.pause_automation(codex_home, tid)
+        migrated_dir = NightShiftRecurring.folder(night_dir) / "migrated"
+        with contextlib.suppress(OSError):
+            migrated_dir.rmdir()
 
     @classmethod
     def _cutover_legacy_timer(
@@ -294,6 +332,8 @@ class NightShiftMigrate:
         if not NightShiftAutomations.verify_window_persisted(
             codex_home, window, active=target_active
         ):
+            with contextlib.suppress(OSError, ValueError):
+                NightShiftAutomations.pause_automation(codex_home, WINDOW_AUTOMATION_ID)
             return "verification of night-shift automation failed; keeping ragon-night.timer"
         if had_timer_now and not cls.scheduler_ready(codex_home):
             NightShiftAutomations.pause_window(codex_home)
@@ -306,6 +346,60 @@ class NightShiftMigrate:
         service_path.unlink(missing_ok=True)
         NightShiftScheduler.systemctl(["daemon-reload"])
         return None
+
+    @classmethod
+    def _write_and_cutover_window(
+        cls,
+        codex_home: Path,
+        unit_dir: Path,
+        window: str,
+        *,
+        target_active: bool,
+        had_timer_now: bool,
+    ) -> str | None:
+        try:
+            NightShiftAutomations.write_window(codex_home, window, active=target_active)
+        except (OSError, ValueError) as error:
+            if had_timer_now:
+                with contextlib.suppress(OSError, ValueError):
+                    NightShiftAutomations.pause_automation(codex_home, WINDOW_AUTOMATION_ID)
+            return f"Migration failed: {error}"
+        return cls._cutover_legacy_timer(
+            codex_home,
+            unit_dir,
+            window,
+            target_active=target_active,
+            had_timer_now=had_timer_now,
+        )
+
+    @classmethod
+    def _migrate_templates_and_manifest(
+        cls,
+        codex_home: Path,
+        night_dir: Path,
+        manifest_base: dict[str, Any],
+        prior_manifest: dict[str, Any] | None,
+        now: datetime | None,
+    ) -> tuple[int, str | None]:
+        prior_ids = list(prior_manifest.get("templates", [])) if prior_manifest else []
+        rollback_log: list[tuple[str, str | None, Path, Path]] = []
+        window = str(manifest_base["window"])
+        try:
+            new_ids, converted = cls._migrate_templates(
+                codex_home, night_dir, window, now, rollback_log
+            )
+            merged_ids = list(prior_ids)
+            for tid in new_ids:
+                if tid not in merged_ids:
+                    merged_ids.append(tid)
+            cls._write_manifest(night_dir, {**manifest_base, "templates": merged_ids})
+        except (OSError, ValueError) as error:
+            cls._rollback_templates(codex_home, night_dir, rollback_log)
+            if manifest_base.get("had_timer") and prior_manifest is None:
+                with contextlib.suppress(OSError):
+                    cls._write_manifest(night_dir, {**manifest_base, "templates": prior_ids})
+            return 0, str(error)
+        return converted, None
 
     @classmethod
     def migrate(
@@ -341,36 +435,28 @@ class NightShiftMigrate:
             resolved_home, resolved_night, unit_dir
         )
         prior_manifest = cls._read_manifest(resolved_night)
-        prior_ids = list(prior_manifest.get("templates", [])) if prior_manifest else []
 
-        try:
-            NightShiftAutomations.write_window(resolved_home, window, active=target_active)
-            migrated_ids, converted = cls._migrate_templates(
-                resolved_home, resolved_night, window, prior_ids, now
-            )
-            cls._write_manifest(
-                resolved_night,
-                {
-                    "had_timer": had_timer,
-                    "timer_enabled": timer_enabled,
-                    "window": window,
-                    "templates": migrated_ids,
-                },
-            )
-        except (OSError, ValueError) as error:
-            cls._say(f"❌ Migration failed: {error}")
-            return {"ok": False, "status": "failed", "reason": str(error)}
-
-        cutover_err = cls._cutover_legacy_timer(
+        window_err = cls._write_and_cutover_window(
             resolved_home,
             unit_dir,
             window,
             target_active=target_active,
             had_timer_now=had_timer_now,
         )
-        if cutover_err is not None:
-            cls._say(f"❌ {cutover_err}")
-            return {"ok": False, "status": "failed", "reason": cutover_err}
+        if window_err is not None:
+            cls._say(f"❌ {window_err}")
+            return {"ok": False, "status": "failed", "reason": window_err}
+
+        converted, post_err = cls._migrate_templates_and_manifest(
+            resolved_home,
+            resolved_night,
+            {"had_timer": had_timer, "timer_enabled": timer_enabled, "window": window},
+            prior_manifest,
+            now,
+        )
+        if post_err is not None:
+            cls._say(f"❌ Migration failed: {post_err}")
+            return {"ok": False, "status": "failed", "reason": post_err}
 
         state_word = STATUS_ACTIVE if target_active else "PAUSED"
         cls._say(

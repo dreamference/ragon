@@ -7,6 +7,7 @@ A user service has neither `~/.local/bin` nor the virtualenv on its PATH, so the
 and Cargo for the agent's shell. Without lingering, a user timer stops at logout; `enable` says so.
 """
 
+import contextlib
 import getpass
 import shutil
 import subprocess
@@ -201,6 +202,111 @@ class NightShiftScheduler:
         return True
 
     @classmethod
+    def _has_legacy_units(cls) -> bool:
+        unit_dir = cls.unit_dir()
+        return (unit_dir / f"{UNIT}.timer").exists() or (unit_dir / f"{UNIT}.service").exists()
+
+    @classmethod
+    def _restore_paused_window(cls, codex_home: Path, prior: tuple[str, str] | None) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            if prior is not None:
+                NightShiftAutomations.write_window(codex_home, prior[1], active=False)
+                return
+            if NightShiftAutomations.pause_window(codex_home):
+                return
+        with contextlib.suppress(OSError, ValueError):
+            NightShiftAutomations.pause_automation(codex_home, WINDOW_AUTOMATION_ID)
+
+    @classmethod
+    def _cutover_legacy_units_on_enable(
+        cls, codex_home: Path, window: str, prior: tuple[str, str] | None
+    ) -> bool:
+        from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
+
+        timer_file = cls.unit_dir() / f"{UNIT}.timer"
+        service_file = cls.unit_dir() / f"{UNIT}.service"
+        if not NightShiftAutomations.verify_window_persisted(codex_home, window, active=True):
+            cls._restore_paused_window(codex_home, prior)
+            _say(
+                "❌ Verification of night-shift automation failed; keeping ragon-night.timer "
+                "(check scheduler readiness and run ragon-admin night migrate)."
+            )
+            return False
+        if not NightShiftMigrate.scheduler_ready(codex_home):
+            cls._restore_paused_window(codex_home, prior)
+            _say(
+                "❌ Automation scheduler is not ready (.scheduler.lock / scheduler.json); "
+                "keeping ragon-night.timer. Start the scheduler (ragon web or ragon automations "
+                "enable) and run ragon-admin night migrate."
+            )
+            return False
+        stopped = cls.systemctl(["disable", "--now", f"{UNIT}.timer"])
+        if stopped.returncode != 0 and timer_file.exists():
+            cls._restore_paused_window(codex_home, prior)
+            _say(
+                f"❌ systemctl --user disable --now {UNIT}.timer: {stopped.stderr.strip()} "
+                "(keeping ragon-night.timer; check scheduler readiness or run ragon-admin night migrate)"
+            )
+            return False
+        timer_file.unlink(missing_ok=True)
+        service_file.unlink(missing_ok=True)
+        cls.systemctl(["daemon-reload"])
+        return True
+
+    @classmethod
+    def _warn_post_enable_linux(cls, codex_home: Path, *, had_legacy: bool) -> None:
+        from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
+
+        if not had_legacy and not NightShiftMigrate.scheduler_ready(codex_home):
+            _say(
+                "⚠️  Automation scheduler is not running, so Night Shift will not fire until you "
+                "start ragon web or run ragon automations enable."
+            )
+        if not cls.lingering():
+            _say(
+                "⚠️  Lingering is off for this user, so the scheduler only fires while you are logged in.\n"
+                f"   To run it after logout: sudo loginctl enable-linger {getpass.getuser()}"
+            )
+
+    @classmethod
+    def _enable_linux(cls, window: str) -> bool:
+        try:
+            NightShiftSettings.parse_window(window)
+        except ValueError as error:
+            _say(f"❌ {error}")
+            return False
+
+        has_legacy = cls._has_legacy_units()
+        if has_legacy and NightShiftQueue.runner_active(NightShiftQueue.night_dir()):
+            _say(
+                "❌ A night run holds runner.lock; keeping ragon-night.timer. "
+                "Wait until the run finishes or run ragon-admin night migrate."
+            )
+            return False
+
+        codex_home = NightShiftAutomations.codex_home()
+        prior = NightShiftAutomations.window_from_automation(codex_home) if has_legacy else None
+        try:
+            NightShiftAutomations.write_window(codex_home, window, active=True)
+        except (OSError, ValueError) as error:
+            if has_legacy:
+                cls._restore_paused_window(codex_home, prior)
+                _say(
+                    f"❌ {error} (keeping ragon-night.timer; "
+                    "check scheduler readiness and run ragon-admin night migrate)"
+                )
+            else:
+                _say(f"❌ {error}")
+            return False
+
+        if has_legacy and not cls._cutover_legacy_units_on_enable(codex_home, window, prior):
+            return False
+
+        _say(f"✅ Night Shift enabled: {window} every night.")
+        cls._warn_post_enable_linux(codex_home, had_legacy=has_legacy)
+        return True
+
+    @classmethod
     def enable(cls, window: str) -> bool:
         """Enables the Night Shift window (`night-shift` automation on Linux, timer elsewhere).
 
@@ -211,20 +317,7 @@ class NightShiftScheduler:
             bool: True on success.
         """
         if cls._uses_automations():
-            try:
-                NightShiftSettings.parse_window(window)
-                codex_home = NightShiftAutomations.codex_home()
-                NightShiftAutomations.write_window(codex_home, window, active=True)
-            except (OSError, ValueError) as error:
-                _say(f"❌ {error}")
-                return False
-            _say(f"✅ Night Shift enabled: {window} every night.")
-            if not cls.lingering():
-                _say(
-                    "⚠️  Lingering is off for this user, so the scheduler only fires while you are logged in.\n"
-                    f"   To run it after logout: sudo loginctl enable-linger {getpass.getuser()}"
-                )
-            return True
+            return cls._enable_linux(window)
 
         try:
             timer, service = cls.render_units(window, cls.admin_executable())
