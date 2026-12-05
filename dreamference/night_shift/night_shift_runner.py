@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.night_shift_autofill import NO_FINDINGS, NightShiftAutofill
+from dreamference.night_shift.night_shift_automations import NightShiftAutomations
 from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
 from dreamference.night_shift.night_shift_compaction_audit import NightShiftCompactionAudit
 from dreamference.night_shift.night_shift_host import GIB, NIGHT_POOL_SHARE, NightShiftHost
@@ -90,28 +91,25 @@ class NightShiftRunner:
             int: 0 when the run completed (whatever its tasks did), 1 when it could not run.
         """
         settings = settings or NightShiftSettings()
-        if cls._quiet_hours_stop():
-            return 0
         night_dir = night_dir or NightShiftQueue.night_dir()
+        auto_ctx = cls._start_automation_window(night_dir)
+        if cls._quiet_hours_stop():
+            cls._settle_automation_window(auto_ctx, skipped_reason="background quiet hours")
+            return 0
         started = datetime.now().astimezone()
         end = cls.window_end(started, until, minutes, settings.window)
-        if ragon_bin is None:
-            from dreamference.runner.codex_installer import CodexInstaller
-
-            ragon_bin = (
-                os.environ.get("RAGON_NIGHT_RAGON_BIN") or CodexInstaller.get_codex_executable()
-            )
+        ragon_bin, vllm_host = cls._resolve_endpoints(ragon_bin, vllm_host)
         if not ragon_bin:
             print("❌ ragon is not built: run `ragon-admin codex build` first.")  # noqa: T201 - CLI output
             return 1
-        if vllm_host is None:
-            from dreamference.config import DreamferenceConfig
 
-            vllm_host = DreamferenceConfig().vllm_host
-
+        admission_refusal: str | None = None
         with NightShiftQueue.runner_lock(night_dir) as held:
             if not held:
                 print("⚠️  Another night run holds the runner lock.")  # noqa: T201 - CLI output
+                cls._settle_automation_window(
+                    auto_ctx, skipped_reason="another night run holds runner.lock"
+                )
                 return 1
             cls.compactions = cls.audit_compactions(night_dir, settings)
             # Repeating tasks due tonight become ordinary queued tasks first (night_shift_recurring.py);
@@ -127,6 +125,7 @@ class NightShiftRunner:
                 print(  # noqa: T201 - CLI output
                     f"✅ Night Shift: nothing queued.{cls._audit_only_report(night_dir, started, repeating)}"
                 )
+                cls._settle_automation_window(auto_ctx, summary="Night Shift: nothing queued.")
                 return 0
             print(f"🌙 Night Shift: {len(pending)} task(s) queued; window ends {end:%H:%M}.")  # noqa: T201 - CLI output
             notes: list[str] = list(repeating)
@@ -144,6 +143,7 @@ class NightShiftRunner:
                     "night"
                 )
                 if reason:
+                    admission_refusal = reason
                     # The tasks on other nodes are still waited for below.
                     notes.append(f"Not run: {reason}. The tasks stay queued for the next night.")
                     print(f"⚠️  {reason}")  # noqa: T201 - CLI output
@@ -175,14 +175,84 @@ class NightShiftRunner:
         cls.remote.collect(night_dir, sent, end, notes, wait=True)
         final = cls._reread(night_dir, looked_at)
         path = cls._write_report(night_dir, started, final, notes)
-        counts: dict[str, int] = {}
-        for task in final:
-            counts[task.get("status", "?")] = counts.get(task.get("status", "?"), 0) + 1
-        summary = ", ".join(f"{count} {status}" for status, count in counts.items())
+        summary = cls._summary(final)
+        cls._finish_automation_round(
+            auto_ctx, final, admission_refusal if not sent else None, summary
+        )
         print(  # noqa: T201 - CLI output
             f"✅ Night Shift finished: {summary}. Report: {path or f'not written, see {night_dir / "tasks"}'}"
         )
         return 0 if path else 1
+
+    @classmethod
+    def _summary(cls, final: list[dict[str, Any]]) -> str:
+        counts: dict[str, int] = {}
+        for task in final:
+            counts[task.get("status", "?")] = counts.get(task.get("status", "?"), 0) + 1
+        return ", ".join(f"{count} {status}" for status, count in counts.items())
+
+    @classmethod
+    def _resolve_endpoints(
+        cls, ragon_bin: str | None, vllm_host: str | None
+    ) -> tuple[str | None, str]:
+        if ragon_bin is None:
+            from dreamference.runner.codex_installer import CodexInstaller
+
+            ragon_bin = (
+                os.environ.get("RAGON_NIGHT_RAGON_BIN") or CodexInstaller.get_codex_executable()
+            )
+        if vllm_host is None:
+            from dreamference.config import DreamferenceConfig
+
+            vllm_host = DreamferenceConfig().vllm_host
+        return ragon_bin, vllm_host
+
+    @classmethod
+    def _start_automation_window(cls, night_dir: Path) -> tuple[Path, Path, str, int | None]:
+        codex_home = NightShiftAutomations.codex_home(night_dir)
+        auto_run_id = os.environ.get("RAGON_AUTOMATION_RUN_ID", "").strip()
+        raw_sched = os.environ.get("RAGON_AUTOMATION_SCHEDULED_MS", "").strip()
+        scheduled_ms = int(raw_sched) if raw_sched.lstrip("-").isdigit() else None
+        if auto_run_id:
+            NightShiftAutomations.mark_window_running(codex_home, auto_run_id)
+        return codex_home, night_dir, auto_run_id, scheduled_ms
+
+    @classmethod
+    def _settle_automation_window(
+        cls,
+        auto_ctx: tuple[Path, Path, str, int | None],
+        *,
+        skipped_reason: str | None = None,
+        summary: str | None = None,
+    ) -> None:
+        codex_home, _, auto_run_id, _ = auto_ctx
+        if auto_run_id:
+            NightShiftAutomations.finish_window_run(
+                codex_home, auto_run_id, skipped_reason=skipped_reason, summary=summary
+            )
+
+    @classmethod
+    def _finish_automation_round(
+        cls,
+        auto_ctx: tuple[Path, Path, str, int | None],
+        final: list[dict[str, Any]],
+        admission_refusal: str | None,
+        summary: str,
+    ) -> None:
+        codex_home, night_dir, auto_run_id, scheduled_ms = auto_ctx
+        NightShiftAutomations.record_worked_tasks(
+            codex_home, night_dir, final, scheduled_at_ms=scheduled_ms
+        )
+        if not auto_run_id:
+            return
+        if admission_refusal:
+            NightShiftAutomations.finish_window_run(
+                codex_home, auto_run_id, skipped_reason=admission_refusal
+            )
+        else:
+            NightShiftAutomations.finish_window_run(
+                codex_home, auto_run_id, summary=f"Night Shift finished: {summary}."
+            )
 
     @classmethod
     def _quiet_hours_stop(cls) -> bool:

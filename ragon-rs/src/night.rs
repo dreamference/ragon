@@ -65,7 +65,7 @@ impl Request {
             None => (line, ""),
         };
         match verb {
-            "" | "list" if rest.is_empty() => Request::List,
+            "" | "list" | "status" if rest.is_empty() => Request::List,
             "list" if rest == "--all" => Request::ListAll,
             "report" if rest.is_empty() => Request::Report,
             "apply" if rest.split_whitespace().count() == 3 => match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
@@ -445,7 +445,7 @@ fn add(
     if git(cwd, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty()) {
         lines.push("Note: the working tree has uncommitted changes; the night run starts from HEAD and will not see them.".to_string());
     }
-    lines.push(next_window_line());
+    lines.push(next_window_line(dir));
     lines
 }
 
@@ -480,7 +480,7 @@ fn list(dir: &Path, repo: &Path) -> Vec<String> {
         lines.push("No Night Shift tasks for this repository. Queue one with /night add <task>.".to_string());
     }
     lines.extend(task_lines(&tasks));
-    lines.push(next_window_line());
+    lines.push(next_window_line(dir));
     lines
 }
 
@@ -506,7 +506,7 @@ fn list_all(dir: &Path) -> Vec<String> {
         lines.push(format!("{repo}:"));
         lines.extend(task_lines(&tasks).into_iter().map(|line| format!("  {line}")));
     }
-    lines.push(next_window_line());
+    lines.push(next_window_line(dir));
     lines
 }
 
@@ -955,21 +955,86 @@ fn served_model_id() -> Option<String> {
     catalog["models"][0]["slug"].as_str().map(str::to_string)
 }
 
-/// `Next window: 01:00-07:00.` The installed timer's window wins (`ragon-admin night enable`
-/// writes it on a marker line); without a timer, `[night] window` from the config file says what
+/// `Next window: 01:00-07:00.` Active `night-shift` automation (`automations/night-shift`) or an
+/// installed `ragon-night.timer` wins; otherwise `[night] window` from the config file says what
 /// enabling would install.
-fn next_window_line() -> String {
-    let timer = ragon_node_locator::home_dir()
-        .map(|home| home.join(".config/systemd/user/ragon-night.timer"))
+fn next_window_line(dir: &Path) -> String {
+    let codex_home = if dir.file_name().is_some_and(|n| n == "night") {
+        dir.parent().map(Path::to_path_buf)
+    } else {
+        codex_utils_home_dir::find_codex_home().ok().map(|h| h.as_path().to_path_buf())
+    };
+    let home = ragon_node_locator::home_dir();
+    next_window_line_from(codex_home.as_deref(), home.as_deref(), crate::config_file().as_deref())
+}
+
+fn next_window_line_from(codex_home: Option<&Path>, home: Option<&Path>, config: Option<&Path>) -> String {
+    let auto_window = codex_home.and_then(window_from_night_automation);
+    if let Some((true, window)) = &auto_window {
+        return format!("Next window: {window}.");
+    }
+    let timer = home
+        .map(|h| h.join(".config/systemd/user/ragon-night.timer"))
         .and_then(|path| std::fs::read_to_string(path).ok());
     if let Some(window) = timer.as_deref().and_then(window_from_timer) {
         return format!("Next window: {window}.");
     }
-    let window = crate::config_file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| window_from_toml(&text))
+    let window = auto_window
+        .map(|(_, w)| w)
+        .or_else(|| {
+            config
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| window_from_toml(&text))
+        })
         .unwrap_or_else(|| DEFAULT_WINDOW.to_string());
     format!("Night Shift is not enabled; `ragon-admin night enable` runs the queue every night, {window}.")
+}
+
+fn window_from_night_automation(codex_home: &Path) -> Option<(bool, String)> {
+    let file_text = std::fs::read_to_string(codex_home.join("automations/night-shift/automation.toml")).ok()?;
+    let sc_text = std::fs::read_to_string(codex_home.join("ragon-automations/night-shift/ragon.toml")).ok()?;
+    let file_doc: toml::Table = file_text.parse().ok()?;
+    let sc_doc: toml::Table = sc_text.parse().ok()?;
+    if file_doc.get("id")?.as_str()? != "night-shift"
+        || file_doc.get("kind")?.as_str()? != "cron"
+        || sc_doc.get("kind")?.as_str()? != "night"
+        || sc_doc.get("role")?.as_str()? != "window"
+    {
+        return None;
+    }
+    let active = match file_doc.get("status")?.as_str()? {
+        "ACTIVE" => true,
+        "PAUSED" => false,
+        _ => return None,
+    };
+    let rrule = file_doc.get("rrule")?.as_str()?;
+    let body = rrule.trim();
+    let body = body
+        .strip_prefix("RRULE:")
+        .or_else(|| body.strip_prefix("rrule:"))
+        .unwrap_or(body)
+        .trim();
+    let mut hour: Option<u8> = None;
+    let mut minute: Option<u8> = None;
+    for part in body.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            match k.trim().to_ascii_uppercase().as_str() {
+                "BYHOUR" => hour = v.trim().parse().ok(),
+                "BYMINUTE" => minute = v.trim().parse().ok(),
+                _ => {}
+            }
+        }
+    }
+    let (h, m) = (hour?, minute?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let window_end = sc_doc.get("window_end")?.as_str()?.trim();
+    let (eh, em) = window_end.split_once(':')?;
+    if eh.len() != 2 || em.len() != 2 || eh.parse::<u8>().ok()? > 23 || em.parse::<u8>().ok()? > 59 {
+        return None;
+    }
+    Some((active, format!("{h:02}:{m:02}-{window_end}")))
 }
 
 fn window_from_timer(text: &str) -> Option<String> {
@@ -1167,6 +1232,7 @@ mod tests {
     fn parses_every_form_of_the_slash_command() {
         assert_eq!(Request::from_line(""), Request::List);
         assert_eq!(Request::from_line("list"), Request::List);
+        assert_eq!(Request::from_line("status"), Request::List);
         assert_eq!(Request::from_line("report"), Request::Report);
         assert_eq!(Request::from_line("show 20150101-0100-abc"), Request::Show("20150101-0100-abc".into()));
         assert_eq!(Request::from_line("drop abc"), Request::Drop("abc".into()));
@@ -1654,5 +1720,47 @@ mod tests {
         assert_eq!(last_change(&serde_json::json!({"history": []})), None);
         assert_eq!(last_change(&serde_json::json!({"history": [{"at": "not a time"}]})), None);
         assert!(last_change(&serde_json::json!({"history": [{"at": "2026-01-02T03:04:05+00:00"}]})).is_some());
+    }
+
+    #[test]
+    fn night_add_and_status_give_identical_output_before_and_after_migration() {
+        let root = std::env::temp_dir().join(format!("ragon-night-p8a-golden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pre_home = root.join("pre-home");
+        let pre_codex = pre_home.join(".ragon");
+        let pre_timer = pre_home.join(".config/systemd/user/ragon-night.timer");
+        std::fs::create_dir_all(pre_timer.parent().unwrap()).unwrap();
+        std::fs::write(&pre_timer, "# Night Shift window: 01:30-06:45\n[Timer]\nOnCalendar=*-*-* 01:30:00\n").unwrap();
+
+        let post_home = root.join("post-home");
+        let post_codex = post_home.join(".ragon");
+        let auto_toml = post_codex.join("automations/night-shift/automation.toml");
+        let sc_toml = post_codex.join("ragon-automations/night-shift/ragon.toml");
+        std::fs::create_dir_all(auto_toml.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(sc_toml.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auto_toml,
+            "version = 1\nid = \"night-shift\"\nkind = \"cron\"\nname = \"Night Shift\"\nprompt = \"Run\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=DAILY;BYHOUR=1;BYMINUTE=30\"\ncwds = []\ncreated_at = 1000\nupdated_at = 1000\n",
+        )
+        .unwrap();
+        std::fs::write(&sc_toml, "kind = \"night\"\nrole = \"window\"\nwindow_end = \"06:45\"\n").unwrap();
+
+        assert_eq!(
+            next_window_line_from(Some(&pre_codex), Some(&pre_home), None),
+            "Next window: 01:30-06:45."
+        );
+        assert_eq!(
+            next_window_line_from(Some(&post_codex), Some(&post_home), None),
+            "Next window: 01:30-06:45."
+        );
+
+        let (repo_dir, _) = repo("p8a-golden-repo");
+        let post_night = post_codex.join("night");
+        let add_lines = run(&post_night, Request::from_line("add --test \"pytest -q\" Golden check"), &repo_dir);
+        assert_eq!(add_lines.last().map(String::as_str), Some("Next window: 01:30-06:45."));
+        let status_lines = run(&post_night, Request::from_line("status"), &repo_dir);
+        assert_eq!(status_lines.last().map(String::as_str), Some("Next window: 01:30-06:45."));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&repo_dir);
     }
 }

@@ -11,11 +11,13 @@ from dreamference.night_shift.chooser_candidate import ChooserCandidate
 from dreamference.night_shift.night_shift_admin import NightShiftAdmin
 from dreamference.night_shift.night_shift_archive import NightShiftArchive
 from dreamference.night_shift.night_shift_autofill import NightShiftAutofill
+from dreamference.night_shift.night_shift_automations import NightShiftAutomations
 from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
 from dreamference.night_shift.night_shift_chooser import NightShiftChooser
 from dreamference.night_shift.night_shift_compaction_audit import NightShiftCompactionAudit
 from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.night_shift.night_shift_index import NightShiftIndex
+from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_recurring import NightShiftRecurring
 from dreamference.night_shift.night_shift_remote import NightShiftRemote
@@ -34,11 +36,13 @@ __all__ = [
     "NightShiftAdmin",
     "NightShiftArchive",
     "NightShiftAutofill",
+    "NightShiftAutomations",
     "NightShiftBestOfN",
     "NightShiftChooser",
     "NightShiftCompactionAudit",
     "NightShiftHost",
     "NightShiftIndex",
+    "NightShiftMigrate",
     "NightShiftQueue",
     "NightShiftRecurring",
     "NightShiftRemote",

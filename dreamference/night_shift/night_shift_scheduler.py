@@ -12,14 +12,21 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.night_shift.night_shift_automations import (
+    STATUS_ACTIVE,
+    WINDOW_AUTOMATION_ID,
+    NightShiftAutomations,
+)
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
 UNIT: Final[str] = "ragon-night"
+LINUX_PLATFORM: Final[str] = "linux"
 
 # The comment line the launcher reads to show the enabled window in `/night list`.
 WINDOW_MARKER: Final[str] = "# Night Shift window: "
@@ -127,8 +134,75 @@ class NightShiftScheduler:
         return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     @classmethod
+    def _uses_automations(cls) -> bool:
+        """Whether this platform schedules Night Shift through `night-shift` automation (§4.8)."""
+        return sys.platform == LINUX_PLATFORM
+
+    @classmethod
+    def is_enabled(cls) -> bool:
+        """Whether Night Shift is enabled (active `night-shift` automation or legacy timer)."""
+        if cls._uses_automations():
+            codex_home = NightShiftAutomations.codex_home()
+            auto = NightShiftAutomations.window_from_automation(codex_home)
+            if auto is not None and auto[0] == STATUS_ACTIVE:
+                return True
+        return (cls.unit_dir() / f"{UNIT}.timer").exists()
+
+    @classmethod
+    def configured_window(cls) -> str:
+        """Returns the active Night Shift window, falling back to `[night] window`."""
+        if cls._uses_automations():
+            codex_home = NightShiftAutomations.codex_home()
+            auto = NightShiftAutomations.window_from_automation(codex_home)
+            if auto is not None:
+                return auto[1]
+        timer_path = cls.unit_dir() / f"{UNIT}.timer"
+        if timer_path.exists():
+            for line in timer_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith(WINDOW_MARKER):
+                    return line[len(WINDOW_MARKER) :].strip()
+        return NightShiftSettings().window
+
+    @classmethod
+    def _scheduled_due_from_state(cls, state_path: Path) -> int | None:
+        data = NightShiftAutomations._read_json_dict(state_path)
+        next_map = data.get("next_due_ms") if data is not None else None
+        if not isinstance(next_map, dict):
+            return None
+        due_ms = next_map.get(WINDOW_AUTOMATION_ID)
+        return due_ms if isinstance(due_ms, int) and not isinstance(due_ms, bool) else None
+
+    @classmethod
+    def _next_automation_run(cls, codex_home: Path, window: str) -> str:
+        due_ms = cls._scheduled_due_from_state(codex_home / "ragon-automations" / "scheduler.json")
+        if due_ms is not None:
+            dt = datetime.fromtimestamp(due_ms / 1000.0, tz=UTC)
+            return dt.strftime("%a %Y-%m-%d %H:%M:%S UTC")
+        start, _ = NightShiftSettings.parse_window(window)
+        now_local = datetime.now().astimezone()
+        wall = now_local.replace(hour=start.hour, minute=start.minute, second=0, microsecond=0)
+        if wall <= now_local:
+            wall += timedelta(days=1)
+        return wall.astimezone(UTC).strftime("%a %Y-%m-%d %H:%M:%S UTC")
+
+    @classmethod
+    def _remove_legacy_timer_if_present(cls) -> bool:
+        timer_file = cls.unit_dir() / f"{UNIT}.timer"
+        service_file = cls.unit_dir() / f"{UNIT}.service"
+        if not timer_file.exists() and not service_file.exists():
+            return True
+        stopped = cls.systemctl(["disable", "--now", f"{UNIT}.timer"])
+        if stopped.returncode != 0 and timer_file.exists():
+            _say(f"❌ systemctl --user disable --now {UNIT}.timer: {stopped.stderr.strip()}")
+            return False
+        timer_file.unlink(missing_ok=True)
+        service_file.unlink(missing_ok=True)
+        cls.systemctl(["daemon-reload"])
+        return True
+
+    @classmethod
     def enable(cls, window: str) -> bool:
-        """Installs and starts the timer.
+        """Enables the Night Shift window (`night-shift` automation on Linux, timer elsewhere).
 
         Args:
             window: `HH:MM-HH:MM`.
@@ -136,6 +210,22 @@ class NightShiftScheduler:
         Returns:
             bool: True on success.
         """
+        if cls._uses_automations():
+            try:
+                NightShiftSettings.parse_window(window)
+                codex_home = NightShiftAutomations.codex_home()
+                NightShiftAutomations.write_window(codex_home, window, active=True)
+            except (OSError, ValueError) as error:
+                _say(f"❌ {error}")
+                return False
+            _say(f"✅ Night Shift enabled: {window} every night.")
+            if not cls.lingering():
+                _say(
+                    "⚠️  Lingering is off for this user, so the scheduler only fires while you are logged in.\n"
+                    f"   To run it after logout: sudo loginctl enable-linger {getpass.getuser()}"
+                )
+            return True
+
         try:
             timer, service = cls.render_units(window, cls.admin_executable())
         except ValueError as error:
@@ -160,11 +250,23 @@ class NightShiftScheduler:
 
     @classmethod
     def disable(cls) -> bool:
-        """Stops and removes the timer and service.
+        """Pauses `night-shift` on Linux and stops any legacy `ragon-night` timer.
 
         Returns:
-            bool: True on success; False, with the unit files kept, when the timer could not be stopped.
+            bool: True on success; False, with the unit files kept, when a legacy timer could not be stopped.
         """
+        if cls._uses_automations():
+            codex_home = NightShiftAutomations.codex_home()
+            try:
+                NightShiftAutomations.pause_window(codex_home)
+            except OSError as error:
+                _say(f"❌ {error}")
+                return False
+            if not cls._remove_legacy_timer_if_present():
+                return False
+            _say("✅ Night Shift disabled.")
+            return True
+
         stopped = cls.systemctl(["disable", "--now", f"{UNIT}.timer"])
         disabled = stopped.returncode == 0 or not (cls.unit_dir() / f"{UNIT}.timer").exists()
         if disabled:
@@ -182,28 +284,40 @@ class NightShiftScheduler:
 
     @classmethod
     def status(cls) -> str:
-        """Describes the timer, the window and the queue of every repository.
+        """Describes the Night Shift schedule, the window and the queue of every repository.
 
         Returns:
             str: Lines to print.
         """
         timer_path = cls.unit_dir() / f"{UNIT}.timer"
         lines = []
-        if timer_path.exists():
-            window = next(
-                (
-                    line[len(WINDOW_MARKER) :]
-                    for line in timer_path.read_text().splitlines()
-                    if line.startswith(WINDOW_MARKER)
-                ),
-                "?",
-            )
-            next_run = cls.systemctl(["list-timers", f"{UNIT}.timer", "--no-legend"]).stdout.strip()
-            lines.append(f"Timer: enabled, window {window}")
-            if next_run:
-                lines.append(f"Next: {next_run.split('  ')[0]}")
-        else:
-            lines.append("Timer: not enabled (ragon-admin night enable --window 01:00-07:00)")
+        shown_auto = False
+        if cls._uses_automations():
+            codex_home = NightShiftAutomations.codex_home()
+            auto = NightShiftAutomations.window_from_automation(codex_home)
+            if auto is not None and auto[0] == STATUS_ACTIVE:
+                window = auto[1]
+                lines.append(f"Timer: enabled, window {window}")
+                lines.append(f"Next: {cls._next_automation_run(codex_home, window)}")
+                shown_auto = True
+        if not shown_auto:
+            if timer_path.exists():
+                window = next(
+                    (
+                        line[len(WINDOW_MARKER) :]
+                        for line in timer_path.read_text().splitlines()
+                        if line.startswith(WINDOW_MARKER)
+                    ),
+                    "?",
+                )
+                next_run = cls.systemctl(
+                    ["list-timers", f"{UNIT}.timer", "--no-legend"]
+                ).stdout.strip()
+                lines.append(f"Timer: enabled, window {window}")
+                if next_run:
+                    lines.append(f"Next: {next_run.split('  ')[0]}")
+            else:
+                lines.append("Timer: not enabled (ragon-admin night enable --window 01:00-07:00)")
         if NightShiftQueue.runner_active():
             lines.append("A night run is in progress.")
         tasks = NightShiftQueue.tasks(NightShiftQueue.night_dir())

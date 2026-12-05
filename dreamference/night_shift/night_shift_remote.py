@@ -497,7 +497,7 @@ class NightShiftRemote:
         from dreamference.night_shift.night_shift_scheduler import UNIT, NightShiftScheduler
         from dreamference.night_shift.night_shift_settings import NightShiftSettings
 
-        if not (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").exists():
+        if not NightShiftScheduler.is_enabled():
             return (
                 "Night Shift is not enabled on this node (`ragon-admin night enable` there), so the task "
                 "waits until a night run is started there"
@@ -508,7 +508,7 @@ class NightShiftRemote:
                 "the task waits for the next night"
             )
         try:
-            start, end = NightShiftSettings.parse_window(NightShiftSettings().window)
+            start, end = NightShiftSettings.parse_window(NightShiftScheduler.configured_window())
         except ValueError:
             return "this node's Night Shift window could not be read; the task waits for its next night run"
         now = datetime.now().time()
@@ -519,8 +519,23 @@ class NightShiftRemote:
 
         # Reached through a forced command, which has no session: the user's bus is found as a
         # job's unit finds it.
+        if (NightShiftScheduler.unit_dir() / f"{UNIT}.service").exists():
+            cmd = ["systemctl", "--user", "start", "--no-block", f"{UNIT}.service"]
+        else:
+            cmd = [
+                "systemd-run",
+                "--user",
+                "--no-block",
+                "--collect",
+                f"--unit={UNIT}-remote",
+                NightShiftScheduler.admin_executable(),
+                "night",
+                "run",
+                "--until",
+                f"{end:%H:%M}",
+            ]
         started = subprocess.run(
-            ["systemctl", "--user", "start", "--no-block", f"{UNIT}.service"],
+            cmd,
             capture_output=True,
             text=True,
             env=NodeJob.user_bus_environment(),
