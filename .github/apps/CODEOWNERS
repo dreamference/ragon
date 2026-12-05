@@ -72,6 +72,8 @@
 /ragon-rs/                                       @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
+/ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
+/ragon-rs/desk/src/undo/workspace.rs              @dreamference/agent
 /contracts/ragon-rs-automations/                 @dreamference/agent
 /ragon-rs/desk-env/bin/                           @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check.py              @dreamference/agent
