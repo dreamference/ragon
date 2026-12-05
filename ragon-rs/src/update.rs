@@ -133,12 +133,12 @@ pub const DESTINATION_LOCK_FILE: &str = ".install.lock";
 pub enum RunnerRepairStatus {
     /// Not on Linux: the standalone Linux sibling runner is not required here.
     NotRequired,
-    /// `ragon-automation-run-one` was already present beside the launcher executable.
+    /// `ragon-automation-run-one` was already executable beside the launcher.
     Ready,
     /// `ragon-automation-run-one` was missing, fetched from the matching signed release, verified,
     /// and atomically installed beside the launcher executable.
     Repaired,
-    /// `ragon-automation-run-one` is required on Linux and remains absent beside the launcher.
+    /// `ragon-automation-run-one` is required on Linux and remains unavailable beside the launcher.
     Missing { reason: String },
 }
 
@@ -154,14 +154,16 @@ pub struct DestinationLock {
     _file: std::fs::File,
 }
 
-/// Whether the Linux automations runner is missing beside `ragon` in `install_dir`.
+/// Whether the Linux automations runner is absent or not executable beside `ragon`.
 ///
 /// Updaters before automations (`v0.9.9.2` and older) enumerated a fixed asset list without
 /// `ragon-automation-run-one`, so upgrading from one of those builds leaves the new `ragon` at
 /// `latest` without its sibling runner.
 pub fn runner_missing_beside(install_dir: &Path) -> bool {
     cfg!(target_os = "linux")
-        && !install_dir.join(installed_name(AUTOMATIONS_RUNNER_COMMAND)).is_file()
+        && !ragon_automations_sched::host::runner_is_executable(
+            &install_dir.join(ragon_automations_sched::host::RUNNER_NAME),
+        )
 }
 
 /// Whether `ragon update` may exit before fetching the release's checksum manifests.
@@ -746,7 +748,11 @@ pub async fn run() -> anyhow::Result<()> {
         finish_app(staged_app, &work, tag)?;
         return node_result;
     }
-    if let Err(error) = install_binaries_async(install_dir, &exe_name, latest, binaries).await {
+    if let Err(error) = install_binaries_async(
+        install_dir, &exe_name, latest, RAGON_VERSION, binaries,
+    )
+    .await
+    {
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
     }
@@ -862,24 +868,53 @@ async fn install_binaries_async(
     install_dir: &Path,
     launcher_name: &str,
     latest: &str,
+    running_release: Option<&str>,
     binaries: Vec<(String, Vec<u8>)>,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
     let launcher = launcher_name.to_string();
     let latest_version = latest.to_string();
+    let running_from_source = running_release.is_none();
     run_blocking("binary installation worker failed", move || {
         let _lock = acquire_destination_lock(&dir)?;
-        if let Ok(installed) = installed_launcher_version(&dir, &launcher)
-            && decide(Some(&installed), &latest_version) == Decision::NewerThanRelease
-        {
-            bail!(
-                "installed launcher at {} is now {installed}, newer than {latest_version}; refusing to overwrite it",
-                dir.join(&launcher).display()
-            );
+        let destination = dir.join(&launcher);
+        // An unstamped process may update its own on-disk executable. A replaced destination
+        // must independently identify its release, even if this process was built from source.
+        if !running_from_source || !is_running_executable(&destination) {
+            let installed = installed_launcher_version(&dir, &launcher)
+                .context("could not validate the destination launcher; nothing was installed")?;
+            if release_order(&latest_version).is_none() {
+                bail!("cannot compare installed launcher {installed} with release {latest_version}; nothing was installed");
+            }
+            if decide(Some(&installed), &latest_version) == Decision::NewerThanRelease {
+                bail!(
+                    "installed launcher at {} is now {installed}, newer than {latest_version}; refusing to overwrite it",
+                    destination.display()
+                );
+            }
         }
         install_binaries_locked(&dir, binaries)
     })
     .await
+}
+
+#[cfg(target_os = "linux")]
+fn is_running_executable(destination: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let (Ok(running), Ok(installed)) = (
+        std::fs::metadata("/proc/self/exe"),
+        std::fs::metadata(destination),
+    ) else {
+        return false;
+    };
+    (running.dev(), running.ino()) == (installed.dev(), installed.ino())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_running_executable(_destination: &Path) -> bool {
+    // Use the advertised version where there is no /proc/self/exe for the loaded image.
+    false
 }
 
 fn install_binaries_locked(
@@ -1000,7 +1035,7 @@ where
 /// without fetching the new sibling runner.
 ///
 /// Returns an explicit [`RunnerRepairStatus`] so callers never enter the scheduler admission loop
-/// while the required Linux sibling binary is still absent.
+/// while the required Linux sibling binary is still unavailable.
 pub async fn reconcile_missing_runner(_codex_home: &Path) -> RunnerRepairStatus {
     if !cfg!(target_os = "linux") {
         return RunnerRepairStatus::NotRequired;
@@ -1083,7 +1118,7 @@ where
     let exe_display = install_dir.join(launcher_name);
     let Some(current_version) = current_version else {
         let reason = format!(
-            "{AUTOMATIONS_RUNNER_COMMAND} is missing beside unstamped build {}; run `ragon-admin codex build` or install a complete bundle",
+            "{AUTOMATIONS_RUNNER_COMMAND} is absent or not executable beside unstamped build {}; run `ragon-admin codex build` or install a complete bundle",
             exe_display.display()
         );
         eprintln!("⚠️  {reason}");
@@ -1091,7 +1126,7 @@ where
     };
     if is_airgapped() {
         let reason = format!(
-            "{AUTOMATIONS_RUNNER_COMMAND} is missing beside {} and /airgapped is on; install from a release bundle (`install.sh --from <dir>`) before running automations",
+            "{AUTOMATIONS_RUNNER_COMMAND} is absent or not executable beside {} and /airgapped is on; install from a release bundle (`install.sh --from <dir>`) before running automations",
             exe_display.display()
         );
         eprintln!("⚠️  {reason}.");
@@ -1233,9 +1268,16 @@ where
 
 /// Parses the version token from `<launcher> --version` stdout (`ragon 0.9.11` -> `0.9.11`).
 pub fn parse_launcher_version_output(stdout: &str) -> Option<String> {
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let token = line.split_whitespace().last()?.trim_start_matches('v');
-    (!token.is_empty()).then(|| token.to_string())
+    let mut fields = stdout.split_whitespace();
+    if fields.next()? != "ragon" {
+        return None;
+    }
+    let raw = fields.next()?;
+    let version = raw.strip_prefix('v').unwrap_or(raw);
+    if fields.next().is_some() || release_order(version).is_none() {
+        return None;
+    }
+    Some(version.to_owned())
 }
 
 fn installed_launcher_version(install_dir: &Path, launcher_name: &str) -> anyhow::Result<String> {
@@ -2681,6 +2723,7 @@ mod tests {
             &dir,
             "ragon",
             "0.9.12",
+            Some("0.9.11"),
             vec![
                 ("ragon".to_string(), b"#!/bin/sh\necho \"ragon 0.9.12\"\n".to_vec()),
                 (CODE_MODE_HOST.to_string(), b"host-0.9.12".to_vec()),
@@ -2716,11 +2759,99 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    async fn explicit_update_preserves_changed_destination_without_a_valid_version() {
+        let dir = install_scratch("inconclusive-update");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+        let launcher = dir.join("ragon");
+        let runner = dir.join(AUTOMATIONS_RUNNER_COMMAND);
+        let invalid_launchers: &[(&[u8], u32)] = &[
+            (b"new launcher without execute permission", 0o644),
+            (b"#!/bin/sh\nexit 1\n", 0o755),
+            (b"#!/bin/sh\necho 'ragon unknown'\n", 0o755),
+            (b"#!/bin/sh\necho 'error: expected 0.9.11'\n", 0o755),
+        ];
+        use std::os::unix::fs::PermissionsExt;
+        for (replacement, mode) in invalid_launchers {
+            // Simulate another updater replacing the launcher and sibling during the download.
+            let lock = acquire_destination_lock(&dir).unwrap();
+            replace(&dir, "ragon", replacement).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(*mode)).unwrap();
+            replace(&dir, AUTOMATIONS_RUNNER_COMMAND, b"new runner").unwrap();
+            drop(lock);
+
+            for running_release in [Some("0.9.11"), None] {
+                let error = install_binaries_async(
+                    &dir,
+                    "ragon",
+                    "0.9.12",
+                    running_release,
+                    vec![
+                        ("ragon".into(), b"stale launcher".to_vec()),
+                        (AUTOMATIONS_RUNNER_COMMAND.into(), b"stale runner".to_vec()),
+                    ],
+                )
+                .await
+                .unwrap_err();
+                assert!(error.to_string().contains("could not validate"), "{error:#}");
+                assert_eq!(std::fs::read(&launcher).unwrap(), *replacement);
+                assert_eq!(std::fs::read(&runner).unwrap(), b"new runner");
+                assert!(!has_leftover_staging(&dir));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    async fn explicit_update_can_replace_the_verified_source_build() {
+        let dir = install_scratch("source-update");
+        let launcher = dir.join("ragon");
+        std::os::unix::fs::symlink("/proc/self/exe", &launcher).unwrap();
+        assert!(is_running_executable(&launcher));
+
+        // Publication replaces the destination symlink, leaving the running test image intact.
+        install_binaries_async(
+            &dir,
+            "ragon",
+            "0.9.12",
+            None,
+            vec![
+                ("ragon".into(), b"release launcher".to_vec()),
+                (AUTOMATIONS_RUNNER_COMMAND.into(), b"release runner".to_vec()),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&launcher).unwrap(), b"release launcher");
+        assert!(!is_running_executable(&launcher));
+        assert_eq!(
+            std::fs::read(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap(),
+            b"release runner"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     async fn reconcile_missing_runner_reports_explicit_status_across_all_gate_states() {
         let dir = install_scratch("repair-statuses");
         write_fake_launcher(&dir, "ragon", "0.9.11");
 
-        // Unstamped build missing runner -> Missing without network.
+        // A regular file without execute permission still requires repair and prevents the
+        // same-version update shortcut.
+        let runner = dir.join(AUTOMATIONS_RUNNER_COMMAND);
+        std::fs::write(&runner, b"not executable").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(runner_missing_beside(&dir));
+        assert!(!should_short_circuit_before_manifest(
+            &Decision::UpToDate,
+            runner_missing_beside(&dir),
+            false,
+            false,
+        ));
+
+        // Unstamped build with an unusable runner -> Missing without network.
         let unstamped = reconcile_missing_runner_with(
             &dir,
             "ragon",
@@ -2730,6 +2861,7 @@ mod tests {
         )
         .await;
         assert!(!unstamped.can_admit_runs());
+        assert!(crate::require_runner_ready_for_client_scheduler(&unstamped).is_err());
 
         // Airgapped On with missing runner -> Missing without network.
         let airgapped = reconcile_missing_runner_with(
@@ -2770,6 +2902,7 @@ mod tests {
         .await;
         assert_eq!(repaired, RunnerRepairStatus::Repaired);
         assert!(repaired.can_admit_runs());
+        assert!(crate::require_runner_ready_for_client_scheduler(&repaired).is_ok());
 
         let ready = reconcile_missing_runner_with(
             &dir,
