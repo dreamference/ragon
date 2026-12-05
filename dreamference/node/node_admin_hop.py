@@ -530,6 +530,9 @@ class NodeAdminHop:
             "action": envelope["action"],
             "inputs": envelope.get("inputs", {}),
         }
+        admin = cls.hop_admin(envelope)
+        if admin.get("id") and admin.get("username"):
+            request["admin"] = {"id": str(admin["id"]), "username": str(admin["username"])}
         if isinstance(envelope.get("requestKey"), str):
             request["requestKey"] = envelope["requestKey"]
         try:

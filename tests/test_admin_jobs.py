@@ -1442,3 +1442,100 @@ def test_running_worker_cannot_be_claimed_again(manager):
 
     assert AdminJobs.execute(job["id"], work) == 0
     assert calls == ["first"]
+
+
+def test_failed_running_replace_preserves_secrets_for_one_retry(manager, monkeypatch):
+    inputs = {"token": SECRET, "model": "<secret>"}
+    job_id = start(inputs=inputs)["id"]
+    directory = AdminJobs.job_dir(job_id)
+    destination = directory / "record.json"
+    replace = Path.replace
+    calls = []
+
+    def fail_claim(path, target):
+        if target == destination:
+            assert json.loads(path.read_text())["state"] == "running"
+            raise OSError("record replace failed")
+        return replace(path, target)
+
+    def handler(inputs, **_hooks):
+        calls.append(inputs)
+        return {"ok": True}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_claim)
+        assert AdminJobs.execute(job_id, handler) == 1
+    assert not calls and AdminJobs.read(job_id)["state"] == "queued"
+    assert json.loads((directory / ".secrets.json").read_text()) == {"token": SECRET}
+    assert AdminJobs.execute(job_id, handler) == 0
+    assert AdminJobs.execute(job_id, handler) == 1
+    assert calls == [inputs]
+    assert not (directory / ".secrets.json").exists()
+
+
+@pytest.mark.parametrize("contents", [None, b"{}", b"[", b"[]"])
+def test_failed_secret_consumption_settles_claim_without_running(manager, contents):
+    job_id = start(inputs={"token": SECRET})["id"]
+    path = AdminJobs.job_dir(job_id) / ".secrets.json"
+    if contents is None:
+        path.unlink()
+    else:
+        path.write_bytes(contents)
+    for _ in range(2):
+        assert AdminJobs.execute(job_id, lambda *_a, **_kw: pytest.fail("unexpected handler")) == 1
+    assert AdminJobs.read(job_id)["state"] == "failed"
+    assert not path.exists()
+
+
+def test_overlapping_workers_claim_once_consume_secrets_for_winner_and_keep_node_busy(manager):
+    import threading
+
+    record = start(
+        inputs={"model": "m1", "token": "winner-only-secret"},
+        secret_fields=("token",),
+    )
+    job_id = record["id"]
+    entered = threading.Event()
+    release = threading.Event()
+    seen_inputs: list[dict] = []
+
+    def handler(inputs, progress, log):
+        seen_inputs.append(dict(inputs))
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"ok": True, "summary": "completed once"}
+
+    outcomes: list[int] = []
+    first = threading.Thread(target=lambda: outcomes.append(AdminJobs.execute(job_id, handler)))
+    first.start()
+    assert entered.wait(timeout=5)
+
+    # Duplicate worker sees `running`, is declined without invoking `handler`, and cannot end the job.
+    assert AdminJobs.execute(job_id, handler) == 1
+    assert len(seen_inputs) == 1
+    assert seen_inputs[0]["token"] == "winner-only-secret"
+    assert AdminJobs.read(job_id)["state"] == "running"
+    assert AdminJobs.change_holder(lambda _r: True)["id"] == job_id
+
+    # Even if systemd momentarily reports the unit inactive while the winning worker still runs,
+    # the active worker lock keeps the node busy until its sole invocation finishes.
+    manager.active.discard(AdminJobs.unit_name(job_id))
+    assert AdminJobs.change_holder(lambda _r: True)["id"] == job_id
+
+    release.set()
+    first.join(timeout=5)
+    assert outcomes == [0]
+    assert len(seen_inputs) == 1
+    assert AdminJobs.read(job_id)["state"] == "done"
+    assert AdminJobs.change_holder(lambda _r: True) is None
+
+    # A worker declined by a non-queued state never consumes `.secrets.json`.
+    already_running = start(
+        inputs={"model": "m2", "token": "keep-secret"}, secret_fields=("token",)
+    )
+    running_id = already_running["id"]
+    AdminJobs.update(running_id, lambda r: r.update(state="running") or True)
+    secrets_file = AdminJobs.job_dir(running_id) / ".secrets.json"
+    assert secrets_file.is_file()
+    assert AdminJobs.execute(running_id, lambda _i, progress, log: {"ok": True}) == 1
+    assert secrets_file.is_file()

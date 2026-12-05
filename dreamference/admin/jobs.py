@@ -29,6 +29,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
@@ -36,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from io import TextIOWrapper
 from pathlib import Path
 from threading import Thread
-from typing import Any, Final, TypeGuard, TypeVar, cast
+from typing import Any, ClassVar, Final, TypeGuard, TypeVar, cast
 
 from dreamference.config.file_lock import FileLock
 
@@ -95,6 +96,7 @@ RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
 SECRETS_FILE: Final[str] = ".secrets.json"
 LOCK_FILE: Final[str] = ".lock"
+WORKER_LOCK_FILE: Final[str] = ".worker.lock"
 # The node's change lock (§5.2, RQ-24.1): held while a changing request checks and starts.
 CHANGE_LOCK_FILE: Final[str] = ".change.lock"
 INDEX_FILE: Final[str] = "admin-jobs-index.json"
@@ -131,6 +133,9 @@ TEXT: Final[dict[str, str]] = {
 class AdminJobs:
     """The record, the unit, progress, cancel, pruning and the primary's index of Admin mode jobs."""
 
+    _WORKER_GUARD: ClassVar[threading.Lock] = threading.Lock()
+    _ACTIVE_WORKERS: ClassVar[set[str]] = set()
+
     # -- where things live -----------------------------------------------------------------------
 
     @classmethod
@@ -144,9 +149,10 @@ class AdminJobs:
         return cls.state_dir() / "admin-jobs"
 
     @classmethod
-    def index_path(cls) -> Path:
+    def index_path(cls, home: Path | None = None) -> Path:
         """Returns: Path: The primary's index of every job on every node."""
-        return cls.state_dir() / INDEX_FILE
+        base = cls.state_dir() if home is None else home / ".local" / "state" / "dreamference"
+        return base / INDEX_FILE
 
     @classmethod
     def unit_dir(cls) -> Path:
@@ -412,12 +418,17 @@ class AdminJobs:
             record: The job's record.
         """
         directory = cls.private_dir(cls.job_dir(record["id"]))
-        staging = directory / f".{RECORD_FILE}.{os.getpid()}.tmp"
+        staging = directory / f".{RECORD_FILE}.{os.getpid()}.{threading.get_ident()}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         with os.fdopen(cls.private_open(staging, flags), "w") as handle:
             handle.write(json.dumps(record, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         staging.chmod(PRIVATE_MODE)
         staging.replace(directory / RECORD_FILE)
+        if hasattr(os, "O_DIRECTORY"):
+            with cls._directory_fd(directory) as dir_fd:
+                os.fsync(dir_fd)
 
     @classmethod
     def update(
@@ -694,6 +705,9 @@ class AdminJobs:
             "stage": "",
             "cancellable": bool(cancellable),
         }
+        # Distinguish a literal public "<secret>" from redactions in the queued record.
+        if any(value == SECRET_PLACEHOLDER and key not in hidden for key, value in shown.items()):
+            record["secret_fields"] = list(hidden)
         try:
             directory.chmod(PRIVATE_DIR_MODE)
         except Exception:
@@ -1356,6 +1370,102 @@ class AdminJobs:
         return hook
 
     @classmethod
+    @contextmanager
+    def _process_worker_lock(cls, key: str) -> Iterator[bool]:
+        with cls._WORKER_GUARD:
+            if key in cls._ACTIVE_WORKERS:
+                yield False
+                return
+            cls._ACTIVE_WORKERS.add(key)
+        try:
+            yield True
+        finally:
+            with cls._WORKER_GUARD:
+                cls._ACTIVE_WORKERS.discard(key)
+
+    @classmethod
+    @contextmanager
+    def worker_lock(cls, job_id: str) -> Iterator[bool]:
+        """Holds the job's exclusive worker lock for the lifetime of one `execute` run."""
+        directory = cls.job_dir(job_id)
+        if not directory.is_dir():
+            yield False
+            return
+        lock_path = directory / WORKER_LOCK_FILE
+        key = str(lock_path.resolve())
+        descriptor = cls.private_open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        with suppress(OSError):
+            os.fchmod(descriptor, PRIVATE_MODE)
+        with os.fdopen(descriptor, "a") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                yield False
+                return
+            except RuntimeError:
+                with cls._process_worker_lock(key) as held:
+                    yield held
+                return
+            try:
+                yield True
+            finally:
+                FileLock.unlock(handle)
+
+    @classmethod
+    def worker_running(cls, job_id: str) -> bool:
+        """Whether an `execute` worker currently holds this job's exclusive worker lock."""
+        lock_path = cls.job_dir(job_id) / WORKER_LOCK_FILE
+        if not lock_path.is_file():
+            return False
+        key = str(lock_path.resolve())
+        try:
+            descriptor = os.open(lock_path, os.O_WRONLY | os.O_APPEND)
+        except OSError:
+            return False
+        with os.fdopen(descriptor, "a") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                return True
+            except RuntimeError:
+                with cls._WORKER_GUARD:
+                    return key in cls._ACTIVE_WORKERS
+            FileLock.unlock(handle)
+            return False
+
+    @classmethod
+    def _claim_queued(cls, job_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Claims a `queued` job as `running` once and consumes its secrets only on win."""
+        if not cls.job_dir(job_id).is_dir():
+            return None
+        with cls.locked(job_id):
+            record = cls.read(job_id)
+            if record is None:
+                cls._discard_secrets(job_id)
+                return None
+            if record.get("state") != STATE_QUEUED:
+                return None
+            expected = record.pop("secret_fields", None)
+            if expected is None:
+                expected = [k for k, v in record["inputs"].items() if v == SECRET_PLACEHOLDER]
+            record["state"] = STATE_RUNNING
+            cls.write(record)
+            path = cls.job_dir(job_id) / SECRETS_FILE
+            try:
+                hidden = json.loads(path.read_bytes()) if expected else {}
+                if not isinstance(hidden, dict) or set(hidden) != set(expected):
+                    raise ValueError("incomplete private inputs")
+                path.unlink(missing_ok=not expected)
+            except (OSError, ValueError):
+                record.update(
+                    state=STATE_FAILED, ended=cls.stamp(), note="Private inputs unavailable."
+                )
+                cls.write(record)
+                cls._discard_secrets(job_id)
+                return None
+            return record, hidden
+
+    @classmethod
     def execute(
         cls,
         job_id: str,
@@ -1379,46 +1489,42 @@ class AdminJobs:
         Returns:
             int: 0 when the job is done, 1 otherwise.
         """
-        hidden: dict[str, Any] = {}
-
-        claimed = False
-
-        def begin(record: dict[str, Any]) -> bool:
-            nonlocal claimed, hidden
-            hidden = cls.forget_secrets(job_id)
-            if record.get("state") != STATE_QUEUED:
-                return False
-            claimed = True
-            record["state"] = STATE_RUNNING
-            return True
-
-        record = cls.update(job_id, begin, discard_secrets_if_unreadable=True)
-        if record is None or not claimed:
-            return 1
-        inputs = {**record.get("inputs", {}), **hidden}
-        log = (lambda line: None) if private_output else cls.log_hook(job_id, hidden)
-        progress = (
-            (lambda percent, stage: None) if private_output else cls.progress_hook(job_id, hidden)
-        )
-        try:
-            output = cls.discard_output() if private_output else cls.unit_output(job_id, hidden)
-            with output:
-                result = dict(function(inputs, progress=progress, log=log))
-        except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
-            if private_output:
-                cls.finish(job_id, STATE_FAILED, {"ok": False})
+        with cls.worker_lock(job_id) as held:
+            if not held:
                 return 1
-            message = cls.scrub(str(error), hidden)
-            log(f"error: {type(error).__name__}: {message}")
-            cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
-            return 1
-        # `ok` decides the state and is no secret: a hidden input never rewrites it.
-        ok = result.pop("ok", True)
-        result = {"ok": ok, **cls.scrub(result, hidden)}
-        state = STATE_DONE if ok else STATE_FAILED
-        ended = cls.finish(job_id, state, result)
-        cls.cap_log(job_id)
-        return 0 if ended and ended.get("state") == STATE_DONE else 1
+            try:
+                claimed = cls._claim_queued(job_id)
+            except OSError:
+                return 1
+            if claimed is None:
+                return 1
+            record, hidden = claimed
+            inputs = {**record.get("inputs", {}), **hidden}
+            log = (lambda line: None) if private_output else cls.log_hook(job_id, hidden)
+            progress = (
+                (lambda percent, stage: None)
+                if private_output
+                else cls.progress_hook(job_id, hidden)
+            )
+            try:
+                output = cls.discard_output() if private_output else cls.unit_output(job_id, hidden)
+                with output:
+                    result = dict(function(inputs, progress=progress, log=log))
+            except Exception as error:  # noqa: BLE001 - any failure of the function ends the job as failed
+                if private_output:
+                    cls.finish(job_id, STATE_FAILED, {"ok": False})
+                    return 1
+                message = cls.scrub(str(error), hidden)
+                log(f"error: {type(error).__name__}: {message}")
+                cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
+                return 1
+            # `ok` decides the state and is no secret: a hidden input never rewrites it.
+            ok = result.pop("ok", True)
+            result = {"ok": ok, **cls.scrub(result, hidden)}
+            state = STATE_DONE if ok else STATE_FAILED
+            ended = cls.finish(job_id, state, result)
+            cls.cap_log(job_id)
+            return 0 if ended and ended.get("state") == STATE_DONE else 1
 
     @staticmethod
     def _cap_log_unlocked(path: Path, cap: int) -> bool:
@@ -1511,7 +1617,7 @@ class AdminJobs:
                 its state.
         """
         state = record.get("state")
-        if state not in OPEN_STATES:
+        if state not in OPEN_STATES or cls.worker_running(record["id"]):
             return False
         unit = cls.unit_state(record["id"])
         if state == STATE_QUEUED and unit != UNIT_FAILED:
@@ -1647,6 +1753,8 @@ class AdminJobs:
         Returns:
             bool: True until the job's end is known.
         """
+        if cls.worker_running(record["id"]):
+            return True
         state = record.get("state")
         if state == STATE_CANCELLED:
             return cls.unit_state(record["id"]) not in ENDED_UNIT_STATES
@@ -1792,9 +1900,9 @@ class AdminJobs:
 
     @classmethod
     @contextmanager
-    def _index_guard(cls) -> Iterator[None]:
+    def _index_guard(cls, home: Path | None = None) -> Iterator[None]:
         """Serializes local id allocation with primary index writers."""
-        path = cls.index_path()
+        path = cls.index_path(home)
         path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
         path.parent.chmod(PRIVATE_DIR_MODE)
         lock = cls.private_open(
@@ -1809,22 +1917,25 @@ class AdminJobs:
 
     @classmethod
     @contextmanager
-    def index_locked(cls) -> Iterator[list[dict[str, Any]]]:
+    def index_locked(cls, home: Path | None = None) -> Iterator[list[dict[str, Any]]]:
         """Holds the index's lock and yields its entries; the list is written back when the block ends.
+
+        Args:
+            home: Optional home root override for callers bound to an explicit home folder.
 
         Yields:
             List[Dict[str, Any]]: The entries, to be changed in place.
         """
-        with cls._index_guard():
-            entries = cls.index_entries(strict=True)
+        with cls._index_guard(home):
+            entries = cls.index_entries(home, strict=True)
             yield entries
-            cls._replace_index(entries)
+            cls._replace_index(entries, home)
 
     @classmethod
-    def _replace_index(cls, entries: Sequence[Mapping[str, Any]]) -> None:
+    def _replace_index(cls, entries: Sequence[Mapping[str, Any]], home: Path | None = None) -> None:
         """Replaces the index whole and atomically; the caller holds the index guard."""
-        path = cls.index_path()
-        staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.tmp")
+        path = cls.index_path(home)
+        staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.{threading.get_ident()}.tmp")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         with os.fdopen(cls.private_open(staging, flags), "w") as out:
             out.write(json.dumps({"jobs": list(entries)}, indent=1) + "\n")
@@ -1891,10 +2002,12 @@ class AdminJobs:
             return staged
 
     @classmethod
-    def index_entries(cls, *, strict: bool = False) -> list[dict[str, Any]]:
+    def index_entries(
+        cls, home: Path | None = None, *, strict: bool = False
+    ) -> list[dict[str, Any]]:
         """Reads the index. Routing and updates fail closed on unreadable ownership."""
         try:
-            jobs = json.loads(cls.index_path().read_text())["jobs"]
+            jobs = json.loads(cls.index_path(home).read_text())["jobs"]
             if not isinstance(jobs, list) or not all(isinstance(item, dict) for item in jobs):
                 raise ValueError("invalid job index")
             return jobs
@@ -1962,7 +2075,12 @@ class AdminJobs:
 
     @classmethod
     def index_record(
-        cls, record: Mapping[str, Any], *, refresh: bool = False, keep: bool = False
+        cls,
+        record: Mapping[str, Any],
+        *,
+        refresh: bool = False,
+        keep: bool = False,
+        home: Path | None = None,
     ) -> dict[str, Any]:
         """Adds or refreshes one job in the primary's index, then prunes that node's history.
 
@@ -1971,6 +2089,7 @@ class AdminJobs:
             keep: Leave an existing entry for the same node and job as it is (a start binding that
                 a retry recovers never turns a later state back to `queued`).
             record: A record (or `admin-job status` answer) from any node.
+            home: Optional home root override for callers bound to an explicit home folder.
 
         Returns:
             Dict[str, Any]: The index entry.
@@ -1978,7 +2097,7 @@ class AdminJobs:
         Raises:
             ValueError: When the binding is ambiguous, expired or has an invalid starter.
         """
-        with cls.index_locked() as entries:
+        with cls.index_locked(home) as entries:
             return cls._stage_record(entries, record, refresh=refresh, keep=keep)
 
     @classmethod
@@ -2027,7 +2146,9 @@ class AdminJobs:
         return entry
 
     @classmethod
-    def index_unknown(cls, node: str, job_id: str) -> dict[str, Any] | None:
+    def index_unknown(
+        cls, node: str, job_id: str, *, home: Path | None = None
+    ) -> dict[str, Any] | None:
         """Marks one open job "state unknown" after its node's connection was lost (§5.4).
 
         The job is read again under the index lock: a job settled since the caller's snapshot
@@ -2036,6 +2157,7 @@ class AdminJobs:
         Args:
             node: The node's id.
             job_id: The job's id, bound to `node` in the index.
+            home: Optional home root override for callers bound to an explicit home folder.
 
         Returns:
             Optional[Dict[str, Any]]: The job's entry as it now stands (an open one carries
@@ -2048,7 +2170,7 @@ class AdminJobs:
         """
         if not NODE_ID.fullmatch(node) or not JOB_ID.fullmatch(job_id):
             raise ValueError("invalid job binding")
-        with cls.index_locked() as entries:
+        with cls.index_locked(home) as entries:
             counts = Counter(item["id"] for item in entries if isinstance(item.get("id"), str))
             if counts[job_id] > 1:
                 raise ValueError("ambiguous job binding")
