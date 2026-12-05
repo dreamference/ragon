@@ -56,6 +56,7 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 ];
 
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
+       ragon node remote join --bundle-file <file>\n\
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store)";
 
@@ -65,6 +66,8 @@ pub struct Bundle {
     pub node: String,
     pub name: String,
     pub ca: String,
+    pub gate_ca: String,
+    pub web_ca: String,
     pub management_url: String,
     pub relay: String,
     pub overlay_domain: String,
@@ -190,6 +193,16 @@ fn constraint_entry_is_a_domain(entry: &str) -> bool {
 /// `openssl`, so the check runs everywhere `join` does; the node makes its CA this way in
 /// `dreamference/remote/remote_certificate_authority.py`.
 pub fn constrained_ca(pem: &str, management_host: &str) -> Result<(), String> {
+    let entries = ca_permitted_names(pem)?;
+    let host = management_host.to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    if !entries.iter().any(|entry| host == entry.trim_start_matches('.') || host.ends_with(&format!(".{}", entry.trim_start_matches('.')))) {
+        return Err(format!("the CA in the bundle is not constrained to {host} (it permits {})", entries.join(", ")));
+    }
+    Ok(())
+}
+
+fn ca_permitted_names(pem: &str) -> Result<Vec<String>, String> {
     let malformed = || "the CA in the bundle is not a well-formed certificate".to_string();
     let body: String = pem.lines().filter(|line| !line.starts_with("-----")).map(str::trim).collect();
     let bytes = base64::engine::general_purpose::STANDARD.decode(body).map_err(|_| malformed())?;
@@ -233,18 +246,12 @@ pub fn constrained_ca(pem: &str, management_host: &str) -> Result<(), String> {
             (0x30, [(0x82, name)]) => String::from_utf8_lossy(name).to_ascii_lowercase(),
             _ => return Err("the CA's name constraints must permit DNS domains only and exclude none".to_string()),
         };
-        let entry = entry.trim_start_matches('.').to_string();
-        if !constraint_entry_is_a_domain(&entry) {
+        if !constraint_entry_is_a_domain(entry.trim_start_matches('.')) {
             return Err(format!("the CA's name constraint {entry:?} is not a domain"));
         }
         entries.push(entry);
     }
-    let host = management_host.to_ascii_lowercase();
-    let host = host.trim_end_matches('.');
-    if !entries.iter().any(|entry| host == entry || host.ends_with(&format!(".{entry}"))) {
-        return Err(format!("the CA in the bundle is not constrained to {host} (it permits {})", entries.join(", ")));
-    }
-    Ok(())
+    Ok(entries)
 }
 
 /// Checks the node's answer and reads the bundle.
@@ -259,12 +266,29 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
     if !same(&mac.to_ascii_lowercase(), &server_mac(code, nonce, text)) {
         return Err("the answer does not prove the code: something other than your node answered".to_string());
     }
+    parse_bundle(text, node_id, false)
+}
+
+pub(crate) fn management_host(url: &str) -> Option<String> {
+    let authority = url.strip_prefix("https://")?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if !authority.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b':')) { return None; }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.trim_end_matches('.');
+    if host.parse::<std::net::IpAddr>().is_ok() { return None; }
+    let labels_ok = host.split('.').all(|label| !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-'));
+    (labels_ok && host.len() <= 253 && constraint_entry_is_a_domain(host)).then(|| host.to_ascii_lowercase())
+}
+
+fn parse_bundle(text: &str, node_id: &str, from_file: bool) -> Result<Bundle, String> {
     let value: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("the bundle is not JSON: {error}"))?;
     let field = |key: &str| value.get(key).and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
     let bundle = Bundle {
         node: field("node"),
         name: field("name"),
         ca: field("ca"),
+        gate_ca: field("gate_ca"),
+        web_ca: field("web_ca"),
         management_url: field("management_url"),
         relay: field("relay"),
         overlay_domain: field("overlay_domain"),
@@ -278,17 +302,32 @@ pub fn verify(code: &str, nonce: &str, answer: &serde_json::Value, node_id: &str
     if !own.overlay_name_is_its_own() || !bundle.overlay_name.ends_with(&format!(".{}", bundle.overlay_domain)) {
         return Err(format!("{} is not the node's own overlay name", bundle.overlay_name));
     }
-    let host = bundle.management_url.strip_prefix("https://").unwrap_or_default();
-    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':')) {
-        return Err(format!("{} is not an HTTPS URL", bundle.management_url));
+    if !is_node_id(&bundle.node) {
+        return Err("the bundle has an invalid node id".into());
     }
-    if bundle.ca.matches("-----BEGIN ").count() != 1
-        || !bundle.ca.starts_with("-----BEGIN CERTIFICATE-----")
-        || !bundle.ca.trim_end().ends_with("-----END CERTIFICATE-----")
-    {
-        return Err("the CA in the bundle is not one certificate".to_string());
+    let host = management_host(&bundle.management_url).ok_or("the management address is not an HTTPS URL with a DNS name")?;
+    if !from_file || !bundle.ca.is_empty() {
+        one_certificate(bundle.ca.as_bytes()).map_err(|_| "the CA in the bundle is not one certificate")?;
+        constrained_ca(&bundle.ca, &host)?;
     }
-    constrained_ca(&bundle.ca, host.split(':').next().unwrap_or_default())?;
+    if !bundle.gate_ca.is_empty() {
+        one_certificate(bundle.gate_ca.as_bytes())?;
+    }
+    if !bundle.web_ca.is_empty() {
+        if bundle.gate_ca.is_empty() {
+            return Err("The bundle carrying the web certificate lacks the node's gate certificate.".into());
+        }
+        one_certificate(bundle.web_ca.as_bytes())?;
+        let mut permitted = ca_permitted_names(&bundle.web_ca)?;
+        let mut wanted: Vec<_> = std::iter::once(ragon_node_locator::OVERLAY_PREFIX)
+            .chain(ragon_node_locator::LEGACY_OVERLAY_PREFIXES)
+            .map(|prefix| format!("{prefix}{}.{}", bundle.node, bundle.overlay_domain)).collect();
+        wanted.sort();
+        permitted.sort();
+        if wanted != permitted {
+            return Err("the web CA must permit exactly this node's overlay names".into());
+        }
+    }
     if bundle.setup_key.is_empty() || !bundle.setup_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("the setup key in the bundle is malformed".to_string());
     }
@@ -733,6 +772,7 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Join { code: String, node: Option<String> },
+    BundleFile(PathBuf),
     TrustCa { remove: bool },
     Usage,
 }
@@ -743,7 +783,11 @@ impl Request {
         let mut node = None;
         let mut rest = args.iter();
         match rest.next().map(String::as_str) {
-            Some("join") => {}
+            Some("join") => {
+                if let [flag, file] = rest.as_slice() {
+                    if flag == "--bundle-file" && !file.is_empty() { return Request::BundleFile(PathBuf::from(file)); }
+                }
+            }
             Some("trust-ca") => {
                 return match rest.as_slice() {
                     [] => Request::TrustCa { remove: false },
@@ -801,10 +845,11 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
 
 /// Runs `ragon node remote …` and returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
-    let (code, named) = match Request::from_args(args) {
-        Request::Join { code, node } => (code, node),
+    let request = Request::from_args(args);
+    match &request {
+        Request::Join { .. } | Request::BundleFile(_) => (),
         Request::TrustCa { remove } => {
-            return match trust_ca(remove) {
+            return match trust_ca(*remove) {
                 Ok((code, lines)) => {
                     lines.iter().for_each(|line| println!("{line}"));
                     code
@@ -824,7 +869,12 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("This machine is a node: it joined the overlay at `ragon-admin remote setup`.");
         return 1;
     }
-    match join(&code, named.as_deref()).await {
+    let result = match request {
+        Request::Join { code, node } => join(&code, node.as_deref()).await,
+        Request::BundleFile(path) => join_file(&path),
+        _ => unreachable!(),
+    };
+    match result {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
@@ -838,21 +888,26 @@ pub async fn run_cli(args: &[String]) -> i32 {
     }
 }
 
+fn lan_enrolment_address(address: &std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_loopback() || ip.is_unicast_link_local(),
+    }
+}
+
 async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
     let adverts = MdnsBrowser.browse(None);
     let advert = choose(&adverts, named, ragon_node_locator::remembered().as_ref())?;
-    let address = advert
-        .addresses
-        .iter()
-        .find(|address| address.parse::<std::net::Ipv4Addr>().is_ok())
-        .or(advert.addresses.first())
-        .cloned()
-        .ok_or("the node answered without an address")?;
+    let mut addresses = advert.addresses.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok())
+        .map(|ip| ip.to_canonical()).filter(lan_enrolment_address);
+    let address = addresses.clone().find(std::net::IpAddr::is_ipv4).or_else(|| addresses.next())
+        .ok_or("the node advertised no LAN address for enrolment")?.to_string();
     let nonce = hex(&rand::random::<[u8; 16]>());
     let client_name = hostname();
-    let client = crate::proxy::direct_client(Duration::from_secs(20)).map_err(|error| error.to_string())?;
     let url = format!("http://{}:{ENROL_PORT}{ENROL_PATH}", ragon_node_locator::url_host(&address));
-    let response = client
+    let local = crate::proxy::direct_client_builder(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let response = local
         .post(&url)
         .json(&serde_json::json!({"nonce": nonce, "proof": client_proof(code, &nonce), "client": client_name}))
         .send()
@@ -874,16 +929,73 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
     println!("✅ Node {} sent its bundle; its overlay name is {}.", advert.node.name, bundle.overlay_name);
 
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
+    let client = crate::proxy::direct_client(Duration::from_secs(20)).map_err(|error| error.to_string())?;
+    enrol(&home, advert.node, &bundle, join_network(&home, &bundle, &client)).await
+}
+
+fn join_file(path: &Path) -> Result<Vec<String>, String> {
+    let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read the bundle: {e}"))?;
+    let bundle = parse_bundle(&text, "", true)?;
+    pin_only_rejoin(&home, &bundle)?;
+    Ok(vec!["Updated this node's pins and management host.".into()])
+}
+
+fn pin_only_rejoin(home: &Path, bundle: &Bundle) -> Result<(), String> {
+    let unknown = || format!("This computer does not hold node {}. Join once on the node's home network with --code.", bundle.node);
+    let _lock = crate::node::node_file_lock(home).map_err(|e| e.to_string())?;
+    let path = home.join(ragon_node_locator::NODE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(unknown()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut record: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("could not read node.json: {e}"))?;
+    if record["node"].as_str() != Some(bundle.node.as_str()) {
+        return Err(unknown());
+    }
+    if bundle.gate_ca.is_empty() {
+        return Err("The bundle lacks the node's gate certificate. Ask the node's owner for a new bundle.".into());
+    }
+    let host = management_host(&bundle.management_url).ok_or("invalid management URL")?;
+    if let Some(known) = record["remote_management"].as_str().filter(|s| !s.is_empty()) {
+        if !known.eq_ignore_ascii_case(&host) {
+            return Err("The bundle names a different management network for this node. Ask the node's owner.".into());
+        }
+    }
+    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    record["remote_management"] = host.into();
+    let mut data = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+    data.push(b'\n');
+    crate::auth::pin::write_private(&path, &data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn enrol(home: &Path, mut node: Node, bundle: &Bundle, network: impl std::future::Future<Output = Result<(), String>>) -> Result<Vec<String>, String> {
+    crate::auth::pin::bundle_pins(home, &bundle.node, &bundle.gate_ca, &bundle.web_ca).map_err(|e| e.to_string())?;
+    network.await?;
+    node.remote_management = management_host(&bundle.management_url).ok_or("invalid management URL")?;
+    node.remote = bundle.overlay_name.clone();
+    node.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &node).map_err(|e| e.to_string())?;
+    Ok(vec![
+        format!("✅ Enrolled. Off this LAN, ragon reaches {} as {} while NetBird is connected.", node.name, bundle.overlay_name),
+        "   `netbird status` shows the overlay; on the node, `ragon-admin remote peers` lists this machine.".to_string(),
+    ])
+}
+
+async fn join_network(home: &Path, bundle: &Bundle, client: &reqwest::Client) -> Result<(), String> {
     let folder = home.join("remote");
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
-    std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
     let os = os_name();
-    run_steps(
-        "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
-        &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
-    )?;
-
+    if !bundle.ca.is_empty() {
+        let ca_path = folder.join(format!("node-ca-{}.crt", bundle.node.chars().take(8).collect::<String>()));
+        std::fs::write(&ca_path, format!("{}\n", bundle.ca.trim_end())).map_err(|error| error.to_string())?;
+        run_steps(
+            "🔐 The node's CA goes into this system's trust store (name-constrained to the box and the overlay)",
+            &trust_commands(os, &ca_path, &bundle.node, linux_tool())?,
+        )?;
+    }
     let netbird = match installed_client() {
         Some(path) => path,
         None => {
@@ -912,21 +1024,11 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
             installed_client().ok_or("NetBird's client is not where it was installed")?
         }
     };
-    let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
-    let key_file = write_key_file(&home, &bundle.setup_key)?;
-    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, &bundle, &key_file)])
+    let key_file = write_key_file(home, &bundle.setup_key)?;
+    let joined = run_steps("🌐 This machine joins the overlay with the one-time key", &[up_command(&netbird, bundle, &key_file)])
         .map_err(|error| error.replace(&bundle.setup_key, "<setup key>"));
     let _ = std::fs::remove_file(&key_file);
-    joined?;
-
-    let mut node = advert.node.clone();
-    node.remote = bundle.overlay_name.clone();
-    node.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
-    crate::node::remember_enrolled(&node)?;
-    Ok(vec![
-        format!("✅ Enrolled. Off this LAN, ragon reaches {} as {} while NetBird is connected.", advert.node.name, bundle.overlay_name),
-        "   `netbird status` shows the overlay; on the node, `ragon-admin remote peers` lists this machine.".to_string(),
-    ])
+    joined
 }
 
 fn hostname() -> String {
@@ -1059,6 +1161,107 @@ mod tests {
 
     fn answer(code: &str, nonce: &str, text: &str) -> serde_json::Value {
         serde_json::json!({"bundle": text, "mac": server_mac(code, nonce, text)})
+    }
+
+    fn node_web_ca() -> String {
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        let names = std::iter::once(ragon_node_locator::OVERLAY_PREFIX).chain(ragon_node_locator::LEGACY_OVERLAY_PREFIXES)
+            .map(|prefix| rcgen::GeneralSubtree::DnsName(format!("{prefix}{NODE_ID}.netbird.selfhosted"))).collect();
+        params.name_constraints = Some(rcgen::NameConstraints { permitted_subtrees: names, excluded_subtrees: vec![] });
+        params.self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap().pem()
+    }
+
+    #[test]
+    fn bundle_file_repairs_only_missing_pins_and_management() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(ragon_node_locator::NODE_FILE);
+        let before = serde_json::json!({"node": NODE_ID, "address": "cached", "future_field": [1, 2]});
+        std::fs::write(&file, before.to_string()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        value["gate_ca"] = GOOD_CA.into();
+        let web = node_web_ca();
+        value["web_ca"] = web.clone().into();
+        let bundle = parse_bundle(&value.to_string(), "", true).unwrap();
+        pin_only_rejoin(home.path(), &bundle).unwrap();
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        assert_eq!(std::fs::read_to_string(&gate).unwrap().trim(), GOOD_CA.trim());
+        assert_eq!(std::fs::read_to_string(gate.with_file_name("web-ca.pem")).unwrap().trim(), web.trim());
+        let mut expected = before;
+        expected["remote_management"] = "relay.example.org".into();
+        let stored = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&stored).unwrap(), expected);
+        pin_only_rejoin(home.path(), &bundle).unwrap();
+        value["gate_ca"] = web.into();
+        let changed = parse_bundle(&value.to_string(), "", true).unwrap();
+        assert!(pin_only_rejoin(home.path(), &changed).unwrap_err().contains("differs"));
+        assert_eq!(std::fs::read_to_string(gate).unwrap().trim(), GOOD_CA.trim());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), stored);
+        value["web_ca"] = GOOD_CA.into();
+        assert!(parse_bundle(&value.to_string(), "", true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bundle_file_cli_never_runs_trust_or_vpn_commands() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "RAGON_TEST_FILE_JOIN";
+        if let Some(path) = std::env::var_os(CHILD) {
+            assert_eq!(run_cli(&["join".into(), "--bundle-file".into(), path.to_string_lossy().into_owned()]).await, 0);
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let record = serde_json::json!({"node": NODE_ID, "address": "cached"});
+        std::fs::write(home.join(ragon_node_locator::NODE_FILE), record.to_string()).unwrap();
+        let mut bundle: serde_json::Value = serde_json::from_str(&bundle_text()).unwrap();
+        bundle["gate_ca"] = GOOD_CA.into();
+        let file = home.join("bundle.json");
+        std::fs::write(&file, bundle.to_string()).unwrap();
+        for program in ["sudo", "certutil", "security", "netbird", "update-ca-certificates", "install"] {
+            let path = home.join(program);
+            std::fs::write(&path, "#!/bin/sh\n: > \"$HOME/unexpected-command\"\nexit 1\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "remote_join::tests::bundle_file_cli_never_runs_trust_or_vpn_commands"])
+            .env(CHILD, &file).env("HOME", home).env("CODEX_HOME", home).env("PATH", home).status().unwrap();
+        assert!(status.success());
+        assert!(crate::auth::pin::path(home, NODE_ID).is_file());
+        assert!(!crate::auth::pin::user_certificate_copy(home, NODE_ID).exists());
+        assert!(!home.join("unexpected-command").exists());
+    }
+
+    #[tokio::test]
+    async fn only_a_code_join_can_enrol_a_new_node() {
+        let home = tempfile::tempdir().unwrap();
+        let mut bundle = parse_bundle(&bundle_text(), NODE_ID, false).unwrap();
+        bundle.gate_ca = GOOD_CA.into();
+        bundle.web_ca = node_web_ca();
+        let node_file = home.path().join(ragon_node_locator::NODE_FILE);
+        let gate = crate::auth::pin::path(home.path(), NODE_ID);
+        assert!(pin_only_rejoin(home.path(), &bundle).unwrap_err().contains("does not hold"));
+        assert!(!node_file.exists() && !gate.exists());
+        let before = r#"{"node":"another","address":"cached"}"#;
+        std::fs::write(&node_file, before).unwrap();
+        assert!(pin_only_rejoin(home.path(), &bundle).is_err());
+        assert_eq!(std::fs::read_to_string(&node_file).unwrap(), before);
+        assert!(!gate.exists() && !home.path().join("remote").exists());
+        let advert = Node { node: NODE_ID.into(), address: "cached".into(), ..Node::default() };
+        enrol(home.path(), advert.clone(), &bundle, async { Ok(()) }).await.unwrap();
+        let saved = ragon_node_locator::remembered_at(&node_file).unwrap();
+        assert_eq!(saved.remote_management, "relay.example.org");
+        assert_eq!(saved.remote, bundle.overlay_name);
+        assert_eq!(std::fs::read_to_string(&gate).unwrap().trim(), GOOD_CA.trim());
+        let web = gate.with_file_name("web-ca.pem");
+        assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
+        let record = std::fs::read(&node_file).unwrap();
+        bundle.gate_ca = "different".into();
+        assert!(enrol(home.path(), advert, &bundle, async { panic!("system setup ran on pin conflict") }).await.is_err());
+        assert_eq!(std::fs::read_to_string(&gate).unwrap().trim(), GOOD_CA.trim());
+        assert_eq!(std::fs::read_to_string(&web).unwrap(), bundle.web_ca);
+        assert_eq!(std::fs::read(node_file).unwrap(), record);
     }
 
     #[test]

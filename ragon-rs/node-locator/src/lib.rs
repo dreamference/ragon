@@ -74,6 +74,8 @@ pub struct Node {
     /// The node's overlay name (`ragon-<id>.<domain>`), learnt from its advert or at
     /// enrolment; empty without remote access.
     pub remote: String,
+    /// Management DNS name from the owner's join bundle; empty on older clients.
+    pub remote_management: String,
 }
 
 impl Node {
@@ -113,6 +115,9 @@ impl Node {
         if !self.remote.is_empty() {
             fields.push(format!("  \"remote\": {}", quote(&self.remote)));
         }
+        if !self.remote_management.is_empty() {
+            fields.push(format!("  \"remote_management\": {}", quote(&self.remote_management)));
+        }
         format!("{{\n{}\n}}\n", fields.join(",\n"))
     }
 
@@ -151,6 +156,7 @@ impl Node {
             search_port: port("search_port"),
             version: get("version").unwrap_or_default().to_string(),
             last_seen: get("last_seen").unwrap_or_default().to_string(),
+            remote_management: get("remote_management").unwrap_or_default().to_string(),
             remote: get("remote").unwrap_or_default().to_string(),
         })
     }
@@ -1213,6 +1219,7 @@ mod tests {
             search_port: Some(8888),
             version: "0.9.0".to_string(),
             last_seen: "2015-10-02T09:10:04+01:00".to_string(),
+            remote_management: String::new(),
             remote: String::new(),
         }
     }
