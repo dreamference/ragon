@@ -1670,3 +1670,161 @@ def test_inline_handler_explicit_false_ok_reports_failure_and_withholds_once(mon
     assert succeeded["ok"] is True
     assert succeeded["once"] == {"code": "delivered_once_42"}
     assert succeeded["fields"] == {"kept": 7}
+
+
+def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
+    from http import HTTPStatus
+    from subprocess import CompletedProcess
+    from unittest.mock import MagicMock
+
+    from dreamference.cli.monitor_command import MonitorCommand
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    monkeypatch.setattr(MonitorCommand, "executable", lambda: "sample-monitor")
+    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    metrics_connection = MagicMock()
+    fake_http = MagicMock(return_value=metrics_connection)
+    response = metrics_connection.getresponse.return_value.__enter__.return_value
+    response.status = HTTPStatus.OK
+    response.read.return_value = (
+        b'ragon:kv_pages_free{model_name="sample-private-model"} 256.000000\n'
+        b'ragon:kv_pages_total{model_name="sample-private-model"} 1024.000000\n'
+        b'ragon:other{request="sample-private-request"} 1\n'
+    )
+    monkeypatch.setattr("dreamference.admin.runner.http.client.HTTPConnection", fake_http)
+
+    def monitor(argv, **kwargs):
+        if argv[1] == "status":
+            assert argv == ["sample-monitor", "status", "--json", "--port", "9123"]
+            payload = {
+                "items": [
+                    {"name": "engine_health", "state": "ok"},
+                    {
+                        "name": "engine_counters",
+                        "values": {
+                            "sessions": 12,
+                            "sessions_resident": 3,
+                            "num_queue_reqs": 0,
+                            "holders": ["sample-unverified-holder"],
+                            "requests": ["sample-private-request"],
+                        },
+                    },
+                    {"name": "mem_available", "values": {"bytes": 200}},
+                ]
+            }
+        else:
+            assert argv == ["sample-monitor", "metrics", "--days", "1"]
+            payload = {"current": {"tokens_per_sec": 32.5, "unrelated": "sample-private"}}
+        return CompletedProcess(argv, 0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr("dreamference.admin.runner.subprocess.run", monitor)
+    answer = AdminRunner.run({"action": "status", "inputs": {}}, platform="linux", airgapped=False)
+    assert answer["ok"]
+    fake_http.assert_called_once_with("127.0.0.1", 19123, timeout=2)
+    metrics_connection.request.assert_called_once_with(
+        "GET", "/metrics", headers={"Connection": "close"}
+    )
+    metrics_connection.close.assert_called_once_with()
+    assert answer["fields"] == {
+        "port": 9123,
+        "health": "ok",
+        "sessions": 3,
+        "queue": 0,
+        "kv_pages_total": 1024,
+        "kv_pages_free": 256,
+        "mem_available_bytes": 200,
+        "tokens_per_sec": 32.5,
+    }
+    assert answer["log"] == []
+
+
+def test_server_logs_are_bounded_and_contain_only_selected_container_events(monkeypatch):
+    from subprocess import CompletedProcess
+
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+
+    def docker(argv, **kwargs):
+        assert argv[:2] == ["docker", "events"]
+        assert "container=dreamference-vllm-9123" in argv
+        assert kwargs["timeout"] == 5
+        text = "\n".join(
+            [
+                *(["dreamference-vllm-9123 start"] * 12),
+                "dreamference-vllm-9000 oom",
+                "dreamference-vllm-9123 request sample-private-request",
+                "dreamference-vllm-9123 die 0",
+                "dreamference-vllm-9123 die 137",
+                "dreamference-vllm-9123 oom",
+            ]
+        )
+        return CompletedProcess(argv, 0, stdout=text)
+
+    monkeypatch.setattr("dreamference.admin.runner.subprocess.run", docker)
+    answer = AdminRunner.run(
+        {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
+    )
+    assert answer["ok"]
+    assert answer["fields"] == {"events": ["start"] * 8 + ["die", "oom"]}
+    assert answer["log"] == []
+
+
+def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
+    from subprocess import CompletedProcess
+
+    from dreamference.cli.monitor_command import MonitorCommand
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    node_id, _states, _ = _fake_job_units(monkeypatch, Path.home())
+    key = "a" * 64
+    admin = {"id": "u1", "username": "ana"}
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "server.stop",
+            "inputs": {"port": 9123},
+            "admin": admin,
+            "requestKey": key,
+        }
+    )
+    assert started["ok"] is True
+    job_id = started["job"]
+    assert _exec_json(
+        {"op": "job.receipt", "node": node_id, "action": "server.stop", "requestKey": key}
+    ) == {"ok": True, "job": job_id, "node": node_id, "action": "server.stop"}
+    listed = _exec_json({"op": "job.list", "node": node_id})
+    assert listed["ok"] is True
+    assert [row["id"] for row in listed["jobs"]] == [job_id]
+
+    monkeypatch.setattr(MonitorCommand, "executable", lambda: None)
+    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr(
+        "dreamference.admin.runner.subprocess.run",
+        lambda argv, **kwargs: CompletedProcess(argv, 0, stdout="dreamference-vllm-9123 stop \n"),
+    )
+    status_read = AdminRunner.run(
+        {"action": "status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    logs_read = AdminRunner.run(
+        {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
+    )
+    assert status_read["ok"] is True
+    assert status_read["fields"] == {"port": 9123}
+    assert "holders" not in status_read["fields"]
+    assert status_read["once"] == {}
+    assert logs_read["ok"] is True
+    assert logs_read["fields"] == {"events": ["stop"]}
+    assert logs_read["once"] == {}
+
+    busy_inline = AdminRunner.run(
+        {"action": "server.stop", "inputs": {"port": 9123}}, platform="linux", airgapped=False
+    )
+    assert busy_inline["ok"] is False
+    assert busy_inline["refused"] == "busy"
+    busy_job = _exec_json(
+        {"op": "job.start", "node": node_id, "action": "server.stop", "admin": admin}
+    )
+    assert busy_job["ok"] is False
+    assert busy_job["refused"] == "busy"

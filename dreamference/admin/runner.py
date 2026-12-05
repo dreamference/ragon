@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import contextvars
+import http.client
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
@@ -176,6 +178,13 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).
 ARGV_SECRETS: Final[frozenset[tuple[str, str]]] = frozenset({("server.start", "apiKey")})
+SERVER_STATUS: Final[str] = "status"
+SERVER_LOGS: Final[str] = "server.logs"
+SERVER_EXIT: Final[str] = "die"
+SUCCESS_EXIT: Final[str] = "0"
+PAGE_GAUGES: Final[re.Pattern[bytes]] = re.compile(
+    rb"ragon:(kv_pages_total|kv_pages_free)(?:\{[^}]*\})?\s+([0-9]{1,12})(?:\.0+)?"
+)
 LABS_LIST: Final[str] = "labs.list"
 LABS_SET: Final[str] = "labs.set"
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
@@ -206,9 +215,12 @@ class AdminRunner:
             return cls.energy_show
         if action == QUIET_HOURS:
             return cls.quiet_hours_set
-        return cls.HANDLERS.get(action) or {LABS_LIST: cls.labs_list, LABS_SET: cls.labs_set}.get(
-            action
-        )
+        return cls.HANDLERS.get(action) or {
+            SERVER_STATUS: cls.server_status,
+            SERVER_LOGS: cls.server_logs,
+            LABS_LIST: cls.labs_list,
+            LABS_SET: cls.labs_set,
+        }.get(action)
 
     @classmethod
     def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -1413,6 +1425,141 @@ class AdminRunner:
             "problems": problems,
         }
         return {"summary": f"{len(problems)} problem(s)", "fields": fields}
+
+    @classmethod
+    def server_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Projects model host telemetry for the authorized Admin status action."""
+        from dreamference.cli.monitor_command import MonitorCommand
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        binary = MonitorCommand.executable()
+        summary = "Model server readings unavailable"
+        port = NodeAdvertiser.model_port()
+        fields: dict[str, Any] = {"port": port}
+        if binary is None:
+            return {"summary": summary, "fields": fields}
+        try:
+            status = subprocess.run(
+                [binary, "status", "--json", "--port", str(port)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15,
+            )
+            items = {item["name"]: item for item in json.loads(status.stdout)["items"]}
+            health = items.get("engine_health", {}).get("state")
+            engine = items.get("engine_counters", {}).get("values", {})
+            fields.update(
+                sessions=engine.get("sessions_resident"),
+                queue=engine.get("num_queue_reqs"),
+                mem_available_bytes=items.get("mem_available", {}).get("values", {}).get("bytes"),
+            )
+            summary = "Model server readings"
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ):
+            return {"summary": summary, "fields": {"port": port}}
+        try:
+            metrics = subprocess.run(
+                [binary, "metrics", "--days", "1"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            )
+            current = json.loads(metrics.stdout).get("current") or {}
+            fields["tokens_per_sec"] = current.get("tokens_per_sec")
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            pass
+        # The monitor is aggregate-only. Return only these numeric fields and the health enum.
+        fields = {
+            key: value
+            for key, value in fields.items()
+            if type(value) in (int, float) and 0 <= value < float("inf")
+        }
+        if health in ("ok", "degraded", "down"):
+            fields["health"] = health
+        fields.update(cls._page_pool(port))
+        return {"summary": summary, "fields": fields}
+
+    @classmethod
+    def _page_pool(cls, port: int) -> dict[str, int]:
+        """Reads only the page gauges, from the engine behind the selected node's local gate."""
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        connection = http.client.HTTPConnection("127.0.0.1", ModelGate.engine_port(port), timeout=2)
+        try:
+            connection.request("GET", "/metrics", headers={"Connection": "close"})
+            with connection.getresponse() as response:
+                if response.status != http.client.OK:
+                    return {}
+                body = response.read(MAX_REQUEST_BYTES + 1)
+        except (OSError, http.client.HTTPException):
+            return {}
+        finally:
+            connection.close()
+        if len(body) > MAX_REQUEST_BYTES:
+            return {}
+        gauges = {
+            match[1].decode("ascii"): int(match[2])
+            for line in body.splitlines()
+            if (match := PAGE_GAUGES.fullmatch(line))
+        }
+        total, free = gauges.get("kv_pages_total"), gauges.get("kv_pages_free")
+        return gauges if total is not None and free is not None and 0 <= free <= total else {}
+
+    @classmethod
+    def server_logs(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Tails bounded Docker lifecycle events, with no request logs or container attributes."""
+        from dreamference.node.node_advertiser import NodeAdvertiser
+
+        port = inputs.get("port") or NodeAdvertiser.model_port()
+        container = f"dreamference-vllm-{port}"
+        events = ("start", "stop", "restart", "oom", SERVER_EXIT)
+        now = int(time.time())
+        try:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "events",
+                    "--since",
+                    str(now - 900),
+                    "--until",
+                    str(now),
+                    "--filter",
+                    "type=container",
+                    "--filter",
+                    f"container={container}",
+                    *[argument for event in events for argument in ("--filter", f"event={event}")],
+                    "--format",
+                    '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {"summary": "Server events unavailable", "fields": {}}
+        tail = []
+        for line in result.stdout.splitlines():
+            name, _, entry = line.partition(" ")
+            event, _, exit_code = entry.partition(" ")
+            if (
+                name == container
+                and event in events
+                and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
+            ):
+                tail.append(event)
+        return {
+            "summary": "Server events",
+            "fields": {"events": tail[-min(inputs["lines"], 100) :]},
+        }
 
     @classmethod
     def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
