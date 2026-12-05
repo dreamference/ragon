@@ -711,3 +711,145 @@ def test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies
     assert NodePairing.run(record, "info") == reply
     assert not target.exists()
     assert len(strict_calls) == 5
+
+
+def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypatch):
+    from dreamference.config.ports import DEFAULT_MODEL_PORT
+
+    lan_fixed = socket.inet_ntoa(bytes((192, 168, 1, 20)))
+    lan_advert = socket.inet_ntoa(bytes((192, 168, 1, 22)))
+    lan_stale = socket.inet_ntoa(bytes((192, 168, 1, 23)))
+    overlay_fixed = socket.inet_ntoa(bytes((100, 72, 0, 20)))
+    overlay_only = socket.inet_ntoa(bytes((100, 72, 0, 21)))
+    domain = NodePairing.overlay_domain()
+    fixed_overlay_name = f"fixed-peer.{domain}"
+    overlay_only_name = f"overlay-peer.{domain}"
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    identity = NodePairing.key_path()
+    identity.parent.mkdir(parents=True, exist_ok=True)
+    identity.write_text("test identity")
+    NodePairing.nodes_dir().mkdir(parents=True, exist_ok=True)
+
+    specs = [
+        (
+            "fixed-lan",
+            {
+                "node": "fixed-lan",
+                "name": "fixed-lan",
+                "user": "peer",
+                "ssh_port": 22,
+                "address_fixed": True,
+                "address": lan_fixed,
+            },
+            9002,
+        ),
+        (
+            "fixed-overlay",
+            {
+                "node": "fixed-overlay",
+                "name": "fixed-overlay",
+                "user": "peer",
+                "ssh_port": 22,
+                "address_fixed": True,
+                "address": fixed_overlay_name,
+            },
+            9003,
+        ),
+        (
+            "overlay-only",
+            {
+                "node": "overlay-only",
+                "name": "overlay-only",
+                "user": "peer",
+                "ssh_port": 22,
+                "overlay_name": overlay_only_name,
+            },
+            9004,
+        ),
+        (
+            "multicast-lan",
+            {
+                "node": "multicast-lan",
+                "name": "multicast-lan",
+                "user": "peer",
+                "ssh_port": 22,
+            },
+            9005,
+        ),
+    ]
+    NodePairing.known_hosts().write_text(
+        "".join(f"{NodePairing.host_alias(node_id)} {key}\n" for node_id, _, _ in specs)
+    )
+    run = subprocess.run
+    current_port = {}
+    for node_id, record, port in specs:
+        NodePairing._save(record)
+        current_port[node_id] = port
+
+    monkeypatch.setattr(NodePairing, "resolve", lambda rec: f"{rec['node']}.invalid")
+
+    def enroll_peer(argv, **kwargs):
+        if argv[0] == "ssh-keygen":
+            return run(argv, **kwargs)
+        if argv[1] == "-G":
+            return answer(0, "hostname peer.invalid")
+        node_id = next(
+            a.split("HostKeyAlias=ragon-node-", 1)[1]
+            for a in argv
+            if a.startswith("HostKeyAlias=ragon-node-")
+        )
+        doc = {
+            "node": node_id,
+            "model_probe_leaf": "public leaf fixture",
+            "model_port": current_port[node_id],
+        }
+        return answer(0, json.dumps(doc))
+
+    monkeypatch.setattr(subprocess, "run", enroll_peer)
+    for _, record, _ in specs:
+        assert NodePairing.run(record, "info").returncode == 0
+    monkeypatch.setattr(subprocess, "run", run)
+
+    monkeypatch.setattr(
+        NodePairing,
+        "_monitor_overlay_peers",
+        lambda names: {
+            name: ip
+            for name, ip in (
+                (fixed_overlay_name, overlay_fixed),
+                (overlay_only_name, overlay_only),
+            )
+            if name in names
+        },
+    )
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        lambda *, merge, local_only: [
+            {"node": "multicast-lan", "address": lan_stale, "port": str(DEFAULT_MODEL_PORT)},
+            {"node": "multicast-lan", "address": lan_advert, "port": "9005"},
+        ],
+    )
+    node_ids = [node_id for node_id, _, _ in specs]
+    assert NodePairing.model_probe_addresses(node_ids) == {
+        "fixed-lan": [f"{lan_fixed}:9002"],
+        "fixed-overlay": [f"{overlay_fixed}:9003"],
+        "overlay-only": [f"{overlay_only}:9004"],
+        "multicast-lan": [f"{lan_advert}:9005"],
+    }
+
+    # Replacing a pairing record, SSH identity or host pin invalidates the cached port proof.
+    NodePairing._save(specs[0][1])
+    assert NodePairing.model_probe_addresses(["fixed-lan"]) == {
+        "fixed-lan": [f"{lan_fixed}:{DEFAULT_MODEL_PORT}"]
+    }
+    NodePairing.known_hosts().write_text(f"{NodePairing.host_alias('fixed-overlay')} {key}\n")
+    assert NodePairing.model_probe_addresses(["overlay-only"]) == {
+        "overlay-only": [f"{overlay_only}:{DEFAULT_MODEL_PORT}"]
+    }
+    identity.unlink()
+    identity.write_text("rotated identity")
+    assert NodePairing.model_probe_addresses(["fixed-overlay"]) == {
+        "fixed-overlay": [f"{overlay_fixed}:{DEFAULT_MODEL_PORT}"]
+    }

@@ -198,6 +198,121 @@ def test_paired_info_attests_only_the_staged_public_leaf(certificates, monkeypat
     assert not leaf.exists()
 
 
+def _probe_enrolled_tls_gate(node_id: str, expected_port: int, candidate: str) -> bytes:
+    from dreamference.node.node_pairing import NodePairing
+
+    resolved_port = int(candidate.rsplit(":", 1)[1])
+    proof = json.loads((NodePairing.nodes_dir() / "model-probe" / f"{node_id}.json").read_text())
+    assert proof["port"] == resolved_port == expected_port
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    context.load_verify_locations(cadata=proof["leaf"])
+    with (
+        socket.create_connection(("127.0.0.1", resolved_port), timeout=5) as raw_sock,
+        context.wrap_socket(raw_sock, server_hostname="localhost") as tls_sock,
+    ):
+        assert tls_sock.getpeercert(binary_form=True) == ssl.PEM_cert_to_DER_cert(proof["leaf"])
+        tls_sock.sendall(
+            f"GET /v1/models HTTP/1.0\r\nHost: 127.0.0.1:{resolved_port}\r\nConnection: close\r\n\r\n".encode()
+        )
+        chunks = []
+        while chunk := tls_sock.recv(4096):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def test_enrolled_non_default_gate_resolves_and_authenticates_each_topology(tls_gate, monkeypatch):
+    from dreamference.config.ports import DEFAULT_MODEL_PORT
+    from dreamference.night_shift import NightShiftHost
+    from dreamference.node.node_advertiser import NodeAdvertiser
+    from dreamference.node.node_browser import NodeBrowser
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_serve import NodeServe
+
+    assert tls_gate["port"] != DEFAULT_MODEL_PORT
+    monkeypatch.setattr(model_gate, "GATE_DIR", tls_gate["gate"])
+    monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: tls_gate["port"]))
+    monkeypatch.setattr(NodeServe, "linger", lambda: True)
+    monkeypatch.setattr(NightShiftHost, "mem_available_bytes", lambda: None)
+    monkeypatch.setattr(NightShiftHost, "mem_total_bytes", lambda: None)
+
+    lan_ip = socket.inet_ntoa(bytes((192, 168, 1, 41)))
+    multicast_ip = socket.inet_ntoa(bytes((192, 168, 1, 42)))
+    overlay_ip = socket.inet_ntoa(bytes((100, 72, 0, 41)))
+    overlay_name = f"gate-peer.{NodePairing.overlay_domain()}"
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+    identity = NodePairing.key_path()
+    identity.parent.mkdir(parents=True, exist_ok=True)
+    identity.write_text("test identity")
+    NodePairing.nodes_dir().mkdir(parents=True, exist_ok=True)
+
+    records = [
+        {
+            "node": "id-1",
+            "name": "fixed-gate",
+            "user": "peer",
+            "ssh_port": 22,
+            "address_fixed": True,
+            "address": lan_ip,
+        },
+        {
+            "node": "id-overlay",
+            "name": "overlay-gate",
+            "user": "peer",
+            "ssh_port": 22,
+            "overlay_name": overlay_name,
+        },
+        {"node": "id-lan", "name": "lan-gate", "user": "peer", "ssh_port": 22},
+    ]
+    NodePairing.known_hosts().write_text(
+        "".join(f"{NodePairing.host_alias(rec['node'])} {key}\n" for rec in records)
+    )
+    for rec in records:
+        NodePairing._save(rec)
+
+    real_run = subprocess.run
+    monkeypatch.setattr(NodePairing, "resolve", lambda rec: f"{rec['node']}.invalid")
+
+    def enroll_from_node_serve(argv, **kwargs):
+        if argv[0] == "ssh-keygen":
+            return real_run(argv, **kwargs)
+        if argv[1] == "-G":
+            return subprocess.CompletedProcess(argv, 0, "hostname gate.invalid", "")
+        node_id = next(
+            a.split("HostKeyAlias=ragon-node-", 1)[1]
+            for a in argv
+            if a.startswith("HostKeyAlias=ragon-node-")
+        )
+        return subprocess.CompletedProcess(
+            argv, 0, json.dumps(dict(NodeServe.info(), node=node_id)), ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", enroll_from_node_serve)
+    for rec in records:
+        assert NodePairing.run(rec, "info").returncode == 0
+    monkeypatch.setattr(subprocess, "run", real_run)
+
+    monkeypatch.setattr(NodePairing, "_monitor_overlay_peers", lambda _: {overlay_name: overlay_ip})
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        lambda *, merge, local_only: [
+            {"node": "id-lan", "address": multicast_ip, "port": str(tls_gate["port"])}
+        ],
+    )
+    port = tls_gate["port"]
+    resolved = NodePairing.model_probe_addresses(["id-1", "id-overlay", "id-lan"])
+    assert resolved == {
+        "id-1": [f"{lan_ip}:{port}"],
+        "id-overlay": [f"{overlay_ip}:{port}"],
+        "id-lan": [f"{multicast_ip}:{port}"],
+    }
+    for node_id, candidates in resolved.items():
+        wire = _probe_enrolled_tls_gate(node_id, port, candidates[0])
+        assert b"200 OK" in wire and b"X-Ragon-Node-Id: id-1" in wire
+
+
 def test_the_fingerprint_is_the_sha256_of_the_certificate(certificates):
     pem = (certificates["folder"] / "ca.pem").read_bytes()
     der = ssl.PEM_cert_to_DER_cert(pem.decode())
