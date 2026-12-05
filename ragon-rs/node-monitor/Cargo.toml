@@ -5,8 +5,8 @@
 # probes local services over loopback and paired nodes on their resolved model ports. A crate of
 # its own so `cargo test` alongside its sibling crates
 # needs no Codex workspace; versions are the Codex workspace's, so building inside it adds no
-# second copy of any crate. It is not a dependency of the launcher and ships through the release
-# installer in a later phase, so codex_branded_builder.py's build list is unchanged.
+# second copy of any crate. The Linux launcher uses the library through ragon-web-server.
+# The node monitor binary is shipped separately.
 [package]
 name = "ragon-node-monitor"
 version = "0.1.0"
