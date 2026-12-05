@@ -1401,3 +1401,50 @@ def test_tool_call_canary_parsers_fall_back_to_the_generic_server_flags():
             side_effect=failure,
         ):
             assert ToolCallCanary.parsers("some-model-key") == generic
+
+
+def _plan_start(monkeypatch, returncode, stdout="", stderr=""):
+    """Starts the default model with `docker run --plan-only` stubbed; returns (manager, calls)."""
+    import subprocess
+
+    mgr = VLLMServerManager()
+    calls: dict = {}
+    _stub_start(monkeypatch, mgr, calls)
+    monkeypatch.delattr(mgr, "ragon_serve_plan")  # the real one, over the stubbed subprocess
+    seen: list = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr("dreamference.vllm_server.vllm_server_manager.subprocess.run", fake_run)
+    return mgr, calls, seen
+
+
+def test_plan_only_exit_3_stops_the_start_with_the_engines_reason(monkeypatch, capsys):
+    reason = "This machine has 32 GiB of memory ... Use a machine with more memory."
+    mgr, calls, _ = _plan_start(monkeypatch, 3, stderr=f"refused to start\n{reason}\n")
+    with pytest.raises(SystemExit):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
+    out = capsys.readouterr().out
+    assert reason in out
+    assert "gave no plan" not in out
+    assert "engine" not in calls  # nothing was launched
+
+
+def test_plan_only_exit_0_gives_the_plan_and_no_refusal(monkeypatch):
+    line = '{"sessions": 4, "batch": 4, "max_context": 65536, "planned_bytes": 1000000000}'
+    mgr, _, _ = _plan_start(monkeypatch, 0, stdout=line + "\n")
+    recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+    VLLMServerManager.plan_refusal = []
+    plan = mgr.ragon_serve_plan(QWEN38_RAGON_IMAGE, DEFAULT_MODEL_ALIAS, recipe)
+    assert plan is not None and plan["sessions"] == 4
+    assert VLLMServerManager.plan_refusal == []
+
+
+def test_plan_only_other_failure_falls_back_and_logs_the_stderr_tail(monkeypatch, capsys):
+    mgr, _, _ = _plan_start(monkeypatch, 1, stderr="boom happened")
+    with pytest.raises(TypeError):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
+    out = capsys.readouterr().out
+    assert "gave no plan" in out and "boom happened" in out

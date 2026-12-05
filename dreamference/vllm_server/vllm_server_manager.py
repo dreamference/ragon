@@ -93,6 +93,8 @@ LOG_HF_DOWNLOAD: Final[str] = "hf_hub_download"
 # ragon-serve's own `--host-reserve-mb` default (16,384 MiB): it refuses a start that would leave the
 # host less than this, so the pre-load check counts it. dreamference never passes or lowers the flag.
 RAGON_SERVE_HOST_RESERVE_MIB: Final[int] = 16384
+# The exit status of ragon-serve's pre-load plan check when the machine is too small.
+RAGON_SERVE_REFUSED_EXIT: Final[int] = 3
 RAGON_SERVE_HOST_RESERVE_GB: Final[float] = RAGON_SERVE_HOST_RESERVE_MIB * 2**20 / 1e9
 # Extra memory a load needs *transiently*, beyond the arena it settles into: page cache for the
 # shards being streamed, the loader's staging buffers, and the host's own growth while it waits.
@@ -228,6 +230,9 @@ class VLLMServerManager:
     # Cache of docker image name -> probe results ('vllm_version', 'has_tensorizer').
     # Probing costs a container start, so it is done at most once per image per process.
     _image_probe_cache: ClassVar[dict[str, dict[str, Any]]] = {}
+
+    # The engine's own refusal lines from the last `--plan-only` that exited 3 (empty otherwise).
+    plan_refusal: ClassVar[list[str]] = []
 
     def __init__(self, host: str = DEFAULT_VLLM_HOST):
         """Initializes VLLMServerManager with target host endpoint URL.
@@ -1974,7 +1979,14 @@ class VLLMServerManager:
             out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
         except (OSError, subprocess.SubprocessError):
             return None
+        if out.returncode == RAGON_SERVE_REFUSED_EXIT:
+            cls.plan_refusal = [ln.strip() for ln in (out.stderr or "").splitlines() if ln.strip()][
+                -3:
+            ]
+            return None
         if out.returncode != 0:
+            tail = " | ".join((out.stderr or "").strip().splitlines()[-3:])
+            sys.stdout.write(f"⚠️  ragon-serve --plan-only exited {out.returncode}: {tail}\n")
             return None
         for line in reversed(out.stdout.splitlines()):
             try:
@@ -2299,7 +2311,14 @@ class VLLMServerManager:
             download_recipe_companions(model, hf_token=hf_token, engine=engine)
 
         if engine_plans:
+            type(self).plan_refusal = []
             plan = self.ragon_serve_plan(docker_image, model, overrides)
+            if plan is None and type(self).plan_refusal:
+                sys.stdout.write(
+                    "❌ ragon-serve refused to start on this machine:\n"
+                    + "".join(f"   {ln}\n" for ln in type(self).plan_refusal)
+                )
+                raise SystemExit(1)
             actual_free_gb = HardwareManager.detect_gb10_hardware().available_memory_gb
             if plan is None:
                 basis_gb = arena_gb
