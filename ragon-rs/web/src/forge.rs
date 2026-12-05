@@ -425,7 +425,8 @@ pub enum AdminLinkContext<'a> {
 
 fn valid_host_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    let stripped = if trimmed.len() > 6 && trimmed[trimmed.len() - 6..].eq_ignore_ascii_case(".local") {
+    let tb = trimmed.as_bytes();
+    let stripped = if tb.len() > 6 && tb[tb.len() - 6..].eq_ignore_ascii_case(b".local") {
         &trimmed[..trimmed.len() - 6]
     } else {
         trimmed
@@ -715,5 +716,36 @@ mod tests {
         );
         assert!(member_fields["adminUrl"].is_null());
         assert_eq!(member_fields["linkRefused"], json!("unavailable"));
+    }
+
+    #[test]
+    fn non_ascii_names_and_hosts_refuse_without_panicking() {
+        use serde_json::json;
+        for (name, host) in [("abc\u{e9}xxxxx", "attic"), ("attic", "abc\u{e9}xxxxx"), ("caf\u{e9}\u{e9}\u{e9}", "attic"), ("attic", "h\u{e9}llo\u{e9}\u{e9}"), ("\u{e9}\u{e9}\u{e9}\u{e9}", "\u{e9}\u{e9}\u{e9}")] {
+            let mut fields = serde_json::Map::new();
+            for (k, v) in [
+                ("enabled", json!(true)),
+                ("running", json!(true)),
+                ("role", json!("mirror")),
+                ("ownerReady", json!(true)),
+                ("webShared", json!(true)),
+                ("host", json!(host)),
+            ] {
+                fields.insert(k.into(), v);
+            }
+            project_admin_link(
+                &mut fields,
+                "n2",
+                Some("n1"),
+                Some(name),
+                3100,
+                None,
+                None,
+                false,
+                AdminLinkContext::Desktop { host: "127.0.0.1:3100" },
+            );
+            assert!(fields["adminUrl"].is_null());
+            assert_eq!(fields["linkRefused"], json!("unavailable"));
+        }
     }
 }
