@@ -349,11 +349,15 @@ impl LocalRuntime {
     }
 
     async fn short_action(&self, request: RunRequest) -> RunAnswer {
-        let payload = if request.request_key.is_empty() {
-            json!({ "action": request.action, "inputs": request.inputs }).to_string()
-        } else {
-            json!({ "action": request.action, "inputs": request.inputs, "requestKey": request.request_key }).to_string()
-        };
+        let mut payload = json!({
+            "action": request.action,
+            "inputs": request.inputs,
+            "admin": { "id": request.admin_id, "username": request.admin_name },
+        });
+        if !request.request_key.is_empty() {
+            payload["requestKey"] = json!(request.request_key);
+        }
+        let payload = payload.to_string();
         let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
             return RunAnswer::Unavailable;
         };
@@ -1225,8 +1229,14 @@ mod tests {
 [ "$#" = 1 ] && [ "$1" = admin-exec ] || exit 1
 request=$(cat)
 case "$request" in
-  '{"action":"labs.list","inputs":{}}')
+  '{"action":"labs.list","admin":{"id":"sample","username":"sample"},"inputs":{}}')
     printf '{"ok":true,"fields":{"switches":[]}}\n'
+    ;;
+  '{"action":"backup.destinations","inline":true,"node":"11111111-1111-4111-8111-111111111111","op":"job.receipt","requestKey":"fixture-request"}')
+    printf '{"ok":true,"node":"11111111-1111-4111-8111-111111111111","job":null}\n'
+    ;;
+  '{"action":"backup.destinations","admin":{"id":"sample","username":"sample"},"inputs":{"node":"22222222-2222-4222-8222-222222222222"},"requestKey":"fixture-request"}')
+    printf '{"ok":true,"fields":{"node":"22222222-2222-4222-8222-222222222222","items":["member-share"]}}\n'
     ;;
   *)
     exit 1
@@ -1243,7 +1253,16 @@ esac
                 risk: "read".into(), job: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
             };
             assert!(matches!(parts.runner.run(request.clone()).await, RunAnswer::Done { result } if result["ok"] == true));
-            let remote = RunRequest { node: "22222222-2222-4222-8222-222222222222".into(), ..request.clone() };
+            let member = "22222222-2222-4222-8222-222222222222";
+            let destinations = RunRequest {
+                action: "backup.destinations".into(),
+                inputs: json!({ "node": member }),
+                request_key: "fixture-request".into(),
+                ..request.clone()
+            };
+            assert!(matches!(parts.runner.run(destinations).await, RunAnswer::Done { result }
+                if result["ok"] == true && result["fields"] == json!({ "node": member, "items": ["member-share"] })));
+            let remote = RunRequest { node: member.into(), ..request.clone() };
             assert!(matches!(parts.runner.run(remote).await, RunAnswer::Unavailable));
             let job = RunRequest { job: true, ..request };
             assert!(matches!(parts.runner.run(job).await, RunAnswer::Unavailable));
