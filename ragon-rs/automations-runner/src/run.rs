@@ -46,24 +46,43 @@ pub struct SystemHost;
 /// How long `ragon airgapped --json` may take before the level counts as `on`.
 pub const AIRGAPPED_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The `ragon` to run: `RAGON_BIN`, the running executable when it is `ragon`, the installed link,
-/// then the name (a timer's PATH usually lacks `~/.local/bin`).
+/// The `ragon` to run: `RAGON_BIN`, the running executable when it is `ragon` (or `ragon` beside
+/// `ragon-automation-run-one`), the installed link, then the name (a timer's PATH usually lacks
+/// `~/.local/bin`).
 pub fn ragon_program() -> PathBuf {
-    if let Some(p) = std::env::var_os("RAGON_BIN").filter(|p| !p.is_empty()) {
+    ragon_program_with(
+        std::env::var_os("RAGON_BIN"),
+        std::env::current_exe().ok(),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// Resolves the `ragon` binary from explicit inputs (for unit tests and [`ragon_program`]).
+pub fn ragon_program_with(
+    ragon_bin: Option<std::ffi::OsString>,
+    current_exe: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    let ragon_name = if cfg!(windows) { "ragon.exe" } else { "ragon" };
+    if let Some(p) = ragon_bin.filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if exe.file_name().is_some_and(|n| n == "ragon") {
+    if let Some(exe) = current_exe {
+        if exe.file_name().is_some_and(|n| n == ragon_name) {
             return exe;
         }
+        let sibling = exe.with_file_name(ragon_name);
+        if sibling.is_file() {
+            return sibling;
+        }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        let link = PathBuf::from(home).join(".local/bin/ragon");
+    if let Some(home) = home {
+        let link = home.join(".local/bin").join(ragon_name);
         if link.exists() {
             return link;
         }
     }
-    PathBuf::from("ragon")
+    PathBuf::from(ragon_name)
 }
 
 impl Host for SystemHost {

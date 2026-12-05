@@ -85,3 +85,33 @@ fn run_one_arguments() {
     assert!(parse_args(&a(&["r1", "r2"]), Some("/c".to_owned()), None).is_err());
     assert!(parse_args(&a(&["r1"]), None, None).is_err());
 }
+
+#[test]
+fn ragon_program_prefers_sibling_beside_runner_before_home_link() {
+    use ragon_automations_runner::run::ragon_program_with;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ragon_name = if cfg!(windows) { "ragon.exe" } else { "ragon" };
+    let runner_name =
+        if cfg!(windows) { "ragon-automation-run-one.exe" } else { "ragon-automation-run-one" };
+    let bin = tmp.path().join("install/bin");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+    let sibling = bin.join(ragon_name);
+    let home_link = home.join(".local/bin").join(ragon_name);
+    std::fs::write(&sibling, b"installed sibling").unwrap();
+    std::fs::write(&home_link, b"older home link").unwrap();
+    let runner_exe = bin.join(runner_name);
+
+    assert_eq!(
+        ragon_program_with(None, Some(runner_exe.clone()), Some(home.clone())),
+        sibling
+    );
+    assert_eq!(
+        ragon_program_with(Some("/explicit/ragon".into()), Some(runner_exe.clone()), Some(home.clone())),
+        PathBuf::from("/explicit/ragon")
+    );
+    std::fs::remove_file(&sibling).unwrap();
+    assert_eq!(ragon_program_with(None, Some(runner_exe), Some(home)), home_link);
+}

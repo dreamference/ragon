@@ -56,6 +56,13 @@ CODEX_LOCKFILE_COMMIT: Final[str] = "064c6b8c737f5b41d171fdda80bd9ef10ad06eb3"
 # patch, and is copied into the exported tree where patch 0002's dependency line expects it.
 RAGON_CRATE_DIR: Final[str] = str(Path(REPO_ROOT, "ragon-rs"))
 RAGON_CRATE_DEST: Final[str] = str(Path("codex-rs", "ragon"))
+AUTOMATIONS_CONTRACT_DIR: Final[str] = str(
+    Path(REPO_ROOT, "contracts", "ragon-rs-automations", "v1")
+)
+AUTOMATIONS_CONTRACT_DEST: Final[str] = str(
+    Path("codex-rs", "contracts", "ragon-rs-automations", "v1")
+)
+AUTOMATIONS_CONTRACT_ID: Final[str] = "ragon-rs-automations@1"
 
 # The release the patches are written against. The submodule is pinned to this tag's commit; the
 # constant exists so a mismatch can be reported by name rather than as a hunk that fails to apply.
@@ -145,6 +152,14 @@ BUILDS_SIGNAL: Final[bool] = sys.platform.startswith("linux")
 DELEGATE_PACKAGE: Final[str] = "ragon-delegate"
 DELEGATE_BIN_NAME: Final[str] = "ragon-delegate"
 BUILDS_DELEGATE: Final[bool] = sys.platform.startswith("linux")
+
+# Scheduled automations' standalone runner (`ragon-rs/automations-runner/`,
+# specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1, §8 phase 3): invoked beside `ragon` by the
+# scheduler in `ragon web` and `ragon automations serve`, never linked onto PATH. Linux only until
+# phase 12.
+AUTOMATIONS_RUNNER_PACKAGE: Final[str] = "ragon-automations-runner"
+AUTOMATIONS_RUNNER_BIN_NAME: Final[str] = "ragon-automation-run-one"
+BUILDS_AUTOMATIONS_RUNNER: Final[bool] = sys.platform.startswith("linux")
 
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
@@ -308,6 +323,13 @@ class CodexBrandedBuilder:
             digest.update(os.path.relpath(path, RAGON_CRATE_DIR).encode())
             with Path(path).open("rb") as handle:
                 digest.update(handle.read())
+        if Path(AUTOMATIONS_CONTRACT_DIR).is_dir():
+            for path in cls.crate_files(AUTOMATIONS_CONTRACT_DIR):
+                digest.update(
+                    f"contracts/ragon-rs-automations/v1/{os.path.relpath(path, AUTOMATIONS_CONTRACT_DIR)}".encode()
+                )
+                with Path(path).open("rb") as handle:
+                    digest.update(handle.read())
         # `ragon web` embeds the UI, so a change to it is a change to the binary.
         for path in cls.web_ui_files():
             digest.update(f"ui/{os.path.relpath(path, WEB_UI_DIR)}".encode())
@@ -421,6 +443,8 @@ class CodexBrandedBuilder:
             required.append(str(Path(INSTALL_DIR, "bin", SIGNAL_BIN_NAME)))
         if BUILDS_DELEGATE:
             required.append(str(Path(INSTALL_DIR) / "bin" / DELEGATE_BIN_NAME))
+        if BUILDS_AUTOMATIONS_RUNNER:
+            required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_RUNNER_BIN_NAME))
         return all(Path(path).is_file() and os.access(path, os.X_OK) for path in required)
 
     @classmethod
@@ -477,6 +501,7 @@ class CodexBrandedBuilder:
             copy_function=shutil.copy,
         )
         shutil.copy(CODEX_LOCKFILE, Path(source_dir) / "codex-rs" / "Cargo.lock")
+        cls._export_automations_contract(source_dir)
 
         for patch in cls.patches():
             # Checked first so a patch that does not fit leaves nothing half-applied behind it.
@@ -954,7 +979,9 @@ class CodexBrandedBuilder:
         _say(
             f"🔨 Building ragon (upstream {CODEX_RELEASE_TAG}, {len(cls.patches())} patches){cls._through(cached)}..."
         )
-        if subprocess.call(command, cwd=str(Path(source_dir, "codex-rs")), env=environment) != 0:
+        if subprocess.call(
+            command, cwd=str(Path(source_dir, "codex-rs")), env=environment
+        ) != 0 or not cls._build_automations_runner(source_dir, environment, installed_names):
             _say("❌ The ragon build failed; see the cargo output above.")
             return False
 
@@ -972,6 +999,66 @@ class CodexBrandedBuilder:
 
         cls.link_onto_path()
         _say(f"✅ Installed {cls.executable_path()}")
+        return True
+
+    @classmethod
+    def _export_automations_contract(cls, source_dir: str) -> None:
+        """Export the `ragon-rs-automations@1` contract and bind the runner crate to real P1."""
+        if Path(AUTOMATIONS_CONTRACT_DIR).is_dir():
+            shutil.copytree(
+                AUTOMATIONS_CONTRACT_DIR,
+                str(Path(source_dir, AUTOMATIONS_CONTRACT_DEST)),
+                ignore=shutil.ignore_patterns("target"),
+                copy_function=shutil.copy,
+            )
+        runner_dir = Path(source_dir, RAGON_CRATE_DEST, "automations-runner")
+        if runner_dir.is_dir():
+            shutil.copy(CODEX_LOCKFILE, runner_dir / "Cargo.lock")
+            cargo_cfg = runner_dir / ".cargo" / "config.toml"
+            cargo_cfg.parent.mkdir(exist_ok=True, parents=True)
+            cargo_cfg.write_text(
+                "[env]\n"
+                f'AGREED_INTERFACE = "{AUTOMATIONS_CONTRACT_ID}"\n'
+                'AGREED_INTERFACE_IMPL = "real"\n'
+                'RAGON_AUTOMATIONS_REAL_SRC = { value = "../automations/src", relative = true }\n',
+                encoding="utf-8",
+            )
+
+    @classmethod
+    def _build_automations_runner(
+        cls,
+        source_dir: str,
+        environment: dict,
+        installed_names: list[tuple[str, str]],
+    ) -> bool:
+        """Build `ragon-automation-run-one` against real P1 in the exported tree on Linux."""
+        if not BUILDS_AUTOMATIONS_RUNNER or IS_WINDOWS:
+            return True
+        runner_env = {
+            **environment,
+            "AGREED_INTERFACE": AUTOMATIONS_CONTRACT_ID,
+            "AGREED_INTERFACE_IMPL": "real",
+            "RAGON_AUTOMATIONS_REAL_SRC": str(
+                Path(source_dir, RAGON_CRATE_DEST, "automations", "src")
+            ),
+        }
+        runner_command = [
+            "cargo",
+            "build",
+            "--release",
+            "--manifest-path",
+            str(Path(source_dir, RAGON_CRATE_DEST, "automations-runner", "Cargo.toml")),
+            "--target-dir",
+            str(Path(BUILD_CACHE_DIR, "target")),
+            "--bin",
+            AUTOMATIONS_RUNNER_BIN_NAME,
+        ]
+        if (
+            subprocess.call(runner_command, cwd=str(Path(source_dir, "codex-rs")), env=runner_env)
+            != 0
+        ):
+            return False
+        installed_names.append((AUTOMATIONS_RUNNER_BIN_NAME, AUTOMATIONS_RUNNER_BIN_NAME))
         return True
 
     @classmethod
