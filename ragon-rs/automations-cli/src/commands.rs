@@ -913,9 +913,9 @@ fn cmd_run(env: &Environment, store: &AutomationStore, id: &str, json_out: bool)
                 return Output::err(1, format!("ragon automations run: {reason}\n"));
             }
 
-            let result = ApiClient::local_web(env).request(
-                "POST", &format!("/api/automations/{id}/run"), Some(&json!({})),
-            );
+            let result = ApiClient::local_web(env).and_then(|mut client| {
+                client.request("POST", &format!("/api/automations/{id}/run"), Some(&json!({})))
+            });
             render_run_result(id, json_out, result)
         }
         Err(AutomationError::NotFound(_)) => trigger_remote_run(env, id, None, json_out),

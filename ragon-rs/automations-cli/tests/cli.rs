@@ -735,6 +735,15 @@ fn manual_run_requires_a_single_scheduler_admission() {
 
     // Every fixture consumes the submitted POST, then refuses, disconnects, or
     // returns an incomplete acceptance. No retry or offline run may follow.
+    let receipt_json = r#"{"accepted":true,"run_id":"run-truncated"}"#;
+    let chunked_trunc_zero = format!(
+        "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{receipt_json}\r\n0\r\n",
+        receipt_json.len()
+    );
+    let chunked_trunc_trailer = format!(
+        "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{receipt_json}\r\n0\r\nX-Checksum: partial\r\n",
+        receipt_json.len()
+    );
     for (response, reason) in [
         ("HTTP/1.1 401 Unauthorized\r\n\r\n", "401"),
         ("HTTP/1.1 403 Forbidden\r\n\r\n", "403"),
@@ -743,7 +752,10 @@ fn manual_run_requires_a_single_scheduler_admission() {
         ("", "malformed"),
         ("HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\n{}", "length"),
         ("HTTP/1.1 202 Accepted\r\n\r\n{}", "receipt"),
+        (chunked_trunc_zero.as_str(), "truncated"),
+        (chunked_trunc_trailer.as_str(), "truncated"),
     ] {
+        let wire_response = response.to_owned();
         let listener = TcpListener::bind((loopback, 0)).unwrap();
         h.env.local_web_port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
@@ -760,7 +772,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
             let mut body = [0; 2];
             reader.read_exact(&mut body).unwrap();
             assert_eq!(&body, b"{}");
-            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(wire_response.as_bytes()).unwrap();
             stream.shutdown(std::net::Shutdown::Write).unwrap();
             listener.set_nonblocking(true).unwrap();
             listener
@@ -772,6 +784,35 @@ fn manual_run_requires_a_single_scheduler_admission() {
         assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
     assert!(h.store().list_runs(Some("local-job"), None).unwrap().is_empty());
+    assert!(!marker.exists());
+
+    // A chunked 202 with complete trailer section and terminating empty line succeeds once.
+    let ok_receipt = r#"{"accepted":true,"run_id":"run-chunked-ok"}"#;
+    let chunked_complete = format!(
+        "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ok_receipt}\r\n0\r\nX-Checksum: complete\r\n\r\n",
+        ok_receipt.len()
+    );
+    let listener = TcpListener::bind((loopback, 0)).unwrap();
+    h.env.local_web_port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(&stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(std::io::BufRead::read_line(&mut reader, &mut line).unwrap() > 0);
+            if line == "\r\n" { break; }
+        }
+        let mut body = [0; 2];
+        reader.read_exact(&mut body).unwrap();
+        assert_eq!(&body, b"{}");
+        stream.write_all(chunked_complete.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    let chunked_ok = h.run(&["run", "local-job", "--json"]);
+    server.join().unwrap();
+    assert_eq!(chunked_ok.exit_code, 0, "stderr: {}", chunked_ok.stderr);
+    assert_eq!(serde_json::from_str::<Value>(&chunked_ok.stdout).unwrap()["run_id"], "run-chunked-ok");
     assert!(!marker.exists());
 
     std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
@@ -896,6 +937,22 @@ fn exercise_foreign_owner(third_machine: bool) {
     assert_eq!(public_refused.exit_code, 1);
     assert!(public_refused.stderr.contains("loopback, LAN or overlay"));
 
+    // Session cookies (both configured and disk-loaded) are refused when a LAN primary URL is configured.
+    client.env.primary_api_url = Some("http://10.0.0.1:3100".to_string());
+    client.env.api_cookie = Some("ragon_session=lan-session".to_string());
+    let lan_session_refused = client.run(&["run", "srv-task"]);
+    assert_eq!(lan_session_refused.exit_code, 1);
+    assert!(lan_session_refused.stderr.contains("loopback"), "{}", lan_session_refused.stderr);
+
+    client.env.api_cookie = None;
+    let client_web_dir = client.env.codex_home.join("web");
+    std::fs::create_dir_all(&client_web_dir).unwrap();
+    std::fs::write(client_web_dir.join("device-cookie"), "ragon_session=disk-lan-session\n").unwrap();
+    let disk_session_refused = client.run(&["run", "srv-task"]);
+    assert_eq!(disk_session_refused.exit_code, 1);
+    assert!(disk_session_refused.stderr.contains("loopback"), "{}", disk_session_refused.stderr);
+    std::fs::write(client_web_dir.join("device-cookie"), "pairedsecret\n").unwrap();
+
     // Loopback/LAN primary forwards add, list, show, pause, resume, edit, run, rm; reserved route
     // names (`runs`, `reports`) are refused before making an HTTP request.
     client.env.primary_api_url = Some(format!("http://127.0.0.1:{port}"));
@@ -941,7 +998,75 @@ fn exercise_foreign_owner(third_machine: bool) {
         let ambiguous = client.run(&["run", "srv-task"]);
         assert_eq!(ambiguous.exit_code, 1);
         assert!(ambiguous.stderr.contains("ambiguous"));
+        // Unscoped primary-local ID mutations also enforce collision checks at dispatch.
+        for (method, path, body) in [
+            ("PATCH", "/api/automations/srv-task", Some(json!({"status": "PAUSED"}))),
+            ("POST", "/api/automations/srv-task/run", Some(json!({}))),
+            ("DELETE", "/api/automations/srv-task", None),
+        ] {
+            let reply = primary.request(method, path, body.as_ref()).unwrap();
+            assert_eq!(reply.status, 409, "{method} {path}: {:?}", reply.body);
+            assert!(reply.body["error"].as_str().unwrap().contains("ambiguous"), "{:?}", reply.body);
+        }
+        assert_eq!(primary_store.load("srv-task").unwrap().file.unwrap().status.as_str(), "ACTIVE");
         primary_store.remove_to_trash("srv-task", client.env.now_ms).unwrap();
+
+        // Unscoped primary-local mutations cannot target a foreign-owned automation either.
+        for (method, path, body) in [
+            ("PATCH", "/api/automations/srv-task", Some(json!({"status": "PAUSED"}))),
+            ("POST", "/api/automations/srv-task/run", Some(json!({}))),
+            ("DELETE", "/api/automations/srv-task", None),
+        ] {
+            let reply = primary.request(method, path, body.as_ref()).unwrap();
+            assert_eq!(reply.status, 409, "{method} {path}: {:?}", reply.body);
+            assert_eq!(reply.body["error"], "owned by node-member");
+        }
+
+        // Primary-owned automation with valid ID `owners` preserves `/api/automations/owners/run`
+        // alongside `/api/automations/owners/<encoded-owner>/...`, and unscoped PATCH rejects
+        // foreign sidecar node claims before mutating state.
+        let add_owners = client.run(&[
+            "add",
+            "--id",
+            "owners",
+            "--name",
+            "Primary owners task",
+            "--rrule",
+            "FREQ=DAILY;BYHOUR=8;BYMINUTE=0",
+            "--cwd",
+            owner_repo.to_str().unwrap(),
+            "--node",
+            "node-primary",
+            "--prompt",
+            "check primary owners",
+        ]);
+        assert_eq!(add_owners.exit_code, 0, "stderr: {}", add_owners.stderr);
+        assert!(primary_store.load("owners").is_ok());
+        assert!(owner_store.load("owners").is_err());
+
+        let hijack = primary
+            .request(
+                "PATCH",
+                "/api/automations/owners",
+                Some(&json!({"name": "Hijacked", "sidecar": {"node": "node-member"}})),
+            )
+            .unwrap();
+        assert_eq!(hijack.status, 409, "{:?}", hijack.body);
+        let owners_loaded = primary_store.load("owners").unwrap();
+        assert_eq!(owners_loaded.file.unwrap().name, "Primary owners task");
+        assert_eq!(owners_loaded.sidecar.node.as_deref(), Some("node-primary"));
+
+        let run_owners = client.run(&["run", "owners"]);
+        assert_eq!(run_owners.exit_code, 0, "stderr: {}", run_owners.stderr);
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .contains(&("POST".to_string(), "/api/automations/owners/run".to_string()))
+        );
+        assert_eq!(client.run(&["pause", "owners"]).exit_code, 0);
+        assert_eq!(client.run(&["rm", "owners"]).exit_code, 0);
+        assert!(primary_store.load("owners").is_err());
     }
     assert!(client.store().load("srv-task").is_err(), "created on primary, not local");
 

@@ -87,7 +87,13 @@ pub fn indexed_automation<'a>(index: &'a Value, id: &str) -> Result<(&'a str, &'
     let view = views.next().ok_or_else(|| error(404, "automation has no indexed owner"))?;
     let owner = view["owner"].as_str().filter(|owner| !owner.is_empty())
         .ok_or_else(|| error(404, "automation has no indexed owner"))?;
-    if views.next().is_some() {
+    if views.next().is_some()
+        || view
+            .get("sidecar")
+            .and_then(|sidecar| sidecar.get("node"))
+            .and_then(Value::as_str)
+            .is_some_and(|node| node != owner)
+    {
         return Err(error(409, "automation ownership is ambiguous"));
     }
     Ok((owner, view))
@@ -170,60 +176,133 @@ impl Api {
         &self, peers: &dyn PairedOwners, method: &str, path: &str,
         query: &HashMap<String, String>, body: &[u8], now_ms: i64,
     ) -> Option<ApiResponse> {
-        let path = path.trim_end_matches('/');
-        if method == "GET" && path == ROUTE {
-            return Some(self.primary_index(peers));
+        let trimmed = path.trim_end_matches('/');
+        let path = if trimmed.is_empty() { path } else { trimmed };
+        let rest = path.strip_prefix(ROUTE)?;
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
         }
-        let Some(route) = path.strip_prefix("/api/automations/owners/") else {
-            if method == "POST" && path == ROUTE
-                && serde_json::from_slice::<Value>(body).ok()
-                    .and_then(|value| value["sidecar"]["node"].as_str().map(str::to_owned))
-                    .is_some_and(|owner| owner != self.machine)
-            {
-                return Some(error(409, "foreign create requires an owner-scoped route"));
-            }
-            return self.handle(method, path, query, body, now_ms);
-        };
-        let Some((segment, rest)) = route.split_once('/') else {
-            return Some(error(404, "no such owner route"));
-        };
-        let parts: Vec<_> = rest.split('/').collect();
-        let id = match (method, parts.as_slice()) {
-            ("POST", ["entries"]) => None,
-            ("PATCH" | "DELETE", ["entries", id]) | ("POST", ["entries", id, "run"])
-                if !matches!(*id, "runs" | "reports") && ragon_automations::validate_automation_id(id).is_ok() => Some(*id),
-            _ => return Some(error(404, "no such owner route")),
-        };
-        let payload = if body.is_empty() { Value::Null } else {
-            match serde_json::from_slice(body) {
-                Ok(value) => value,
-                Err(_) => return Some(error(400, "invalid owner request body")),
-            }
-        };
-        let owner = if let Some(id) = id {
-            let index = self.primary_index(peers);
-            if index.status != 200 {
-                return Some(index);
-            }
-            match indexed_automation(&index.body, id) {
-                Ok((owner, _)) => owner.to_owned(),
-                Err(err) => return Some(err),
-            }
+        let parts: Vec<&str> = if rest.is_empty() {
+            Vec::new()
         } else {
-            let Some(owner) = payload["sidecar"]["node"].as_str() else {
-                return Some(error(400, "forwarded create requires an owner"));
-            };
-            owner.to_owned()
+            let split: Vec<&str> = rest[1..].split('/').collect();
+            if split.iter().any(|segment| segment.is_empty()) {
+                return Some(error(404, "no such automations route"));
+            }
+            split
         };
-        let collection = format!("{ROUTE}/owners/{segment}/entries");
-        if owner == self.machine || owner_collection(&owner).as_ref() != Ok(&collection)
-            || payload.get("sidecar").and_then(|sidecar| sidecar.get("node"))
-                .is_some_and(|node| node.as_str() != Some(&owner))
-        {
-            return Some(error(409, "owner does not match the requested route"));
+        match (method, parts.as_slice()) {
+            ("GET", []) => Some(self.primary_index(peers)),
+            ("POST", []) => {
+                if let Ok(value) = serde_json::from_slice::<Value>(body)
+                    && let Some(node) = value.get("sidecar").and_then(|sidecar| sidecar.get("node"))
+                {
+                    match node.as_str() {
+                        Some(owner) if owner == self.machine => {}
+                        Some(owner) if !owner.is_empty() => {
+                            return Some(error(409, "foreign create requires an owner-scoped route"));
+                        }
+                        _ if node.is_null() => {}
+                        _ => return Some(error(400, "sidecar: invalid node")),
+                    }
+                }
+                Some(self.create(body, now_ms))
+            }
+            ("GET", ["runs"]) | ("GET", ["reports"]) | ("POST", ["runs", _, _]) => {
+                self.handle(method, path, query, body, now_ms)
+            }
+            ("PATCH" | "DELETE", [id]) | ("POST", [id, "run"]) if !matches!(*id, "runs" | "reports") => {
+                if let Err(err) = ragon_automations::validate_automation_id(id) {
+                    return Some(from_store(&err));
+                }
+                let patch_payload = if method == "PATCH" {
+                    match serde_json::from_slice::<Value>(body) {
+                        Ok(value) => Some(value),
+                        Err(err) => return Some(error(400, format!("send a patch as JSON: {err}"))),
+                    }
+                } else {
+                    None
+                };
+                let index = self.primary_index(peers);
+                if index.status != 200 {
+                    return Some(index);
+                }
+                let owner = match indexed_automation(&index.body, id) {
+                    Ok((owner, _)) => owner,
+                    Err(err) => {
+                        if err.status == 404
+                            && let Ok(local) = self.store.load(id)
+                            && let Some(refused) = self.owned_elsewhere(&local)
+                        {
+                            return Some(refused);
+                        }
+                        return Some(err);
+                    }
+                };
+                if owner != self.machine {
+                    return Some(error(409, format!("owned by {owner}")));
+                }
+                if let Some(payload) = &patch_payload
+                    && let Some(sidecar) = payload.get("sidecar")
+                    && let Some(refused) = self.validate_local_sidecar_owner(sidecar)
+                {
+                    return Some(refused);
+                }
+                self.handle(method, path, query, body, now_ms)
+            }
+            (_, ["owners", segment, tail @ ..]) => {
+                if tail.is_empty() {
+                    return Some(error(404, "no such owner route"));
+                }
+                let id = match (method, tail) {
+                    ("POST", ["entries"]) => None,
+                    ("PATCH" | "DELETE", ["entries", id]) | ("POST", ["entries", id, "run"])
+                        if !matches!(*id, "runs" | "reports")
+                            && ragon_automations::validate_automation_id(id).is_ok() =>
+                    {
+                        Some(*id)
+                    }
+                    _ => return Some(error(404, "no such owner route")),
+                };
+                let payload = if body.is_empty() {
+                    Value::Null
+                } else {
+                    match serde_json::from_slice(body) {
+                        Ok(value) => value,
+                        Err(_) => return Some(error(400, "invalid owner request body")),
+                    }
+                };
+                let owner = if let Some(id) = id {
+                    let index = self.primary_index(peers);
+                    if index.status != 200 {
+                        return Some(index);
+                    }
+                    match indexed_automation(&index.body, id) {
+                        Ok((owner, _)) => owner.to_owned(),
+                        Err(err) => return Some(err),
+                    }
+                } else {
+                    let Some(owner) = payload["sidecar"]["node"].as_str() else {
+                        return Some(error(400, "forwarded create requires an owner"));
+                    };
+                    owner.to_owned()
+                };
+                let collection = format!("{ROUTE}/owners/{segment}/entries");
+                if owner == self.machine
+                    || owner_collection(&owner).as_ref() != Ok(&collection)
+                    || payload
+                        .get("sidecar")
+                        .and_then(|sidecar| sidecar.get("node"))
+                        .is_some_and(|node| node.as_str() != Some(&owner))
+                {
+                    return Some(error(409, "owner does not match the requested route"));
+                }
+                let rest_joined = tail.join("/");
+                let suffix = &rest_joined["entries".len()..];
+                Some(peers.dispatch(&owner, method, &format!("{ROUTE}{suffix}"), body))
+            }
+            _ => Some(error(404, "no such automations route")),
         }
-        let suffix = &rest["entries".len()..];
-        Some(peers.dispatch(&owner, method, &format!("{ROUTE}{suffix}"), body))
     }
 
     fn primary_index(&self, peers: &dyn PairedOwners) -> ApiResponse {
@@ -238,7 +317,11 @@ impl Api {
         let items = list.body["automations"].as_array_mut().expect("local list of automations");
         // Copied files aren't authoritative. Each peer supplies its own indexed entries.
         items.retain(|view| view["owner"].as_str() == Some(&self.machine));
-        items.extend(foreign.into_iter().filter(|view| view["owner"].as_str().is_some_and(|o| o != self.machine)));
+        items.extend(
+            foreign
+                .into_iter()
+                .filter(|view| view["owner"].as_str().is_some_and(|o| !o.is_empty() && o != self.machine)),
+        );
         list
     }
 
@@ -263,6 +346,18 @@ impl Api {
     fn owned_elsewhere(&self, automation: &LoadedAutomation) -> Option<ApiResponse> {
         let owner = automation.sidecar.node.as_deref().filter(|node| *node != self.machine)?;
         Some(error(409, format!("owned by {owner}")))
+    }
+
+    fn validate_local_sidecar_owner(&self, sidecar: &Value) -> Option<ApiResponse> {
+        let Some(map) = sidecar.as_object() else {
+            return Some(error(400, "sidecar must be an object"));
+        };
+        let node = map.get("node")?;
+        match node.as_str() {
+            Some(owner) if owner == self.machine => None,
+            Some(owner) if !owner.is_empty() => Some(error(409, format!("owned by {owner}"))),
+            _ => Some(error(400, "sidecar: node must name this machine")),
+        }
     }
 
     fn list(&self) -> ApiResponse {
@@ -369,15 +464,23 @@ impl Api {
             return from_store(&err);
         }
         let merged = match sidecar {
-            Some(value) => match merged_sidecar(&current.sidecar, &value) {
-                Ok(merged) => {
-                    if let Err(err) = merged.validate() {
-                        return from_store(&err);
-                    }
-                    Some(merged)
+            Some(value) => {
+                if let Some(refused) = self.validate_local_sidecar_owner(&value) {
+                    return refused;
                 }
-                Err(refused) => return refused,
-            },
+                match merged_sidecar(&current.sidecar, &value) {
+                    Ok(merged) => {
+                        if let Some(owner) = merged.node.as_deref().filter(|node| *node != self.machine) {
+                            return error(409, format!("owned by {owner}"));
+                        }
+                        if let Err(err) = merged.validate() {
+                            return from_store(&err);
+                        }
+                        Some(merged)
+                    }
+                    Err(refused) => return refused,
+                }
+            }
             None => None,
         };
         let activating = patch.status == Some(AutomationStatus::Active) && file.status != AutomationStatus::Active;

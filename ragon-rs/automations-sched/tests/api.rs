@@ -1,10 +1,11 @@
 //! The `/api/automations` handlers against the store (§4.1).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ragon_automations::{AutomationStore, RunRecord};
+use ragon_automations_sched::api::PairedOwners;
 use ragon_automations_sched::engine::Control;
 use ragon_automations_sched::{Api, ApiResponse};
 use serde_json::{Value, json};
@@ -246,4 +247,112 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
         items[1]["text"],
         "**Audit dependencies** (app, lib)\nTwo vulnerable crates found\nragon://automations/run-slow"
     );
+}
+
+struct StubPeers {
+    views: Vec<Value>,
+    dispatched: Mutex<Vec<(String, String, String)>>,
+}
+
+impl StubPeers {
+    fn new(views: Vec<Value>) -> Self {
+        Self { views, dispatched: Mutex::new(Vec::new()) }
+    }
+}
+
+impl PairedOwners for StubPeers {
+    fn views(&self) -> Result<Vec<Value>, ApiResponse> {
+        Ok(self.views.clone())
+    }
+
+    fn dispatch(&self, owner: &str, method: &str, path: &str, _body: &[u8]) -> ApiResponse {
+        self.dispatched.lock().unwrap().push((owner.to_string(), method.to_string(), path.to_string()));
+        if owner != "box-b" {
+            return ApiResponse { status: 403, body: json!({ "error": "owner is not paired" }) };
+        }
+        ApiResponse { status: 202, body: json!({ "accepted": true, "run_id": "run-peer-1" }) }
+    }
+}
+
+fn call_primary(rig: &Rig, peers: &dyn PairedOwners, method: &str, path: &str, body: Value) -> ApiResponse {
+    let bytes = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
+    rig.api.handle_primary(peers, method, path, &HashMap::new(), &bytes, NOW).expect("an automations route")
+}
+
+#[test]
+fn primary_adapter_validates_local_mutations_patch_owner_and_owners_id() {
+    let rig = rig();
+
+    // Unscoped PATCH rejects foreign or empty/null sidecar node claims before mutating state.
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("local-only")).status, 201);
+    let woken_after_create = rig.woken.load(Ordering::SeqCst);
+    for (bad_node, expected_status) in [
+        (json!("box-b"), 409),
+        (json!(""), 400),
+        (Value::Null, 400),
+    ] {
+        let body = json!({ "name": "Mutated", "sidecar": { "node": bad_node } });
+        assert_eq!(call(&rig, "PATCH", "/api/automations/local-only", &[], body.clone()).status, expected_status);
+        let empty_peers = StubPeers::new(Vec::new());
+        assert_eq!(call_primary(&rig, &empty_peers, "PATCH", "/api/automations/local-only", body).status, expected_status);
+    }
+    let unchanged = rig.store.load("local-only").unwrap();
+    assert_eq!(unchanged.file.unwrap().name, "local-only");
+    assert_eq!(unchanged.sidecar.node.as_deref(), Some("box-a"));
+    assert_eq!(rig.woken.load(Ordering::SeqCst), woken_after_create);
+
+    // Primary-local ID mutations check index collisions and foreign ownership before mutating state.
+    let colliding_peers = StubPeers::new(vec![
+        json!({ "id": "local-only", "owner": "box-b", "foreign": true }),
+        json!({ "id": "peer-only", "owner": "box-b", "foreign": true }),
+    ]);
+    for (method, path, body) in [
+        ("PATCH", "/api/automations/local-only", json!({ "status": "PAUSED" })),
+        ("DELETE", "/api/automations/local-only", Value::Null),
+        ("POST", "/api/automations/local-only/run", json!({})),
+    ] {
+        let res = call_primary(&rig, &colliding_peers, method, path, body);
+        assert_eq!(res.status, 409, "{method} {path}: {:?}", res.body);
+        assert_eq!(res.body["error"], "automation ownership is ambiguous");
+    }
+    for (method, path, body) in [
+        ("PATCH", "/api/automations/peer-only", json!({ "status": "PAUSED" })),
+        ("DELETE", "/api/automations/peer-only", Value::Null),
+        ("POST", "/api/automations/peer-only/run", json!({})),
+    ] {
+        let res = call_primary(&rig, &colliding_peers, method, path, body);
+        assert_eq!(res.status, 409, "{method} {path}: {:?}", res.body);
+        assert_eq!(res.body["error"], "owned by box-b");
+    }
+    assert!(colliding_peers.dispatched.lock().unwrap().is_empty());
+    assert_eq!(rig.store.load("local-only").unwrap().file.unwrap().status.as_str(), "ACTIVE");
+    assert_eq!(rig.woken.load(Ordering::SeqCst), woken_after_create);
+
+    // Valid automation ID `owners` keeps its primary-local run/patch/delete routes alongside `/owners/<peer>/...`.
+    let clean_peers = StubPeers::new(vec![json!({ "id": "peer-owners-task", "owner": "box-b", "foreign": true })]);
+    assert_eq!(call_primary(&rig, &clean_peers, "POST", "/api/automations", standalone("owners")).status, 201);
+    assert_eq!(
+        call_primary(&rig, &clean_peers, "PATCH", "/api/automations/owners", json!({ "name": "Owners check" })).status,
+        200
+    );
+    let local_run = call_primary(&rig, &clean_peers, "POST", "/api/automations/owners/run", json!({}));
+    assert_eq!(local_run.status, 202, "{:?}", local_run.body);
+    assert_eq!(local_run.body["accepted"], true);
+    assert!(local_run.body["run_id"].as_str().unwrap().starts_with("run-"));
+
+    let peer_run = call_primary(
+        &rig,
+        &clean_peers,
+        "POST",
+        "/api/automations/owners/box-b/entries/peer-owners-task/run",
+        json!({}),
+    );
+    assert_eq!(peer_run.status, 202);
+    assert_eq!(
+        *clean_peers.dispatched.lock().unwrap(),
+        vec![("box-b".to_string(), "POST".to_string(), "/api/automations/peer-owners-task/run".to_string())]
+    );
+    assert_eq!(call_primary(&rig, &clean_peers, "POST", "/api/automations/owners/other", json!({})).status, 404);
+    assert_eq!(call_primary(&rig, &clean_peers, "DELETE", "/api/automations/owners", Value::Null).status, 200);
+    assert!(rig.store.load("owners").is_err());
 }

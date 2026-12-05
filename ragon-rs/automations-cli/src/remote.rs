@@ -36,10 +36,28 @@ struct Endpoint {
     authority: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Credential {
+    Device(String),
+    Session(String),
+}
+
+impl Credential {
+    fn header_value(&self) -> &str {
+        match self {
+            Self::Device(cookie) | Self::Session(cookie) => cookie,
+        }
+    }
+
+    fn requires_loopback(&self) -> bool {
+        matches!(self, Self::Session(_))
+    }
+}
+
 pub struct ApiClient {
     authority: String,
     addr: SocketAddr,
-    cookie: Option<String>,
+    credential: Option<Credential>,
     codex_home: std::path::PathBuf,
     is_loopback_target: bool,
 }
@@ -53,27 +71,30 @@ impl ApiClient {
         let endpoint = parse_http_url(raw)?;
         let is_loopback_target = is_loopback_host(&endpoint.host);
         let addr = resolve_allowed_addr(&endpoint.host, endpoint.port)?;
-        verify_local_target(is_loopback_target, addr)?;
-        let cookie = env.api_cookie.clone().or_else(|| read_device_cookie(&env.codex_home));
+        let credential = load_credential(env)?;
+        verify_target_addr(is_loopback_target, credential.as_ref(), addr)?;
         Ok(Some(Self {
             authority: endpoint.authority,
             addr,
-            cookie,
+            credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target,
         }))
     }
 
     /// Client targeting this machine's own `ragon web` on loopback (`127.0.0.1:<port>`).
-    pub fn local_web(env: &Environment) -> Self {
+    pub fn local_web(env: &Environment) -> Result<Self, String> {
         let port = env.local_web_port;
-        Self {
-            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let credential = load_credential(env)?;
+        verify_target_addr(true, credential.as_ref(), addr)?;
+        Ok(Self {
+            addr,
             authority: format!("{}:{port}", Ipv4Addr::LOCALHOST),
-            cookie: env.api_cookie.clone().or_else(|| read_device_cookie(&env.codex_home)),
+            credential,
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
-        }
+        })
     }
 
     /// Address a mutation through the authenticated primary index. The unscoped
@@ -89,7 +110,7 @@ impl ApiClient {
         if index.status != 200 {
             return Err(format!("primary ownership lookup failed (HTTP {})", index.status));
         }
-        if self.cookie.is_none() {
+        if self.credential.is_none() {
             return Err("owner forwarding requires an authenticated primary".into());
         }
         let machine = index.body["machine"].as_str().filter(|s| !s.is_empty())
@@ -97,14 +118,43 @@ impl ApiClient {
         let owner = if suffix.is_empty() {
             expected_owner.ok_or("create requires an owner")?
         } else {
-            let id = suffix.trim_start_matches('/').split('/').next().unwrap_or("");
-            let (owner, _) = ragon_automations_sched::api::indexed_automation(&index.body, id)
+            let parts: Vec<&str> = suffix
+                .strip_prefix('/')
+                .ok_or("invalid automation mutation path")?
+                .split('/')
+                .collect();
+            let id = match (method, parts.as_slice()) {
+                ("PATCH" | "DELETE", [id]) | ("POST", [id, "run"])
+                    if !matches!(*id, "runs" | "reports")
+                        && ragon_automations::validate_automation_id(id).is_ok() =>
+                {
+                    *id
+                }
+                _ => return Err("invalid automation mutation path".into()),
+            };
+            let (owner, view) = ragon_automations_sched::api::indexed_automation(&index.body, id)
                 .map_err(|err| err.body["error"].as_str().unwrap_or("ownership lookup failed").to_owned())?;
+            if (owner == machine && view.get("foreign").and_then(Value::as_bool) == Some(true))
+                || view
+                    .get("sidecar")
+                    .and_then(|s| s.get("node"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|node| node != owner)
+            {
+                return Err("primary index reported inconsistent automation ownership".into());
+            }
             if expected_owner.is_some_and(|expected| expected != owner) {
                 return Err("automation ownership has changed".into());
             }
             owner
         };
+        if body
+            .and_then(|b| b.get("sidecar"))
+            .and_then(|s| s.get("node"))
+            .is_some_and(|node| node.as_str() != Some(owner))
+        {
+            return Err("automation owner does not match request body".into());
+        }
         let path = if owner == machine {
             format!("/api/automations{suffix}")
         } else {
@@ -116,43 +166,24 @@ impl ApiClient {
 
     pub fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<HttpReply, String> {
         let addr = self.addr;
-        verify_local_target(self.is_loopback_target, addr)?;
-        if self.cookie.is_none() && self.is_loopback_target {
+        verify_target_addr(self.is_loopback_target, self.credential.as_ref(), addr)?;
+        if self.credential.is_none() && self.is_loopback_target {
             let web_state = self.codex_home.join("web");
             if web_state.is_dir() {
-                self.cookie = Some(loopback_sign_in(&web_state, addr, &self.authority)?);
+                self.credential = Some(loopback_sign_in(&web_state, addr, &self.authority)?);
             }
         }
+        verify_target_addr(self.is_loopback_target, self.credential.as_ref(), addr)?;
 
         let payload = match body {
             Some(val) => serde_json::to_vec(val).map_err(|err| err.to_string())?,
             None => Vec::new(),
         };
-        let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nAccept: application/json\r\nConnection: close\r\n",
-            authority = self.authority
-        );
-        if let Some(cookie) = &self.cookie {
-            let sanitized: String = cookie.chars().filter(|c| *c != '\r' && *c != '\n').collect();
-            req.push_str(&format!("Cookie: {sanitized}\r\n"));
-        }
-        if !payload.is_empty() || matches!(method, "POST" | "PATCH" | "PUT") {
-            req.push_str(&format!(
-                "Content-Type: application/json\r\nContent-Length: {}\r\n",
-                payload.len()
-            ));
-        }
-        req.push_str("\r\n");
-
-        let mut wire = Vec::with_capacity(req.len() + payload.len());
-        wire.extend_from_slice(req.as_bytes());
-        wire.extend_from_slice(&payload);
 
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
             .map_err(|err| format!("could not connect to {}: {err}", self.authority))?;
-        if self.is_loopback_target {
-            verify_local_target(true, stream.peer_addr().map_err(|err| err.to_string())?)?;
-        }
+        let peer = stream.peer_addr().map_err(|err| err.to_string())?;
+        let wire = self.prepare_wire_for_peer(method, path, &payload, peer)?;
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let delivery_error = |err: String| {
@@ -171,6 +202,35 @@ impl ApiClient {
             Err(_) => Value::Null,
         };
         Ok(HttpReply { status, body: parsed })
+    }
+
+    fn prepare_wire_for_peer(
+        &self,
+        method: &str,
+        path: &str,
+        payload: &[u8],
+        peer: SocketAddr,
+    ) -> Result<Vec<u8>, String> {
+        verify_connected_peer(self.is_loopback_target, self.credential.as_ref(), peer)?;
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nAccept: application/json\r\nConnection: close\r\n",
+            authority = self.authority
+        );
+        if let Some(credential) = &self.credential {
+            req.push_str(&format!("Cookie: {}\r\n", credential.header_value()));
+        }
+        if !payload.is_empty() || matches!(method, "POST" | "PATCH" | "PUT") {
+            req.push_str(&format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                payload.len()
+            ));
+        }
+        req.push_str("\r\n");
+
+        let mut wire = Vec::with_capacity(req.len() + payload.len());
+        wire.extend_from_slice(req.as_bytes());
+        wire.extend_from_slice(payload);
+        Ok(wire)
     }
 }
 
@@ -191,8 +251,51 @@ pub fn is_allowed_node_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn verify_local_target(local: bool, addr: SocketAddr) -> Result<(), String> {
-    if local && !addr.ip().is_loopback() {
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_loopback(),
+            None => v6.is_loopback(),
+        },
+    }
+}
+
+fn verify_target_addr(
+    is_loopback_target: bool,
+    credential: Option<&Credential>,
+    addr: SocketAddr,
+) -> Result<(), String> {
+    if !is_allowed_node_ip(addr.ip()) {
+        return Err(format!(
+            "refusing to connect to {}: automations talk only to loopback, LAN or overlay nodes",
+            addr.ip()
+        ));
+    }
+    if credential.is_some_and(Credential::requires_loopback) && !is_loopback_ip(addr.ip()) {
+        return Err("session cookies require a verified loopback peer".into());
+    }
+    if is_loopback_target && !is_loopback_ip(addr.ip()) {
+        return Err("local sign-in requires a verified loopback address".into());
+    }
+    Ok(())
+}
+
+fn verify_connected_peer(
+    is_loopback_target: bool,
+    credential: Option<&Credential>,
+    peer: SocketAddr,
+) -> Result<(), String> {
+    if !is_allowed_node_ip(peer.ip()) {
+        return Err(format!(
+            "refusing to transmit to {}: automations talk only to loopback, LAN or overlay nodes",
+            peer.ip()
+        ));
+    }
+    if credential.is_some_and(Credential::requires_loopback) && !is_loopback_ip(peer.ip()) {
+        return Err("session cookies require a verified loopback peer".into());
+    }
+    if is_loopback_target && !is_loopback_ip(peer.ip()) {
         return Err("local sign-in requires a verified loopback address".into());
     }
     Ok(())
@@ -261,27 +364,57 @@ fn resolve_allowed_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
     Ok(addrs[0])
 }
 
-fn read_device_cookie(codex_home: &Path) -> Option<String> {
+fn load_credential(env: &Environment) -> Result<Option<Credential>, String> {
+    if let Some(raw) = &env.api_cookie {
+        return parse_credential(raw.trim(), false).map(Some);
+    }
+    read_disk_credential(&env.codex_home)
+}
+
+fn read_disk_credential(codex_home: &Path) -> Result<Option<Credential>, String> {
     let path = codex_home.join("web/device-cookie");
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("could not read automations device cookie: {err}")),
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return None;
+        return Ok(None);
     }
-    if trimmed.contains('=') {
-        Some(trimmed.to_string())
+    parse_credential(trimmed, true).map(Some)
+}
+
+fn parse_credential(trimmed: &str, allow_bare_device_token: bool) -> Result<Credential, String> {
+    if trimmed.is_empty()
+        || trimmed.contains(';')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("invalid automations API cookie".into());
+    }
+    if let Some((name, value)) = trimmed.split_once('=') {
+        if value.is_empty() {
+            return Err("invalid automations API cookie".into());
+        }
+        match name {
+            "ragon_device" => Ok(Credential::Device(format!("ragon_device={value}"))),
+            "ragon_session" => Ok(Credential::Session(format!("ragon_session={value}"))),
+            _ => Err("unsupported automations API cookie; expected ragon_device or ragon_session".into()),
+        }
+    } else if allow_bare_device_token {
+        Ok(Credential::Device(format!("ragon_device={trimmed}")))
     } else {
-        Some(format!("ragon_device={trimmed}"))
+        Err("invalid automations API cookie; expected ragon_device=... or ragon_session=...".into())
     }
 }
 
-fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str) -> Result<String, String> {
-    verify_local_target(true, addr)?;
+fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str) -> Result<Credential, String> {
+    verify_target_addr(true, None, addr)?;
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|err| format!("ragon web is not answering on {authority}: {err}"))?;
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    verify_local_target(true, stream.peer_addr().map_err(|err| err.to_string())?)?;
+    verify_connected_peer(true, None, stream.peer_addr().map_err(|err| err.to_string())?)?;
     let code = issue_login_code(web_state)?;
     let req = format!("GET /login?code={code} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).map_err(|err| err.to_string())?;
@@ -293,9 +426,9 @@ fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str) -> Resu
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("set-cookie")
             && let Some(pair) = value.split(';').next()
-            && pair.trim().strip_prefix("ragon_session=").is_some_and(|value| !value.is_empty())
+            && pair.trim().starts_with("ragon_session=")
         {
-            return Ok(pair.trim().to_string());
+            return parse_credential(pair.trim(), false);
         }
     }
     Err("ragon web did not return a session cookie".to_string())
@@ -427,16 +560,39 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         let Some(line_end) = rest.windows(2).position(|w| w == b"\r\n") else {
             return Err("truncated chunked response".to_string());
         };
-        let size_str = String::from_utf8_lossy(&rest[..line_end]);
+        let size_str = std::str::from_utf8(&rest[..line_end])
+            .map_err(|_| "invalid HTTP chunk size".to_string())?;
         let hex_part = size_str.split(';').next().unwrap_or("").trim();
+        if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid HTTP chunk size".to_string());
+        }
         let size = usize::from_str_radix(hex_part, 16)
             .map_err(|_| "invalid HTTP chunk size".to_string())?;
         rest = &rest[line_end + 2..];
         if size == 0 {
-            if !rest.ends_with(b"\r\n") {
-                return Err("truncated chunked response".into());
+            loop {
+                let Some(trailer_end) = rest.windows(2).position(|w| w == b"\r\n") else {
+                    return Err("truncated chunked response".into());
+                };
+                let trailer_line = &rest[..trailer_end];
+                rest = &rest[trailer_end + 2..];
+                if trailer_line.is_empty() {
+                    if !rest.is_empty() {
+                        return Err("trailing bytes after chunked response".into());
+                    }
+                    return Ok(out);
+                }
+                let Some(colon) = trailer_line.iter().position(|&b| b == b':') else {
+                    return Err("malformed chunk trailer".into());
+                };
+                let name = &trailer_line[..colon];
+                if name.is_empty()
+                    || name.iter().any(|&b| b <= b' ' || b >= 0x7f)
+                    || trailer_line[colon + 1..].iter().any(|&b| b == b'\r' || b == b'\n' || b == 0)
+                {
+                    return Err("malformed chunk trailer".into());
+                }
             }
-            break;
         }
         if size > MAX_RESPONSE_BYTES || rest.get(size..).is_none_or(|tail| !tail.starts_with(b"\r\n")) {
             return Err("truncated chunk payload".to_string());
@@ -447,33 +603,84 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         out.extend_from_slice(&rest[..size]);
         rest = &rest[size + 2..];
     }
-    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn test_env(home: &Path) -> Environment {
+        Environment {
+            home: home.to_path_buf(),
+            codex_home: home.join(".ragon"),
+            upstream_codex_home: home.join(".codex"),
+            cwd: home.to_path_buf(),
+            machine: "client-box".into(),
+            timezone: "UTC".into(),
+            now_ms: 1_796_000_000_000,
+            editor: vec!["true".into()],
+            primary_api_url: Some("http://10.0.0.1:3100".into()),
+            local_web_port: 3100,
+            api_cookie: None,
+            runner_argv: None,
+            system_requirements_path: None,
+            airgapped: false,
+        }
+    }
+
     #[test]
-    fn local_credentials_require_a_loopback_socket_before_issuance() {
+    fn local_credentials_require_a_loopback_socket_before_issuance_and_transmission() {
         let state = tempfile::tempdir().unwrap();
-        let addr = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 0));
+        let addr = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 3100));
         assert!(is_allowed_node_ip(addr.ip()));
         assert!(loopback_sign_in(state.path(), addr, "localhost").unwrap_err().contains("loopback"));
         assert!(!state.path().join("logins").exists());
 
-        let mut client = ApiClient {
-            authority: "localhost".into(),
-            addr,
-            cookie: Some("ragon_session=fixture".into()),
-            codex_home: state.path().into(),
-            is_loopback_target: true,
-        };
-        assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
+        for is_loopback_target in [true, false] {
+            let mut client = ApiClient {
+                authority: "10.0.0.1:3100".into(),
+                addr,
+                credential: Some(Credential::Session("ragon_session=fixture".into())),
+                codex_home: state.path().into(),
+                is_loopback_target,
+            };
+            assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
+            assert!(
+                client
+                    .prepare_wire_for_peer("GET", "/api/automations", b"", addr)
+                    .unwrap_err()
+                    .contains("loopback")
+            );
+        }
+
+        // Configured session cookie is refused for a LAN primary URL (`is_loopback_target == false`).
+        let mut env = test_env(state.path());
+        env.api_cookie = Some("ragon_session=configured-fixture".into());
+        assert!(ApiClient::primary(&env).err().unwrap().contains("loopback"));
+
+        // Disk-loaded session cookie in `<codex_home>/web/device-cookie` is also refused for LAN targets.
+        env.api_cookie = None;
+        let web_dir = env.codex_home.join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("device-cookie"), "ragon_session=disk-fixture\n").unwrap();
+        assert!(ApiClient::primary(&env).err().unwrap().contains("loopback"));
+
+        // Device cookies (configured, preformatted on disk, or bare token on disk) remain allowed on LAN.
+        for disk_value in ["ragon_device=paired-disk", "paired-disk"] {
+            std::fs::write(web_dir.join("device-cookie"), format!("{disk_value}\n")).unwrap();
+            let client = ApiClient::primary(&env).unwrap().unwrap();
+            assert!(!client.is_loopback_target);
+            let wire = client.prepare_wire_for_peer("GET", "/api/automations", b"", addr).unwrap();
+            assert!(String::from_utf8(wire).unwrap().contains("Cookie: ragon_device=paired-disk\r\n"));
+        }
+        env.api_cookie = Some("ragon_device=paired-env".into());
+        let client = ApiClient::primary(&env).unwrap().unwrap();
+        let wire = client.prepare_wire_for_peer("GET", "/api/automations", b"", addr).unwrap();
+        assert!(String::from_utf8(wire).unwrap().contains("Cookie: ragon_device=paired-env\r\n"));
     }
 
     #[test]
-    fn rejected_authorities_do_not_echo_the_input() {
+    fn rejected_authorities_and_cookies_do_not_echo_the_input() {
         for url in [
             "http://device:private-fixture@localhost",
             "https://private-fixture",
@@ -482,5 +689,61 @@ mod tests {
         ] {
             assert!(!parse_http_url(url).unwrap_err().contains("private-fixture"));
         }
+
+        let state = tempfile::tempdir().unwrap();
+        let mut env = test_env(state.path());
+        env.primary_api_url = Some("http://127.0.0.1:3100".into());
+        for bad_cookie in [
+            "ragon_device=ok; ragon_session=private-fixture",
+            "other=private-fixture",
+            "ragon_session=",
+            "private-fixture",
+        ] {
+            env.api_cookie = Some(bad_cookie.into());
+            let err = ApiClient::primary(&env).err().unwrap();
+            assert!(!err.contains("private-fixture"), "{err}");
+        }
+        env.api_cookie = None;
+        let web_dir = env.codex_home.join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(
+            web_dir.join("device-cookie"),
+            "ragon_device=ok; ragon_session=private-fixture\n",
+        )
+        .unwrap();
+        let disk_err = ApiClient::primary(&env).err().unwrap();
+        assert!(!disk_err.contains("private-fixture"), "{disk_err}");
+    }
+
+    #[test]
+    fn chunked_responses_require_complete_trailer_termination() {
+        let receipt = br#"{"accepted":true,"run_id":"run-1"}"#;
+        let chunk = format!("{:x}\r\n{}\r\n", receipt.len(), std::str::from_utf8(receipt).unwrap());
+        let head = "HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+        let complete_empty = format!("{head}{chunk}0\r\n\r\n");
+        let (status, _, body) = split_http_response(complete_empty.as_bytes()).unwrap();
+        assert_eq!(status, 202);
+        assert_eq!(body, receipt);
+
+        let complete_trailers = format!("{head}{chunk}0\r\nX-Trace: 1\r\nX-Digest: sha256=ok\r\n\r\n");
+        let (status, _, body) = split_http_response(complete_trailers.as_bytes()).unwrap();
+        assert_eq!(status, 202);
+        assert_eq!(body, receipt);
+
+        for truncated in [
+            format!("{head}{chunk}0\r\n"),
+            format!("{head}{chunk}0\r\nX-Digest: sha256=ok\r\n"),
+            format!("{head}{chunk}0\r\nX-Digest: sha256=ok"),
+        ] {
+            let err = split_http_response(truncated.as_bytes()).unwrap_err();
+            assert!(err.contains("truncated"), "{err}");
+        }
+
+        let malformed_trailer = format!("{head}{chunk}0\r\nnot-a-header-line\r\n\r\n");
+        assert!(split_http_response(malformed_trailer.as_bytes()).unwrap_err().contains("trailer"));
+
+        let trailing_bytes = format!("{head}{chunk}0\r\n\r\nextra");
+        assert!(split_http_response(trailing_bytes.as_bytes()).is_err());
     }
 }
