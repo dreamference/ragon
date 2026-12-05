@@ -1376,19 +1376,19 @@ class DreamferenceCLIController:
         return 2
 
     @classmethod
-    def handle_night_migrate(cls, undo: bool) -> int:
+    def handle_night_migrate(cls, undo: bool, *, from_update: bool = False) -> int:
         """`ragon-admin night migrate [--undo]`: migrate Night Shift timer and templates (§4.8).
 
         Args:
             undo: Restore templates and timer and pause night automations when True.
+            from_update: Run the one-time migration used by the Linux updater.
 
         Returns:
             int: 0 on success (including deferred retry while `runner.lock` is held), 1 on failure.
         """
         from dreamference.night_shift import NightShiftMigrate
 
-        outcome = NightShiftMigrate.undo() if undo else NightShiftMigrate.migrate()
-        return 0 if outcome.get("ok") else 1
+        return NightShiftMigrate.run_command(undo=undo, from_update=from_update)
 
     @classmethod
     def handle_night_autofill(cls, dry_run: bool, maximum: int | None) -> int:
@@ -2398,10 +2398,14 @@ class DreamferenceCLIController:
             "migrate",
             help="Convert Night Shift timer and repeating templates into scheduled automations",
         )
-        night_migrate_parser.add_argument(
+        night_migrate_mode = night_migrate_parser.add_mutually_exclusive_group()
+        night_migrate_mode.add_argument(
             "--undo",
             action="store_true",
             help="Restore templates and timer and pause night automations",
+        )
+        night_migrate_mode.add_argument(
+            "--from-update", action="store_true", help=argparse.SUPPRESS
         )
         from dreamference.night_shift.night_shift_archive import DEFAULT_ARCHIVE_WEEKS
 
@@ -5298,7 +5302,7 @@ class DreamferenceCLIController:
             if args.night_command in ("every",):
                 sys.exit(cls.handle_night_every(args))
             if args.night_command in ("migrate",):
-                sys.exit(cls.handle_night_migrate(args.undo))
+                sys.exit(cls.handle_night_migrate(args.undo, from_update=args.from_update))
             if args.night_command in ("archive",):
                 sys.exit(cls.handle_night_archive(args.weeks))
             print(
