@@ -557,7 +557,7 @@ mod tests {
     fn private_parent() -> tempfile::TempDir {
         tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir()
+            .tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap())
             .unwrap()
     }
 
@@ -615,7 +615,7 @@ mod tests {
     fn cross_device_without_writable_same_fs_parent_refuses_before_staging() {
         use std::os::unix::fs::MetadataExt;
 
-        let store_tmp = tempfile::tempdir().unwrap();
+        let store_tmp = private_parent();
         let store_dev = fs::metadata(store_tmp.path()).unwrap().dev();
         let alt = [
             Path::new("/dev/shm"),

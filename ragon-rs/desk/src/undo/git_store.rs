@@ -820,19 +820,39 @@ pub(super) fn stream_blob(store_dir: &Path, oid: &str, tmp_file: File, max_file_
     Ok(())
 }
 
-/// Resolves `candidate` relative to `canonical_folder` without following symlinks at any component,
-/// rejecting paths outside `canonical_folder`, paths traversing any symlink or non-directory, and `.git`.
+/// Strips the selected folder from an absolute path, preserving its untrusted suffix.
+pub(super) fn candidate_relative<'a>(canonical_folder: &Path, candidate: &'a Path) -> Option<&'a Path> {
+    if !candidate.is_absolute() {
+        return Some(candidate);
+    }
+    if let Ok(relative) = candidate.strip_prefix(canonical_folder) {
+        return Some(relative);
+    }
+
+    // Only the two macOS system aliases may stand in for the canonical root prefix.
+    // Never canonicalize the candidate or any component within the selected folder.
+    #[cfg(target_os = "macos")]
+    for (alias, canonical) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+        if let Ok(folder_tail) = canonical_folder.strip_prefix(canonical)
+            && let Ok(relative) = candidate.strip_prefix(Path::new(alias).join(folder_tail))
+            && fs::canonicalize(alias).is_ok_and(|root| root == Path::new(canonical))
+        {
+            return Some(relative);
+        }
+    }
+
+    None
+}
+
+/// Resolves `candidate` relative to `canonical_folder` without following workspace symlinks,
+/// rejecting outside paths, symlink or non-directory traversal, and `.git`.
 pub(crate) fn resolve_candidate_inside_folder(
     canonical_folder: &Path,
     candidate: &Path,
 ) -> Result<Option<(RelPath, PathBuf)>, UndoError> {
-    if candidate.is_absolute() {
-        if let Ok(rel_tail) = candidate.strip_prefix(canonical_folder) {
-            return walk_candidate_components(canonical_folder, rel_tail.components());
-        }
-        Ok(None)
-    } else {
-        walk_candidate_components(canonical_folder, candidate.components())
+    match candidate_relative(canonical_folder, candidate) {
+        Some(relative) => walk_candidate_components(canonical_folder, relative.components()),
+        None => Ok(None),
     }
 }
 

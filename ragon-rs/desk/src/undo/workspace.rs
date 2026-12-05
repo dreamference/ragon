@@ -527,6 +527,21 @@ impl Workspace {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn check_nested_move_confinement(&self, store: &Path) -> Result<(), UndoError> {
+        let private = PrivateStage::new(store, &self.name, &self.root)?;
+        let result = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let rel = RelPath::from_bytes(b"nested/document")?;
+                    Mutation::new(&private, &self.root)?.require_parent(&rel)
+                })
+                .join()
+                .unwrap()
+        });
+        private.finish(result)
+    }
+
     pub(super) fn restore(
         &self,
         store: &Path,

@@ -562,13 +562,9 @@ impl SnapshotStore {
         write: impl FnOnce(&mut fs::File) -> io::Result<()>,
     ) -> Result<(), UndoError> {
         use std::os::unix::ffi::OsStrExt;
-        let path = if candidate.is_absolute() {
-            candidate.strip_prefix(&self.folder).map_err(|_| {
-                UndoError::InvalidPath("draft must be inside the desk folder".into())
-            })?
-        } else {
-            candidate
-        };
+        let path = git_store::candidate_relative(&self.folder, candidate).ok_or_else(|| {
+            UndoError::InvalidPath("draft must be inside the desk folder".into())
+        })?;
         let rel = git_store::RelPath::from_bytes(path.as_os_str().as_bytes())?;
         let _lock = StoreLock::acquire(&self.store_dir)?;
         let mut meta = self.load_metadata()?;

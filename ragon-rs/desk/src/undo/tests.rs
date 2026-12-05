@@ -60,6 +60,24 @@ impl Fixture {
     }
 }
 
+fn is_confinement_refusal(err: &UndoError) -> bool {
+    matches!(err, UndoError::UnsafeFolder(message)
+        if message == "this system cannot confine the required undo move to the selected folder")
+}
+
+fn supports_nested_moves(store: &SnapshotStore) -> bool {
+    match store.workspace.check_nested_move_confinement(store.store_dir()) {
+        Ok(()) => true,
+        Err(err) if is_confinement_refusal(&err) => false,
+        Err(err) => panic!("checking nested move confinement: {err}"),
+    }
+}
+
+fn assert_confinement_refusal<T: std::fmt::Debug>(result: Result<T, UndoError>) {
+    let err = result.unwrap_err();
+    assert!(is_confinement_refusal(&err), "{err}");
+}
+
 #[test]
 fn spec_constants_match_q7() {
     assert_eq!(MAX_FILE_BYTES, 200 * 1024 * 1024);
@@ -464,17 +482,21 @@ fn user_git_repo_and_hostile_config_hooks_attributes_and_gitignore_never_run_or_
     fs::create_dir_all(fx.folder.join(".GIT")).unwrap();
     fs::write(fx.folder.join(".GIT").join("trap"), b"x").unwrap();
 
-    store.undo_at(UndoTarget::Latest, 101).unwrap();
-
+    let nested_supported = supports_nested_moves(&store);
+    let result = store.undo_at(UndoTarget::Latest, 101);
+    if nested_supported {
+        result.unwrap();
+        assert_eq!(
+            fs::read(fx.folder.join("ignored_budget.xlsx")).unwrap(),
+            exact_bytes
+        );
+        assert_eq!(fs::read(sub_repo.join("nested.txt")).unwrap(), b"nested-v1\r\n");
+    } else {
+        assert_confinement_refusal(result);
+        assert_eq!(fs::read(fx.folder.join("ignored_budget.xlsx")).unwrap(), b"corrupted");
+        assert!(!sub_repo.join("nested.txt").exists());
+    }
     assert!(!marker.exists(), "a hostile git program or hook executed!");
-    assert_eq!(
-        fs::read(fx.folder.join("ignored_budget.xlsx")).unwrap(),
-        exact_bytes
-    );
-    assert_eq!(
-        fs::read(sub_repo.join("nested.txt")).unwrap(),
-        b"nested-v1\r\n"
-    );
     assert!(sub_repo.join(".git").is_dir());
     assert_eq!(
         fs::read(fx.folder.join(".git").join("HEAD")).unwrap(),
@@ -628,10 +650,20 @@ fn symlinks_and_fifos_inside_folder_never_write_or_delete_outside_or_hang() {
     assert!(history.iter().any(|r| r.id == 2 && r.kind == SnapshotKind::BeforeUndo));
 
     fs::remove_file(&fifo_path).unwrap();
-    store.undo_at(UndoTarget::Change(1), 102).unwrap();
-
+    let nested_supported = supports_nested_moves(&store);
+    let result = store.undo_at(UndoTarget::Change(1), 102);
     assert_eq!(fs::read_to_string(&outside_victim).unwrap(), "OUTSIDE_DIR_SAFE\n");
     assert_eq!(fs::read_to_string(&outside_leaf).unwrap(), "OUTSIDE_LEAF_SAFE\n");
+    if !nested_supported {
+        assert_confinement_refusal(result);
+        assert_eq!(fs::read(&live).unwrap(), b"preserve");
+        assert_eq!(fs::read_link(fx.folder.join("sub")).unwrap(), outside_dir);
+        assert_eq!(fs::read_link(fx.folder.join("leaf.txt")).unwrap(), outside_leaf);
+        assert_eq!(fs::read_link(fx.folder.join("added_link")).unwrap(), outside_leaf);
+        assert!(surplus.is_dir());
+        return;
+    }
+    result.unwrap();
 
     let sub_meta = fs::symlink_metadata(fx.folder.join("sub")).unwrap();
     assert!(sub_meta.is_dir() && !sub_meta.file_type().is_symlink());
@@ -654,6 +686,45 @@ fn create_draft(fx: &Fixture, store: &SnapshotStore, task: &str, name: &str, byt
     store.create_task_draft(task, &path, |file| file.write_all(bytes)).unwrap();
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_system_temp_aliases_keep_draft_paths_inside_the_selected_folder() {
+    use std::os::unix::fs::symlink;
+
+    for temp_root in ["/var/tmp", "/tmp"] {
+        let temp = TempDir::new_in(temp_root).unwrap();
+        let folder = temp.path().join("desk");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, folder.join("linked-parent")).unwrap();
+        let outside_alias = temp.path().join("desk-alias");
+        symlink(&folder, &outside_alias).unwrap();
+
+        let store = SnapshotStore::open(&temp.path().join("app-home"), &folder).unwrap();
+        store.snapshot_at(Some("t"), None, 1).unwrap();
+        let draft = folder.join("draft");
+        store.create_task_draft("t", &draft, |file| file.write_all(b"draft")).unwrap();
+        assert_eq!(fs::read(store.folder().join("draft")).unwrap(), b"draft");
+        assert!(store.is_made_in_task("t", &draft).unwrap());
+        assert!(!store.is_made_in_task("t", &outside_alias.join("draft")).unwrap());
+
+        for path in [
+            folder.join("linked-parent/escaped"),
+            folder.join("../outside/escaped"),
+            outside_alias.join("escaped"),
+        ] {
+            assert!(store.create_task_draft("t", &path, |_| panic!("unsafe writer ran")).is_err());
+            assert!(!store.is_made_in_task("t", &path).unwrap());
+        }
+        let linked_draft = folder.join("linked-draft");
+        symlink(&draft, &linked_draft).unwrap();
+        assert!(!store.is_made_in_task("t", &linked_draft).unwrap());
+        assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+        assert!(!folder.join("escaped").exists());
+    }
+}
+
 #[test]
 fn trusted_draft_stays_private_until_its_parent_is_reverified() {
     let fx = Fixture::new();
@@ -663,12 +734,21 @@ fn trusted_draft_stays_private_until_its_parent_is_reverified() {
     let moved = fx.user_home.join("moved");
     fs::create_dir(&section).unwrap();
     store.snapshot_at(Some("draft-task"), None, 1).unwrap();
-    assert!(store.create_task_draft("draft-task", &destination, |file| {
+    let nested_supported = supports_nested_moves(&store);
+    let mut wrote = false;
+    let result = store.create_task_draft("draft-task", &destination, |file| {
+        wrote = true;
         file.write_all(b"private bytes")?;
         assert!(!destination.exists());
         fs::rename(&section, &moved)?;
         fs::create_dir(&section)
-    }).is_err());
+    });
+    assert!(wrote, "the private writer must run before publication is attempted");
+    if nested_supported {
+        assert!(matches!(result, Err(UndoError::UnsafeFolder(message)) if message.contains("changed during the operation")));
+    } else {
+        assert_confinement_refusal(result);
+    }
     assert!(!destination.exists());
     assert!(!moved.join("new").exists());
     assert!(!store.is_made_in_task("draft-task", &destination).unwrap());
@@ -709,7 +789,16 @@ fn task_draft_provenance_tracks_files_made_in_task() {
     // Model writes new files and directories during `task-42`.
     create_draft(&fx, &store, "task-42", "draft.docx", b"new");
     fs::create_dir_all(fx.folder.join("output")).unwrap();
-    create_draft(&fx, &store, "task-42", "output/deck.pptx", b"slides");
+    let nested_supported = supports_nested_moves(&store);
+    let nested = fx.folder.join("output/deck.pptx");
+    let result = store.create_task_draft("task-42", &nested, |file| file.write_all(b"slides"));
+    if nested_supported {
+        result.unwrap();
+        assert_eq!(fs::read(&nested).unwrap(), b"slides");
+    } else {
+        assert_confinement_refusal(result);
+        assert!(!nested.exists());
+    }
     store.snapshot_at(Some("task-42"), None, 105).unwrap();
 
     assert!(!store.is_made_in_task("task-42", Path::new("existing.xlsx")).unwrap());
@@ -725,7 +814,10 @@ fn task_draft_provenance_tracks_files_made_in_task() {
     assert!(store.is_made_in_task("task-42", &fx.folder.join("draft.docx")).unwrap());
     // A directory may also contain files created by the user.
     assert!(!store.is_made_in_task("task-42", Path::new("output")).unwrap());
-    assert!(store.is_made_in_task("task-42", Path::new("output/deck.pptx")).unwrap());
+    assert_eq!(
+        store.is_made_in_task("task-42", Path::new("output/deck.pptx")).unwrap(),
+        nested_supported
+    );
 
     // In a later task `task-43`, `draft.docx` already existed before `task-43` started!
     store.snapshot_at(Some("task-43"), None, 200).unwrap();
@@ -837,7 +929,14 @@ fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts(
     assert_eq!(fs::read_dir(&fx.folder).unwrap().count(), 0);
 
     // Undo the undo restores the files created in the empty folder.
-    store.undo_at(UndoTarget::Latest, 30).unwrap();
+    let nested_supported = supports_nested_moves(&store);
+    let result = store.undo_at(UndoTarget::Latest, 30);
+    if !nested_supported {
+        assert_confinement_refusal(result);
+        assert_eq!(fs::read_dir(&fx.folder).unwrap().count(), 0);
+        return;
+    }
+    result.unwrap();
     assert_eq!(fs::read(fx.folder.join("made.docx")).unwrap(), b"draft");
     assert_eq!(
         fs::read(fx.folder.join("sub").join("notes.txt")).unwrap(),
@@ -1107,7 +1206,7 @@ fn unavailable_directory_move_is_detected_before_other_cleanup() {
     .is_ok();
     let result = store.undo_at(UndoTarget::Change(target), now + 1);
     if !movable {
-        assert!(matches!(result, Err(UndoError::UnsafeFolder(_))));
+        assert!(matches!(result, Err(UndoError::UnsafeFolder(message)) if message.contains("locked_dir")));
         assert_eq!(
             fs::metadata(&locked_dir).unwrap().permissions().mode() & 0o777,
             0o500
@@ -1122,7 +1221,8 @@ fn unavailable_directory_move_is_detected_before_other_cleanup() {
         assert_eq!(fs::read(&unrelated).unwrap(), b"preserve on refusal");
         assert_eq!(fs::read(locked_dir.join("inner.txt")).unwrap(), b"keep");
 
-        // Recovery snapshot remains intact; once unlocked, undo and undo-of-undo succeed.
+        // Recovery remains available. Unlocking permits cleanup; restoring nested entries
+        // from the recovery snapshot still requires confinement.
         let listed = store.list().unwrap();
         assert!(listed.iter().any(|s| s.id == 2 && s.kind == SnapshotKind::BeforeUndo));
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1131,7 +1231,16 @@ fn unavailable_directory_move_is_detected_before_other_cleanup() {
         assert!(!unrelated.exists());
         assert!(!locked_dir.exists());
 
-        store.undo_at(UndoTarget::Change(2), now + 3).unwrap();
+        let nested_supported = supports_nested_moves(&store);
+        let redo = store.undo_at(UndoTarget::Change(2), now + 3);
+        if !nested_supported {
+            assert_confinement_refusal(redo);
+            assert_eq!(fs::read(&baseline).unwrap(), b"v1");
+            assert!(!unrelated.exists());
+            assert!(!locked_dir.exists());
+            return;
+        }
+        redo.unwrap();
         assert_eq!(fs::read(&baseline).unwrap(), b"v2");
         assert_eq!(fs::read(&unrelated).unwrap(), b"preserve on refusal");
         assert_eq!(fs::read(locked_dir.join("inner.txt")).unwrap(), b"keep");
@@ -1187,10 +1296,8 @@ fn cross_filesystem_store_stages_beside_selected_folder_and_restores_nested_tree
     fs::create_dir_all(desk_folder.join("extra/deep")).unwrap();
     fs::write(desk_folder.join("extra/deep/draft.txt"), b"surplus").unwrap();
 
-    let outcome = store.undo_at(UndoTarget::Change(snap1), 20).unwrap();
-    assert_eq!(fs::read(desk_folder.join("sub/nested/report.txt")).unwrap(), b"v1");
-    assert!(desk_folder.join("sub/empty").is_dir());
-    assert!(!desk_folder.join("extra").exists());
+    let nested_supported = supports_nested_moves(&store);
+    let result = store.undo_at(UndoTarget::Change(snap1), 20);
 
     // Staging directory beside `desk-folder` must be cleaned up completely.
     let parent_entries: Vec<_> = fs::read_dir(workspace_parent_tmp.path())
@@ -1198,6 +1305,18 @@ fn cross_filesystem_store_stages_beside_selected_folder_and_restores_nested_tree
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(parent_entries, vec![OsStr::new("desk-folder")]);
+    if !nested_supported {
+        assert_confinement_refusal(result);
+        assert_eq!(fs::read(desk_folder.join("sub/nested/report.txt")).unwrap(), b"v2");
+        assert!(!desk_folder.join("sub/empty").exists());
+        assert_eq!(fs::read(desk_folder.join("extra/deep/draft.txt")).unwrap(), b"surplus");
+        assert!(store.list().unwrap().iter().any(|s| s.kind == SnapshotKind::BeforeUndo));
+        return;
+    }
+    let outcome = result.unwrap();
+    assert_eq!(fs::read(desk_folder.join("sub/nested/report.txt")).unwrap(), b"v1");
+    assert!(desk_folder.join("sub/empty").is_dir());
+    assert!(!desk_folder.join("extra").exists());
 
     store
         .undo_at(UndoTarget::Change(outcome.saved_present.id), 30)
