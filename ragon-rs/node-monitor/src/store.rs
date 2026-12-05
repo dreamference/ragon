@@ -282,22 +282,47 @@ impl Store {
 
     /// Read one batch in delivery order from the existing database, without migrating it.
     pub fn read_notices(path: &Path, after: i64) -> io::Result<NoticeBatch> {
-        Self::read_notice_batch(path, after, None)
+        Self::read_notice_batch(path, after, None).map(|(batch, _)| batch)
     }
 
-    /// Read one recipient's batch and newest id from the same read-only snapshot.
-    pub fn read_recipient_notices(path: &Path, after: i64, recipient: &str) -> io::Result<NoticeBatch> {
+    /// Read one recipient's batch and the last persisted monitor sample from one snapshot.
+    pub fn read_recipient_notices(
+        path: &Path,
+        after: i64,
+        recipient: &str,
+    ) -> io::Result<(NoticeBatch, Option<u64>)> {
         Self::read_notice_batch(path, after, Some(recipient))
     }
 
-    fn read_notice_batch(path: &Path, after: i64, recipient: Option<&str>) -> io::Result<NoticeBatch> {
+    fn read_notice_batch(
+        path: &Path,
+        after: i64,
+        recipient: Option<&str>,
+    ) -> io::Result<(NoticeBatch, Option<u64>)> {
         if !path.try_exists()? {
-            return Ok(NoticeBatch::default());
+            return Ok((NoticeBatch::default(), None));
         }
         let mut conn =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
         conn.busy_timeout(Duration::from_millis(250)).map_err(err)?;
         let tx = conn.transaction().map_err(err)?;
+        // The sampler records successful probe cycles here, even when it emits no notices.
+        let mut last_sample = None;
+        if recipient.is_some() {
+            let has_samples: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'samples')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if has_samples {
+                let timestamp: Option<i64> = tx
+                    .query_row("SELECT MAX(ts) FROM samples", [], |row| row.get(0))
+                    .map_err(err)?;
+                last_sample = timestamp.and_then(|ts| u64::try_from(ts).ok());
+            }
+        }
         let has_outbox: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'notice_outbox')",
@@ -306,7 +331,7 @@ impl Store {
             )
             .map_err(err)?;
         if !has_outbox {
-            return Ok(NoticeBatch::default());
+            return Ok((NoticeBatch::default(), last_sample));
         }
         let latest = tx
             .query_row(
@@ -354,7 +379,7 @@ impl Store {
                 recipient,
             });
         }
-        Ok(NoticeBatch { notices, latest })
+        Ok((NoticeBatch { notices, latest }, last_sample))
     }
 
     /// The connection, for the metrics history (`crate::metrics`), which shares the file.
