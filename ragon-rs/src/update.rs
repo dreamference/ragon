@@ -121,6 +121,30 @@ pub fn linked_onto_path(name: &str) -> bool {
     !matches!(name, SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND)
 }
 
+/// Whether the Linux automations runner is missing beside `ragon` in `install_dir`.
+///
+/// Updaters before automations (`v0.9.9.2` and older) enumerated a fixed asset list without
+/// `ragon-automation-run-one`, so upgrading from one of those builds leaves the new `ragon` at
+/// `latest` without its sibling runner.
+pub fn runner_missing_beside(install_dir: &Path) -> bool {
+    cfg!(target_os = "linux")
+        && !install_dir.join(installed_name(AUTOMATIONS_RUNNER_COMMAND)).is_file()
+}
+
+/// Whether `ragon update` may exit before fetching the release's checksum manifests.
+pub fn should_short_circuit_before_manifest(
+    decision: &Decision,
+    runner_missing: bool,
+    has_app: bool,
+    has_node: bool,
+) -> bool {
+    match decision {
+        Decision::UpToDate => !runner_missing && !has_app && !has_node,
+        Decision::NewerThanRelease => !has_app && !has_node,
+        Decision::Install => false,
+    }
+}
+
 /// What `ragon update` should do, given this build's version and the latest release's.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -543,18 +567,26 @@ pub async fn run() -> anyhow::Result<()> {
     let node = crate::node_update::installed()
         .filter(|node| matches!(decide(Some(node.tag.trim_start_matches('v')), latest), Decision::Install));
 
-    let binaries_due = match decide(RAGON_VERSION, latest) {
-        Decision::UpToDate if app.is_none() && node.is_none() => {
-            println!("✅ Ragon {latest} is the latest release.");
-            return Ok(());
-        }
-        Decision::NewerThanRelease if app.is_none() && node.is_none() => {
-            println!(
+    let runner_missing = runner_missing_beside(install_dir);
+    let version_decision = decide(RAGON_VERSION, latest);
+    if should_short_circuit_before_manifest(
+        &version_decision,
+        runner_missing,
+        app.is_some(),
+        node.is_some(),
+    ) {
+        match version_decision {
+            Decision::UpToDate => println!("✅ Ragon {latest} is the latest release."),
+            Decision::NewerThanRelease => println!(
                 "✅ This Ragon ({}) is newer than the latest release ({latest}); nothing to do.",
                 RAGON_VERSION.unwrap_or_default()
-            );
-            return Ok(());
+            ),
+            Decision::Install => unreachable!(),
         }
+        return Ok(());
+    }
+    let mut binaries_due = match version_decision {
+        Decision::UpToDate if runner_missing => false,
         Decision::UpToDate | Decision::NewerThanRelease => {
             println!("⬆️  ragon is current; updating {} to {latest}", if node.is_some() { "the node" } else { "the desktop app" });
             false
@@ -580,28 +612,43 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     let download = |name: String| {
-        let url = assets[name.as_str()];
-        let request = authorized(
-            url,
-            client
-                .get(url)
-                .header("Accept", "application/octet-stream"),
-        );
+        let request = assets.get(name.as_str()).map(|&url| {
+            authorized(
+                url,
+                client
+                    .get(url)
+                    .header("Accept", "application/octet-stream"),
+            )
+        });
         async move {
+            let request = request.with_context(|| format!("release {tag} has no {name}"))?;
             println!("📥 {name}");
             let response = request.send().await?.error_for_status()?;
             anyhow::Ok(response.bytes().await?.to_vec())
         }
     };
 
-    let sums_bytes = download(sums_asset.clone()).await?;
-    require_signature(
-        assets.contains_key(release_signature::SUMS_ASSET),
-        assets.contains_key(release_signature::SIGNATURE_ASSET),
-    )
-    .with_context(|| format!("release {tag}"))?;
-    let all_sums = verify_signed_sums(&assets, &download, tag, &sums_asset, &sums_bytes).await?;
-    let sums = parse_sums(&String::from_utf8(sums_bytes)?);
+    let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
+    let (all_sums, sums, signed_sums) =
+        verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
+            .await?;
+
+    if version_decision == Decision::UpToDate && runner_missing {
+        if release_carries_runner(&sums, &signed_sums, &assets, &target) {
+            println!(
+                "⬆️  Ragon {latest} is missing {AUTOMATIONS_RUNNER_COMMAND}; installing release {tag}"
+            );
+            binaries_due = true;
+        } else if app.is_none() && node.is_none() {
+            println!("✅ Ragon {latest} is the latest release.");
+            return Ok(());
+        } else {
+            println!(
+                "⬆️  ragon is current; updating {} to {latest}",
+                if node.is_some() { "the node" } else { "the desktop app" }
+            );
+        }
+    }
 
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
     // before anything is replaced. Written here, not by a browser: no quarantine mark, no Mark of
@@ -740,6 +787,10 @@ where
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
+        } else if name == AUTOMATIONS_RUNNER_COMMAND && sums.contains_key(&asset) {
+            bail!(
+                "release {tag} is missing {asset} listed in {sums_asset}; nothing was installed"
+            );
         } else {
             println!("ℹ️  release {tag} carries no {name}; keeping the installed one");
         }
@@ -789,14 +840,304 @@ pub fn require_signature(has_sums: bool, has_signature: bool) -> anyhow::Result<
     )
 }
 
+/// Whether the release carries `ragon-automation-run-one-$target.gz` on Linux.
+fn release_carries_runner(
+    sums: &HashMap<String, String>,
+    signed_sums: &HashMap<String, String>,
+    assets: &HashMap<&str, &str>,
+    target: &str,
+) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
+    sums.contains_key(&runner_asset)
+        || signed_sums.contains_key(&runner_asset)
+        || assets.contains_key(runner_asset.as_str())
+}
+
+/// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
+/// `ragon-automation-run-one-$target.gz` on Linux.
+pub fn check_manifest_runner_consistency(
+    sums: &HashMap<String, String>,
+    signed_sums: &HashMap<String, String>,
+    sums_asset: &str,
+    target: &str,
+) -> anyhow::Result<()> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
+    if let Some(signed_digest) = signed_sums.get(&runner_asset) {
+        let Some(target_digest) = sums.get(&runner_asset) else {
+            bail!(
+                "{} lists {runner_asset}, but {sums_asset} has no checksum for it; nothing was installed",
+                release_signature::SUMS_ASSET
+            );
+        };
+        if signed_digest != target_digest {
+            bail!(
+                "{runner_asset} has mismatched checksums between {sums_asset} and {}; nothing was installed",
+                release_signature::SUMS_ASSET
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Downloads and verifies the release's `SHA256SUMS`, `SHA256SUMS.sig` and per-target
+/// `.sha256sums` against `trusted`, checking runner-manifest consistency before any install.
+async fn verify_target_manifests<F, Fut>(
+    assets: &HashMap<&str, &str>,
+    download: &F,
+    tag: &str,
+    sums_asset: &str,
+    target: &str,
+    trusted: &[[u8; 32]],
+    announce_stdout: bool,
+) -> anyhow::Result<(Vec<u8>, HashMap<String, String>, HashMap<String, String>)>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let sums_bytes = download(sums_asset.to_string()).await?;
+    require_signature(
+        assets.contains_key(release_signature::SUMS_ASSET),
+        assets.contains_key(release_signature::SIGNATURE_ASSET),
+    )
+    .with_context(|| format!("release {tag}"))?;
+    let all_sums = verify_signed_sums_with_keys(
+        assets,
+        download,
+        tag,
+        sums_asset,
+        &sums_bytes,
+        trusted,
+        announce_stdout,
+    )
+    .await?;
+    let sums = parse_sums(&String::from_utf8(sums_bytes)?);
+    let signed_sums = parse_sums(&String::from_utf8_lossy(&all_sums));
+    check_manifest_runner_consistency(&sums, &signed_sums, sums_asset, target)?;
+    Ok((all_sums, sums, signed_sums))
+}
+
+/// Installs `ragon-automation-run-one` beside this executable before the Linux scheduler starts
+/// when an earlier release's updater (`v0.9.9.2` and older) replaced `ragon` from a signed release
+/// without fetching the new sibling runner.
+///
+/// Does nothing when the runner is already present, when this binary has no release version stamp
+/// (a source or test build), on non-Linux targets, or at `/airgapped on` (§4.10).
+pub async fn reconcile_missing_runner(codex_home: &Path) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Some(current_version) = RAGON_VERSION else {
+        return;
+    };
+    let Ok(exe) = std::env::current_exe().and_then(|path| path.canonicalize()) else {
+        return;
+    };
+    let Some(install_dir) = exe.parent() else {
+        return;
+    };
+    if !runner_missing_beside(install_dir) {
+        return;
+    }
+    if crate::airgapped::resolve(None).level == ragon_airgapped::Level::On {
+        eprintln!(
+            "⚠️  {AUTOMATIONS_RUNNER_COMMAND} is missing beside {} and /airgapped is on; \
+             install from a release bundle (`install.sh --from <dir>`) before running automations.",
+            exe.display()
+        );
+        return;
+    }
+    let lock_home = codex_home.to_path_buf();
+    let _lock = tokio::task::spawn_blocking(move || acquire_reconcile_lock(&lock_home))
+        .await
+        .ok()
+        .flatten();
+    if !runner_missing_beside(install_dir) {
+        return;
+    }
+    if let Err(error) = fetch_and_install_missing_runner(install_dir, current_version).await {
+        eprintln!(
+            "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {error:#}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn acquire_reconcile_lock(codex_home: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::io::AsRawFd;
+    let dir = codex_home.join("ragon-automations");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join(".reconcile.lock"))
+        .ok()?;
+    // SAFETY: `flock` on a descriptor owned by `file`; released when `file` drops.
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+}
+
+#[cfg(not(unix))]
+fn acquire_reconcile_lock(_codex_home: &Path) -> Option<std::fs::File> {
+    None
+}
+
+async fn fetch_and_install_missing_runner(
+    install_dir: &Path,
+    current_version: &str,
+) -> anyhow::Result<()> {
+    let Some(target) = target() else {
+        return Ok(());
+    };
+    let repo = std::env::var("RAGON_RELEASE_REPO")
+        .ok()
+        .filter(|repo| !repo.is_empty())
+        .unwrap_or_else(|| RELEASE_REPO.to_string());
+    let token = github_token(&repo);
+    let client = reqwest::Client::builder()
+        .user_agent(format!("ragon/{current_version}"))
+        .connect_timeout(Duration::from_secs(15))
+        .build()?;
+    let authorized = |url: &str, request: reqwest::RequestBuilder| match &token {
+        Some(token) if sends_token(url) => request.bearer_auth(token),
+        _ => request,
+    };
+
+    let wanted_version = current_version.trim_start_matches('v');
+    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_resp = authorized(
+        &latest_url,
+        client
+            .get(&latest_url)
+            .header("Accept", "application/vnd.github+json"),
+    )
+    .send()
+    .await
+    .context("could not reach GitHub")?;
+    let release: serde_json::Value = if latest_resp.status().is_success() {
+        let candidate: serde_json::Value = latest_resp.json().await?;
+        let candidate_tag = candidate["tag_name"].as_str().unwrap_or_default();
+        if candidate_tag.trim_start_matches('v') == wanted_version {
+            candidate
+        } else {
+            let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+            authorized(
+                &tag_url,
+                client
+                    .get(&tag_url)
+                    .header("Accept", "application/vnd.github+json"),
+            )
+            .send()
+            .await
+            .context("could not reach GitHub")?
+            .error_for_status()?
+            .json()
+            .await?
+        }
+    } else {
+        let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+        authorized(
+            &tag_url,
+            client
+                .get(&tag_url)
+                .header("Accept", "application/vnd.github+json"),
+        )
+        .send()
+        .await
+        .context("could not reach GitHub")?
+        .error_for_status()?
+        .json()
+        .await?
+    };
+
+    let tag = release["tag_name"].as_str().unwrap_or_default();
+    if tag.trim_start_matches('v') != wanted_version {
+        bail!("release tag {tag:?} does not match installed Ragon {wanted_version}");
+    }
+    let assets: HashMap<&str, &str> = release["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| Some((asset["name"].as_str()?, asset["url"].as_str()?)))
+        .collect();
+    let download = |name: String| {
+        let request = assets.get(name.as_str()).map(|&url| {
+            authorized(
+                url,
+                client
+                    .get(url)
+                    .header("Accept", "application/octet-stream"),
+            )
+        });
+        async move {
+            let request = request.with_context(|| format!("release {tag} has no {name}"))?;
+            eprintln!("📥 {name}");
+            let response = request.send().await?.error_for_status()?;
+            anyhow::Ok(response.bytes().await?.to_vec())
+        }
+    };
+    let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
+    reconcile_runner_from_release(install_dir, &assets, &download, tag, &target, &trusted).await
+}
+
+async fn reconcile_runner_from_release<F, Fut>(
+    install_dir: &Path,
+    assets: &HashMap<&str, &str>,
+    download: &F,
+    tag: &str,
+    target: &str,
+    trusted: &[[u8; 32]],
+) -> anyhow::Result<()>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let [_, _, sums_asset] = asset_names(target);
+    if !assets.contains_key(sums_asset.as_str()) {
+        bail!("release {tag} has no {sums_asset}; it carries no ragon build for {target}");
+    }
+    let (_, sums, signed_sums) =
+        verify_target_manifests(assets, download, tag, &sums_asset, target, trusted, false).await?;
+    if !release_carries_runner(&sums, &signed_sums, assets, target) {
+        return Ok(());
+    }
+    let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
+    if !assets.contains_key(runner_asset.as_str()) {
+        bail!(
+            "release {tag} is missing {runner_asset} listed in {sums_asset}; nothing was installed"
+        );
+    }
+    let expected = sums
+        .get(&runner_asset)
+        .with_context(|| format!("{sums_asset} has no checksum for {runner_asset}"))?;
+    let archive = download(runner_asset.clone()).await?;
+    if &hex_sha256(&archive) != expected {
+        bail!("{runner_asset} does not match its checksum in {sums_asset}; nothing was installed");
+    }
+    let mut binary = Vec::new();
+    flate2::read::GzDecoder::new(archive.as_slice()).read_to_end(&mut binary)?;
+    replace(install_dir, &installed_name(AUTOMATIONS_RUNNER_COMMAND), &binary)?;
+    eprintln!("✅ Installed {AUTOMATIONS_RUNNER_COMMAND} ({tag}) in {}", install_dir.display());
+    Ok(())
+}
+
 /// Downloads a release's `SHA256SUMS`, its signature and any key transition, and checks them with
 /// [`check_signed_sums`].
-async fn verify_signed_sums<F, Fut>(
+async fn verify_signed_sums_with_keys<F, Fut>(
     assets: &HashMap<&str, &str>,
     download: &F,
     tag: &str,
     sums_asset: &str,
     sums_bytes: &[u8],
+    trusted: &[[u8; 32]],
+    announce_stdout: bool,
 ) -> anyhow::Result<Vec<u8>>
 where
     F: Fn(String) -> Fut,
@@ -816,17 +1157,20 @@ where
     } else {
         None
     };
-    let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
     let signer = check_signed_sums(
         sums_asset,
         sums_bytes,
         &all_sums,
         &signature,
         transition.as_ref().map(|(key, sig)| (key.as_str(), sig.as_str())),
-        &trusted,
+        trusted,
     )
     .with_context(|| format!("release {tag} failed its signature check; nothing was installed"))?;
-    println!("🔏 {} is signed by {signer}", release_signature::SUMS_ASSET);
+    if announce_stdout {
+        println!("🔏 {} is signed by {signer}", release_signature::SUMS_ASSET);
+    } else {
+        eprintln!("🔏 {} is signed by {signer}", release_signature::SUMS_ASSET);
+    }
     Ok(all_sums)
 }
 
@@ -1567,6 +1911,208 @@ mod tests {
         let mode =
             std::fs::metadata(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn omitting_the_runner_archive_listed_in_target_sums_fails_closed_without_partial_install() {
+        let dir = install_scratch("missing-listed-runner");
+        std::fs::write(dir.join("ragon"), b"old ragon").unwrap();
+        let ragon = gz(b"new ragon");
+        let host = gz(b"new host");
+        let runner = gz(b"new runner");
+        let sums = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-automation-run-one-x.gz", &runner),
+        ]);
+        let served = HashMap::from([
+            ("ragon-x.gz".to_string(), ragon),
+            ("codex-code-mode-host-x.gz".to_string(), host),
+        ]);
+        let (result, asked) =
+            install_from(&served, &sums, &dir, &["ragon-x.gz", "codex-code-mode-host-x.gz"]);
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("missing ragon-automation-run-one-x.gz"), "{error}");
+        assert!(error.contains("nothing was installed"), "{error}");
+        assert_eq!(asked, 0);
+        assert_eq!(std::fs::read(dir.join("ragon")).unwrap(), b"old ragon");
+        assert!(!dir.join(CODE_MODE_HOST).exists());
+        assert!(!dir.join(AUTOMATIONS_RUNNER_COMMAND).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_manifest_runner_consistency_catches_omitted_or_mismatched_target_entry() {
+        let ragon = gz(b"new ragon");
+        let host = gz(b"new host");
+        let runner = gz(b"new runner");
+        let target_without_runner =
+            sums_of(&[("ragon-x.gz", &ragon), ("codex-code-mode-host-x.gz", &host)]);
+        let signed_with_runner = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-automation-run-one-x.gz", &runner),
+        ]);
+        let missing = check_manifest_runner_consistency(
+            &target_without_runner,
+            &signed_with_runner,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap_err();
+        assert!(format!("{missing:#}").contains("has no checksum for it"));
+
+        let mut target_wrong_digest = signed_with_runner.clone();
+        target_wrong_digest.insert("ragon-automation-run-one-x.gz".to_string(), "00".repeat(32));
+        let mismatch = check_manifest_runner_consistency(
+            &target_wrong_digest,
+            &signed_with_runner,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap_err();
+        assert!(format!("{mismatch:#}").contains("mismatched checksums"));
+
+        // Older release manifests omit the runner in both files and stay valid.
+        check_manifest_runner_consistency(
+            &target_without_runner,
+            &target_without_runner,
+            "ragon-x.sha256sums",
+            "x",
+        )
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_version_install_without_runner_does_not_short_circuit_and_reconciles_from_signed_release()
+    {
+        let dir = install_scratch("same-version-reconcile");
+        std::fs::write(dir.join("ragon"), b"already latest ragon").unwrap();
+        assert!(runner_missing_beside(&dir));
+        assert!(!should_short_circuit_before_manifest(
+            &decide(Some("0.9.11"), "0.9.11"),
+            runner_missing_beside(&dir),
+            false,
+            false,
+        ));
+        assert!(should_short_circuit_before_manifest(
+            &decide(Some("0.9.12"), "0.9.11"),
+            runner_missing_beside(&dir),
+            false,
+            false,
+        ));
+
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let trusted = [key.verifying_key().to_bytes()];
+        let ragon = gz(b"already latest ragon");
+        let host = gz(b"already latest host");
+        let runner = gz(b"verified sibling runner");
+        let per_target = format!(
+            "{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automation-run-one-x.gz\n",
+            hex_sha256(&ragon),
+            hex_sha256(&host),
+            hex_sha256(&runner),
+        )
+        .into_bytes();
+        let all_sums = format!(
+            "{}  ragon-x.sha256sums\n{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automation-run-one-x.gz\n",
+            hex_sha256(&per_target),
+            hex_sha256(&ragon),
+            hex_sha256(&host),
+            hex_sha256(&runner),
+        )
+        .into_bytes();
+        let signature = sign(&all_sums, &key, release_signature::RELEASE_NAMESPACE);
+
+        let served = HashMap::from([
+            ("ragon-x.sha256sums".to_string(), per_target),
+            (release_signature::SUMS_ASSET.to_string(), all_sums),
+            (release_signature::SIGNATURE_ASSET.to_string(), signature.into_bytes()),
+            ("ragon-x.gz".to_string(), ragon),
+            ("codex-code-mode-host-x.gz".to_string(), host),
+            ("ragon-automation-run-one-x.gz".to_string(), runner),
+        ]);
+        let assets: HashMap<&str, &str> =
+            served.keys().map(|name| (name.as_str(), "unused")).collect();
+        let download = |name: String| {
+            let found = served.get(&name).cloned();
+            async move { found.ok_or_else(|| anyhow::anyhow!("no such asset {name}")) }
+        };
+
+        futures::executor::block_on(reconcile_runner_from_release(
+            &dir,
+            &assets,
+            &download,
+            "v0.9.11",
+            "x",
+            &trusted,
+        ))
+        .unwrap();
+        assert!(!runner_missing_beside(&dir));
+        assert_eq!(
+            std::fs::read(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap(),
+            b"verified sibling runner"
+        );
+        // Once the sibling runner is present, same-version update short-circuits before manifest fetch.
+        assert!(should_short_circuit_before_manifest(
+            &decide(Some("0.9.11"), "0.9.11"),
+            runner_missing_beside(&dir),
+            false,
+            false,
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reconciling_runner_fails_closed_when_signed_release_omits_listed_runner_archive() {
+        let dir = install_scratch("reconcile-missing-archive");
+        std::fs::write(dir.join("ragon"), b"already latest ragon").unwrap();
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let trusted = [key.verifying_key().to_bytes()];
+        let ragon = gz(b"already latest ragon");
+        let host = gz(b"already latest host");
+        let runner = gz(b"verified sibling runner");
+        let per_target = format!(
+            "{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automation-run-one-x.gz\n",
+            hex_sha256(&ragon),
+            hex_sha256(&host),
+            hex_sha256(&runner),
+        )
+        .into_bytes();
+        let all_sums = format!(
+            "{}  ragon-x.sha256sums\n{}  ragon-automation-run-one-x.gz\n",
+            hex_sha256(&per_target),
+            hex_sha256(&runner),
+        )
+        .into_bytes();
+        let signature = sign(&all_sums, &key, release_signature::RELEASE_NAMESPACE);
+        let served = HashMap::from([
+            ("ragon-x.sha256sums".to_string(), per_target),
+            (release_signature::SUMS_ASSET.to_string(), all_sums),
+            (release_signature::SIGNATURE_ASSET.to_string(), signature.into_bytes()),
+        ]);
+        let assets: HashMap<&str, &str> =
+            served.keys().map(|name| (name.as_str(), "unused")).collect();
+        let download = |name: String| {
+            let found = served.get(&name).cloned();
+            async move { found.ok_or_else(|| anyhow::anyhow!("no such asset {name}")) }
+        };
+        let error = futures::executor::block_on(reconcile_runner_from_release(
+            &dir,
+            &assets,
+            &download,
+            "v0.9.11",
+            "x",
+            &trusted,
+        ))
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("missing ragon-automation-run-one-x.gz"));
+        assert!(!dir.join(AUTOMATIONS_RUNNER_COMMAND).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

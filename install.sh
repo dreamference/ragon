@@ -667,16 +667,27 @@ OPTIONAL="ragon-search ragon-fetch ragon-code"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
+    wanted="$(awk -v file="$asset" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/$SUMS")"
+    signed_wanted=""
+    if [ "$RELEASE_SIGNED" = 1 ]; then
+        signed_wanted="$(manifest_digest "$asset")"
+    fi
     if ! fetch "$asset"; then
         [ "$FETCH_ERR" = missing ] || fail "$asset: $FETCH_ERR"
         case " $REQUIRED " in *" $name "*) fail "release $TAG is missing $asset." ;; esac
+        if [ "$name" = "ragon-automation-run-one" ] && { [ -n "$wanted" ] || [ -n "$signed_wanted" ]; }; then
+            fail "release $TAG is missing $asset listed in ${wanted:+$SUMS}${wanted:-SHA256SUMS}; nothing was installed."
+        fi
         continue
     fi
-    wanted="$(awk -v file="$asset" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/$SUMS")"
     [ -n "$wanted" ] || fail "$SUMS has no checksum for $asset; nothing was installed."
     [ "$(sha256 "$WORK/$asset")" = "$wanted" ] \
         || fail "$asset does not match its checksum in $SUMS; nothing was installed."
-    gzip -dc "$WORK/$asset" > "$WORK/$name"
+    if [ -n "$signed_wanted" ] && [ "$signed_wanted" != "$wanted" ]; then
+        fail "$asset has mismatched checksums between $SUMS and SHA256SUMS; nothing was installed."
+    fi
+    gzip -dc "$WORK/$asset" > "$WORK/$name" \
+        || fail "$asset could not be unpacked; nothing was installed."
     INSTALLED="$INSTALLED $name"
 done
 
