@@ -822,6 +822,11 @@ class AdminJobs:
         return None if row is None else {"node": row[0], "action": row[1]}
 
     @classmethod
+    def has_job_claim(cls, db: sqlite3.Connection, key: str) -> bool:
+        """Whether `key` is already bound to or reserved for a queued job start."""
+        return cls.receipt(db, key) is not None or cls.reservation(db, key) is not None
+
+    @classmethod
     def check_request(
         cls, db: sqlite3.Connection, key: str, node: str, action: str, job: str | None = None
     ) -> dict[str, str] | None:

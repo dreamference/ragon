@@ -28,6 +28,8 @@ from dreamference.node.node_settings import NodeSettings
 REFUSAL: Final[str] = "ragon-admin node serve-job: that is not an admin operation."
 
 ADMIN: Final[str] = "admin"
+CLAIM_REQUEST_KEY: Final[str] = "rk"
+REQUEST_KEY: Final[str] = "requestKey"
 ADMIN_ACTION: Final[str] = "admin-action"
 ADMIN_JOB: Final[str] = "admin-job"
 START: Final[str] = "start"
@@ -262,7 +264,10 @@ class NodeAdminHop:
             if admin.get("id") != subject or admin.get("username") != name:
                 return False
         ticket_hash = hashlib.sha256(ticket.encode("utf-8")).hexdigest() if ticket else ""
-        if verb == START and not cls.hop_request_key_bound(envelope, claims):
+        has_key = CLAIM_REQUEST_KEY in claims or REQUEST_KEY in envelope
+        if (verb == START or (not verb and has_key)) and not cls.hop_request_key_bound(
+            envelope, claims
+        ):
             return False
         return (
             claims.get("op") == operation
@@ -339,7 +344,27 @@ class NodeAdminHop:
             return cls.hop_job_read(scope, job_id, checked)
         if verb == START:
             return cls.hop_start_once(checked)
-        return cls.hop_exclusive(checked, cls.hop_run)
+        return cls.hop_inline_key_checked(checked) or cls.hop_exclusive(checked, cls.hop_run)
+
+    @classmethod
+    def hop_inline_key_checked(cls, envelope: dict) -> dict | None:
+        """Refuses an inline action whose request key already belongs to a job start here."""
+        from dreamference.admin.jobs import AdminJobs
+
+        key = envelope.get("requestKey")
+        if (
+            not isinstance(key, str)
+            or cls.hop_step(envelope.get("action"))
+            or not NodeServe.admin_jobs_supported()
+        ):
+            return None
+        try:
+            with AdminJobs.request_receipts() as db:
+                if AdminJobs.has_job_claim(db, key):
+                    return cls.hop_refused("changed")
+        except (OSError, ValueError, sqlite3.Error):
+            return cls.hop_refused("receipt_unavailable")
+        return None
 
     @staticmethod
     def hop_request_key_bound(envelope: dict, claims: dict) -> bool:
@@ -501,7 +526,12 @@ class NodeAdminHop:
     @classmethod
     def hop_run(cls, envelope: dict) -> dict:
         """Runs one action through this node's runner, `ragon-admin admin-exec`, as a child process."""
-        request = {"action": envelope["action"], "inputs": envelope.get("inputs", {})}
+        request: dict[str, Any] = {
+            "action": envelope["action"],
+            "inputs": envelope.get("inputs", {}),
+        }
+        if isinstance(envelope.get("requestKey"), str):
+            request["requestKey"] = envelope["requestKey"]
         try:
             done = subprocess.run(
                 [NodeServe.admin_executable(), "admin-exec"],

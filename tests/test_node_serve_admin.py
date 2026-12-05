@@ -139,8 +139,9 @@ def test_member_requires_the_signed_operation_and_account(verb):
     assert not Hop.hop_bound(envelope, claims, other_verb)
     for field in ("op", "name", "sub"):
         assert not Hop.hop_bound(envelope, {**claims, field: "different"}, verb)
-    assert Hop.hop_bound({"action": action}, claims, verb) == (verb not in ("start", "cancel"))
-    # A start must carry the signed request key, well formed, and name the same one.
+    without_admin = {k: v for k, v in envelope.items() if k != "admin"}
+    assert Hop.hop_bound(without_admin, claims, verb) == (verb not in ("start", "cancel"))
+    # A start requires the signed request key; an inline action carrying either side must match too.
     for changed_claims, changed_envelope in (
         ({**claims, "rk": "b" * 64}, envelope),
         (claims, {**envelope, "requestKey": "b" * 64}),
@@ -148,7 +149,12 @@ def test_member_requires_the_signed_operation_and_account(verb):
         ({k: v for k, v in claims.items() if k != "rk"}, envelope),
         (claims, {k: v for k, v in envelope.items() if k != "requestKey"}),
     ):
-        assert Hop.hop_bound(changed_envelope, changed_claims, verb) == (verb != "start")
+        assert Hop.hop_bound(changed_envelope, changed_claims, verb) == (verb not in ("", "start"))
+    assert Hop.hop_bound(
+        {k: v for k, v in envelope.items() if k != "requestKey"},
+        {k: v for k, v in claims.items() if k != "rk"},
+        verb,
+    ) == (verb != "start")
 
 
 def test_catalogue_authority_requires_the_current_membership(member):
@@ -1158,3 +1164,21 @@ def test_signed_linux_inline_action_locks_in_real_child(member, units, monkeypat
     assert _answer(nonces("labs.set", inputs))["ok"] is True
     _started(units, nonces)
     assert _answer(nonces("labs.set", inputs))["refused"] == "busy"
+
+
+def test_member_inline_action_reusing_job_request_key_runs_nothing(member, units):
+    from dreamference.admin.jobs import AdminJobs
+
+    key = "c" * 64
+    started = _answer(
+        _envelope("server.stop", op="admin-job.start", nonce="n-job", request_key=key), "start"
+    )
+    assert started["ok"] is True
+    units.active.clear()
+    AdminJobs.finish(started["job"], "done")
+    reused = _envelope("chat.stop", nonce="n-inline-1", request_key=key)
+    assert _answer(reused)["refused"] == "changed"
+    assert member == []
+    fresh = _envelope("chat.stop", nonce="n-inline-2", request_key="d" * 64)
+    assert _answer(fresh) == {"ok": True, "summary": "done"}
+    assert member == ["chat.stop"]
