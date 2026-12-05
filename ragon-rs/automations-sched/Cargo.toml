@@ -2,6 +2,8 @@
 # admission and catch-up, the `/api/automations` handlers and `ragon automations serve`. It is
 # shared by `ragon web` (a node) and the user service (a client), so both behave the same.
 # Versions match the Codex workspace. This crate can also be tested on its own.
+[workspace]
+
 [package]
 name = "ragon-automations-sched"
 version = "0.1.0"

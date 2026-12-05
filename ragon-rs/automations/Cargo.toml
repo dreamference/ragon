@@ -1,6 +1,8 @@
 # Scheduled automations (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md, phase 1): file model, RRULE
 # engine, run records and sidecar. Versions match `codex/codex-rs/Cargo.toml` and
 # `codex-patches/Cargo.lock` so building inside the Codex workspace adds no second copy of any crate.
+[workspace]
+
 [package]
 name = "ragon-automations"
 version = "0.1.0"
