@@ -13,6 +13,11 @@
       "accept": false
     },
     {
+      "name": "the app-server rejects requests for the HTTP monitor notice feed",
+      "message": {"id": 3, "method": "/api/monitor/notices", "params": {"after": 0}},
+      "accept": false
+    },
+    {
       "name": "account sign-in is refused",
       "message": {"id": 3, "method": "account/login/start", "params": {"type": "chatgpt"}},
       "accept": false

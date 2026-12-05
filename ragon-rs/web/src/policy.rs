@@ -154,8 +154,22 @@ pub struct Policy {
     /// The desktop window's account messages to its main process (`desktopAccount`), each with
     /// the fields it carries; `ragon web` has none, the desktop app vets them with the same cases.
     pub desktop_account: BTreeMap<String, BTreeMap<String, AccountField>>,
+    /// The HTTP feed for a bound admin's fleet-monitor notices.
+    pub monitor_notices: MonitorNotices,
     /// Admin mode's action catalogue (`adminActions`), checked at parse time.
     pub admin_actions: AdminCatalogue,
+}
+
+#[derive(Clone, Debug)]
+pub struct MonitorNotices {
+    pub path: String,
+    role: String,
+}
+
+impl MonitorNotices {
+    pub fn permits(&self, identity: &crate::web_login::Identity) -> bool {
+        identity.is_binding() && identity.role == self.role
+    }
 }
 
 /// What one field of an account message may hold (policy.json `desktopAccount`).
@@ -301,6 +315,10 @@ impl Policy {
                 .map(|(name, spec)| (name.clone(), spec.clone()))
                 .collect(),
             desktop_account: account_messages(value.get("desktopAccount"))?,
+            monitor_notices: MonitorNotices {
+                path: string(&value["monitorNotices"], "path")?,
+                role: string(&value["monitorNotices"], "role")?,
+            },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
         for (name, spec) in &policy.window_tools {
