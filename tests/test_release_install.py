@@ -535,14 +535,21 @@ def test_an_old_release_without_the_optional_commands_still_installs(tmp_path, r
 
 
 def test_the_signal_bridge_is_installed_beside_ragon_without_a_link(tmp_path, release_server):
-    # `ragon signal …` finds its bridge beside ragon, as Codex finds its Code Mode host
-    # (specs/DREAMFERENCE_SETUP.md §3.2).
-    names = ("ragon", "codex-code-mode-host", "ragon-signal", "ragon-delegate")
+    # `ragon signal …` and the automations scheduler find their sibling binaries beside ragon, as
+    # Codex finds its Code Mode host (specs/DREAMFERENCE_SETUP.md §3.2).
+    names = (
+        "ragon",
+        "codex-code-mode-host",
+        "ragon-signal",
+        "ragon-delegate",
+        "ragon-automation-run-one",
+    )
     result = run_install(tmp_path, release_server(binaries(names)), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
     for name in names:
         assert (tmp_path / ".local/share/dreamference/ragon/bin" / name).is_file(), name
     assert not (tmp_path / ".local/bin/ragon-signal").exists()
+    assert not (tmp_path / ".local/bin/ragon-automation-run-one").exists()
     assert not (tmp_path / ".local/bin/codex-code-mode-host").exists()
     assert (tmp_path / ".local/bin/ragon-delegate").is_symlink()
 
