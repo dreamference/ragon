@@ -697,17 +697,6 @@ class AdminRunner:
                 return
             yield None
 
-    @staticmethod
-    def _valid_admin(admin: object) -> bool:
-        """Whether `admin` names a non-empty `id` and `username`."""
-        return (
-            isinstance(admin, Mapping)
-            and isinstance(admin.get("id"), str)
-            and bool(admin["id"])
-            and isinstance(admin.get("username"), str)
-            and bool(admin["username"])
-        )
-
     @classmethod
     def _job_op(
         cls,
@@ -828,10 +817,9 @@ class AdminRunner:
         if (
             not isinstance(action, str)
             or not isinstance(inputs, dict)
-            or not cls._valid_admin(admin)
+            or not AdminJobs.valid_admin(admin)
         ):
             return cls._refused(cls._text("bad_request"), refused="request")
-        assert isinstance(admin, Mapping)
         section = catalogue.load_catalogue()
         entry = section["actions"].get(action)
         if entry is None:
@@ -1000,9 +988,8 @@ class AdminRunner:
     @classmethod
     def _job_cancel(cls, job_id: object, admin: object) -> dict[str, Any]:
         """Cancels a local job or locates its member node in the index."""
-        if not isinstance(job_id, str) or not cls._valid_admin(admin):
+        if not isinstance(job_id, str) or not AdminJobs.valid_admin(admin):
             return cls._refused(cls._text("bad_request"), refused="request", local=False)
-        assert isinstance(admin, Mapping)
         if AdminJobs.read(job_id) is not None:
             try:
                 record = AdminJobs.cancel(

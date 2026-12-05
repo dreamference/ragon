@@ -527,19 +527,26 @@ impl LocalRuntime {
             || answer["entry"]["node"] != entry["node"]
             || answer["entry"]["id"] != entry["id"]
             || answer["entry"]["action"] != entry["action"]
+            || starter_id(&answer["entry"]) != Some(request.admin_id.as_str())
         {
             return Err(JobError::Unreadable);
         }
         Ok(())
     }
 
-    async fn persist_member(&self, entry: &Value, refresh: bool) -> Result<(), JobError> {
-        let answer = self.exec_json(json!({ "op": "job.index", "record": entry, "refresh": refresh }), CONTROL_CAP)
-            .await.map_err(|_| JobError::Unavailable)?;
-        if answer["ok"] != true || answer["entry"]["node"] != entry["node"] || answer["entry"]["id"] != entry["id"] {
+    async fn refresh_member(&self, record: &Value) -> Result<Value, JobError> {
+        let mut clean = scrub_job_record(record.clone());
+        let payload = json!({ "op": "job.index", "record": clean, "refresh": true });
+        let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
+        let entry = &answer["entry"];
+        let starter = starter_id(entry).ok_or(JobError::Unreadable)?;
+        if answer["ok"] != true || entry["node"] != clean["node"] || entry["id"] != clean["id"]
+            || clean["admin"].get("id").is_some_and(|id| id != starter)
+        {
             return Err(JobError::Unreadable);
         }
-        Ok(())
+        clean["admin"] = entry["admin"].clone();
+        Ok(clean)
     }
 
     async fn call_member(
@@ -687,8 +694,7 @@ impl LocalRuntime {
                     .await
                 {
                     Ok(reply) if valid_job_record(&reply["record"], &entry_node, &entry_id) => {
-                        let clean = scrub_job_record(reply["record"].clone());
-                        self.persist_member(&clean, true).await?;
+                        let clean = self.refresh_member(&reply["record"]).await?;
                         *entry = index_projection(&clean);
                     }
                     _ => {
@@ -746,8 +752,7 @@ impl LocalRuntime {
         if !valid_job_record(&reply["record"], &target, id) {
             return Err(JobError::Unreadable);
         }
-        let clean = scrub_job_record(reply["record"].clone());
-        self.persist_member(&clean, true).await?;
+        let clean = self.refresh_member(&reply["record"]).await?;
         self.note_settled(&clean);
         Ok(clean)
     }
@@ -813,8 +818,7 @@ impl LocalRuntime {
         if !valid_job_record(&reply["record"], &target, id) {
             return Err(JobError::Unreadable);
         }
-        let clean = scrub_job_record(reply["record"].clone());
-        self.persist_member(&clean, true).await?;
+        let clean = self.refresh_member(&reply["record"]).await?;
         self.note_settled(&clean);
         Ok(clean)
     }
@@ -865,8 +869,7 @@ impl LocalRuntime {
         if !valid_job_record(&status_reply["record"], &target, id) {
             return Err(JobError::Unreadable);
         }
-        let clean = scrub_job_record(status_reply["record"].clone());
-        self.persist_member(&clean, true).await?;
+        let clean = self.refresh_member(&status_reply["record"]).await?;
         self.note_settled(&clean);
         let ended = clean
             .get("state")
@@ -908,6 +911,12 @@ fn receipt_job(answer: &Value, node: &str, action: &str) -> Result<Option<String
         Some(Value::String(job)) if super::jobs::is_job_id(job) && answer["action"] == action => Ok(Some(job.clone())),
         _ => Err(()),
     }
+}
+
+fn starter_id(record: &Value) -> Option<&str> {
+    let admin = &record["admin"];
+    admin["username"].as_str().filter(|name| !name.trim().is_empty())?;
+    admin["id"].as_str().filter(|id| !id.trim().is_empty())
 }
 
 fn valid_job_record(record: &Value, expected_node: &str, expected_id: &str) -> bool {
@@ -1179,7 +1188,7 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
-    *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop"}}}}'; exit 0 ;;
+    *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
   esac
 fi

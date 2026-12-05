@@ -1155,7 +1155,13 @@ def test_a_reservation_survives_a_failed_bind_and_only_the_receipt_replaces_it(m
     )
     reserve = {"op": "job.reserve", "node": member, "action": "server.stop", "requestKey": key}
     assert _exec_json(reserve) == {"ok": True, "node": member, "job": None}
-    entry = {"id": "abcdef0123456789", "node": member, "action": "server.stop", "state": "queued"}
+    entry = {
+        "id": "abcdef0123456789",
+        "node": member,
+        "action": "server.stop",
+        "state": "queued",
+        "admin": {"id": "u1", "username": "sample"},
+    }
 
     def broken(*_args, **_kwargs):
         raise OSError("disk full")
@@ -1255,6 +1261,48 @@ def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
     assert _exec_json(repair)["entry"]["id"] == record["id"]
     before = path.read_bytes(), path.stat().st_ino
     unchanged({**repair, "record": {**record, "admin": {"id": "u2", "username": "other"}}})
+
+    refresh = {"op": "job.index", "refresh": True}
+    partial = {field: value for field, value in record.items() if field != "admin"}
+    for fields in (
+        {},
+        {"admin": None},
+        {"admin": {"id": "u1"}},
+        {"admin": {"username": "sample"}},
+        {"admin": {"id": "u1", "username": "renamed"}},
+    ):
+        updated = _exec_json({**refresh, "record": {**partial, **fields, "state": "running"}})
+        assert updated["entry"]["admin"] == record["admin"]
+        assert AdminJobs.index_entries() == [updated["entry"]]
+        assert _exec_json(repair)["entry"] == updated["entry"]
+
+    before = path.read_bytes(), path.stat().st_ino
+    unchanged({**repair, "record": partial})
+    for admin in ({"id": "u2"}, {"username": "other"}, {"id": ""}, {"id": 1}, "u1"):
+        unchanged({**refresh, "record": {**partial, "admin": admin}})
+
+    for fields in (
+        {},
+        {"admin": None},
+        {"admin": "u1"},
+        {"admin": {}},
+        {"admin": {"id": "u1"}},
+        *({"admin": {"id": value, "username": "sample"}} for value in ("", " ", 1, None, "u2")),
+    ):
+        path.write_text(json.dumps({"jobs": [{**partial, **fields}]}))
+        before = path.read_bytes(), path.stat().st_ino
+        unchanged(repair)
+        unchanged({**repair, "op": "job.index"})
+        unchanged({**refresh, "record": record})
+
+    path.write_text(json.dumps({"jobs": [record, {**partial, "admin": None}]}))
+    before = path.read_bytes(), path.stat().st_ino
+    unchanged(repair)
+
+    path.write_text('{"jobs":[]}')
+    before = path.read_bytes(), path.stat().st_ino
+    unchanged({**repair, "record": partial})
+    assert _exec_json(repair)["entry"]["admin"] == record["admin"]
 
 
 def test_once_values_used_as_mapping_keys_never_reach_the_record(monkeypatch, tmp_path):

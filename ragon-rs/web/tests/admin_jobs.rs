@@ -1192,12 +1192,12 @@ if sys.argv[1:] == ["admin-exec"]:
             sys.exit(0)
         rec = req["record"]
         proj = {{k: rec.get(k) for k in ("id", "node", "action", "admin", "started", "ended", "state")}}
+        old = next((i for i in items if (i["node"], i["id"]) == (proj["node"], proj["id"])), None)
         if key is not None:
             # The whole tuple is checked before the index changes.
             if bound and ((bound["node"], bound["action"]) != (proj["node"], proj["action"]) or bound["job"] not in (None, proj["id"])):
                 print(vec_reply("bind-other-action"))
                 sys.exit(0)
-            old = next((i for i in items if (i["node"], i["id"]) == (proj["node"], proj["id"])), None)
             if old is not None and old["action"] != proj["action"]:
                 print(vec_reply("bind-other-action"))
                 sys.exit(0)
@@ -1206,6 +1206,11 @@ if sys.argv[1:] == ["admin-exec"]:
             if old is not None:
                 print(json.dumps({{"ok": True, "entry": old}}))
                 sys.exit(0)
+        if req.get("refresh"):
+            if not old or (proj["admin"] and proj["admin"].get("id") != old["admin"]["id"]):
+                print(json.dumps({{"ok": False}}))
+                sys.exit(0)
+            proj["admin"] = old["admin"]
         items = [i for i in items if (i["node"], i["id"]) != (proj["node"], proj["id"])]
         items.insert(0, proj)
         idx_path.write_text(json.dumps(items))
@@ -1350,6 +1355,9 @@ elif op == f"admin-job status {{jid}}":
             "state": "running" if mode == "claim-unreadable" else mode,
             "result": {{"ok": True, "once": {{"secret": "strip-me"}}}},
         }}
+        if mode == "partial":
+            del rec["admin"]
+            rec["state"] = "running"
         print(json.dumps({{"ok": True, "record": rec}}))
 else:
     sys.exit(2)
@@ -1462,6 +1470,14 @@ else:
     assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY);
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
 
+    std::fs::write(&mode_file, "partial").unwrap();
+    let (status, list) = send(&env, &Spec::get("jobs")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(json_of(&list)["jobs"][0]["admin"], index[0]["admin"]);
+    let (status, detail) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(json_of(&detail)["job"]["admin"], index[0]["admin"]);
+
     std::fs::write(&mode_file, "claim-unreadable").unwrap();
     let cancel_body = Spec::post("cancel", json!({ "job": job_id, "nonce": uuid(14) }));
     assert_eq!(send(&env, &cancel_body).await.0, StatusCode::BAD_GATEWAY);
@@ -1473,6 +1489,10 @@ else:
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
 
     assert_eq!(std::fs::read_to_string(store.join("cancel.log")).unwrap().lines().collect::<Vec<_>>(), [job_id.as_str()]);
+
+    let retained: Value = serde_json::from_slice(&std::fs::read(store.join("index.json")).unwrap()).unwrap();
+    assert_eq!(retained[0]["admin"], index[0]["admin"]);
+    assert_eq!(retained[0]["admin"]["id"], "u1");
 
     // Authentic member `done` status strips `once` and releases N2's lock.
     std::fs::write(&mode_file, "done").unwrap();
@@ -1549,6 +1569,22 @@ else:
     let (same_found, same_found_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
     assert_eq!(same_found, StatusCode::OK, "{same_found_raw}");
     assert_eq!(json_of(&same_found_raw)["job"]["id"], job_id.as_str());
+
+    // A successful helper reply for the right job still has to identify its starter.
+    let retained = std::fs::read(&index_path).unwrap();
+    for admin in [Value::Null, json!({"id": "u1"}), json!({"id": "u2", "username": "other"})] {
+        let mut entries: Value = serde_json::from_slice(&retained).unwrap();
+        entries[0]["admin"] = admin;
+        let bytes = serde_json::to_vec(&entries).unwrap();
+        std::fs::write(&index_path, &bytes).unwrap();
+        let calls = member_calls();
+        let refused = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+        assert_eq!(refused.0, StatusCode::BAD_GATEWAY, "{}", refused.1);
+        assert!(json_of(&refused.1).get("job").is_none());
+        assert_eq!(std::fs::read(&index_path).unwrap(), bytes);
+        assert_eq!(member_calls(), calls);
+    }
+    std::fs::write(&index_path, retained).unwrap();
 
     // Prune again and verify cold replay after a Web restart also restores the entry.
     std::fs::write(store.join("index.json"), "[]").unwrap();
