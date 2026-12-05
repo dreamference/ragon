@@ -34,7 +34,7 @@ from datetime import UTC, datetime, timedelta
 from io import TextIOWrapper
 from pathlib import Path
 from threading import Thread
-from typing import Any, Final, TypeVar, cast
+from typing import Any, Final, TypeGuard, TypeVar, cast
 
 from dreamference.config.file_lock import FileLock
 
@@ -1864,6 +1864,35 @@ class AdminJobs:
             raise ValueError("ambiguous job owner")
         return next(iter(candidates), None)
 
+    @staticmethod
+    def valid_admin(admin: object) -> TypeGuard[Mapping[str, Any]]:
+        """Whether `admin` names a non-empty `id` and `username`."""
+        return (
+            isinstance(admin, Mapping)
+            and isinstance(admin.get("id"), str)
+            and bool(admin["id"].strip())
+            and isinstance(admin.get("username"), str)
+            and bool(admin["username"].strip())
+        )
+
+    @classmethod
+    def _retained_starter(cls, retained: object, incoming: object) -> Mapping[str, Any]:
+        """Checks a partial update against the identity recorded at start."""
+        if not cls.valid_admin(retained):
+            raise ValueError("unreadable job starter")
+        if incoming is None:
+            return retained
+        if not isinstance(incoming, Mapping):
+            raise ValueError("invalid job starter")
+        if incoming.get("id", retained["id"]) != retained["id"]:
+            raise ValueError("job bound to another caller")
+        if (
+            incoming.get("id") is None
+            and incoming.get("username", retained["username"]) != retained["username"]
+        ):
+            raise ValueError("job bound to another caller")
+        return retained
+
     @classmethod
     def index_record(
         cls, record: Mapping[str, Any], *, refresh: bool = False, keep: bool = False
@@ -1880,7 +1909,7 @@ class AdminJobs:
             Dict[str, Any]: The index entry.
 
         Raises:
-            ValueError: When the id or the node is not well formed.
+            ValueError: When the binding is ambiguous, expired or has an invalid starter.
         """
         job_id = cls.job_dir(record.get("id")).name
         if not isinstance(record.get("node"), str) or not NODE_ID.fullmatch(record["node"]):
@@ -1890,28 +1919,20 @@ class AdminJobs:
             owner = cls.job_owner(job_id, entries)
             if owner is not None and owner != entry["node"]:
                 raise ValueError("ambiguous job owner")
-            if refresh and not any(old.get("id") == entry["id"] for old in entries):
+            matches = [old for old in entries if old.get("id") == job_id]
+            if len(matches) > 1:
+                raise ValueError("ambiguous job binding")
+            if refresh and not matches:
                 raise ValueError("job expired")
-            bound = next(
-                (
-                    old
-                    for old in entries
-                    if (old.get("node"), old.get("id")) == (entry["node"], entry["id"])
-                ),
-                None,
-            )
-            if keep and bound is not None:
-                if bound.get("action") != entry["action"]:
+            if (keep or not matches) and not cls.valid_admin(entry["admin"]):
+                raise ValueError("invalid job starter")
+            if matches:
+                bound = matches[0]
+                entry["admin"] = cls._retained_starter(bound.get("admin"), entry["admin"])
+                if keep and bound.get("action") != entry["action"]:
                     raise ValueError("job bound to another action")
-                previous_admin = bound.get("admin")
-                admin = entry.get("admin")
-                if (
-                    isinstance(previous_admin, Mapping)
-                    and previous_admin.get("id")
-                    and (not isinstance(admin, Mapping) or admin.get("id") != previous_admin["id"])
-                ):
-                    raise ValueError("job bound to another caller")
-                return dict(bound)
+                if keep:
+                    return dict(bound)
             entries[:] = [
                 old
                 for old in entries
