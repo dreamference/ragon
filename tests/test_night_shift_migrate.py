@@ -37,6 +37,7 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
 )
+from dreamference.night_shift.night_shift_migrate import UPDATE_MIGRATION_DONE
 from dreamference.night_shift.night_shift_scheduler import UNIT, WINDOW_MARKER
 from tests.test_automation_vectors import _parse_and_eval_vector
 
@@ -583,6 +584,106 @@ def test_migrate_preserves_queue_bytes_records_last_queued_is_idempotent_and_und
     tmpl_after_undo = NightShiftAutomations.read_automation(codex_home, t_every["id"])
     assert win_after_undo is not None and win_after_undo[0]["status"] == "PAUSED"
     assert tmpl_after_undo is not None and tmpl_after_undo[0]["status"] == "PAUSED"
+
+
+def _update_migrate() -> int:
+    with pytest.raises(SystemExit) as result:
+        DreamferenceCLIController.run_cli(["night", "migrate", "--from-update"])
+    assert isinstance(result.value.code, int)
+    return result.value.code
+
+
+def test_update_migration_cuts_over_once_and_preserves_a_later_undo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    calls = _mock_systemctl(monkeypatch, stdout="enabled")
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir())
+    task = night_dir / "tasks" / "20261205-2100-a1b.json"
+    task.parent.mkdir(parents=True)
+    task.write_bytes(b'{"id":"20261205-2100-a1b","status":"queued"}\n')
+    queued_bytes = task.read_bytes()
+    template = NightShiftRecurring.add(night_dir, tmp_path, "Tidy imports", "daily")
+    original_template = night_dir / "recurring" / f"{template['id']}.json"
+    template_bytes = original_template.read_bytes()
+
+    with _live_scheduler_standin(codex_home):
+        assert _update_migrate() == 0
+    assert not timer.exists()
+    assert not timer.with_suffix(".service").exists()
+    assert ["disable", "--now", timer.name] in calls
+    assert not original_template.exists()
+    saved = original_template.parent / "migrated" / original_template.name
+    assert saved.read_bytes() == template_bytes
+    assert task.read_bytes() == queued_bytes
+    assert NightShiftAutomations.window_from_automation(codex_home) == ("ACTIVE", WINDOW_CUSTOM)
+    NightShiftAutomations.write_window(codex_home, WINDOW_RETIMED, active=False)
+    snapshot = {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in codex_home.rglob("*")
+        if path.is_file()
+    }
+
+    calls.clear()
+    assert _update_migrate() == 0
+    assert not calls
+    assert not timer.exists()
+    assert snapshot == {
+        path: (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in codex_home.rglob("*")
+        if path.is_file()
+    }
+
+    with pytest.raises(SystemExit) as undone:
+        DreamferenceCLIController.run_cli(["night", "migrate", "--undo"])
+    assert undone.value.code == 0
+    timer_bytes = timer.read_bytes()
+    calls.clear()
+    assert _update_migrate() == 0
+    assert not calls
+    assert timer.read_bytes() == timer_bytes
+    assert original_template.read_bytes() == template_bytes
+    assert task.read_bytes() == queued_bytes
+
+
+@pytest.mark.parametrize("runner_busy", [False, True])
+def test_update_migration_retries_after_failure_or_deferral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner_busy: bool
+) -> None:
+    codex_home = tmp_path / "ragon-home"
+    night_dir = codex_home / "night"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    _mock_systemctl(monkeypatch)
+    timer = _install_legacy_timer(NightShiftScheduler.unit_dir())
+    template = NightShiftRecurring.add(night_dir, tmp_path, "Tidy imports", "daily")
+    original = night_dir / "recurring" / f"{template['id']}.json"
+    scheduled: list[list[str]] = []
+
+    def fake_systemd_run(args: list[str]) -> subprocess.CompletedProcess[str]:
+        scheduled.append(args)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(NightShiftMigrate, "systemd_run", staticmethod(fake_systemd_run))
+    if runner_busy:
+        with NightShiftQueue.runner_lock(night_dir, holder="test run") as held:
+            assert held
+            assert _update_migrate() == 0
+        assert scheduled[0][-3:] == ["night", "migrate", "--from-update"]
+        assert f"--setenv=CODEX_HOME={codex_home}" in scheduled[0]
+    else:
+        assert _update_migrate() == 1
+        assert not scheduled
+    assert not (night_dir / UPDATE_MIGRATION_DONE).exists()
+    assert timer.is_file()
+    assert original.is_file()
+
+    with _live_scheduler_standin(codex_home):
+        assert _update_migrate() == 0
+    assert (night_dir / UPDATE_MIGRATION_DONE).is_file()
+    assert not timer.exists()
+    assert not original.exists()
 
 
 def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
