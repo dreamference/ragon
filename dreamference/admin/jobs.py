@@ -1903,6 +1903,14 @@ class AdminJobs:
             if keep and bound is not None:
                 if bound.get("action") != entry["action"]:
                     raise ValueError("job bound to another action")
+                previous_admin = bound.get("admin")
+                admin = entry.get("admin")
+                if (
+                    isinstance(previous_admin, Mapping)
+                    and previous_admin.get("id")
+                    and (not isinstance(admin, Mapping) or admin.get("id") != previous_admin["id"])
+                ):
+                    raise ValueError("job bound to another caller")
                 return dict(bound)
             entries[:] = [
                 old
