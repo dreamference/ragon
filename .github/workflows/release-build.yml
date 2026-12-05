@@ -339,7 +339,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-registry-${{ runner.arch }}-${{ hashFiles('.gitmodules', 'codex-patches/**', 'ragon-rs/**', 'ragon-web-rs/Cargo.lock', 'ragon-code-rs/Cargo.lock', 'ragon-docs-rs/Cargo.lock') }}
+          key: cargo-registry-${{ runner.arch }}-${{ hashFiles('.gitmodules', 'codex-patches/**', 'ragon-rs/**', 'contracts/ragon-rs-automations/v1/**', 'ragon-web-rs/Cargo.lock', 'ragon-code-rs/Cargo.lock', 'ragon-docs-rs/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.arch }}-
       # `ragon web` serves the Ragon UI from inside the binary: the build runs desktop/ui's
       # Vite build first and embeds it (RAGON_WEB_UI_DIST, ragon-rs/web/build.rs).
@@ -393,6 +393,8 @@ jobs:
           gzip -9 -c "$bin/ragon-signal" > "dist/ragon-signal-$target.gz"
           # The delegation plugin's server, binary only (specs/DREAMFERENCE_RAGON_CLAUDE_PLUGIN.md §14).
           gzip -9 -c "$bin/ragon-delegate" > "dist/ragon-delegate-$target.gz"
+          # Scheduled automations' standalone runner, invoked beside `ragon` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1).
+          gzip -9 -c "$bin/ragon-automation-run-one" > "dist/ragon-automation-run-one-$target.gz"
           # Ragon began as a fork of the Codex CLI (Apache 2.0), whose licence and notice must
           # travel with the binaries (Apache 2.0 section 4); the names say what they belong to.
           cp codex/LICENSE dist/THIRD-PARTY-LICENSE-codex-cli.txt
@@ -400,7 +402,8 @@ jobs:
           # `ragon update` checks every archive against this file before installing any.
           (cd dist && sha256sum "ragon-$target.gz" "codex-code-mode-host-$target.gz" \
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
-            "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" > "ragon-$target.sha256sums")
+            "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
+            "ragon-automation-run-one-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
