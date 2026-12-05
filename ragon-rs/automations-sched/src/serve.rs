@@ -87,9 +87,42 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
 /// same store. `airgapped` says whether `/airgapped` is `on` (no notifications then, §4.10).
 pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<String>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
+    let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    start_with_machine(codex_home, home, machine, airgapped)
+}
+
+/// Starts the scheduler loop and API handlers resolving `ragon-automation-run-one` beside `ragon`.
+pub fn start_with_runner(
+    codex_home: PathBuf,
+    home: &Path,
+    ragon: &Path,
+    model_host: Option<String>,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> (Handle, Arc<crate::api::Api>) {
+    let runner_name = if cfg!(windows) {
+        "ragon-automation-run-one.exe"
+    } else {
+        "ragon-automation-run-one"
+    };
+    let resolved_ragon = ragon.canonicalize().unwrap_or_else(|_| ragon.to_path_buf());
+    let runner = resolved_ragon
+        .with_file_name(runner_name)
+        .to_string_lossy()
+        .into_owned();
+    let machine = HostMachine::new(home, &codex_home)
+        .with_model_host(model_host)
+        .with_runner(vec![runner]);
+    start_with_machine(codex_home, home, machine, airgapped)
+}
+
+fn start_with_machine(
+    codex_home: PathBuf,
+    home: &Path,
+    machine: HostMachine,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> (Handle, Arc<crate::api::Api>) {
     let machine_name = crate::host::machine_name(home);
     let settings = Settings::new(machine_name.clone(), crate::host::local_timezone());
-    let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
     let store = AutomationStore::new(codex_home.clone());
     let handle = spawn(codex_home, settings, machine);
     let waker = handle.clone();

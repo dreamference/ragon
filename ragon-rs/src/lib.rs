@@ -319,6 +319,24 @@ pub fn check_apply_patch_setting(setting: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Refuses to enter the standalone Linux client scheduler loop when [`update::reconcile_missing_runner`]
+/// could not ensure `ragon-automation-run-one` is present beside `ragon`.
+pub fn require_runner_ready_for_client_scheduler(
+    status: &update::RunnerRepairStatus,
+) -> anyhow::Result<()> {
+    match status {
+        update::RunnerRepairStatus::NotRequired
+        | update::RunnerRepairStatus::Ready
+        | update::RunnerRepairStatus::Repaired => Ok(()),
+        update::RunnerRepairStatus::Missing { reason } => {
+            bail!(
+                "ragon automations serve: cannot start scheduler while {} is missing ({reason})",
+                update::AUTOMATIONS_RUNNER_COMMAND
+            )
+        }
+    }
+}
+
 /// Parses the process's command line into Codex's CLI type `T`, after [`prepare_args`] has pointed
 /// it at the local model. This is what the one-line hook in Codex's `cli_main` calls in place of
 /// `T::parse()`; taking `T` lets the launcher read Codex's own option definitions (see
@@ -550,7 +568,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             .context("could not resolve CODEX_HOME")?
             .as_path()
             .to_path_buf();
-        update::reconcile_missing_runner(&codex_home).await;
+        let repair = update::reconcile_missing_runner(&codex_home).await;
+        if let Err(error) = require_runner_ready_for_client_scheduler(&repair) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, configured_vllm_host()).await?;
         std::process::exit(0);
     }
@@ -559,12 +581,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "web"
     {
-        #[cfg(target_os = "linux")]
-        if user_args.get(index + 1).is_some_and(|arg| arg == "serve")
-            && let Ok(codex_home) = codex_utils_home_dir::find_codex_home()
-        {
-            update::reconcile_missing_runner(codex_home.as_path()).await;
-        }
         std::process::exit(web::run_cli(&user_args[index + 1..]).await);
     }
     // `chat` is the messenger bridge: Matrix and Telegram, through `ragon web` (chat.rs;
@@ -3237,6 +3253,20 @@ args = ["apps", "serve", "gmail"]
         let (_, notice) =
             vllm_host_from_files(Some((Path::new("dreamference.toml"), "vllm_host = \"http://a\\u001b]0;x\\u0007\"\n")), true, None);
         assert!(!notice.unwrap().contains('\u{1b}'));
+    }
+
+    #[test]
+    fn client_scheduler_refuses_to_enter_admission_loop_when_linux_runner_repair_failed() {
+        assert!(require_runner_ready_for_client_scheduler(&update::RunnerRepairStatus::Ready).is_ok());
+        assert!(require_runner_ready_for_client_scheduler(&update::RunnerRepairStatus::Repaired).is_ok());
+        assert!(require_runner_ready_for_client_scheduler(&update::RunnerRepairStatus::NotRequired).is_ok());
+        let err = require_runner_ready_for_client_scheduler(&update::RunnerRepairStatus::Missing {
+            reason: "network unreachable".to_string(),
+        })
+        .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("cannot start scheduler"), "{message}");
+        assert!(message.contains("network unreachable"), "{message}");
     }
 }
 

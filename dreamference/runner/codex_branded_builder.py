@@ -1004,6 +1004,15 @@ class CodexBrandedBuilder:
     @classmethod
     def _export_automations_contract(cls, source_dir: str) -> None:
         """Export the `ragon-rs-automations@1` contract and bind the runner crate to real P1."""
+        workspace_manifest = Path(source_dir, "codex-rs", "Cargo.toml")
+        if workspace_manifest.is_file():
+            manifest_text = workspace_manifest.read_text(encoding="utf-8")
+            exclude_line = 'exclude = ["ragon/automations", "ragon/automations-sched"]\n'
+            if exclude_line not in manifest_text:
+                manifest_text = manifest_text.replace(
+                    "[workspace]\n", f"[workspace]\n{exclude_line}", 1
+                )
+                workspace_manifest.write_text(manifest_text, encoding="utf-8")
         if Path(AUTOMATIONS_CONTRACT_DIR).is_dir():
             shutil.copytree(
                 AUTOMATIONS_CONTRACT_DIR,

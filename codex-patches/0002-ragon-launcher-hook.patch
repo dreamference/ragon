@@ -1,10 +1,3 @@
-diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
---- a/codex-rs/Cargo.toml
-+++ b/codex-rs/Cargo.toml
-@@ -1,2 +1,3 @@
- [workspace]
-+exclude = ["ragon/automations", "ragon/automations-sched"]
- members = [
 diff --git a/codex-rs/cli/Cargo.toml b/codex-rs/cli/Cargo.toml
 --- a/codex-rs/cli/Cargo.toml
 +++ b/codex-rs/cli/Cargo.toml

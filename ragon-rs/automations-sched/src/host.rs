@@ -66,12 +66,16 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
     if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
         return Some("the GPU lock is held".to_string());
     }
-    let listed = Command::new("systemctl")
-        .args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
+    let mut cmd = Command::new("systemctl");
+    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    if std::env::var_os("HOME").is_some_and(|real_home| Path::new(&real_home) != home) {
+        cmd.env("HOME", home)
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+    }
+    let listed = cmd.output().ok()?;
     (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
 }
 
