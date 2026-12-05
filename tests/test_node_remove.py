@@ -108,6 +108,41 @@ def test_detach_revokes_keys_and_certificates_and_keeps_data(paired, store, caps
     assert capsys.readouterr().out == ""  # the answer is data for the web layer, not printed
 
 
+def test_detach_removes_automation_pairings_by_node_id(paired, store, monkeypatch, tmp_path):
+    codex_home = tmp_path / "custom-ragon-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    owners = codex_home / "web" / "owners"
+    owners.mkdir(parents=True, mode=0o700)
+    alias = owners / "member%20alias.json"
+    alias.write_text(json.dumps({"owner": "member alias", "node_id": NODE_ID}))
+    canonical = owners / f"{NODE_ID}.json"
+    canonical.write_text(json.dumps({"owner": NODE_ID}))
+    unrelated = owners / "other.json"
+    unrelated.write_text(
+        json.dumps({"owner": "other", "node_id": "0a1b2c3d-0000-4000-8000-00000000abce"})
+    )
+    malformed = owners / "invalid.json"
+    malformed.write_text("not JSON")
+
+    result = NodeRemove.remove("spark-2", store)
+
+    assert result["removed"] and "automation-owner-pairing" in result["revoked"]
+    assert set(owners.iterdir()) == {unrelated, malformed}
+
+
+def test_detach_keeps_fleet_record_when_automation_cleanup_fails(paired, store, monkeypatch):
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    web = Path("~/.ragon/web").expanduser()
+    web.mkdir(parents=True)
+    (web / "owners").write_text("not a directory")
+
+    result = NodeRemove.remove("spark-2", store)
+
+    assert not result["removed"] and result["failed"] == ["automation-owner-pairing"]
+    assert NodePairing.record_path(NODE_ID).is_file()
+    assert paired == []
+
+
 def test_wipe_revokes_too_and_sends_the_token_and_skips_unpair(paired, store):
     certificates = _issue_certificate(NODE_ID)
     result = NodeRemove.remove("spark-2", store, wipe=True)

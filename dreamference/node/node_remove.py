@@ -10,8 +10,11 @@ User-facing text sits in `MESSAGES`, keyed, so that the translation table can ta
 """
 
 import contextlib
+import json
+import os
 import shutil
 import sqlite3
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -22,6 +25,9 @@ if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 WIPE_OPERATION: Final[str] = "wipe"
+OWNER_PAIRING: Final[str] = "automation-owner-pairing"
+MAX_OWNER_PAIRING_BYTES: Final[int] = 32 * 1024
+OWNER_PAIRING_SUFFIX: Final[str] = ".json"
 # Ragon's data in a home folder, as the node keeps it (never the user's own files). The install
 # (`~/.local/share/dreamference`, the venv and binaries) goes too: "all Ragon data" (answer 44).
 DATA_FOLDERS: Final[tuple[str, ...]] = (
@@ -41,6 +47,7 @@ MESSAGES: Final[dict[str, str]] = {
     "node.remove.no_token": (
         "{name} was paired before wipes needed a token; pair it again to wipe it. Nothing was changed."
     ),
+    "node.remove.owner_cleanup_failed": "Could not finish removing its automation owner pairing.",
     "node.remove.failed": "{name} was not removed: some keys could not be revoked; try again.",
     "node.remove.wiped": "{name} is detached and its Ragon data is wiped.",
 }
@@ -64,10 +71,9 @@ class NodeRemove:
         Returns:
             dict[str, Any]: `removed` (the pairing was removed), `wiped` (the node confirmed the
             wipe), `revoked` (what was revoked: `pairing`, `host-key`, `service-key`,
-            `forgejo-client`, `certificates`; `pairing` only when the node confirmed it dropped the key),
-            `unconfirmed` (`node-key` when the node did not confirm: its authorized_keys may still
-            hold the key), `failed` (what could not be revoked: nothing is
-            removed then) and `message`.
+            `forgejo-client`, `certificates`, `automation-owner-pairing`; `pairing` only when the node
+            confirms it dropped the key), `unconfirmed` (a remote key or an owner pairing whose
+            removal could not be confirmed), `failed` (the revocation steps that failed) and `message`.
         """
         # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
         from dreamference.accounts.accounts_error import AccountsError
@@ -102,6 +108,7 @@ class NodeRemove:
             ("service-key", lambda: cls.revoke_service_key(node_id, store)),
             ("forgejo-client", lambda: cls.revoke_forgejo_client(node_id, store)),
             ("certificates", lambda: cls.revoke_certificates(node_id)),
+            (OWNER_PAIRING, lambda: cls.remove_owner_pairings(node_id)),
         ):
             try:
                 if step():
@@ -113,6 +120,46 @@ class NodeRemove:
                 False, wiped, revoked, failed, MESSAGES["node.remove.failed"].format(name=label)
             )
         return cls.finish(record, label, wiped, revoked)
+
+    @classmethod
+    def remove_owner_pairings(cls, node_id: str) -> bool:
+        """Removes automation hop credentials registered to a fleet node.
+
+        Args:
+            node_id: The canonical fleet node ID from the local pairing record.
+
+        Returns:
+            bool: Whether at least one owner pairing was removed.
+        """
+        codex_home = Path(os.environ.get("CODEX_HOME") or "~/.ragon").expanduser()
+        owners_dir = codex_home / "web" / "owners"
+        try:
+            mode = owners_dir.lstat().st_mode
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISDIR(mode):
+            raise OSError("automation owner pairing directory is invalid")
+        removed = False
+        for path in owners_dir.iterdir():
+            if path.suffix != OWNER_PAIRING_SUFFIX:
+                continue
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    continue
+                with path.open("rb") as stream:
+                    raw = stream.read(MAX_OWNER_PAIRING_BYTES + 1)
+                if len(raw) > MAX_OWNER_PAIRING_BYTES:
+                    continue
+                pairing = json.loads(raw)
+            except (FileNotFoundError, RecursionError, ValueError):
+                continue
+            if (
+                isinstance(pairing, dict)
+                and (pairing.get("node_id") or pairing.get("owner")) == node_id
+            ):
+                path.unlink(missing_ok=True)
+                removed = True
+        return removed
 
     @classmethod
     def finish(
@@ -129,6 +176,15 @@ class NodeRemove:
             True, wiped, revoked, [], f"{message} {warning}" if warning else message
         )
         result["unconfirmed"] = ["node-key"] if warning else []
+        # Registration rechecks the fleet pairing after saving. Sweep once after forget as well
+        # to remove a registration that completed between the initial sweep and forget.
+        try:
+            if cls.remove_owner_pairings(str(record["node"])) and OWNER_PAIRING not in revoked:
+                revoked.append(OWNER_PAIRING)
+        except OSError:
+            result["failed"].append(OWNER_PAIRING)
+            result["unconfirmed"].append(OWNER_PAIRING)
+            result["message"] += " " + MESSAGES["node.remove.owner_cleanup_failed"]
         return result
 
     @classmethod
