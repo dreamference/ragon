@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(locator::remembered_at(&path).unwrap().node, "chosen");
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_http_client_uses_only_the_checked_address() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
