@@ -1310,8 +1310,10 @@ class AdminJobs:
             log(f"error: {type(error).__name__}: {message}")
             cls.finish(job_id, STATE_FAILED, {"ok": False, "error": message[:ERROR_MAX]})
             return 1
-        result = cls.scrub(result, hidden)
-        state = STATE_DONE if result.get("ok", True) else STATE_FAILED
+        # `ok` decides the state and is no secret: a hidden input never rewrites it.
+        ok = result.pop("ok", True)
+        result = {"ok": ok, **cls.scrub(result, hidden)}
+        state = STATE_DONE if ok else STATE_FAILED
         ended = cls.finish(job_id, state, result)
         cls.cap_log(job_id)
         return 0 if ended and ended.get("state") == STATE_DONE else 1
