@@ -63,4 +63,6 @@ export const en = {
   quietNodeHelp: "The node whose background quiet hours are changed.",
   quietFromHelp: "Start of the UTC quiet-hours window as HH:MM. Equal start and end clears the schedule.",
   quietToHelp: "End of the UTC quiet-hours window as HH:MM. Equal start and end clears the schedule.",
+  forgeStatus: "Forge status",
+  forgeStorage: "Forge storage",
 };

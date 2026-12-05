@@ -7,6 +7,7 @@ import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
+import { ForgePage } from "./pages/forge/ForgePage";
 import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
@@ -48,6 +49,9 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
       && actions.some(action => action.id === "backup.destinations")
       ? <BackupsPage key={node.id} {...{ node, session, transport }} /> : <p>{en.unavailable}</p>
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
+    : area === "forge" ? actions.some(action => action.id === "forge.status")
+      && actions.some(action => action.id === "forge.storage")
+      ? <ForgePage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
     : actions.length ? actions.map(action =>

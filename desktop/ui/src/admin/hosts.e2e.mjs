@@ -741,3 +741,322 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+const MAC_MEMBER = "33333333-3333-4333-8333-333333333333";
+const PLANTED_FORGE_PW = "forge-owner-secret-pw-8888";
+const PLANTED_FORGE_TOKEN = "f".repeat(40);
+
+function syntheticForgeAdmin() {
+  let linkMode = "ok";
+  const nodeState = new Map([
+    [PRIMARY, { enabled: true, running: true, role: "record" }],
+    [MEMBER, { enabled: true, running: true, role: "mirror" }],
+  ]);
+  const calls = [];
+  const answer = message => {
+    calls.push(message);
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({
+          primary: PRIMARY,
+          nodes: [
+            { id: PRIMARY, name: "Primary", state: "online" },
+            { id: MEMBER, name: "Member", state: "online" },
+            { id: MAC_MEMBER, name: "MacMember", state: "online" },
+          ],
+        });
+      case "admin/catalogue":
+        return ok({
+          actions: {
+            "forge.status": { risk: "read" },
+            "forge.storage": { risk: "read" },
+            "forge.on": { risk: "change", long: true },
+            "forge.off": { risk: "risky", long: true },
+            "forge.password": { risk: "danger", noKey: true },
+          },
+        });
+      case "admin/stepUp":
+        assert.equal(message.node, MEMBER);
+        assert.equal(message.action, "forge.off");
+        assert.equal(message.password, "sample-forge-proof");
+        return ok({ token: `forge-step-up:${message.node}:${message.inputsHash}` });
+      case "admin/run": {
+        assert.match(message.nonce, /^[a-f0-9-]{36}$/);
+        if (message.node === MAC_MEMBER) {
+          return ok({
+            ok: false,
+            result: {
+              ok: false,
+              greyed: true,
+              reason: "This action is only supported on Linux (this node runs macOS).",
+            },
+          });
+        }
+        const current = nodeState.get(message.node);
+        assert.ok(current);
+        if (message.action === "forge.status") {
+          assert.deepEqual(message.inputs, {});
+          const isPrimary = message.node === PRIMARY;
+          const ready = current.enabled && current.running && linkMode === "ok";
+          const adminUrl = !ready
+            ? (linkMode === "spoofed" ? `http://owner:${PLANTED_FORGE_PW}@evil.example/forge/` : null)
+            : (isPrimary ? "http://127.0.0.1:3100/forge/" : "http://member.local:3100/forge/");
+          const linkRefused = linkMode === "unauthorized"
+            ? "unauthorized"
+            : (!ready && linkMode !== "spoofed" ? "unavailable" : undefined);
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              fields: {
+                nodeId: message.node,
+                enabled: current.enabled,
+                running: current.running,
+                role: current.role,
+                frozen: false,
+                recordName: isPrimary ? null : "Primary",
+                repositoriesReadable: current.running,
+                repositories: current.running
+                  ? [{
+                      name: isPrimary ? "owner/ragon" : "owner/ragon-mirror",
+                      private: !isPrimary,
+                      archived: false,
+                      mirror: !isPrimary,
+                      token: PLANTED_FORGE_TOKEN,
+                    }]
+                  : [],
+                backup: isPrimary
+                  ? {
+                      recorded: true,
+                      ok: true,
+                      at: 1_764_890_000,
+                      set: "forge-20261205-063000",
+                      sentTo: ["Member"],
+                      errorCode: null,
+                      latestHeld: null,
+                    }
+                  : {
+                      recorded: false,
+                      ok: null,
+                      at: null,
+                      set: null,
+                      sentTo: [],
+                      errorCode: null,
+                      latestHeld: "forge-20261204-063000",
+                    },
+                githubMirror: isPrimary
+                  ? { enabled: true, at: 1_764_900_000, ok: true, stopped: false, failedCount: 0, heldCount: 1, account: PLANTED_FORGE_PW }
+                  : null,
+                adminUrl,
+                ...(linkRefused ? { linkRefused } : {}),
+                ownerPassword: PLANTED_FORGE_PW,
+              },
+              once: { password: PLANTED_FORGE_PW },
+            },
+          });
+        }
+        if (message.action === "forge.storage") {
+          assert.deepEqual(message.inputs, {});
+          const isPrimary = message.node === PRIMARY;
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              fields: {
+                usage: isPrimary
+                  ? { repositories: 1_300_000_000, logs_artefacts: 120_000_000, dumps: 250_000_000, other: 60_000_000, total: 1_730_000_000 }
+                  : { repositories: 410_000_000, logs_artefacts: 15_000_000, dumps: 0, other: 25_000_000, total: 450_000_000 },
+                freeGb: isPrimary ? 210.5 : 325.0,
+                budgetGb: 10,
+                warnings: [`leaked-${PLANTED_FORGE_TOKEN}`],
+                backup: isPrimary
+                  ? {
+                      recorded: true,
+                      ok: true,
+                      at: 1_764_890_000,
+                      set: "forge-20261205-063000",
+                      sentTo: ["Member"],
+                      errorCode: null,
+                      latestHeld: null,
+                    }
+                  : {
+                      recorded: false,
+                      ok: null,
+                      at: null,
+                      set: null,
+                      sentTo: [],
+                      errorCode: null,
+                      latestHeld: "forge-20261204-063000",
+                    },
+              },
+            },
+          });
+        }
+        if (message.action === "forge.off") {
+          assert.equal(message.node, MEMBER);
+          const hash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
+          if (message.stepUp !== `forge-step-up:${MEMBER}:${hash}`) {
+            return { status: 428, body: { stepUp: "required", risk: "risky" } };
+          }
+          current.enabled = false;
+          current.running = false;
+          return { status: 202, body: { ok: true, job: "forge-off-job-01" } };
+        }
+        if (message.action === "forge.on") {
+          assert.equal(message.node, MEMBER);
+          current.enabled = true;
+          current.running = true;
+          return { status: 202, body: { ok: true, job: "forge-on-job-02" } };
+        }
+        throw new Error(`Unexpected Forge action ${message.action}`);
+      }
+      case "admin/cancel":
+        return ok({ ok: true });
+      default:
+        throw new Error(`Unexpected Admin message ${message.type}`);
+    }
+  };
+  return {
+    answer,
+    calls,
+    setLinkMode(mode) { linkMode = mode; },
+  };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`T15 Forge per-node card, link refusals, and queued jobs in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticForgeAdmin();
+    const openedUrls = [];
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerForgeAdmin", fixture.answer);
+      await page.exposeFunction("recordOpenedUrl", url => openedUrls.push(url));
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(host => {
+        window.ragonWindowType = host;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        const realOpen = window.open;
+        window.open = url => {
+          void window.recordOpenedUrl(String(url));
+          return null;
+        };
+        void realOpen;
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (host === "web" && message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+            return;
+          }
+          if (message.type === "account/state") {
+            return {
+              reachable: true, accounts: true, signedIn: true, user: "ana",
+              role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+            };
+          }
+          if (host === "electron" && message.type === "open/url") {
+            await window.recordOpenedUrl(message.url);
+            return message.url;
+          }
+          if (host === "electron" && message.type.startsWith("admin/")) return window.answerForgeAdmin(message);
+          throw new Error(`Unexpected host message ${message.type}`);
+        } };
+      }, host);
+
+      await page.goto(`${origin}/`);
+      const button = name => page.getByRole("button", { name, exact: true });
+      const dialog = page.getByRole("dialog");
+      const target = page.getByLabel("Target node");
+      await button("Admin").click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await button("Forge").click();
+
+      // Primary node shows record state, storage alarm, backup state, and clean primary link.
+      await page.getByRole("heading", { name: "Forge · Primary" }).waitFor();
+      await page.getByText("Forge of record").waitFor();
+      await page.getByText("owner/ragon (shared)").waitFor();
+      await page.getByText("1.73 GB (10 GB budget)").waitFor();
+      await page.getByText("Repositories use 1.3 GB, above the 1 GB alarm.").waitFor();
+      await page.getByText(/Succeeded · forge-20261205-063000/).waitFor();
+      const primaryLink = page.getByRole("link", { name: "Open Forge on Primary" });
+      assert.equal(await primaryLink.getAttribute("href"), "http://127.0.0.1:3100/forge/");
+      await primaryLink.click();
+      assert.deepEqual(openedUrls, ["http://127.0.0.1:3100/forge/"]);
+
+      // Member node shows distinct mirror state, held backup, and distinct member destination.
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Forge · Member" }).waitFor();
+      await page.getByText("Read-only mirror of Primary").waitFor();
+      await page.getByText("owner/ragon-mirror (private, mirror)").waitFor();
+      await page.getByText("450.0 MB (10 GB budget)").waitFor();
+      await page.getByText("Newest backup held here: forge-20261204-063000").waitFor();
+      const memberLink = page.getByRole("link", { name: "Open Forge on Member" });
+      assert.equal(await memberLink.getAttribute("href"), "http://member.local:3100/forge/");
+      await memberLink.click();
+      assert.deepEqual(openedUrls, ["http://127.0.0.1:3100/forge/", "http://member.local:3100/forge/"]);
+
+      // Risky `forge.off` uses confirmation + overlay 428 step-up + opens A19/A4 job drawer; stopped node refuses unavailable link.
+      await button("Turn off Forge").click();
+      await dialog.getByText("Stop Forge on Member and remove its network advertisement. Repository data stays on disk.").waitFor();
+      await dialog.getByRole("button", { name: "Turn off Forge on Member" }).click();
+      await dialog.getByText("This action needs your password again.").waitFor();
+      await dialog.getByLabel("Enter a sample password").fill("sample-forge-proof");
+      await dialog.getByRole("button", { name: "Turn off Forge on Member" }).click();
+      await dialog.getByRole("heading", { name: "forge.off on Member" }).waitFor();
+      await button("Close").click();
+      await page.getByText("Off · Stopped").waitFor();
+      await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
+      assert.equal(await page.getByRole("link", { name: "Open Forge on Member" }).count(), 0);
+
+      // `forge.on` starts job and brings Member Forge back online.
+      await button("Turn on Forge").click();
+      await dialog.getByRole("heading", { name: "forge.on on Member" }).waitFor();
+      await button("Close").click();
+      await page.getByText("On · Running").waitFor();
+
+      // Unauthorized destination and spoofed credential URL are both refused with no link rendered.
+      fixture.setLinkMode("unauthorized");
+      await target.selectOption(PRIMARY);
+      await page.getByText("This session is not authorized to open Forge admin pages.").waitFor();
+      assert.equal(await page.getByRole("link", { name: "Open Forge on Primary" }).count(), 0);
+
+      fixture.setLinkMode("spoofed");
+      await target.selectOption(MEMBER);
+      await page.getByText("Forge admin pages are unavailable on this node.").waitFor();
+      assert.equal(await page.getByRole("link", { name: "Open Forge on Member" }).count(), 0);
+
+      // Non-Linux member shows platform refusal and disables lifecycle buttons.
+      await target.selectOption(MAC_MEMBER);
+      await page.getByText("This action is only supported on Linux (this node runs macOS).").waitFor();
+      assert.equal(await button("Turn on Forge").isDisabled(), true);
+      assert.equal(await button("Turn off Forge").isDisabled(), true);
+
+      // forge.password control is absent and zero planted credentials appear in the DOM.
+      assert.equal(await page.getByText(/forge\.password/i).count(), 0);
+      const html = await page.content();
+      for (const secret of [PLANTED_FORGE_PW, PLANTED_FORGE_TOKEN, "sample-forge-proof", "evil.example"]) {
+        assert.equal(html.includes(secret), false, `leaked ${secret}`);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}

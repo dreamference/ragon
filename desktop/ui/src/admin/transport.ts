@@ -2,6 +2,7 @@ import type { AccountState } from "../account";
 import { en, type Area } from "./english";
 import { helpEn } from "./help/helpText";
 import { mockAudit, type AuditQuery } from "./pages/audit/auditSource";
+import { forgeText } from "./pages/forge/english";
 import { mockLabs, type LabsSource } from "./pages/labs/labsSource";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
@@ -75,6 +76,10 @@ helpEn.actionHelp["quiet-hours.set"] ??= en.quietSetHelp;
 helpEn.fieldHelp["quiet-hours.set.node"] ??= en.quietNodeHelp;
 helpEn.fieldHelp["quiet-hours.set.from"] ??= en.quietFromHelp;
 helpEn.fieldHelp["quiet-hours.set.to"] ??= en.quietToHelp;
+helpEn.actionHelp["forge.status"] ??= forgeText.statusHelp;
+helpEn.actionHelp["forge.storage"] ??= forgeText.storageHelp;
+helpEn.actionHelp["forge.on"] ??= forgeText.onHelp;
+helpEn.actionHelp["forge.off"] ??= forgeText.offHelp;
 
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -102,6 +107,14 @@ const actions: Action[] = [
     inputs: { node: { label: en.node, kind: "pick:node.list" }, from: { label: en.quietFrom, kind: "time" }, to: { label: en.quietTo, kind: "time" } },
     effect: (node, inputs) => en.quietEffect(node, String(inputs.from || ""), String(inputs.to || "")),
     command: () => "ragon-admin status" },
+  { id: "forge.status", area: "forge", label: en.forgeStatus, risk: "read", inputs: {},
+    effect: node => en.page(en.forgeStatus, node), command: () => "ragon-admin forge status" },
+  { id: "forge.storage", area: "forge", label: en.forgeStorage, risk: "read", inputs: {},
+    effect: node => en.page(en.forgeStorage, node), command: () => "" },
+  { id: "forge.on", area: "forge", label: forgeText.turnOn, risk: "change", inputs: {},
+    effect: forgeText.turnOnEffect, command: () => "ragon-admin forge on" },
+  { id: "forge.off", area: "forge", label: forgeText.turnOff, risk: "risky", inputs: {},
+    effect: forgeText.turnOffEffect, command: () => "ragon-admin forge off" },
 ];
 
 export interface MockEnergyNode {
@@ -109,9 +122,22 @@ export interface MockEnergyNode {
   telemetryUnavailable?: boolean;
 }
 
+export interface MockForgeNode {
+  enabled?: boolean;
+  running?: boolean;
+  role?: "record" | "mirror" | null;
+  adminUrl?: string | null;
+  linkRefused?: "unauthorized" | "unavailable";
+  platformRefusal?: string;
+}
+
 // One in-memory primary per signed-in shell. No IPC, HTTP, storage or process execution.
 // `overlay` stands in for the primary's own arrival-interface check: a risky action then needs step-up too.
-export function mockPrimary(options: { overlay?: boolean; energy?: Record<string, MockEnergyNode> } = {}): AdminTransport {
+export function mockPrimary(options: {
+  overlay?: boolean;
+  energy?: Record<string, MockEnergyNode>;
+  forge?: Record<string, MockForgeNode>;
+} = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
   const proofs = new Map<string, string>();
@@ -128,6 +154,73 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
   }));
   const serverPorts = new Map(nodes.map((node, index) => [node.id, 8000 + index]));
   const labs = new Map<string, LabsSource>(nodes.map(node => [node.id, mockLabs()]));
+  const forgeState = new Map(nodes.map(node => {
+    const initial = options.forge?.[node.id];
+    const isPrimary = node.id === nodes[0].id;
+    return [node.id, {
+      enabled: initial?.enabled ?? true,
+      running: initial?.running ?? true,
+      role: initial?.role !== undefined ? initial.role : (isPrimary ? "record" as const : "mirror" as const),
+      adminUrl: initial?.adminUrl,
+      linkRefused: initial?.linkRefused,
+      platformRefusal: initial?.platformRefusal,
+    }];
+  }));
+  const forgeStatusFields = (nodeId: string): Record<string, unknown> => {
+    const state = forgeState.get(nodeId)!;
+    const isPrimary = nodeId === nodes[0].id;
+    const ready = state.enabled && state.running && state.role !== null;
+    const refusal = state.linkRefused ?? (options.overlay ? "unauthorized" : ready ? undefined : "unavailable");
+    const defaultUrl = isPrimary ? "http://127.0.0.1:3100/forge/" : "http://member.local:3100/forge/";
+    return {
+      nodeId,
+      enabled: state.enabled,
+      running: state.running,
+      role: state.role,
+      frozen: false,
+      recordName: state.role === "mirror" ? en.primary : null,
+      repositoriesReadable: state.running,
+      repositories: state.running
+        ? [{ name: "owner/sample-repo", private: false, archived: false, mirror: state.role === "mirror" }]
+        : [],
+      backup: isPrimary
+        ? {
+            recorded: true,
+            ok: true,
+            at: sampleDay - 3600,
+            set: "forge-20261204-063000",
+            sentTo: ["member"],
+            errorCode: null,
+            latestHeld: null,
+          }
+        : {
+            recorded: false,
+            ok: null,
+            at: null,
+            set: null,
+            sentTo: [],
+            errorCode: null,
+            latestHeld: "forge-20261204-063000",
+          },
+      githubMirror: state.role === "record"
+        ? { enabled: true, at: sampleDay - 600, ok: true, stopped: false, failedCount: 0, heldCount: 0 }
+        : null,
+      adminUrl: refusal ? null : (state.adminUrl !== undefined ? state.adminUrl : defaultUrl),
+      ...(refusal ? { linkRefused: refusal } : {}),
+    };
+  };
+  const forgeStorageFields = (nodeId: string): Record<string, unknown> => {
+    const isPrimary = nodeId === nodes[0].id;
+    return {
+      usage: isPrimary
+        ? { repositories: 420_000_000, logs_artefacts: 80_000_000, dumps: 150_000_000, other: 50_000_000, total: 700_000_000 }
+        : { repositories: 410_000_000, logs_artefacts: 10_000_000, dumps: 0, other: 30_000_000, total: 450_000_000 },
+      freeGb: isPrimary ? 240 : 310,
+      budgetGb: 10,
+      warnings: [],
+      backup: forgeStatusFields(nodeId).backup,
+    };
+  };
   return {
     nodes, primary: nodes[0].id, preview: true,
     catalogue: node => node === nodes[0].id ? actions :
@@ -211,6 +304,26 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
         jobs.push(job);
         return { summary: en.started, job: job.id };
       }
+      if (action.id === "forge.status" || action.id === "forge.storage") {
+        const forge = forgeState.get(request.node)!;
+        if (forge.platformRefusal) return { ok: false, greyed: true, summary: forge.platformRefusal };
+        return {
+          ok: true,
+          summary: action.label,
+          fields: action.id === "forge.status" ? forgeStatusFields(request.node) : forgeStorageFields(request.node),
+        };
+      }
+      if (action.id === "forge.on" || action.id === "forge.off") {
+        const forge = forgeState.get(request.node)!;
+        if (forge.platformRefusal) return { ok: false, greyed: true, summary: forge.platformRefusal };
+        const nextOn = action.id === "forge.on";
+        forge.enabled = nextOn;
+        forge.running = nextOn;
+        if (nextOn && forge.role === null) forge.role = request.node === nodes[0].id ? "record" : "mirror";
+        const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [] };
+        jobs.push(job);
+        return { summary: en.started, job: job.id };
+      }
       const node = nodes.find(item => item.id === request.node)!;
       return { summary: en.page(en[node.state], node.name) };
     },
@@ -225,6 +338,8 @@ export function mockPrimary(options: { overlay?: boolean; energy?: Record<string
       }
       if (action === "server.logs") return { events: ["start"] };
       if (action === "labs.list") return { switches: await nodeLabs.list() };
+      if (action === "forge.status") return forgeStatusFields(node);
+      if (action === "forge.storage") return forgeStorageFields(node);
       const source = mockAudit();
       const from = typeof args.from === "string" ? args.from : "";
       const to = typeof args.to === "string" ? args.to : "";
