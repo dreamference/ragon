@@ -27,8 +27,8 @@ from dreamference.runner.safe_git import SafeGit
 BUNDLE_ROOT: Final[str] = str(Path("~/.cache/dreamference/fleet").expanduser())
 
 # The binaries a node needs, as the release names them; the first two are required. The optional
-# ones are `install.sh`'s list on Linux: the local file index and the Signal bridge's
-# daemon; a bundle without them would leave a node with neither.
+# ones are `install.sh`'s list on Linux: the local file index, the Signal bridge's daemon,
+# delegation and the automations runner; a bundle without them would leave a node missing siblings.
 REQUIRED_BINARIES: Final[tuple[str, ...]] = ("ragon", "codex-code-mode-host")
 OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-search",
@@ -37,6 +37,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-docs",
     "ragon-signal",
     "ragon-delegate",
+    "ragon-automation-run-one",
 )
 
 # The default `--from`: this machine's own build (or, on a release install, its release).
@@ -114,13 +115,12 @@ class FleetBundle:
                 f"❌ {', '.join(missing)} not installed here; run `ragon-admin codex build` first."
             )
             return None
-        digest = cls._digest(
-            [
-                binaries / name
-                for name in (*REQUIRED_BINARIES, *OPTIONAL_BINARIES)
-                if (binaries / name).is_file()
-            ]
-        )
+        present = [
+            binaries / name
+            for name in (*REQUIRED_BINARIES, *OPTIONAL_BINARIES)
+            if (binaries / name).is_file()
+        ]
+        digest = cls._digest(present)
         checkout = Path(REPO_ROOT)
         fit_source = checkout / "scripts" / "fit" / FIT_SCRIPT
         if not fit_source.is_file():
@@ -131,6 +131,7 @@ class FleetBundle:
         bundle = Path(BUNDLE_ROOT) / f"bundle-this-{digest[:12]}"
         if (
             (bundle / f"ragon-{target}.sha256sums").is_file()
+            and all((bundle / f"{path.name}-{target}.gz").is_file() for path in present)
             and any(bundle.glob("dreamference-*.whl"))
             and (bundle / "install.sh").is_file()
             and (bundle / FIT_SCRIPT).is_file()
@@ -272,6 +273,14 @@ class FleetBundle:
             return False
         # This is a completeness check. The provisioner authenticates the manifest and assets.
         manifest = (bundle / "SHA256SUMS").read_bytes()
+        target_sums = (bundle / f"ragon-{target}.sha256sums").read_bytes()
+        runner_asset = f"ragon-automation-run-one-{target}.gz"
+        runner_pattern = rb"^\S+[ \t]+\*?" + re.escape(runner_asset.encode()) + rb"[ \t]*\r?$"
+        if (
+            re.search(runner_pattern, manifest, re.MULTILINE) is not None
+            or re.search(runner_pattern, target_sums, re.MULTILINE) is not None
+        ) and not (bundle / runner_asset).is_file():
+            return False
         fit_listed = re.search(rb"^\S+[ \t]+\*?fit\.sh[ \t]*\r?$", manifest, re.MULTILINE)
         return fit_listed is None or (bundle / FIT_SCRIPT).is_file()
 
