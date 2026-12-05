@@ -124,6 +124,8 @@ pub struct Server {
     pub forge: crate::forge::ForgeProxy,
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
+    #[cfg(target_os = "linux")]
+    monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
     pub login: Arc<crate::web_login::Login>,
     /// Admin mode's routes: the change lock, presence, nonces and the parts other rows fill in (admin/).
@@ -180,6 +182,8 @@ impl Server {
             live: Mutex::new(None),
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
+            #[cfg(target_os = "linux")]
+            monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
             admin: crate::admin::Admin::new(),
             config,
@@ -491,7 +495,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/telegram/pending-pairs/approve", post(telegram_pending_pairs_approve))
         .route("/api/telegram/pending-pairs/decline", post(telegram_pending_pairs_decline))
         .route("/api/monitor/status", get(monitor_json))
-        .route("/api/monitor/notices", get(monitor_notices))
+        .route("/api/monitor/notices", any(monitor_notices))
         .route("/status", get(monitor_page))
         .route("/api/forge", get(forge_status))
         .route("/forge", any(forge_proxy))
@@ -535,6 +539,11 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     if !server.addresses.host_ok(header_str(headers, header::HOST)) {
         return secured(text(StatusCode::MISDIRECTED_REQUEST, "This server does not answer to that name.\n"));
     }
+    let path = request.uri().path();
+    // The notices route checks its Bearer binding before the method. Cookies carry no authority here.
+    if path == "/api/monitor/notices" {
+        return secured(next.run(request).await);
+    }
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
     // on every route and on a path that does not exist, so a new route is covered without a check
@@ -556,10 +565,6 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     let admin_path = request.uri().path().starts_with("/api/admin/");
     if (upgrade || changes) && !admin_path && !server.addresses.origin_ok(header_str(headers, header::ORIGIN)) {
         return secured(text(StatusCode::FORBIDDEN, "Requests from other sites are refused.\n"));
-    }
-    let path = request.uri().path();
-    if path == "/api/monitor/notices" {
-        return secured(next.run(request).await);
     }
     // A signed-in user's JWT opens the socket and the voice upload as a Bearer (AUTH §5.9, §14.4),
     // beside the cookies; it is checked with the accounts service.
@@ -712,14 +717,17 @@ async fn monitor_json(State(server): State<Arc<Server>>) -> Response {
 }
 
 /// The bound admin's outbox after an exclusive delivery id, independent of sync.
-async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
+async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, method: Method, uri: axum::http::Uri) -> Response {
     let identity = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !same_owner_token(&server, token) => server.verify_served(token).await,
+        Some(token) if !same_owner_token(&server, token) => server.login.verify(token).await,
         _ => None,
     };
     let Some(identity) = identity.filter(|identity| server.policy.monitor_notices.permits(uri.path(), identity)) else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "an admin phone bridge's binding key is needed" }));
     };
+    if !matches!(method, Method::GET | Method::HEAD) {
+        return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET, HEAD")]).into_response();
+    }
     let Ok(Query(query)) = Query::<Vec<(String, String)>>::try_from_uri(&uri) else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid query" }));
     };
@@ -732,22 +740,32 @@ async fn monitor_notices(State(server): State<Arc<Server>>, headers: HeaderMap, 
     let Some(after) = after else {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "after must be a non-negative delivery id" }));
     };
+    read_monitor_notices(&server, after, identity.user_id).await
+}
+
+#[cfg(target_os = "linux")]
+async fn read_monitor_notices(server: &Server, after: i64, recipient: String) -> Response {
     let Some(path) = server.config.monitor_store.clone() else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "no node monitor store" }));
     };
     // A stalled SQLite read must leave room for the rest of the web server.
-    static READ_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let Ok(permit) = READ_SLOT.try_acquire() else {
+    let permit = tokio::time::timeout(std::time::Duration::from_millis(250), server.monitor_notice_reads.clone().acquire_owned()).await;
+    let Ok(Ok(permit)) = permit else {
         return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the monitor outbox is busy" }));
     };
     let read = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        ragon_node_monitor::store::Store::read_recipient_notices(&path, after, &identity.user_id)
+        ragon_node_monitor::store::Store::read_recipient_notices(&path, after, &recipient)
     });
     match read.await {
         Ok(Ok(batch)) => json_response(StatusCode::OK, json!(batch)),
         _ => json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the monitor outbox is unavailable" })),
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn read_monitor_notices(_server: &Server, _after: i64, _recipient: String) -> Response {
+    json_response(StatusCode::NOT_FOUND, json!({ "error": "no node monitor store" }))
 }
 
 /// The same, as a page.
