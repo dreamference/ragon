@@ -1202,7 +1202,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn bundle_file_cli_never_runs_trust_or_vpn_commands() {
         use std::os::unix::fs::PermissionsExt;
         const CHILD: &str = "RAGON_TEST_FILE_JOIN";
@@ -1233,7 +1233,7 @@ mod tests {
         assert!(!home.join("unexpected-command").exists());
     }
 
-    #[tokio::test]
+    #[test]
     async fn only_a_code_join_can_enrol_a_new_node() {
         let home = tempfile::tempdir().unwrap();
         let mut bundle = parse_bundle(&bundle_text(), NODE_ID, false).unwrap();
