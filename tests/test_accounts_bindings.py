@@ -269,3 +269,158 @@ def test_profile_denies_binding_revoked_after_caller_lookup(oauth, store, world,
     status, _, profile = call(oauth, "GET", "/ragon/v1/users/me", key)
     assert status == 200
     assert profile["binding_verified"] is False
+
+
+def test_legacy_binding_unbind_retires_credential_and_audits_revoke(store, tmp_path):
+    audit = []
+    store.audit_sink = audit.append
+    owner = store.create_user("legacy-owner", "")
+    other = store.create_user("legacy-other", "")
+    owner_key = store.mint_key(owner["username"], "setup")
+    other_key = store.mint_key(other["username"], "setup")
+    kind, identity = "signal", "legacy-unbind"
+    name = AccountsBindings.key_name(kind, identity)
+    legacy = store.mint_key(owner["username"], name)
+    store.db.execute("INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, identity, owner["user_id"]))
+    store.db.commit()
+
+    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = AccountsOauth(store, signer)
+    me = "/ragon/v1/users/me"
+    binding_id = AccountsBindings.binding_id(kind, identity)
+
+    assert store.verify_key(legacy)["user_id"] == owner["user_id"]
+    assert call(oauth, "GET", me, legacy)[2]["binding_verified"] is False
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{binding_id}", other_key)[0] == 404
+    assert store.verify_key(legacy)["user_id"] == owner["user_id"]
+
+    audit.clear()
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{binding_id}", owner_key) == (
+        200,
+        {},
+        {"deleted": True},
+    )
+    assert call(oauth, "GET", "/ragon/v1/bindings", owner_key)[2]["bindings"] == []
+    assert store.verify_key(legacy) is None
+    assert call(oauth, "GET", me, legacy)[0] == 401
+    assert audit == [
+        f"user={owner['username']} event=revoke client=admin result=ok",
+        f"user={owner['username']} event=unpair client={kind} result=ok",
+    ]
+
+
+def test_legacy_binding_rebind_retires_old_credential_with_rollback_safety(store, tmp_path):
+    audit = []
+    store.audit_sink = audit.append
+    first = store.create_user("legacy-first", "")
+    second = store.create_user("legacy-second", "")
+    first_key = store.mint_key(first["username"], "setup")
+    second_key = store.mint_key(second["username"], "setup")
+    kind, identity = "telegram", "legacy-move"
+    name = AccountsBindings.key_name(kind, identity)
+    legacy = store.mint_key(first["username"], name)
+    same_identity = "legacy-same"
+    same_legacy = store.mint_key(first["username"], AccountsBindings.key_name(kind, same_identity))
+    store.db.execute("INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, identity, first["user_id"]))
+    store.db.execute(
+        "INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, same_identity, first["user_id"])
+    )
+    store.db.commit()
+
+    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = AccountsOauth(store, signer)
+    service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
+    me = "/ragon/v1/users/me"
+    redeem = "/ragon/v1/bindings/redeem"
+
+    assert store.verify_key(legacy)["user_id"] == first["user_id"]
+    collision = store.mint_key(second["username"], name)
+    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second_key, {"chat_kind": kind})
+    fields = {"code": code["code"], "chat_kind": kind, "chat_identity": identity}
+
+    audit.clear()
+    assert call(oauth, "POST", redeem, service, fields)[0] == 400
+    assert not any("event=revoke " in line for line in audit)
+    assert store.verify_key(legacy)["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, legacy)[2]["binding_verified"] is False
+    assert call(oauth, "GET", me, collision)[2]["binding_verified"] is False
+
+    store.revoke_key(second["username"], name)
+    audit.clear()
+    status, _, issued = call(oauth, "POST", redeem, service, fields)
+    assert status == 200
+    assert f"user={first['username']} event=revoke client=admin result=ok" in audit
+    assert store.verify_key(legacy) is None
+    assert call(oauth, "GET", me, legacy)[0] == 401
+    profile = call(oauth, "GET", me, issued["key"])[2]
+    assert (profile["user_id"], profile["binding_verified"]) == (second["user_id"], True)
+
+    reissued = pair(oauth, first_key, service, kind=kind, identity=same_identity)[2]["key"]
+    assert store.verify_key(same_legacy) is None
+    assert call(oauth, "GET", me, same_legacy)[0] == 401
+    assert call(oauth, "GET", me, reissued)[2]["binding_verified"] is True
+
+
+def test_ordinary_same_name_keys_survive_unbind_and_cross_account_rebind(store, tmp_path):
+    first = store.create_user("ordinary-first", "pw-ordinary-1")
+    second = store.create_user("ordinary-second", "pw-ordinary-2")
+    first_key = store.mint_key(first["username"], "setup")
+    second_key = store.mint_key(second["username"], "setup")
+    kind = "signal"
+    resolved_chat, self_chat, admin_chat = "chat-resolved", "chat-self", "chat-admin"
+    resolved_name = AccountsBindings.key_name(kind, resolved_chat)
+    legacy = store.mint_key(first["username"], resolved_name)
+    store.db.execute(
+        "INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, resolved_chat, first["user_id"])
+    )
+    store.db.commit()
+
+    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = AccountsOauth(store, signer)
+    service = call(oauth, "POST", "/ragon/v1/nodes", fields={"node_id": NODE})[2]["key"]
+    me = "/ragon/v1/users/me"
+
+    # 1. Post-provenance binding whose bridge key was revoked, then replaced by ordinary key.
+    tracked_chat = "chat-tracked"
+    tracked_name = AccountsBindings.key_name(kind, tracked_chat)
+    pair(oauth, first_key, service, kind=kind, identity=tracked_chat)
+    store.revoke_key(first["username"], tracked_name)
+    tracked_ordinary = store.mint_key(first["username"], tracked_name)
+    moved = pair(oauth, second_key, service, kind=kind, identity=tracked_chat)[2]["key"]
+    assert store.verify_key(tracked_ordinary)["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, tracked_ordinary)[2]["binding_verified"] is False
+    assert call(oauth, "GET", me, moved)[2]["binding_verified"] is True
+
+    # 2. Legacy binding whose key was explicitly revoked before ordinary same-name key mint.
+    store.revoke_key(first["username"], resolved_name)
+    assert store.verify_key(legacy) is None
+    resolved_ordinary = store.mint_key(first["username"], resolved_name)
+    moved_legacy = pair(oauth, second_key, service, kind=kind, identity=resolved_chat)[2]["key"]
+    assert store.verify_key(resolved_ordinary)["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, resolved_ordinary)[2]["binding_verified"] is False
+    assert call(oauth, "GET", me, moved_legacy)[2]["binding_verified"] is True
+
+    # 3. User self-service key minted via /users/me/keys alongside an untracked binding row.
+    self_name = AccountsBindings.key_name(kind, self_chat)
+    _, _, minted = call(oauth, "POST", "/ragon/v1/users/me/keys", first_key, {"name": self_name})
+    with store.db:
+        store.db.execute(
+            "INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, self_chat, first["user_id"])
+        )
+    self_id = AccountsBindings.binding_id(kind, self_chat)
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{self_id}", first_key)[0] == 200
+    assert store.verify_key(minted["key"])["user_id"] == first["user_id"]
+    assert call(oauth, "GET", me, minted["key"])[2]["binding_verified"] is False
+
+    # 4. Scoped admin key sharing the display name alongside an untracked binding row.
+    _, sid = store.open_session(first["username"], "app_EMoamEEZ73f0CkXaXp7hrann", "box")
+    scoped = store.mint_admin_key(
+        first["user_id"], sid, AccountsBindings.key_name(kind, admin_chat), 3600
+    )
+    with store.db:
+        store.db.execute(
+            "INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, admin_chat, first["user_id"])
+        )
+    admin_id = AccountsBindings.binding_id(kind, admin_chat)
+    assert call(oauth, "DELETE", f"/ragon/v1/bindings/{admin_id}", first_key)[0] == 200
+    assert store.verify_key(scoped, allow_admin=True)["user_id"] == first["user_id"]
