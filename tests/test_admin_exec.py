@@ -1918,6 +1918,7 @@ def test_forge_structured_reads_scrub_secrets_and_preserve_password_and_platform
         "admin-password": "forge-admin-secret-value-222",
         "admin-token": "a" * 40,
         "mirror-token": "b" * 40,
+        "record-mirror-token": "c" * 40,
         "oauth-client-secret": "forge-oauth-secret-value-333",
     }
     for name, secret in planted.items():
