@@ -28,8 +28,10 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -119,6 +121,37 @@ pub fn optional_commands() -> [&'static str; 6] {
 /// Whether an optional command is linked into `~/.local/bin` beside `ragon`.
 pub fn linked_onto_path(name: &str) -> bool {
     !matches!(name, SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND)
+}
+
+/// Lock file inside the shared binary installation directory serializing explicit updates and
+/// startup runner repairs across processes and `CODEX_HOME` stores.
+pub const DESTINATION_LOCK_FILE: &str = ".install.lock";
+
+/// Outcome of checking and (when stamped and online) repairing the Linux sibling runner
+/// `ragon-automation-run-one` before starting the automations scheduler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerRepairStatus {
+    /// Not on Linux: the standalone Linux sibling runner is not required here.
+    NotRequired,
+    /// `ragon-automation-run-one` was already present beside the launcher executable.
+    Ready,
+    /// `ragon-automation-run-one` was missing, fetched from the matching signed release, verified,
+    /// and atomically installed beside the launcher executable.
+    Repaired,
+    /// `ragon-automation-run-one` is required on Linux and remains absent beside the launcher.
+    Missing { reason: String },
+}
+
+impl RunnerRepairStatus {
+    /// Whether the scheduler may enter its run-admission loop.
+    pub fn can_admit_runs(&self) -> bool {
+        matches!(self, Self::NotRequired | Self::Ready | Self::Repaired)
+    }
+}
+
+/// Advisory lock held on [`DESTINATION_LOCK_FILE`] inside an installation directory.
+pub struct DestinationLock {
+    _file: std::fs::File,
 }
 
 /// Whether the Linux automations runner is missing beside `ragon` in `install_dir`.
@@ -677,9 +710,16 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
     }
+    // Fail before downloading release archives when the destination lock cannot be acquired.
+    if binaries_due {
+        if let Err(error) = acquire_destination_lock_async(install_dir).await {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(error);
+        }
+    }
     // The release's binaries, downloaded and checked once, for the client and for the node.
     let binaries = if binaries_due || node.is_some() {
-        match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name), host_asset).await {
+        match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name.clone()), host_asset).await {
             Ok(binaries) => binaries,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&work);
@@ -706,7 +746,7 @@ pub async fn run() -> anyhow::Result<()> {
         finish_app(staged_app, &work, tag)?;
         return node_result;
     }
-    if let Err(error) = install_binaries(install_dir, binaries) {
+    if let Err(error) = install_binaries_async(install_dir, &exe_name, latest, binaries).await {
         let _ = std::fs::remove_dir_all(&work);
         return Err(error);
     }
@@ -811,8 +851,41 @@ where
     Ok(binaries)
 }
 
-/// Swaps the fetched binaries into the client's folder and links new commands onto the PATH.
+/// Swaps the fetched binaries into the client's folder under the destination lock and links new
+/// commands onto the PATH.
 fn install_binaries(install_dir: &Path, binaries: Vec<(String, Vec<u8>)>) -> anyhow::Result<()> {
+    let _lock = acquire_destination_lock(install_dir)?;
+    install_binaries_locked(install_dir, binaries)
+}
+
+async fn install_binaries_async(
+    install_dir: &Path,
+    launcher_name: &str,
+    latest: &str,
+    binaries: Vec<(String, Vec<u8>)>,
+) -> anyhow::Result<()> {
+    let dir = install_dir.to_path_buf();
+    let launcher = launcher_name.to_string();
+    let latest_version = latest.to_string();
+    run_blocking("binary installation worker failed", move || {
+        let _lock = acquire_destination_lock(&dir)?;
+        if let Ok(installed) = installed_launcher_version(&dir, &launcher)
+            && decide(Some(&installed), &latest_version) == Decision::NewerThanRelease
+        {
+            bail!(
+                "installed launcher at {} is now {installed}, newer than {latest_version}; refusing to overwrite it",
+                dir.join(&launcher).display()
+            );
+        }
+        install_binaries_locked(&dir, binaries)
+    })
+    .await
+}
+
+fn install_binaries_locked(
+    install_dir: &Path,
+    binaries: Vec<(String, Vec<u8>)>,
+) -> anyhow::Result<()> {
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
         if optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
@@ -926,75 +999,295 @@ where
 /// when an earlier release's updater (`v0.9.9.2` and older) replaced `ragon` from a signed release
 /// without fetching the new sibling runner.
 ///
-/// Does nothing when the runner is already present, when this binary has no release version stamp
-/// (a source or test build), on non-Linux targets, or at `/airgapped on` (§4.10).
-pub async fn reconcile_missing_runner(codex_home: &Path) {
+/// Returns an explicit [`RunnerRepairStatus`] so callers never enter the scheduler admission loop
+/// while the required Linux sibling binary is still absent.
+pub async fn reconcile_missing_runner(_codex_home: &Path) -> RunnerRepairStatus {
     if !cfg!(target_os = "linux") {
-        return;
+        return RunnerRepairStatus::NotRequired;
     }
-    let Some(current_version) = RAGON_VERSION else {
-        return;
+    let (install_dir, launcher_name) = match resolve_launcher_exe() {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let reason = format!("{error:#}");
+            eprintln!("⚠️  could not resolve launcher path for {AUTOMATIONS_RUNNER_COMMAND}: {reason}");
+            return RunnerRepairStatus::Missing { reason };
+        }
     };
-    let Ok(exe) = std::env::current_exe().and_then(|path| path.canonicalize()) else {
-        return;
+    reconcile_missing_runner_with(
+        &install_dir,
+        &launcher_name,
+        RAGON_VERSION,
+        || crate::airgapped::resolve(None).level == ragon_airgapped::Level::On,
+        |dir, name, version| {
+            let dir = dir.to_path_buf();
+            let name = name.to_string();
+            let version = version.to_string();
+            async move { fetch_and_install_missing_runner(&dir, &name, &version).await }
+        },
+    )
+    .await
+}
+
+fn resolve_launcher_exe() -> anyhow::Result<(PathBuf, String)> {
+    let raw = std::env::current_exe().context("could not resolve current executable")?;
+    let resolved = match raw.canonicalize() {
+        Ok(canon) => canon,
+        Err(err) => {
+            #[cfg(target_os = "linux")]
+            if let Some(stripped) = raw
+                .to_str()
+                .and_then(|s| s.strip_suffix(" (deleted)"))
+                .map(PathBuf::from)
+                && let Some(parent) = stripped.parent()
+                && let Ok(canon_parent) = parent.canonicalize()
+                && let Some(name) = stripped.file_name()
+            {
+                canon_parent.join(name)
+            } else {
+                return Err(err).context("could not canonicalize current executable");
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(err).context("could not canonicalize current executable");
+        }
     };
-    let Some(install_dir) = exe.parent() else {
-        return;
-    };
+    let dir = resolved
+        .parent()
+        .context("the running executable has no parent directory")?
+        .to_path_buf();
+    let name = resolved
+        .file_name()
+        .context("the running executable has no file name")?
+        .to_string_lossy()
+        .into_owned();
+    Ok((dir, name))
+}
+
+async fn reconcile_missing_runner_with<A, F, Fut>(
+    install_dir: &Path,
+    launcher_name: &str,
+    current_version: Option<&str>,
+    is_airgapped: A,
+    installer: F,
+) -> RunnerRepairStatus
+where
+    A: FnOnce() -> bool,
+    F: FnOnce(&Path, &str, &str) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<bool>>,
+{
+    if !cfg!(target_os = "linux") {
+        return RunnerRepairStatus::NotRequired;
+    }
     if !runner_missing_beside(install_dir) {
-        return;
+        return RunnerRepairStatus::Ready;
     }
-    if crate::airgapped::resolve(None).level == ragon_airgapped::Level::On {
-        eprintln!(
-            "⚠️  {AUTOMATIONS_RUNNER_COMMAND} is missing beside {} and /airgapped is on; \
-             install from a release bundle (`install.sh --from <dir>`) before running automations.",
-            exe.display()
+    let exe_display = install_dir.join(launcher_name);
+    let Some(current_version) = current_version else {
+        let reason = format!(
+            "{AUTOMATIONS_RUNNER_COMMAND} is missing beside unstamped build {}; run `ragon-admin codex build` or install a complete bundle",
+            exe_display.display()
         );
-        return;
-    }
-    let lock_home = codex_home.to_path_buf();
-    let _lock = tokio::task::spawn_blocking(move || acquire_reconcile_lock(&lock_home))
-        .await
-        .ok()
-        .flatten();
-    if !runner_missing_beside(install_dir) {
-        return;
-    }
-    if let Err(error) = fetch_and_install_missing_runner(install_dir, current_version).await {
-        eprintln!(
-            "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {error:#}"
+        eprintln!("⚠️  {reason}");
+        return RunnerRepairStatus::Missing { reason };
+    };
+    if is_airgapped() {
+        let reason = format!(
+            "{AUTOMATIONS_RUNNER_COMMAND} is missing beside {} and /airgapped is on; install from a release bundle (`install.sh --from <dir>`) before running automations",
+            exe_display.display()
         );
+        eprintln!("⚠️  {reason}.");
+        return RunnerRepairStatus::Missing { reason };
+    }
+    let preflight_dir = install_dir.to_path_buf();
+    let preflight_launcher = launcher_name.to_string();
+    let preflight_version = current_version.to_string();
+    let preflight = run_blocking("runner repair lock preflight failed", move || {
+        let _lock = acquire_destination_lock(&preflight_dir)?;
+        if !runner_missing_beside(&preflight_dir) {
+            return Ok(false);
+        }
+        ensure_installed_launcher_matches(&preflight_dir, &preflight_launcher, &preflight_version)?;
+        Ok(true)
+    })
+    .await;
+    match preflight {
+        Ok(false) => return RunnerRepairStatus::Ready,
+        Ok(true) => {}
+        Err(error) => {
+            let reason = format!("{error:#}");
+            eprintln!(
+                "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {reason}"
+            );
+            return RunnerRepairStatus::Missing { reason };
+        }
+    }
+    match installer(install_dir, launcher_name, current_version).await {
+        Ok(true) if !runner_missing_beside(install_dir) => RunnerRepairStatus::Repaired,
+        Ok(_) if !runner_missing_beside(install_dir) => RunnerRepairStatus::Ready,
+        Ok(_) => {
+            let reason = format!(
+                "release v{} does not carry {AUTOMATIONS_RUNNER_COMMAND} for this target",
+                current_version.trim_start_matches('v')
+            );
+            eprintln!(
+                "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {reason}"
+            );
+            RunnerRepairStatus::Missing { reason }
+        }
+        Err(error) => {
+            let reason = format!("{error:#}");
+            eprintln!(
+                "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {reason}"
+            );
+            RunnerRepairStatus::Missing { reason }
+        }
     }
 }
 
 #[cfg(unix)]
-fn acquire_reconcile_lock(codex_home: &Path) -> Option<std::fs::File> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+pub fn acquire_destination_lock(install_dir: &Path) -> anyhow::Result<DestinationLock> {
+    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
-    let dir = codex_home.join("ragon-automations");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+
+    let lock_dir = install_dir
+        .canonicalize()
+        .unwrap_or_else(|_| install_dir.to_path_buf());
+    let lock_path = lock_dir.join(DESTINATION_LOCK_FILE);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open(dir.join(".reconcile.lock"))
-        .ok()?;
-    // SAFETY: `flock` on a descriptor owned by `file`; released when `file` drops.
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+        .open(&lock_path)
+        .with_context(|| format!("could not open destination lock {}", lock_path.display()))?;
+    loop {
+        // SAFETY: `file` owns a live descriptor; the advisory flock releases when `_file` drops.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc == 0 {
+            return Ok(DestinationLock { _file: file });
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(error)
+            .with_context(|| format!("could not acquire destination lock {}", lock_path.display()));
+    }
 }
 
 #[cfg(not(unix))]
-fn acquire_reconcile_lock(_codex_home: &Path) -> Option<std::fs::File> {
-    None
+pub fn acquire_destination_lock(install_dir: &Path) -> anyhow::Result<DestinationLock> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    let lock_dir = install_dir
+        .canonicalize()
+        .unwrap_or_else(|_| install_dir.to_path_buf());
+    let lock_path = lock_dir.join(DESTINATION_LOCK_FILE);
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .open(&lock_path)
+        {
+            Ok(file) => return Ok(DestinationLock { _file: file }),
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("could not acquire destination lock {}", lock_path.display())
+                });
+            }
+        }
+    }
+}
+
+async fn acquire_destination_lock_async(install_dir: &Path) -> anyhow::Result<DestinationLock> {
+    let dir = install_dir.to_path_buf();
+    run_blocking("destination lock worker failed", move || acquire_destination_lock(&dir)).await
+}
+
+async fn await_blocking_task<T>(
+    context_msg: &'static str,
+    handle: tokio::task::JoinHandle<anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    handle.await.context(context_msg)?
+}
+
+async fn run_blocking<T, F>(context_msg: &'static str, work: F) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => await_blocking_task(context_msg, handle.spawn_blocking(work)).await,
+        Err(_) => work(),
+    }
+}
+
+/// Parses the version token from `<launcher> --version` stdout (`ragon 0.9.11` -> `0.9.11`).
+pub fn parse_launcher_version_output(stdout: &str) -> Option<String> {
+    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let token = line.split_whitespace().last()?.trim_start_matches('v');
+    (!token.is_empty()).then(|| token.to_string())
+}
+
+fn installed_launcher_version(install_dir: &Path, launcher_name: &str) -> anyhow::Result<String> {
+    let launcher = install_dir.join(launcher_name);
+    let output = std::process::Command::new(&launcher)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .with_context(|| format!("could not run `{} --version`", launcher.display()))?;
+    if !output.status.success() {
+        bail!(
+            "`{} --version` exited with {}: {}",
+            launcher.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_launcher_version_output(&stdout).with_context(|| {
+        format!(
+            "could not parse version from `{} --version` output {:?}",
+            launcher.display(),
+            stdout.trim()
+        )
+    })
+}
+
+fn ensure_installed_launcher_matches(
+    install_dir: &Path,
+    launcher_name: &str,
+    expected_release: &str,
+) -> anyhow::Result<()> {
+    let wanted = expected_release.trim_start_matches('v');
+    let installed = installed_launcher_version(install_dir, launcher_name)?;
+    if installed != wanted {
+        bail!(
+            "installed launcher at {} reports version {installed}, which does not match release {expected_release}; refusing to install stale {AUTOMATIONS_RUNNER_COMMAND}",
+            install_dir.join(launcher_name).display()
+        );
+    }
+    Ok(())
 }
 
 async fn fetch_and_install_missing_runner(
     install_dir: &Path,
+    launcher_name: &str,
     current_version: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let Some(target) = target() else {
-        return Ok(());
+        return Ok(false);
     };
     let repo = std::env::var("RAGON_RELEASE_REPO")
         .ok()
@@ -1084,17 +1377,27 @@ async fn fetch_and_install_missing_runner(
         }
     };
     let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
-    reconcile_runner_from_release(install_dir, &assets, &download, tag, &target, &trusted).await
+    reconcile_runner_from_release(
+        install_dir,
+        launcher_name,
+        &assets,
+        &download,
+        tag,
+        &target,
+        &trusted,
+    )
+    .await
 }
 
 async fn reconcile_runner_from_release<F, Fut>(
     install_dir: &Path,
+    launcher_name: &str,
     assets: &HashMap<&str, &str>,
     download: &F,
     tag: &str,
     target: &str,
     trusted: &[[u8; 32]],
-) -> anyhow::Result<()>
+) -> anyhow::Result<bool>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
@@ -1106,7 +1409,7 @@ where
     let (_, sums, signed_sums) =
         verify_target_manifests(assets, download, tag, &sums_asset, target, trusted, false).await?;
     if !release_carries_runner(&sums, &signed_sums, assets, target) {
-        return Ok(());
+        return Ok(false);
     }
     let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
     if !assets.contains_key(runner_asset.as_str()) {
@@ -1123,9 +1426,22 @@ where
     }
     let mut binary = Vec::new();
     flate2::read::GzDecoder::new(archive.as_slice()).read_to_end(&mut binary)?;
-    replace(install_dir, &installed_name(AUTOMATIONS_RUNNER_COMMAND), &binary)?;
-    eprintln!("✅ Installed {AUTOMATIONS_RUNNER_COMMAND} ({tag}) in {}", install_dir.display());
-    Ok(())
+    let dir = install_dir.to_path_buf();
+    let launcher = launcher_name.to_string();
+    let tag_owned = tag.to_string();
+    run_blocking("runner installation worker failed", move || {
+        let _lock = acquire_destination_lock(&dir)?;
+        ensure_installed_launcher_matches(&dir, &launcher, &tag_owned)?;
+        if runner_missing_beside(&dir) {
+            replace(&dir, &installed_name(AUTOMATIONS_RUNNER_COMMAND), &binary)?;
+            eprintln!(
+                "✅ Installed {AUTOMATIONS_RUNNER_COMMAND} ({tag_owned}) in {}",
+                dir.display()
+            );
+        }
+        Ok(true)
+    })
+    .await
 }
 
 /// Downloads a release's `SHA256SUMS`, its signature and any key transition, and checks them with
@@ -1206,6 +1522,80 @@ pub fn check_signed_sums(
 #[cfg(windows)]
 fn link_onto_path(_install_dir: &Path, _name: &str) {}
 
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn next_staging_suffix() -> String {
+    let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nonce: u64 = rand::random();
+    format!("{}.{seq}.{nonce:016x}", std::process::id())
+}
+
+#[cfg(unix)]
+fn create_unique_staging_file(dir: &Path, name: &str, binary: &[u8]) -> anyhow::Result<PathBuf> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    for _ in 0..16 {
+        let candidate = dir.join(format!(".{name}.update.{}", next_staging_suffix()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let write_res = file
+                    .write_all(binary)
+                    .and_then(|()| {
+                        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755))
+                    })
+                    .and_then(|()| file.flush());
+                drop(file);
+                if let Err(error) = write_res {
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(error)
+                        .with_context(|| format!("could not write to {}", dir.display()));
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("could not write to {}", dir.display()));
+            }
+        }
+    }
+    bail!("could not allocate unique staging file in {}", dir.display())
+}
+
+#[cfg(not(unix))]
+fn create_unique_staging_file(dir: &Path, name: &str, binary: &[u8]) -> anyhow::Result<PathBuf> {
+    for _ in 0..16 {
+        let candidate = dir.join(format!(".{name}.update.{}", next_staging_suffix()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let write_res = file.write_all(binary).and_then(|()| file.flush());
+                drop(file);
+                if let Err(error) = write_res {
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(error)
+                        .with_context(|| format!("could not write to {}", dir.display()));
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("could not write to {}", dir.display()));
+            }
+        }
+    }
+    bail!("could not allocate unique staging file in {}", dir.display())
+}
+
 #[cfg(not(windows))]
 fn link_onto_path(install_dir: &Path, name: &str) {
     let Some(home) = ragon_node_locator::home_dir() else {
@@ -1217,27 +1607,25 @@ fn link_onto_path(install_dir: &Path, name: &str) {
         println!("⚠️  {} exists and is not a link; leaving it", link.display());
         return;
     }
-    let staging = bin.join(format!(".{name}.link"));
-    let _ = std::fs::remove_file(&staging);
+    let staging = bin.join(format!(".{name}.link.{}", next_staging_suffix()));
     let linked = std::fs::create_dir_all(&bin)
         .and_then(|()| std::os::unix::fs::symlink(install_dir.join(name), &staging))
         .and_then(|()| std::fs::rename(&staging, &link));
     if let Err(error) = linked {
+        let _ = std::fs::remove_file(&staging);
         println!("⚠️  could not link {}: {error}", link.display());
     }
 }
 
-/// Writes next to the target and renames over it, so a running `ragon` keeps its own file and a
-/// new one never starts from a half-written binary.
+/// Writes to a private per-attempt staging file next to the target and atomically renames over it,
+/// so a running `ragon` keeps its own file and concurrent writers never share a staging path.
 #[cfg(unix)]
 fn replace(dir: &Path, name: &str, binary: &[u8]) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let staging = dir.join(format!(".{name}.update"));
-    std::fs::write(&staging, binary)
-        .with_context(|| format!("could not write to {}", dir.display()))?;
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))?;
-    std::fs::rename(&staging, dir.join(name))?;
+    let staging = create_unique_staging_file(dir, name, binary)?;
+    if let Err(error) = std::fs::rename(&staging, dir.join(name)) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -1247,10 +1635,12 @@ fn replace(dir: &Path, name: &str, binary: &[u8]) -> anyhow::Result<()> {
 /// next start.
 #[cfg(not(unix))]
 fn replace(dir: &Path, name: &str, binary: &[u8]) -> anyhow::Result<()> {
-    let staging = dir.join(format!(".{name}.update"));
-    std::fs::write(&staging, binary)
-        .with_context(|| format!("could not write to {}", dir.display()))?;
-    replace_aside(dir, name, &staging)
+    let staging = create_unique_staging_file(dir, name, binary)?;
+    if let Err(error) = replace_aside(dir, name, &staging) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Puts `staging` in place of `dir/name`, moving any existing file aside first. Portable, so its
@@ -1987,11 +2377,27 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn write_fake_launcher(dir: &Path, name: &str, version: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\necho \"ragon {version}\"\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_leftover_staging(dir: &Path) -> bool {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().contains(".update."))
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn same_version_install_without_runner_does_not_short_circuit_and_reconciles_from_signed_release()
     {
         let dir = install_scratch("same-version-reconcile");
-        std::fs::write(dir.join("ragon"), b"already latest ragon").unwrap();
+        write_fake_launcher(&dir, "ragon", "0.9.11");
         assert!(runner_missing_beside(&dir));
         assert!(!should_short_circuit_before_manifest(
             &decide(Some("0.9.11"), "0.9.11"),
@@ -2008,7 +2414,7 @@ mod tests {
 
         let key = SigningKey::from_bytes(&[7; 32]);
         let trusted = [key.verifying_key().to_bytes()];
-        let ragon = gz(b"already latest ragon");
+        let ragon = gz(b"#!/bin/sh\necho \"ragon 0.9.11\"\n");
         let host = gz(b"already latest host");
         let runner = gz(b"verified sibling runner");
         let per_target = format!(
@@ -2043,8 +2449,9 @@ mod tests {
             async move { found.ok_or_else(|| anyhow::anyhow!("no such asset {name}")) }
         };
 
-        futures::executor::block_on(reconcile_runner_from_release(
+        let installed = futures::executor::block_on(reconcile_runner_from_release(
             &dir,
+            "ragon",
             &assets,
             &download,
             "v0.9.11",
@@ -2052,7 +2459,9 @@ mod tests {
             &trusted,
         ))
         .unwrap();
+        assert!(installed);
         assert!(!runner_missing_beside(&dir));
+        assert!(!has_leftover_staging(&dir));
         assert_eq!(
             std::fs::read(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap(),
             b"verified sibling runner"
@@ -2071,10 +2480,10 @@ mod tests {
     #[test]
     fn reconciling_runner_fails_closed_when_signed_release_omits_listed_runner_archive() {
         let dir = install_scratch("reconcile-missing-archive");
-        std::fs::write(dir.join("ragon"), b"already latest ragon").unwrap();
+        write_fake_launcher(&dir, "ragon", "0.9.11");
         let key = SigningKey::from_bytes(&[9; 32]);
         let trusted = [key.verifying_key().to_bytes()];
-        let ragon = gz(b"already latest ragon");
+        let ragon = gz(b"#!/bin/sh\necho \"ragon 0.9.11\"\n");
         let host = gz(b"already latest host");
         let runner = gz(b"verified sibling runner");
         let per_target = format!(
@@ -2104,6 +2513,7 @@ mod tests {
         };
         let error = futures::executor::block_on(reconcile_runner_from_release(
             &dir,
+            "ragon",
             &assets,
             &download,
             "v0.9.11",
@@ -2113,6 +2523,265 @@ mod tests {
         .unwrap_err();
         assert!(format!("{error:#}").contains("missing ragon-automation-run-one-x.gz"));
         assert!(!dir.join(AUTOMATIONS_RUNNER_COMMAND).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    async fn destination_lock_failure_aborts_update_and_runner_repair_without_touching_binaries() {
+        let dir = install_scratch("lock-failure");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+        let original_launcher = std::fs::read(dir.join("ragon")).unwrap();
+
+        // Make `.install.lock` a directory while `dir` itself stays writable, matching the exact
+        // failure mode where lock open fails even though binary writes in `dir` would succeed.
+        std::fs::create_dir(dir.join(DESTINATION_LOCK_FILE)).unwrap();
+
+        let update_err = install_binaries(
+            &dir,
+            vec![("ragon".to_string(), b"unserialized overwrite".to_vec())],
+        )
+        .unwrap_err();
+        assert!(
+            format!("{update_err:#}").contains("could not open destination lock"),
+            "{update_err:#}"
+        );
+        assert_eq!(std::fs::read(dir.join("ragon")).unwrap(), original_launcher);
+        assert!(!has_leftover_staging(&dir));
+
+        let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let downloads_check = downloads.clone();
+        let status = reconcile_missing_runner_with(
+            &dir,
+            "ragon",
+            Some("0.9.11"),
+            || false,
+            move |_, _, _| {
+                let downloads_check = downloads_check.clone();
+                async move {
+                    downloads_check.fetch_add(1, Ordering::SeqCst);
+                    Ok(true)
+                }
+            },
+        )
+        .await;
+        match status {
+            RunnerRepairStatus::Missing { ref reason } => {
+                assert!(reason.contains("could not open destination lock"), "{reason}");
+            }
+            other => panic!("expected Missing on lock failure, got {other:?}"),
+        }
+        assert!(!status.can_admit_runs());
+        assert_eq!(downloads.load(Ordering::SeqCst), 0, "must not fetch without lock");
+        assert!(!dir.join(AUTOMATIONS_RUNNER_COMMAND).exists());
+
+        // Aborted blocking lock task propagates as an error rather than an unlocked fallback.
+        let aborted = tokio::spawn(async {
+            std::future::pending::<anyhow::Result<()>>().await
+        });
+        aborted.abort();
+        let join_err = await_blocking_task("destination lock worker failed", aborted)
+            .await
+            .unwrap_err();
+        assert!(format!("{join_err:#}").contains("destination lock worker failed"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn concurrent_update_and_startup_repair_stage_uniquely_serialize_and_recheck_launcher_version()
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+        let dir = install_scratch("concurrent-update-repair");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+
+        // Unique per-attempt staging creates distinct private paths in the destination directory.
+        let stage_a = create_unique_staging_file(&dir, AUTOMATIONS_RUNNER_COMMAND, b"a").unwrap();
+        let stage_b = create_unique_staging_file(&dir, AUTOMATIONS_RUNNER_COMMAND, b"b").unwrap();
+        assert_ne!(stage_a, stage_b);
+        std::fs::remove_file(&stage_a).unwrap();
+        std::fs::remove_file(&stage_b).unwrap();
+
+        // Start a 0.9.11 startup repair that pauses mid-download while an explicit update upgrades
+        // the shared destination to 0.9.12 (both with a 0.9.12 runner and without one).
+        let key = SigningKey::from_bytes(&[11; 32]);
+        let trusted = [key.verifying_key().to_bytes()];
+        let ragon_0911 = gz(b"#!/bin/sh\necho \"ragon 0.9.11\"\n");
+        let host_0911 = gz(b"host-0.9.11");
+        let runner_0911 = gz(b"stale-runner-0.9.11");
+        let per_target = format!(
+            "{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automation-run-one-x.gz\n",
+            hex_sha256(&ragon_0911),
+            hex_sha256(&host_0911),
+            hex_sha256(&runner_0911),
+        )
+        .into_bytes();
+        let all_sums = format!(
+            "{}  ragon-x.sha256sums\n{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automation-run-one-x.gz\n",
+            hex_sha256(&per_target),
+            hex_sha256(&ragon_0911),
+            hex_sha256(&host_0911),
+            hex_sha256(&runner_0911),
+        )
+        .into_bytes();
+        let signature = sign(&all_sums, &key, release_signature::RELEASE_NAMESPACE);
+        let served = std::sync::Arc::new(HashMap::from([
+            ("ragon-x.sha256sums".to_string(), per_target),
+            (release_signature::SUMS_ASSET.to_string(), all_sums),
+            (release_signature::SIGNATURE_ASSET.to_string(), signature.into_bytes()),
+            ("ragon-x.gz".to_string(), ragon_0911),
+            ("codex-code-mode-host-x.gz".to_string(), host_0911),
+            ("ragon-automation-run-one-x.gz".to_string(), runner_0911),
+        ]));
+
+        let in_download = std::sync::Arc::new(tokio::sync::Notify::new());
+        let resume_download = std::sync::Arc::new(tokio::sync::Notify::new());
+        let in_download_hook = in_download.clone();
+        let resume_download_hook = resume_download.clone();
+        let served_hook = served.clone();
+        let repair_dir = dir.clone();
+
+        let repair_task = tokio::spawn(async move {
+            let assets: HashMap<&str, &str> =
+                served_hook.keys().map(|name| (name.as_str(), "unused")).collect();
+            let download = |name: String| {
+                let found = served_hook.get(&name).cloned();
+                let in_dl = in_download_hook.clone();
+                let resume_dl = resume_download_hook.clone();
+                async move {
+                    if name == "ragon-automation-run-one-x.gz" {
+                        in_dl.notify_one();
+                        resume_dl.notified().await;
+                    }
+                    found.ok_or_else(|| anyhow::anyhow!("no such asset {name}"))
+                }
+            };
+            reconcile_runner_from_release(
+                &repair_dir,
+                "ragon",
+                &assets,
+                &download,
+                "v0.9.11",
+                "x",
+                &trusted,
+            )
+            .await
+        });
+
+        in_download.notified().await;
+
+        // Explicit update upgrades the shared destination to 0.9.12 under the destination lock.
+        install_binaries_async(
+            &dir,
+            "ragon",
+            "0.9.12",
+            vec![
+                ("ragon".to_string(), b"#!/bin/sh\necho \"ragon 0.9.12\"\n".to_vec()),
+                (CODE_MODE_HOST.to_string(), b"host-0.9.12".to_vec()),
+                (AUTOMATIONS_RUNNER_COMMAND.to_string(), b"runner-0.9.12".to_vec()),
+            ],
+        )
+        .await
+        .unwrap();
+
+        // Hold the destination lock briefly while waking the paused 0.9.11 repair so both paths
+        // contend directly on `.install.lock`.
+        let held_lock = acquire_destination_lock(&dir).unwrap();
+        resume_download.notify_one();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!repair_task.is_finished(), "repair must wait for destination lock");
+        drop(held_lock);
+
+        let mismatch_err = repair_task.await.unwrap().unwrap_err();
+        let message = format!("{mismatch_err:#}");
+        assert!(
+            message.contains("reports version 0.9.12") && message.contains("v0.9.11"),
+            "{message}"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(AUTOMATIONS_RUNNER_COMMAND)).unwrap(),
+            b"runner-0.9.12",
+            "stale 0.9.11 repair must not overwrite 0.9.12 sibling runner"
+        );
+        assert!(!has_leftover_staging(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    async fn reconcile_missing_runner_reports_explicit_status_across_all_gate_states() {
+        let dir = install_scratch("repair-statuses");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+
+        // Unstamped build missing runner -> Missing without network.
+        let unstamped = reconcile_missing_runner_with(
+            &dir,
+            "ragon",
+            None,
+            || false,
+            |_, _, _| async { panic!("must not fetch when unstamped") },
+        )
+        .await;
+        assert!(!unstamped.can_admit_runs());
+
+        // Airgapped On with missing runner -> Missing without network.
+        let airgapped = reconcile_missing_runner_with(
+            &dir,
+            "ragon",
+            Some("0.9.11"),
+            || true,
+            |_, _, _| async { panic!("must not fetch when airgapped") },
+        )
+        .await;
+        assert!(!airgapped.can_admit_runs());
+
+        // Transient network failure -> Missing.
+        let failed = reconcile_missing_runner_with(
+            &dir,
+            "ragon",
+            Some("0.9.11"),
+            || false,
+            |_, _, _| async { bail!("network unreachable") },
+        )
+        .await;
+        assert!(!failed.can_admit_runs());
+
+        // Successful installation -> Repaired, and subsequent check -> Ready even if airgapped/unstamped.
+        let repaired = reconcile_missing_runner_with(
+            &dir,
+            "ragon",
+            Some("0.9.11"),
+            || false,
+            |install_dir, _, _| {
+                let install_dir = install_dir.to_path_buf();
+                async move {
+                    replace(&install_dir, AUTOMATIONS_RUNNER_COMMAND, b"#!/bin/sh\nexit 0\n")?;
+                    Ok(true)
+                }
+            },
+        )
+        .await;
+        assert_eq!(repaired, RunnerRepairStatus::Repaired);
+        assert!(repaired.can_admit_runs());
+
+        let ready = reconcile_missing_runner_with(
+            &dir,
+            "ragon",
+            None,
+            || true,
+            |_, _, _| async { panic!("must not fetch when runner is already beside ragon") },
+        )
+        .await;
+        assert_eq!(ready, RunnerRepairStatus::Ready);
+        assert!(ready.can_admit_runs());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
