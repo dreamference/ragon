@@ -533,7 +533,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             run(&server, &caller, &headers, &bytes).await
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
-        (&Method::GET, "job") => jobs::one(&server, &head.uri).await,
+        (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
         (&Method::POST, "logTicket" | "cancel") => {
             if !is_json(&headers) {
                 return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");

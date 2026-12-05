@@ -11,10 +11,14 @@
 //! primary's index and `admin-job status|log|cancel` over the pairing), refused until then.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::RwLock;
 use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use axum::extract::FromRequestParts;
 use axum::extract::Query;
@@ -130,9 +134,13 @@ struct Ticket {
     reach: super::Reach,
 }
 
+type BackupCommand = Arc<dyn Fn() -> tokio::process::Command + Send + Sync>;
+
 /// Jobs state on the primary: the board and the live tickets.
 pub struct Jobs {
     board: RwLock<Arc<dyn JobBoard>>,
+    backup_reader: RwLock<Option<BackupCommand>>,
+    backup_reads: tokio::sync::Semaphore,
     tickets: Mutex<HashMap<String, Ticket>>,
     poll: RwLock<Duration>,
     life: RwLock<Duration>,
@@ -140,12 +148,73 @@ pub struct Jobs {
 
 impl Jobs {
     pub fn new() -> Jobs {
-        Jobs { board: RwLock::new(Arc::new(NoBoard)), tickets: Mutex::default(), poll: RwLock::new(POLL), life: RwLock::new(SOCKET_LIFE) }
+        Jobs {
+            board: RwLock::new(Arc::new(NoBoard)),
+            backup_reader: RwLock::default(),
+            backup_reads: tokio::sync::Semaphore::new(4),
+            tickets: Mutex::default(),
+            poll: RwLock::new(POLL),
+            life: RwLock::new(SOCKET_LIFE),
+        }
     }
 
     /// Connects the job store (the owning rows at start-up, and tests).
     pub fn set_board(&self, board: Arc<dyn JobBoard>) {
         *self.board.write().unwrap_or_else(std::sync::PoisonError::into_inner) = board;
+    }
+
+    /// Connects `LocalRuntime`'s command builder for member backup detail reads.
+    pub(super) fn set_backup_command(&self, builder: BackupCommand) {
+        *self.backup_reader.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(builder);
+    }
+
+    /// Connects an executable path for member backup detail reads in unit tests.
+    pub fn set_backup_reader(&self, executable: PathBuf) {
+        self.set_backup_command(Arc::new(move || {
+            let mut command = tokio::process::Command::new(&executable);
+            command
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            command
+        }));
+    }
+
+    async fn read_one(&self, server: &Server, id: &str, caller: &Caller) -> Result<Value, JobError> {
+        let result = self.board().job(id).await;
+        let fleet = server.admin.parts().fleet;
+        let primary = fleet
+            .primary()
+            .or_else(|| fleet.nodes().first().map(|node| node.id.clone()));
+        let member_node = match &result {
+            Ok(entry)
+                if entry["action"] == "backup.now"
+                    && (entry["unknown"] == true || entry["state"] == "unknown") =>
+            {
+                entry["node"]
+                    .as_str()
+                    .filter(|node| !node.is_empty() && primary.as_deref() != Some(*node))
+                    .map(str::to_owned)
+            }
+            _ => None,
+        };
+        let reader = self.backup_reader.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let (Some(expected_node), Some(build_command)) = (member_node, reader) {
+            let _slot = self.backup_reads.try_acquire().map_err(|_| JobError::Unreadable)?;
+            let request = json!({
+                "op": "job.status",
+                "job": id,
+                "admin": { "id": caller.user_id, "username": caller.username },
+            });
+            return tokio::time::timeout(
+                Duration::from_secs(90),
+                read_backup(build_command(), id, &expected_node, request),
+            )
+            .await
+            .map_err(|_| JobError::Unreadable)?;
+        }
+        result
     }
 
     /// How often an open socket looks for new lines (tests make it short).
@@ -309,14 +378,51 @@ pub async fn list(server: &Arc<Server>, uri: &Uri) -> Response {
     super::answer(StatusCode::OK, json!({ "jobs": entries }))
 }
 
+/// Ask the runner for one signed member status, bounding both its lifetime and its output.
+async fn read_backup(
+    mut command: tokio::process::Command,
+    id: &str,
+    expected_node: &str,
+    request: Value,
+) -> Result<Value, JobError> {
+    const LIMIT: u64 = 1024 * 1024;
+    let unreadable = |_| JobError::Unreadable;
+    let mut child = command.arg("admin-exec").spawn().map_err(unreadable)?;
+    let mut input = child.stdin.take().ok_or(JobError::Unreadable)?;
+    input.write_all(request.to_string().as_bytes()).await.map_err(unreadable)?;
+    drop(input);
+    let mut output = Vec::new();
+    child.stdout.take().ok_or(JobError::Unreadable)?.take(LIMIT + 1)
+        .read_to_end(&mut output).await.map_err(unreadable)?;
+    if output.len() as u64 > LIMIT || !child.wait().await.map_err(unreadable)?.success() {
+        return Err(JobError::Unreadable);
+    }
+    let mut answer: Value = serde_json::from_slice(&output).map_err(|_| JobError::Unreadable)?;
+    if answer["refused"] == "no_job" {
+        return Err(JobError::Missing);
+    }
+    if answer["ok"] != true
+        || answer["record"]["id"] != id
+        || answer["record"]["node"] != expected_node
+        || answer["record"]["action"] != "backup.now"
+    {
+        return Err(JobError::Unreadable);
+    }
+    let mut record = answer["record"].take();
+    if let Some(result) = record.get_mut("result").and_then(Value::as_object_mut) {
+        result.remove("once");
+    }
+    Ok(record)
+}
+
 /// `GET job`: one job's record.
-pub async fn one(server: &Arc<Server>, uri: &Uri) -> Response {
+pub(super) async fn one(server: &Arc<Server>, caller: &Caller, uri: &Uri) -> Response {
     let Some(query) = query_of(uri) else { return bad_request("query") };
     if let Err(why) = vet(server, "admin/job", &query) {
         return bad_request(&why);
     }
     let id = query.get("job").and_then(Value::as_str).unwrap_or_default();
-    match server.admin.jobs.board().job(id).await {
+    match server.admin.jobs.read_one(server, id, caller).await {
         Ok(record) => {
             release_ended(server, std::slice::from_ref(&record));
             super::answer(StatusCode::OK, json!({ "job": record }))

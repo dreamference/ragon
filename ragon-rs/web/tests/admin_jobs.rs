@@ -440,6 +440,154 @@ async fn one_job_is_read_by_id_and_an_unknown_one_is_a_404_with_a_sentence() {
     assert_eq!(send(&env, &Spec::get("job?job=../etc")).await.0, StatusCode::BAD_REQUEST);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn backup_detail_passes_only_the_admitted_caller_to_the_status_reader() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // 1. With NoBoard connected, `GET job` stays 501 even if a backup reader is configured.
+    let noboard = env("backup-detail-noboard", true, &[]).await;
+    let unused_reader = noboard._dir.0.join("unused-reader");
+    std::fs::write(&unused_reader, "#!/bin/sh\ntouch \"$0.ran\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&unused_reader, std::fs::Permissions::from_mode(0o700)).unwrap();
+    noboard.server.admin.jobs.set_backup_reader(unused_reader.clone());
+    assert_eq!(send(&noboard, &Spec::get(&format!("job?job={JOB1}"))).await.0, StatusCode::NOT_IMPLEMENTED);
+    assert!(!unused_reader.with_extension("ran").exists());
+
+    // 2. With LocalRuntime installed, the reader spawns through `LocalRuntime::command()`
+    //    (inheriting HOME and cwd) and runs only for `unknown` member `backup.now` entries.
+    let env = env("backup-detail", true, &[]).await;
+    let home = env._dir.0.join("rt-home");
+    let config = home.join(".config/dreamference");
+    let bin = home.join(".local/bin");
+    let store = home.join("sim");
+    std::fs::create_dir_all(config.join("nodes")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(config.join("node-id"), N1).unwrap();
+    std::fs::write(config.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary"}"#).unwrap();
+    std::fs::write(
+        config.join(format!("nodes/{N2}.json")),
+        json!({ "node": N2, "name": "Member", "user": "sample" }).to_string(),
+    )
+    .unwrap();
+
+    let non_backup_unknown = "1111111111111111";
+    let mode_file = store.join("mode");
+    std::fs::write(&mode_file, "valid").unwrap();
+    let admin = bin.join("ragon-admin");
+    std::fs::write(
+        &admin,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+store = Path({store:?})
+expected_home = Path({home:?}).resolve()
+req = json.loads(sys.stdin.read())
+starter = {{"id": "u1", "username": "ana"}}
+unknown_backup = {{
+    "id": {JOB1:?}, "node": {N2:?}, "action": "backup.now", "admin": starter,
+    "started": "2026-12-05T01:00:00Z", "ended": None, "state": "queued", "unknown": True,
+}}
+local_backup = {{
+    "id": {JOB2:?}, "node": {N1:?}, "action": "backup.now", "admin": starter,
+    "started": "2026-12-05T01:01:00Z", "ended": "2026-12-05T01:02:00Z", "state": "done",
+}}
+terminal_member = {{
+    "id": {JOB3:?}, "node": {N2:?}, "action": "backup.now", "admin": starter,
+    "started": "2026-12-05T01:03:00Z", "ended": "2026-12-05T01:04:00Z", "state": "done",
+}}
+unknown_other = {{
+    "id": {non_backup_unknown:?}, "node": {N2:?}, "action": "server.stop", "admin": starter,
+    "started": "2026-12-05T01:05:00Z", "ended": None, "state": "running", "unknown": True,
+}}
+
+if sys.argv[1:] == ["node", "admin-hop"]:
+    if req.get("op") == "resolve":
+        print("null")
+        sys.exit(0)
+    sys.exit(1)
+
+if sys.argv[1:] == ["admin-exec"]:
+    op = req.get("op")
+    job = req.get("job")
+    if op == "job.status" and "admin" in req:
+        assert Path(os.environ.get("HOME", "")).resolve() == expected_home
+        assert Path.cwd().resolve() == expected_home
+        with (store / "reader-calls.jsonl").open("a") as log:
+            log.write(json.dumps(req) + "\n")
+        mode = (store / "mode").read_text().strip()
+        if mode == "bad-id":
+            rec = {{"id": {JOB2:?}, "node": {N2:?}, "action": "backup.now", "state": "done"}}
+        elif mode == "bad-action":
+            rec = {{"id": {JOB1:?}, "node": {N2:?}, "action": "server.stop", "state": "done"}}
+        elif mode == "bad-node":
+            rec = {{"id": {JOB1:?}, "node": {N1:?}, "action": "backup.now", "state": "done"}}
+        else:
+            rec = {{
+                "id": {JOB1:?}, "node": {N2:?}, "action": "backup.now", "state": "done",
+                "result": {{"ok": True, "once": {{"secret": "hide"}}}},
+            }}
+        print(json.dumps({{"ok": True, "record": rec}}))
+        sys.exit(0)
+    if op == "job.status":
+        if job == {JOB2:?}:
+            print(json.dumps({{"ok": True, "local": True, "record": local_backup}}))
+        elif job == {JOB1:?}:
+            print(json.dumps({{"ok": True, "local": False, "memberNode": {N2:?}, "entry": unknown_backup}}))
+        elif job in ({JOB3:?}, {non_backup_unknown:?}):
+            print(json.dumps({{"ok": True, "local": False, "memberNode": {N2:?}}}))
+        else:
+            print(json.dumps({{"ok": False, "local": False, "refused": "no_job"}}))
+        sys.exit(0)
+    if op == "job.unknown":
+        entry = terminal_member if job == {JOB3:?} else unknown_other
+        print(json.dumps({{"ok": True, "node": {N2:?}, "job": job, "entry": entry}}))
+        sys.exit(0)
+sys.exit(1)
+"#,
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    let reader_calls = || {
+        std::fs::read_to_string(store.join("reader-calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(json_of)
+            .collect::<Vec<_>>()
+    };
+
+    let get_unknown = Spec::get(&format!("job?job={JOB1}"));
+    assert_eq!(send(&env, &get_unknown.clone().as_token(CY)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&env, &Spec::get("job?job=dddddddddddddddd")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={JOB2}"))).await.0, StatusCode::OK);
+    let (term_status, term_body) = send(&env, &Spec::get(&format!("job?job={JOB3}"))).await;
+    assert_eq!(term_status, StatusCode::OK);
+    assert_eq!(json_of(&term_body)["job"]["state"], "done");
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={non_backup_unknown}"))).await.0, StatusCode::BAD_GATEWAY);
+    assert!(reader_calls().is_empty(), "reader must only run for unknown member backup.now entries");
+
+    for bad_mode in ["bad-id", "bad-action", "bad-node"] {
+        std::fs::write(&mode_file, bad_mode).unwrap();
+        assert_eq!(send(&env, &get_unknown).await.0, StatusCode::BAD_GATEWAY, "{bad_mode}");
+    }
+
+    std::fs::write(&mode_file, "valid").unwrap();
+    let (status, body) = send(&env, &get_unknown).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let job = json_of(&body)["job"].clone();
+    assert_eq!(job["state"], "done");
+    assert!(job["result"].get("once").is_none());
+    let calls = reader_calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[3], json!({"op":"job.status","job":JOB1,"admin":{"id":"u1","username":"ana"}}));
+}
+
 #[tokio::test]
 async fn with_no_job_store_connected_every_job_route_says_not_available_yet() {
     let env = env("noboard", true, &[]).await;

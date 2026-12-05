@@ -33,6 +33,8 @@ pub fn install(server: &Server, home: &Path) {
         locks: server.admin.shared_state(),
     });
     server.admin.jobs.set_board(runtime.clone());
+    let reader = runtime.clone();
+    server.admin.jobs.set_backup_command(Arc::new(move || reader.command(&reader.executable)));
     server.admin.set_parts(move |parts| {
         parts.fleet = runtime.clone();
         parts.runner = runtime;
@@ -773,8 +775,21 @@ impl LocalRuntime {
                 return Ok(record);
             }
             Ok(answer) if answer["ok"] == true => {
-                answer["memberNode"].as_str().filter(|node| *node != local.id)
-                    .ok_or(JobError::Unreadable)?.to_owned()
+                let member = answer["memberNode"].as_str().filter(|node| *node != local.id)
+                    .ok_or(JobError::Unreadable)?.to_owned();
+                if answer["entry"]["action"] == "backup.now"
+                    && answer["entry"]["unknown"] == true
+                    && valid_index_row(&answer["entry"])
+                    && answer["entry"]["node"] == member
+                    && answer["entry"]["id"] == id
+                    && matches!(answer["entry"]["state"].as_str(), Some("queued" | "running" | "unknown"))
+                {
+                    let mut entry = index_projection(&answer["entry"]);
+                    entry["state"] = json!("unknown");
+                    entry["unknown"] = json!(true);
+                    return Ok(entry);
+                }
+                member
             }
             Ok(answer) if answer["refused"] == "no_job" => return Err(JobError::Missing),
             Ok(_) => return Err(JobError::Unreadable),
