@@ -7,11 +7,31 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const FILE = /^ragon-backup-\d{8}T\d{6}Z\.bak$/;
 
 export interface LastResult { at: string; ok: boolean; message: string; scheduled?: boolean }
+export interface BackupEntry { file: string; createdAt: string; verified?: boolean }
 export interface BackupStatus {
-  destination: string; schedule?: { every: Every; at: string }; next: string; last?: LastResult; fingerprint: string;
+  destination: string;
+  schedule?: { every: Every; at: string };
+  timezone?: string;
+  next: string;
+  last?: LastResult;
+  fingerprint: string;
+  backups?: BackupEntry[];
 }
 
 const text = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** Formats an ISO timestamp in UTC (`YYYY-MM-DD HH:MM UTC` or `:SS UTC`); returns raw text only if unparseable. */
+export function formatUtc(iso: string): string {
+  if (!iso) return "";
+  const stamp = new Date(iso);
+  if (Number.isNaN(stamp.getTime())) return iso;
+  const date = `${stamp.getUTCFullYear()}-${pad2(stamp.getUTCMonth() + 1)}-${pad2(stamp.getUTCDate())}`;
+  const secs = stamp.getUTCSeconds();
+  const clock = `${pad2(stamp.getUTCHours())}:${pad2(stamp.getUTCMinutes())}${secs ? `:${pad2(secs)}` : ""}`;
+  return `${date} ${clock} UTC`;
+}
 
 /** Reads the `fields` of a `backup.status` answer; anything malformed is refused, never shown half-filled. */
 export function parseStatus(answer: Result | StepUpRequired): BackupStatus | undefined {
@@ -19,6 +39,8 @@ export function parseStatus(answer: Result | StepUpRequired): BackupStatus | und
   if (!fields) return undefined;
   const destination = text(fields.destination), next = text(fields.next), fingerprint = text(fields.fingerprint);
   if (destination === undefined || next === undefined || fingerprint === undefined) return undefined;
+  const timezone = fields.timezone === undefined ? undefined : text(fields.timezone);
+  if (fields.timezone !== undefined && timezone === undefined) return undefined;
   const raw = fields.schedule as { every?: unknown; at?: unknown } | null | undefined;
   let schedule: BackupStatus["schedule"];
   if (raw) {
@@ -31,7 +53,19 @@ export function parseStatus(answer: Result | StepUpRequired): BackupStatus | und
     if (typeof lastRaw.ok !== "boolean" || typeof lastRaw.message !== "string" || typeof lastRaw.at !== "string") return undefined;
     last = { at: lastRaw.at, ok: lastRaw.ok, message: lastRaw.message, scheduled: lastRaw.scheduled === true };
   }
-  return { destination, schedule, next, last, fingerprint };
+  let backups: BackupEntry[] | undefined;
+  if (fields.backups !== undefined && fields.backups !== null) {
+    if (!Array.isArray(fields.backups)) return undefined;
+    backups = [];
+    for (const item of fields.backups) {
+      const rec = item as Record<string, unknown> | null;
+      if (!rec || typeof rec.file !== "string" || !FILE.test(rec.file) || typeof rec.createdAt !== "string" || !rec.createdAt) {
+        return undefined;
+      }
+      backups.push({ file: rec.file, createdAt: rec.createdAt, verified: rec.verified === true });
+    }
+  }
+  return { destination, schedule, timezone, next, last, fingerprint, backups };
 }
 
 /** A list answer (`backup.destinations`): the plain names the node offers. */
@@ -58,7 +92,14 @@ export function scheduleRequest(node: string, every: string, at: string): Reques
   if (!(everyChoices as readonly string[]).includes(every) || !TIME.test(at)) throw new Error("schedule");
   return { node, action: "backup.set", inputs: { every, at } };
 }
-export const nowRequest = (node: string): Request => ({ node, action: "backup.now", inputs: { nodes: node } });
+/** Builds a `backup.now` request: `nodes` is a `list:pick:node.list?` array, or omitted (`[]`) for every node. */
+export function nowRequest(node: string, nodes: readonly string[] = [node]): Request {
+  if (new Set(nodes).size !== nodes.length || nodes.some(item => !item || /[\\/]/.test(item))) {
+    throw new Error("nodes");
+  }
+  const inputs = nodes.length > 0 ? ({ nodes: [...nodes] } as unknown as Request["inputs"]) : {};
+  return { node, action: "backup.now", inputs };
+}
 export function restoreRequest(node: string, backup: string, names: readonly string[], passphrase?: string): Request {
   if (!names.includes(backup) || !FILE.test(backup)) throw new Error("not a listed backup");
   return { node, action: "backup.restore", inputs: passphrase ? { backup, passphrase } : { backup } };

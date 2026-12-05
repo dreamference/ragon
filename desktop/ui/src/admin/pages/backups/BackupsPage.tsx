@@ -2,7 +2,19 @@ import { useEffect, useState } from "react";
 import { Confirmation, submit } from "../../ActionForm";
 import type { Action, AdminTransport, NodeInfo, Request, Session } from "../../transport";
 import { backupsText as text } from "./english";
-import { destinationRequest, everyChoices, nowRequest, parseNames, passphraseProblem, readStatus, restoreRequest, scheduleRequest, type BackupStatus } from "./backups";
+import {
+  destinationRequest,
+  everyChoices,
+  formatUtc,
+  nowRequest,
+  parseNames,
+  passphraseProblem,
+  readStatus,
+  restoreRequest,
+  scheduleRequest,
+  type BackupEntry,
+  type BackupStatus,
+} from "./backups";
 
 /** Presentation only: the state of the backups as the page shows it. */
 export function BackupsView({ status, node }: { status: BackupStatus; node: string }) {
@@ -11,11 +23,21 @@ export function BackupsView({ status, node }: { status: BackupStatus; node: stri
     <p>{text.destination}: {status.destination || text.noDestination}</p>
     <p>{status.fingerprint ? text.fingerprint(status.fingerprint) : text.noKey}</p>
     <p>{text.keyNote}</p>
-    <p>{status.schedule ? `${text.every[status.schedule.every]} · ${status.schedule.at}` : text.noNext}
-      {status.next && ` · ${text.next(status.next)}`}</p>
+    <p>{status.schedule ? `${text.every[status.schedule.every]} · ${status.schedule.at} ${text.scheduleZone}` : text.noNext}
+      {status.next && ` · ${text.next(formatUtc(status.next))}`}</p>
     <h3>{text.last}</h3>
-    <p>{status.last ? `${status.last.ok ? text.lastOk : text.lastFailed}: ${status.last.message} (${status.last.at})` : text.noLast}</p>
+    <p>{status.last ? `${status.last.ok ? text.lastOk : text.lastFailed}: ${status.last.message} (${formatUtc(status.last.at)})` : text.noLast}</p>
   </section>;
+}
+
+/** Pick list of restorable backups, showing each backup's `createdAt` in UTC beside its file name. */
+export function RestoreSelect({ entries }: { entries: readonly BackupEntry[] }) {
+  return <select name="backup" required defaultValue="">
+    <option value="">{text.restoreChoose}</option>
+    {entries.map(entry => <option key={entry.file} value={entry.file}>
+      {entry.createdAt ? `${formatUtc(entry.createdAt)} · ${entry.file}` : entry.file}
+    </option>)}
+  </select>;
 }
 
 type Pending = { request: Request; action: Action };
@@ -23,7 +45,7 @@ type Pending = { request: Request; action: Action };
 export function BackupsPage({ node, session, transport }: { node: NodeInfo; session: Session; transport: AdminTransport }) {
   const [status, setStatus] = useState<BackupStatus | undefined | null>(null);
   const [places, setPlaces] = useState<string[]>([]);
-  const [files, setFiles] = useState<string[]>([]);
+  const [entries, setEntries] = useState<BackupEntry[]>([]);
   const [pending, setPending] = useState<Pending>();
   const [required, setRequired] = useState(false);
   const [message, setMessage] = useState("");
@@ -35,7 +57,8 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     const next = await readStatus(transport, node.id);
     const names = parseNames(await transport.run({ node: node.id, action: "backup.destinations", inputs: { node: node.id } }));
     setPlaces(names ?? []);
-    setFiles(transport.picks(node.id, "backup.list"));
+    const fallback = transport.picks(node.id, "backup.list").map(file => ({ file, createdAt: "" }));
+    setEntries(next?.backups ?? fallback);
     setStatus(next);
   }
   useEffect(() => {
@@ -72,6 +95,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   if (status === null) return <p>{text.loading}</p>;
   if (!status) return <p>{text.unreadable}</p>;
   const form = (id: string) => find(id) !== undefined;
+  const files = entries.map(entry => entry.file);
   return <>
     <BackupsView status={status} node={node.name} />
     {message && <p role="status">{message}</p>}
@@ -104,8 +128,12 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       <label>{text.at} <input name="at" type="time" required defaultValue={status.schedule?.at ?? "02:30"} /></label>
       <button disabled={busy}>{text.setSchedule}</button>
     </form>}
-    {form("backup.now") && <button disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
-      {busy ? text.running : text.backUpNow}</button>}
+    {form("backup.now") && <>
+      <button disabled={busy || !status.destination} onClick={() => start("backup.now", nowRequest(node.id))}>
+        {busy ? text.running : text.backUpNow}</button>
+      {transport.nodes.length > 1 && <button disabled={busy || !status.destination}
+        onClick={() => start("backup.now", nowRequest(transport.primary, []))}>{text.backUpAll}</button>}
+    </>}
     {form("backup.restore") && <form onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -113,9 +141,8 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
       catch { setProblem(text.failed); }
     }}>
       <h3>{text.restore}</h3>
-      {files.length === 0 ? <p>{text.restoreNone}</p> : <>
-        <label><select name="backup" required defaultValue="">
-          <option value="">{text.restoreChoose}</option>{files.map(name => <option key={name}>{name}</option>)}</select></label>
+      {entries.length === 0 ? <p>{text.restoreNone}</p> : <>
+        <label><RestoreSelect entries={entries} /></label>
         <label>{text.restorePassphrase} <input name="passphrase" type="password" autoComplete="off" /></label>
         <button disabled={busy}>{text.restoreButton}</button></>}
     </form>}

@@ -3,14 +3,35 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { submit } from "../../ActionForm";
 import { mockPrimary, type Action, type AdminTransport, type Request, type Result, type StepUpRequired } from "../../transport";
-import { BackupsView } from "./BackupsPage";
-import { destinationRequest, parseNames, parseStatus, passphraseProblem, readStatus, restoreRequest, scheduleRequest } from "./backups";
+import { BackupsView, RestoreSelect } from "./BackupsPage";
+import {
+  destinationRequest,
+  formatUtc,
+  nowRequest,
+  parseNames,
+  parseStatus,
+  passphraseProblem,
+  readStatus,
+  restoreRequest,
+  scheduleRequest,
+} from "./backups";
+import { backupsText } from "./english";
 
 const FILE = "ragon-backup-20261204T100000Z.bak";
-/** A mocked node: the primary asks for the password on a danger action, as the real one does. */
+const CREATED_AT = "2026-12-04T10:00:00Z";
+
+/** A mocked node: enforces catalogue shapes (e.g. `nodes` as a list on `backup.now`) and step-up on danger. */
 function mockNode() {
   const calls: Request[] = [];
-  const state = { destination: "", fingerprint: "", every: "", at: "", last: undefined as unknown, files: [FILE] };
+  const knownNodes = new Set(["primary", "member"]);
+  const state = {
+    destination: "",
+    fingerprint: "",
+    every: "",
+    at: "",
+    last: undefined as unknown,
+    backups: [{ file: FILE, createdAt: CREATED_AT, verified: true }],
+  };
   const base = mockPrimary();
   const entry = (id: string, risk: Action["risk"]): Action => ({
     id, area: "backups", label: id, risk, inputs: {}, effect: (node, inputs) => `${id} ${node} ${JSON.stringify(inputs)}`,
@@ -18,15 +39,33 @@ function mockNode() {
   } as Action);
   const transport: AdminTransport = {
     ...base,
-    catalogue: node => [...base.catalogue(node), entry("backup.destination", "danger"), entry("backup.now", "change")],
+    catalogue: node => [
+      ...base.catalogue(node),
+      entry("backup.destination", "danger"),
+      entry("backup.now", "change"),
+      entry("backup.restore", "danger"),
+    ],
     stepUp: async () => "token",
     async run(request, token): Promise<Result | StepUpRequired> {
       calls.push(request);
       if (request.action === "backup.status") {
-        return { summary: "", fields: { destination: state.destination, fingerprint: state.fingerprint, next: "",
-          schedule: state.every ? { every: state.every, at: state.at } : null, last: state.last ?? null } } as Result;
+        return {
+          summary: "",
+          fields: {
+            destination: state.destination,
+            fingerprint: state.fingerprint,
+            timezone: "UTC",
+            next: "",
+            schedule: state.every ? { every: state.every, at: state.at } : null,
+            last: state.last ?? null,
+            backups: state.backups,
+          },
+        } as Result;
       }
-      if (request.action === "backup.destinations") return { summary: "", fields: { items: ["this-node", "nas"] } } as Result;
+      if (request.action === "backup.destinations") {
+        if (typeof request.inputs.node !== "string" || !knownNodes.has(request.inputs.node)) throw new Error("unknown node");
+        return { summary: "", fields: { node: request.inputs.node, items: ["this-node", "nas"] } } as Result;
+      }
       if (request.action === "backup.destination") {
         if (!token) return { stepUp: "required", risk: "danger" };
         state.destination = String(request.inputs.destination);
@@ -34,8 +73,18 @@ function mockNode() {
         return { summary: "set" };
       }
       if (request.action === "backup.now") {
+        const rawNodes = (request.inputs as Record<string, unknown>).nodes;
+        if (rawNodes !== undefined) {
+          if (!Array.isArray(rawNodes) || rawNodes.length === 0 || rawNodes.some(n => typeof n !== "string" || !knownNodes.has(n))) {
+            throw new Error("catalogue refused backup.now nodes");
+          }
+        }
         state.last = { at: "2026-12-04T10:00:00+00:00", ok: true, message: "Backed up." };
         return { summary: "Backed up." };
+      }
+      if (request.action === "backup.restore") {
+        if (!token) return { stepUp: "required", risk: "danger" };
+        return { summary: `Restored accounts and settings from ${FILE} (created ${CREATED_AT}).` };
       }
       throw new Error("refused");
     },
@@ -44,10 +93,31 @@ function mockNode() {
 }
 
 describe("T15 backups", () => {
-  it("shows the destination, the key, the schedule and the last result", () => {
-    const html = render(h(BackupsView, { node: "Primary", status: { destination: "nas", fingerprint: "abcd", next: "2026-12-05T02:30:00+00:00",
-      schedule: { every: "day", at: "02:30" }, last: { at: "2026-12-04T10:00:00+00:00", ok: false, message: "The backup failed: x" } } }));
-    for (const word of ["nas", "Key abcd", "Every day", "02:30", "Failed: The backup failed: x", "never the passphrase"]) expect(html).toContain(word);
+  it("shows the destination, the key note, the UTC schedule and formatted UTC timestamps", () => {
+    expect(backupsText.at).toContain("UTC");
+    const html = render(h(BackupsView, {
+      node: "Primary",
+      status: {
+        destination: "nas",
+        fingerprint: "abcd",
+        timezone: "UTC",
+        next: "2026-12-05T02:30:00+00:00",
+        schedule: { every: "day", at: "02:30" },
+        last: { at: "2026-12-04T10:00:05+00:00", ok: false, message: "The backup failed: x" },
+      },
+    }));
+    for (const word of [
+      "nas",
+      "Key abcd",
+      "Every day · 02:30 UTC",
+      "Next run: 2026-12-05 02:30 UTC",
+      "Failed: The backup failed: x (2026-12-04 10:00:05 UTC)",
+      "never the passphrase",
+      "keeps the derived key",
+    ]) {
+      expect(html).toContain(word);
+    }
+    expect(html).not.toContain("+00:00");
     const empty = render(h(BackupsView, { node: "Primary", status: { destination: "", fingerprint: "", next: "" } }));
     for (const word of ["No destination is set yet.", "No backup key yet.", "No backup has run yet."]) expect(empty).toContain(word);
   });
@@ -75,26 +145,49 @@ describe("T15 backups", () => {
     expect(calls.filter(call => call.action === "backup.destination")).toHaveLength(2);
   });
 
-  it("validates the schedule and restore requests", () => {
+  it("validates the schedule, nowRequest list shape and restore requests", () => {
     expect(scheduleRequest("n", "week", "02:30").inputs).toEqual({ every: "week", at: "02:30" });
     for (const [every, at] of [["hour", "02:30"], ["day", "2:30"], ["day", "25:00"]]) expect(() => scheduleRequest("n", every, at)).toThrow();
+    expect(nowRequest("primary").inputs).toEqual({ nodes: ["primary"] });
+    expect(nowRequest("primary", ["primary", "member"]).inputs).toEqual({ nodes: ["primary", "member"] });
+    expect(nowRequest("primary", []).inputs).toEqual({});
+    expect(() => nowRequest("primary", ["primary", "primary"])).toThrow();
+    expect(() => nowRequest("primary", ["bad/node"])).toThrow();
     expect(restoreRequest("n", FILE, [FILE]).inputs).toEqual({ backup: FILE });
     expect(restoreRequest("n", FILE, [FILE], "pass").inputs).toEqual({ backup: FILE, passphrase: "pass" });
     for (const bad of ["../../etc/passwd", "/tmp/x.bak", "ragon-backup-x.bak"]) expect(() => restoreRequest("n", bad, [bad])).toThrow();
     expect(() => restoreRequest("n", FILE, [])).toThrow();
   });
 
-  it("refuses malformed answers", () => {
+  it("parses backup entries with createdAt and refuses malformed answers", () => {
     expect(parseStatus({ summary: "" })).toBeUndefined();
     expect(parseStatus({ summary: "", fields: { destination: "a", next: "", fingerprint: "", schedule: { every: "hour", at: "02:30" } } } as Result)).toBeUndefined();
+    expect(parseStatus({ summary: "", fields: { destination: "a", next: "", fingerprint: "", backups: [{ file: "bad.bak", createdAt: CREATED_AT }] } } as Result)).toBeUndefined();
     expect(parseStatus({ stepUp: "required", risk: "danger" })).toBeUndefined();
+    const parsed = parseStatus({
+      summary: "",
+      fields: { destination: "nas", next: "", fingerprint: "abcd", timezone: "UTC", backups: [{ file: FILE, createdAt: CREATED_AT, verified: true }] },
+    } as Result);
+    expect(parsed?.backups).toEqual([{ file: FILE, createdAt: CREATED_AT, verified: true }]);
+    expect(formatUtc(CREATED_AT)).toBe("2026-12-04 10:00 UTC");
+    const selectHtml = render(h(RestoreSelect, { entries: parsed!.backups! }));
+    expect(selectHtml).toContain(`value="${FILE}">2026-12-04 10:00 UTC · ${FILE}</option>`);
     expect(parseNames({ summary: "", fields: { items: ["a/b"] } } as Result)).toBeUndefined();
     expect(parseNames({ summary: "", fields: { items: ["a", "b"] } } as Result)).toEqual(["a", "b"]);
   });
 
-  it("backs up now and shows the last result", async () => {
-    const { transport } = mockNode();
-    await submit(transport, { node: transport.primary, action: "backup.now", inputs: {} });
-    expect((await readStatus(transport, transport.primary))!.last?.ok).toBe(true);
+  it("backs up now using nowRequest (list of nodes and default every node) and shows createdAt in status", async () => {
+    const { calls, transport } = mockNode();
+    await submit(transport, nowRequest(transport.primary));
+    await submit(transport, nowRequest(transport.primary, []));
+    const nowCalls = calls.filter(call => call.action === "backup.now");
+    expect(nowCalls[0].inputs).toEqual({ nodes: ["primary"] });
+    expect(nowCalls[1].inputs).toEqual({});
+    // Verify a bare string `nodes` is rejected by the catalogue check in mockNode:
+    await expect(submit(transport, { node: transport.primary, action: "backup.now", inputs: { nodes: "primary" } }))
+      .rejects.toThrow();
+    const status = (await readStatus(transport, transport.primary))!;
+    expect(status.last?.ok).toBe(true);
+    expect(status.backups?.[0]).toEqual({ file: FILE, createdAt: CREATED_AT, verified: true });
   });
 });
