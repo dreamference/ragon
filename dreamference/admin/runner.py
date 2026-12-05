@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
 from dreamference.admin import catalogue
+from dreamference.admin.backups import AdminBackups
 from dreamference.admin.catalogue import AdminRefusalError
 from dreamference.admin.jobs import (
     FINAL_STATES,
@@ -72,7 +73,10 @@ TEXT: Final[dict[str, str]] = {
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
+ADMIN_FIELD: Final[str] = "admin"
 DASHBOARD: Final[str] = "dashboard.summary"
+BACKUP_PREFIX: Final[str] = "backup."
+BACKUP_NOW: Final[str] = "backup.now"
 ENERGY: Final[str] = "energy.show"
 QUIET_HOURS: Final[str] = "quiet-hours.set"
 _ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
@@ -142,6 +146,7 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
     "signal.",
     "diffusion-model.",
 )
+LINUX_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"backup.set"})
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
@@ -201,6 +206,12 @@ class AdminRunner:
     _once: ClassVar[contextvars.ContextVar[tuple[dict[str, Any], list[object]] | None]] = (
         contextvars.ContextVar("admin_runner_once", default=None)
     )
+    _admin: ClassVar[contextvars.ContextVar[dict[str, str] | None]] = contextvars.ContextVar(
+        "admin_runner_admin", default=None
+    )
+    _platform: ClassVar[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+        "admin_runner_platform", default=None
+    )
 
     # Actions with their own result function, added to the built-in ones; the rest go through
     # the parser's Namespace.
@@ -215,12 +226,16 @@ class AdminRunner:
             return cls.energy_show
         if action == QUIET_HOURS:
             return cls.quiet_hours_set
-        return cls.HANDLERS.get(action) or {
-            SERVER_STATUS: cls.server_status,
-            SERVER_LOGS: cls.server_logs,
-            LABS_LIST: cls.labs_list,
-            LABS_SET: cls.labs_set,
-        }.get(action)
+        return (
+            cls.HANDLERS.get(action)
+            or {
+                SERVER_STATUS: cls.server_status,
+                SERVER_LOGS: cls.server_logs,
+                LABS_LIST: cls.labs_list,
+                LABS_SET: cls.labs_set,
+            }.get(action)
+            or AdminBackups.runner_handlers().get(action)
+        )
 
     @classmethod
     def labs_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -295,6 +310,17 @@ class AdminRunner:
             bag[key] = value
             # The scalars are copied now, so a later change to a registered collection drops none.
             registered.extend(AdminJobs.secret_values(value))
+
+    @classmethod
+    def current_admin(cls) -> dict[str, str] | None:
+        """The initiating admin (`id`, `username`) bound to the active runner request, if any."""
+        current = cls._admin.get()
+        return dict(current) if current is not None else None
+
+    @classmethod
+    def current_platform(cls) -> str | None:
+        """The platform override bound to the active runner request, if any."""
+        return cls._platform.get()
 
     @classmethod
     def _refused(cls, why: str, **extra: object) -> dict[str, Any]:
@@ -560,7 +586,11 @@ class AdminRunner:
         if platform == LINUX:
             return None
         entry = catalogue.load_catalogue()["actions"][action]
-        if entry["root"] == NO_ROOT and not action.startswith(LINUX_ONLY_PREFIXES):
+        if (
+            entry["root"] == NO_ROOT
+            and action not in LINUX_ONLY_ACTIONS
+            and not action.startswith(LINUX_ONLY_PREFIXES)
+        ):
             return None
         reason = cls._text("platform", platform=PLATFORM_NAMES.get(platform, platform))
         return cls._refused(reason, greyed=True, reason=reason)
@@ -599,22 +629,46 @@ class AdminRunner:
         if isinstance(op, str) and op in JOB_OPS:
             return cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
         action, inputs = request.get("action"), request.get("inputs", {})
-        if not isinstance(action, str) or not isinstance(inputs, dict):
+        raw_admin = request.get("admin")
+        if (
+            not isinstance(action, str)
+            or not isinstance(inputs, dict)
+            or (raw_admin is not None and not isinstance(raw_admin, Mapping))
+            or (
+                isinstance(raw_admin, Mapping)
+                and any(not isinstance(raw_admin.get(key, ""), str) for key in ("id", "username"))
+            )
+        ):
             return cls._refused(cls._text("bad_request"), refused="request")
-        section = catalogue.load_catalogue()
-        if action not in section["actions"]:
-            return cls._unlisted(action, inputs, op)
-        picker_lists = cls._picker_lists(action, lists)
+        admin_ctx = (
+            {
+                "id": str(raw_admin.get("id") or ""),
+                "username": str(raw_admin.get("username") or ""),
+            }
+            if isinstance(raw_admin, Mapping)
+            else cls._admin.get()
+        )
+        effective_platform = platform if platform is not None else cls._platform.get()
+        admin_token = cls._admin.set(admin_ctx)
+        platform_token = cls._platform.set(effective_platform)
         try:
-            catalogue.vet_action_inputs(action, inputs, picker_lists, section)
-        except AdminRefusalError as error:
-            return cls._refused(str(error), refused="inputs")
-        if op == OP_SHOW:
-            return cls._show(action, inputs)
-        blocked = cls._blocked(action, inputs, section, platform, airgapped)
-        blocked = blocked or cls._unsafe_inputs(action, inputs, picker_lists, section)
-        blocked = blocked or cls._inline_request_checked(request.get("requestKey"))
-        return blocked or cls._execute_checked(action, inputs, section, platform)
+            section = catalogue.load_catalogue()
+            if action not in section["actions"]:
+                return cls._unlisted(action, inputs, op)
+            picker_lists = cls._picker_lists(action, lists)
+            try:
+                catalogue.vet_action_inputs(action, inputs, picker_lists, section)
+            except AdminRefusalError as error:
+                return cls._refused(str(error), refused="inputs")
+            if op == OP_SHOW:
+                return cls._show(action, inputs)
+            blocked = cls._blocked(action, inputs, section, effective_platform, airgapped)
+            blocked = blocked or cls._unsafe_inputs(action, inputs, picker_lists, section)
+            blocked = blocked or cls._inline_request_checked(request.get("requestKey"))
+            return blocked or cls._execute_checked(action, inputs, section, effective_platform)
+        finally:
+            cls._platform.reset(platform_token)
+            cls._admin.reset(admin_token)
 
     @classmethod
     def _inline_request_checked(cls, request_key: object) -> dict[str, Any] | None:
@@ -660,7 +714,11 @@ class AdminRunner:
     @classmethod
     def _picker_lists(cls, action: str, lists: Mapping[str, Any] | None) -> dict[str, Any]:
         """Builds the picker lists for an action, adding local defaults when absent."""
-        resolved = dict(lists or {})
+        resolved = (
+            {**AdminBackups().lists(), **dict(lists or {})}
+            if action.startswith(BACKUP_PREFIX)
+            else dict(lists or {})
+        )
         if lists is None and action in (ENERGY, QUIET_HOURS):
             from dreamference.node.node_identity import NodeIdentity
 
@@ -728,9 +786,9 @@ class AdminRunner:
         if op == OP_JOB_RESERVE:
             return cls._local_receipt(request, reserve=True)
         if op in (OP_JOB_STATUS, OP_JOB_LOG, OP_JOB_CANCEL):
-            route = cls._job_route(request.get("job"), request.get("owner"))
-            if route is not None:
-                return route
+            routed = cls._route_job_op(op, request)
+            if routed is not None:
+                return routed
         if op in (OP_JOB_INDEX, OP_JOB_REPAIR):
             return cls._job_index(
                 request.get("record"),
@@ -749,6 +807,25 @@ class AdminRunner:
         return handlers.get(op, handlers[OP_JOB_UNKNOWN])()
 
     @classmethod
+    def _route_job_op(cls, op: str, request: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Routes a status, log or cancel request, reconciling authenticated backup status reads."""
+        route = cls._job_route(request.get("job"), request.get("owner"))
+        if op != OP_JOB_STATUS or ADMIN_FIELD not in request:
+            return route
+        if route is not None and not route.get("ok"):
+            return route
+        admin = request.get(ADMIN_FIELD)
+        if (
+            not isinstance(admin, dict)
+            or not all(isinstance(v, str) for v in admin.values())
+            or not admin.get("id")
+        ):
+            return cls._refused(cls._text("bad_request"), refused="request")
+        if route is None:
+            return cls._refused(cls._text("no_job"), refused="no_job")
+        return AdminBackups(admin=admin).read_member_job(request.get("job"))
+
+    @classmethod
     def _job_route(cls, job: object, expected: object) -> dict[str, Any] | None:
         """Resolves ownership before a status read, log read or cancel can change state."""
         from dreamference.node.node_identity import NodeIdentity
@@ -756,7 +833,8 @@ class AdminRunner:
         if not isinstance(job, str):
             return cls._refused(cls._text("no_job"), refused="no_job", local=False)
         try:
-            owner = AdminJobs.job_owner(job, AdminJobs.index_entries(strict=True))
+            entries = AdminJobs.index_entries(strict=True)
+            owner = AdminJobs.job_owner(job, entries)
             if owner is None:
                 return cls._refused(cls._text("no_job"), refused="no_job", local=False)
             if expected is not None and owner != expected:
@@ -765,7 +843,15 @@ class AdminRunner:
                 return None
             if AdminJobs.read(job) is not None:
                 raise ValueError("local record has another owner")
-            return {"ok": True, "local": False, "memberNode": owner}
+            matched = next((item for item in entries if item.get("id") == job), {})
+            route: dict[str, Any] = {"ok": True, "local": False, "memberNode": owner}
+            if (
+                matched.get("action") == BACKUP_NOW
+                and matched.get("unknown") is True
+                and matched.get("state") in OPEN_STATES
+            ):
+                route["entry"] = dict(matched)
+            return route
         except (OSError, ValueError):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
 
@@ -1128,6 +1214,15 @@ class AdminRunner:
         """
         queued = AdminJobs.read(job_id) or {}
         action = queued.get("action")
+        raw_admin = queued.get("admin")
+        admin_ctx = (
+            {
+                "id": str(raw_admin.get("id") or ""),
+                "username": str(raw_admin.get("username") or ""),
+            }
+            if isinstance(raw_admin, Mapping)
+            else None
+        )
 
         def work(
             inputs: Mapping[str, Any],
@@ -1144,10 +1239,16 @@ class AdminRunner:
             refusal = cls._job_vet(action, inputs, section)
             if refusal is not None:
                 return {"ok": False, "summary": str(refusal.get("summary", cls._text("failed")))}
-            return cls._run_queued_action(action, inputs)
+            admin_token = cls._admin.set(admin_ctx)
+            try:
+                return cls._run_queued_action(action, inputs)
+            finally:
+                cls._admin.reset(admin_token)
 
         private_output = isinstance(action, str) and (
-            action in SECRET_OUTPUT or cls.handler(action) is not None
+            action in SECRET_OUTPUT
+            or action in cls.HANDLERS
+            or (cls.handler(action) is not None and not action.startswith(BACKUP_PREFIX))
         )
         status = cls.run_job(job_id, work, private_output=private_output)
         if AdminJobs.index_path().exists():
@@ -1169,7 +1270,13 @@ class AdminRunner:
                 raw = handler(inputs)
                 ok = bool(raw.get("ok", True))
                 if not ok:
-                    return {"ok": False, "summary": cls._text("failed")}
+                    summary = (
+                        str(raw.get("summary", ""))
+                        if action not in cls.HANDLERS and action.startswith(BACKUP_PREFIX)
+                        else ""
+                    ) or cls._text("failed")
+                    hidden_err = {str(number): value for number, value in enumerate(registered)}
+                    return {"ok": False, "summary": str(AdminJobs.scrub(summary, hidden_err))}
                 summary = str(raw.get("summary", "")) or cls._text("done")
                 fields = raw.get("fields", {})
             else:
@@ -1334,13 +1441,17 @@ class AdminRunner:
         # Fields are cached with the answer once `once` is gone, so every value registered
         # during the call is hidden in them too, by type, as a queued job's result is.
         typed = {str(number): value for number, value in enumerate(registered)}
-        return {
+        envelope: dict[str, Any] = {
             "ok": ok,
             "summary": cls._scrub(summary, hidden),
             "fields": AdminJobs.scrub(result.get("fields", {}), typed) if ok else {},
             "log": log,
             "once": dict(bag) if ok else {},
         }
+        if not ok and result.get("greyed") is True and isinstance(result.get("reason"), str):
+            envelope["greyed"] = True
+            envelope["reason"] = cls._scrub(str(result["reason"]), hidden)
+        return envelope
 
     @classmethod
     def _invoke(

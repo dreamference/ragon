@@ -185,16 +185,89 @@ def test_t26_the_runner_answers_show_without_running(monkeypatch):
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_t27_a_platform_that_cannot_do_it_gets_a_greyed_answer(monkeypatch, platform):
-    for action in ("server.start", "host.setup", "host.root-helper.install"):
-        inputs = {
-            f: _sample(k)
-            for f, k in catalogue.load_catalogue()["actions"][action]["inputs"].items()
-            if not str(k).endswith("?")
-        }
+    for action in ("server.start", "host.setup", "host.root-helper.install", "backup.set"):
+        inputs = (
+            {"every": "day", "at": "02:30"}
+            if action == "backup.set"
+            else {
+                f: _sample(k)
+                for f, k in catalogue.load_catalogue()["actions"][action]["inputs"].items()
+                if not str(k).endswith("?")
+            }
+        )
         out = run(monkeypatch, action, inputs, platform=platform, airgapped=False)
         assert out["ok"] is False and out["greyed"] is True and out["reason"]
         assert "Windows" in out["reason"] or "macOS" in out["reason"]
     assert run(monkeypatch, "node.list", {}, platform=platform, airgapped=False)["ok"] is True
+    assert run(monkeypatch, "backup.status", {}, platform=platform, airgapped=False)["ok"] is True
+
+
+def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    import textwrap
+    from pathlib import Path
+
+    win_home = tmp_path / "win-home"
+    (win_home / ".config" / "dreamference" / "nodes").mkdir(parents=True)
+    (win_home / ".config" / "dreamference" / "node-id").write_text("win-local\n", encoding="utf-8")
+    (win_home / ".config" / "dreamference" / "nodes" / "linux-peer.json").write_text(
+        json.dumps({"node": "linux-peer", "name": "spark-peer", "user": "ops", "ssh_port": 22}),
+        encoding="utf-8",
+    )
+    script = textwrap.dedent(
+        """
+        import sys
+        sys.modules["fcntl"] = None
+        from dreamference.admin.runner import AdminRunner
+
+        dash = AdminRunner.run(
+            {"action": "dashboard.summary", "inputs": {}}, platform="win32", airgapped=False
+        )
+        assert dash["ok"] is True
+        sched = AdminRunner.run(
+            {"action": "backup.set", "inputs": {"every": "day", "at": "02:30"}},
+            platform="win32",
+            airgapped=False,
+        )
+        assert sched["ok"] is False and sched["greyed"] is True and "Windows" in sched["reason"]
+        set_dest = AdminRunner.run(
+            {
+                "action": "backup.destination",
+                "inputs": {"destination": "this-node", "passphrase": "correct horse battery"},
+            },
+            platform="win32",
+            airgapped=False,
+        )
+        assert set_dest["ok"] is True
+        local_now = AdminRunner.run(
+            {"action": "backup.now", "inputs": {"nodes": ["win-local"]}},
+            platform="win32",
+            airgapped=False,
+        )
+        assert local_now["ok"] is True and local_now["fields"]["file"].endswith(".bak")
+        assert "dreamference.admin.fleet" not in sys.modules
+        remote_now = AdminRunner.run(
+            {"action": "backup.now", "inputs": {"nodes": ["linux-peer"]}},
+            platform="win32",
+            airgapped=False,
+        )
+        assert (
+            remote_now["ok"] is False
+            and remote_now["greyed"] is True
+            and "Windows" in remote_now["reason"]
+        )
+        """
+    )
+    repo = str(Path(__file__).resolve().parents[1])
+    env = {
+        **os.environ,
+        "HOME": str(win_home),
+        "PYTHONPATH": os.pathsep.join(filter(None, [repo, os.environ.get("PYTHONPATH", "")])),
+    }
+    subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True)
 
 
 def test_t27_every_catalogue_action_gets_an_answer_never_a_hole(monkeypatch):
