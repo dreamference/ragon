@@ -31,5 +31,9 @@ socket2 = { version = "0.6", features = ["all"] }
 toml = "0.9.5"
 rusqlite = { version = "0.39", features = ["bundled"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+httparse = "1"
+openssl = { version = "0.10", features = ["vendored"] }
+
 [dev-dependencies]
 tempfile = "3.23.0"

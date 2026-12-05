@@ -23,6 +23,7 @@ from typing import Final
 
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import (
+    INFO_OPERATION,
     KEY_COMMENT,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
@@ -60,7 +61,7 @@ ADMIN_COMMANDS: Final[dict] = {
     "stop": ["server", "stop"],
     "start": ["server", "start"],
 }
-INFO_OPERATION: Final[str] = "info"
+MAX_CERT_BYTES: Final[int] = 8192
 MONITOR_STATUS_OPERATION: Final[str] = "monitor-status"
 MONITOR_STATUS_MAX_ARGUMENTS: Final[int] = 1
 SET_MODEL_OPERATION: Final[str] = "set-model"
@@ -664,6 +665,31 @@ class NodeServe:
         return cls.run_admin(["server", "start"])
 
     @classmethod
+    def model_probe_certificate(cls) -> str | None:
+        """Read the public leaf staged for this node's model gate without creating any keys."""
+        import stat
+
+        try:
+            from cryptography import x509
+            from cryptography.hazmat.primitives.serialization import Encoding
+
+            from dreamference.vllm_server.model_gate import GATE_DIR
+            from dreamference.vllm_server.model_gate_tls import SERVER_CERT, STAGED_DIR
+
+            path = GATE_DIR / STAGED_DIR / SERVER_CERT
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(path, flags), "rb") as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    return None
+                pem = source.read(MAX_CERT_BYTES + 1)
+            if len(pem) > MAX_CERT_BYTES:
+                return None
+            leaf = x509.load_pem_x509_certificate(pem)
+        except (ImportError, OSError, ValueError):
+            return None
+        return leaf.public_bytes(Encoding.PEM).decode("ascii")
+
+    @classmethod
     def info(cls) -> dict:
         """Describes this node.
 
@@ -692,6 +718,7 @@ class NodeServe:
             "version": __version__,
             "linger": cls.linger(),
             "model_port": NodeAdvertiser.model_port(),
+            "model_probe_leaf": cls.model_probe_certificate(),
             "mem_available": available,
             "mem_total": total,
             "runner": NightShiftQueue.runner_holder(),

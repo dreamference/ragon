@@ -18,6 +18,8 @@ pub mod memory;
 pub mod metrics;
 pub mod modelfiles;
 pub mod nvme;
+#[cfg(target_os = "linux")]
+mod paired_probe;
 pub mod power;
 pub mod psi_trigger;
 pub mod sampler;

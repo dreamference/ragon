@@ -24,6 +24,7 @@ from dreamference.node.node_browser import NodeBrowser
 if TYPE_CHECKING:
     from dreamference.node.fleet_session import FleetSession
 
+INFO_OPERATION: Final[str] = "info"
 KEY_NAME: Final[str] = "ragon-node_ed25519"
 WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
 
@@ -656,7 +657,7 @@ class NodePairing:
             print("❌ The node did not authorise the key.")
             return False
         cls._save(record)
-        answer = cls.run(record, "info")
+        answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
             cls.record_path(str(record["node"])).unlink(missing_ok=True)
@@ -778,7 +779,7 @@ class NodePairing:
         cls._save(record)
         # The machine is not advertised (that is why it was paired over a login): this one check
         # goes to the host the login used, and nothing of it is stored.
-        check = cls.run(dict(record, address=session.host, address_fixed=True), "info")
+        check = cls.run(dict(record, address=session.host, address_fixed=True), INFO_OPERATION)
         try:
             info = json.loads(check.stdout) if check.returncode == 0 else {}
         except ValueError:
@@ -931,6 +932,7 @@ class NodePairing:
                 f"(remove the line ending in `{KEY_COMMENT}` there)."
             )
         cls.record_path(record["node"]).unlink(missing_ok=True)
+        (cls.nodes_dir() / "model-probe" / f"{record['node']}.json").unlink(missing_ok=True)
         subprocess.run(
             [
                 "ssh-keygen",
@@ -966,8 +968,16 @@ class NodePairing:
             subprocess.CompletedProcess: The ssh process's result.
         """
         try:
+            argv = cls.ssh_command(record, request)
+            if request == INFO_OPERATION and capture and input_text is None:
+                from dreamference.node.node_model_probe import PairedModelTrust
+
+                trust = PairedModelTrust.current(record)
+                info = trust.info(argv) if trust is not None else None
+                if info is not None:
+                    return info
             return subprocess.run(
-                cls.ssh_command(record, request),
+                argv,
                 capture_output=capture,
                 text=True,
                 input=input_text,

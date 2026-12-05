@@ -130,7 +130,7 @@ fn request(
     parse_http_response(&raw, start.elapsed())
 }
 
-fn time_left(deadline: Instant) -> io::Result<Duration> {
+pub(crate) fn time_left(deadline: Instant) -> io::Result<Duration> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
@@ -366,7 +366,7 @@ impl RealHost {
     }
 
     #[cfg(target_os = "linux")]
-    fn connect_model(&self, address: SocketAddr, deadline: Instant) -> io::Result<TcpStream> {
+    pub(crate) fn connect_model(&self, address: SocketAddr, deadline: Instant) -> io::Result<TcpStream> {
         let ip = address.ip().to_string();
         let interface = scope_interface(address)?;
         let mut args = vec!["-j", "route", "get", "fibmatch", &ip];
@@ -412,7 +412,7 @@ impl RealHost {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn connect_model(&self, _address: SocketAddr, _deadline: Instant) -> io::Result<TcpStream> {
+    pub(crate) fn connect_model(&self, _address: SocketAddr, _deadline: Instant) -> io::Result<TcpStream> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

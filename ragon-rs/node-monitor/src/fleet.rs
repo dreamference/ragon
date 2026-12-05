@@ -156,13 +156,29 @@ impl FleetHost for RealFleetHost<'_> {
 
     fn model_get(
         &self,
-        _node: &str,
+        node: &str,
         address: SocketAddr,
         path: &str,
         timeout: Duration,
     ) -> io::Result<ProbeReply> {
+        if !matches!(path, "/v1/models" | "/metrics") {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let deadline = Instant::now() + timeout;
+        #[cfg(target_os = "linux")]
+        {
+            // Reserve part of the same budget for legacy gates and unavailable pairings.
+            let proof_deadline = deadline - timeout / 4;
+            if let Ok(reply) =
+                crate::paired_probe::get(self.host, node, address, path, proof_deadline)
+            {
+                return Ok(ProbeReply::Authenticated(reply));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = node;
         self.host
-            .model_get(address, path, timeout)
+            .model_get(address, path, crate::host::time_left(deadline)?)
             .map(ProbeReply::Advisory)
     }
 }
