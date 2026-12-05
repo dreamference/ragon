@@ -35,7 +35,7 @@ def unit_command_lines() -> list[list[str]]:
 
 def test_every_launcher_subcommand_is_no_session():
     found = launcher_subcommands()
-    assert {"app", "apps", "chat", "signal", "web", "node", "night"} <= found
+    assert {"app", "apps", "automations", "chat", "signal", "web", "node", "night"} <= found
     assert sorted(found - NON_INTERACTIVE) == []
 
 
@@ -48,6 +48,7 @@ def test_the_units_command_lines_are_found():
     "args",
     [
         *unit_command_lines(),
+        ["automations", "serve"],
         ["chat", "serve"],
         ["web", "serve", "--lan"],
         ["web", "serve", "--lan", "--port", "3101"],
