@@ -530,6 +530,29 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(prompt::run_cli(&user_args[index + 1..]).await);
     }
+    // The client scheduler is also available before the optional automations CLI is installed.
+    #[cfg(target_os = "linux")]
+    if let Some(index) = subcommand
+        && user_args[index] == "automations"
+        && user_args.get(index + 1).is_some_and(|arg| arg == "serve")
+    {
+        let trailing = &user_args[index + 2..];
+        if matches!(trailing, [help] if matches!(help.as_str(), "-h" | "--help")) {
+            println!("Usage: ragon automations serve");
+            std::process::exit(0);
+        }
+        if !trailing.is_empty() {
+            eprintln!("Usage: ragon automations serve");
+            std::process::exit(2);
+        }
+        let home = ragon_node_locator::home_dir().context("could not resolve HOME")?;
+        let codex_home = codex_utils_home_dir::find_codex_home()
+            .context("could not resolve CODEX_HOME")?
+            .as_path()
+            .to_path_buf();
+        ragon_automations_sched::serve::run_until_shutdown(codex_home, &home, configured_vllm_host()).await?;
+        std::process::exit(0);
+    }
     // `web` is the Ragon web server: the UI in a browser, relayed to the user's app-server
     // (web.rs; specs/DREAMFERENCE_RAGON_ASK.md §4).
     if let Some(index) = subcommand

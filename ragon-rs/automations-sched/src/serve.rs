@@ -1,7 +1,7 @@
 //! The loop (§4.2): sleep until the earliest due time or until an edit wakes it, then tick.
 //! `ragon web` runs it on a node and `ragon-automations-serve` (a user unit) on a client.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,7 +40,7 @@ impl Handle {
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
     let handle = Handle { control: Arc::new(Control::default()), wake: Arc::new(Notify::new()), stop: Arc::new(Notify::new()) };
     let store = AutomationStore::new(codex_home);
-    let lock_path = store.lock_path();
+    let lock_path = store.sidecars_root().join(".scheduler.lock");
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
     let task = handle.clone();
     tokio::spawn(async move {
@@ -86,14 +86,33 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
 
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
 /// same store. `airgapped` says whether `/airgapped` is `on` (no notifications then, §4.10).
-pub fn start(codex_home: PathBuf, home: &std::path::Path, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Arc<crate::api::Api> {
+pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<String>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
     let machine_name = crate::host::machine_name(home);
     let settings = Settings::new(machine_name.clone(), crate::host::local_timezone());
-    let machine = HostMachine::new(home, &codex_home);
+    let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
     let store = AutomationStore::new(codex_home.clone());
     let handle = spawn(codex_home, settings, machine);
     let waker = handle.clone();
-    Arc::new(crate::api::Api::new(store, machine_name, handle.control.clone(), Arc::new(move || waker.wake()), airgapped))
+    let api = crate::api::Api::new(store, machine_name, handle.control.clone(), Arc::new(move || waker.wake()), airgapped);
+    (handle, Arc::new(api))
+}
+
+/// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
+pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Option<String>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
+    let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    let handle = spawn(codex_home, settings, machine);
+    #[cfg(unix)]
+    let result = tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    };
+    #[cfg(not(unix))]
+    let result = tokio::signal::ctrl_c().await;
+    handle.stop();
+    result
 }
 
 /// The handler `ragon web` installs (`ragon_web_server::automations::install`).

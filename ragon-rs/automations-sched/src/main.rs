@@ -3,8 +3,7 @@
 
 use std::path::PathBuf;
 
-use ragon_automations_sched::host::{HostMachine, local_timezone, machine_name};
-use ragon_automations_sched::{Settings, serve};
+use ragon_automations_sched::serve;
 
 #[tokio::main]
 async fn main() {
@@ -13,9 +12,8 @@ async fn main() {
         std::process::exit(2);
     };
     let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".ragon"));
-    let settings = Settings::new(machine_name(&home), local_timezone());
-    let machine = HostMachine::new(&home, &codex_home);
-    let handle = serve::spawn(codex_home, settings, machine);
-    let _ = tokio::signal::ctrl_c().await;
-    handle.stop();
+    if let Err(err) = serve::run_until_shutdown(codex_home, &home, None).await {
+        eprintln!("ragon automations serve: {err}");
+        std::process::exit(1);
+    }
 }

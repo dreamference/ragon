@@ -2,8 +2,8 @@
 //! autofill (`night_shift_autofill.py`, `benchmark_night`), the model server's health check and
 //! the runs it starts (`ragon automations run-one <run id>`, §4.4).
 
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::ffi::OsString;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -78,17 +78,29 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
-    let Some(address) = (host, port).to_socket_addrs().ok().and_then(|mut addresses| addresses.next()) else { return false };
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(2)) else { return false };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    if stream.write_all(format!("GET /health HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).is_err() {
+    let base = if host.contains("://") {
+        host.to_string()
+    } else if host.parse::<Ipv6Addr>().is_ok() {
+        format!("http://[{host}]:{port}")
+    } else if host.strip_suffix(']').is_some() || !host.contains(':') {
+        format!("http://{host}:{port}")
+    } else {
+        format!("http://{host}")
+    };
+    let Ok(mut url) = reqwest::Url::parse(&base) else {
         return false;
-    }
-    let mut head = [0u8; 32];
-    let Ok(read) = stream.read(&mut head) else { return false };
-    let line = String::from_utf8_lossy(&head[..read]);
-    line.split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok()).is_some_and(|code| code < 500)
+    };
+    url.set_path("/health");
+    url.set_query(None);
+    url.set_fragment(None);
+
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .and_then(|client| client.get(url).send())
+        .is_ok_and(|response| response.status().as_u16() < 500)
 }
 
 struct Child_ {
@@ -103,35 +115,41 @@ pub struct HostMachine {
     home: PathBuf,
     night_dir: PathBuf,
     model_host: String,
-    /// `DREAMFERENCE_VLLM_HOST` when the environment names one (a client's unit does).
-    model_host_env: Option<String>,
     model_port: u16,
-    /// The runner: `argv` before the run id, `ragon automations run-one` by default.
-    run_one: Vec<String>,
+    /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
+    run_one: Vec<OsString>,
     codex_home: PathBuf,
     children: Vec<Child_>,
 }
 
 impl HostMachine {
     pub fn new(home: &Path, codex_home: &Path) -> Self {
-        let model_host_env = std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty());
-        let model_host = model_host_env.clone().unwrap_or_else(|| "127.0.0.1".to_string());
         let model_port = std::env::var("DREAMFERENCE_VLLM_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8000);
+        let runner_name = if cfg!(windows) { "ragon-automation-run-one.exe" } else { "ragon-automation-run-one" };
+        let run_one = std::env::current_exe().ok().map(|exe| exe.with_file_name(runner_name).into_os_string()).into_iter().collect();
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),
-            model_host,
-            model_host_env,
+            model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty())
+                .unwrap_or_else(|| format!("http://{}:{model_port}", Ipv4Addr::LOCALHOST)),
             model_port,
-            run_one: ["ragon", "automations", "run-one"].iter().map(|part| (*part).to_string()).collect(),
+            run_one,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
     }
 
+    /// Uses the same configured model endpoint as the caller's app-server.
+    pub fn with_model_host(mut self, host: Option<String>) -> Self {
+        if let Some(host) = host {
+            self.model_host = host;
+        }
+        self
+    }
+
     /// Replaces the runner's command line (tests, and a build that names `ragon` by path).
     pub fn with_runner(mut self, argv: Vec<String>) -> Self {
-        self.run_one = argv;
+        self.run_one = argv.into_iter().map(OsString::from).collect();
         self
     }
 
@@ -173,12 +191,10 @@ impl Machine for HostMachine {
         self.reap();
         let (program, args) = self.run_one.split_first().ok_or_else(|| "no runner is configured".to_string())?;
         let mut command = Command::new(program);
-        command.args(args).arg(&record.run_id).env("CODEX_HOME", &self.codex_home).env("RAGON_AUTOMATION_ID", &file.id);
-        // A model server named in the environment is passed on; otherwise the runner resolves the
-        // node itself, as every `ragon` does (AGENTS.md: unattended callers name it).
-        if let Some(host) = &self.model_host_env {
-            command.env("DREAMFERENCE_VLLM_HOST", host);
-        }
+        command.args(args).arg(&record.run_id)
+            .env("CODEX_HOME", &self.codex_home)
+            .env("RAGON_AUTOMATION_ID", &file.id)
+            .env("DREAMFERENCE_VLLM_HOST", &self.model_host);
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -190,16 +206,17 @@ impl Machine for HostMachine {
     }
 }
 
-/// Takes the scheduler's single-instance lock (`scheduler` store's `.lock`): only one loop fires the
+/// Takes the scheduler's `.scheduler.lock`, independently of the store's writer lock. Only one loop fires the
 /// automations of a store, so a `ragon-automations-serve` beside `ragon web` waits as a standby.
 /// The lock is held as long as the returned file lives. `None` when another process holds it.
 #[cfg(unix)]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::os::unix::io::AsRawFd;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).ok()?;
     }
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(path).ok()?;
     // SAFETY: `flock` on a descriptor this function owns; the lock is released when it is closed.
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
 }

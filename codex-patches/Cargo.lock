@@ -10212,6 +10212,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "ragon-automations"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "iana-time-zone",
+ "jiff",
+ "libc",
+ "rand 0.9.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml 0.9.11+spec-1.1.0",
+ "toml_edit 0.24.0+spec-1.1.0",
+]
+
+[[package]]
+name = "ragon-automations-sched"
+version = "0.1.0"
+dependencies = [
+ "iana-time-zone",
+ "libc",
+ "ragon-automations",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ragon-chat"
 version = "0.1.0"
 dependencies = [
@@ -10269,6 +10300,7 @@ dependencies = [
  "libc",
  "ragon-airgapped",
  "ragon-apps",
+ "ragon-automations-sched",
  "ragon-chat",
  "ragon-delegate",
  "ragon-digest",
@@ -10443,6 +10475,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "ragon-airgapped",
+ "ragon-automations-sched",
  "ragon-log",
  "ragon-node-monitor",
  "ragon-safegit",
