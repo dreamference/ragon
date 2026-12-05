@@ -17,6 +17,7 @@ page reads; a member's record is read through `admin-job status`.
 """
 
 import codecs
+import copy
 import heapq
 import json
 import os
@@ -29,7 +30,7 @@ import stat
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
 from io import TextIOWrapper
@@ -1814,20 +1815,80 @@ class AdminJobs:
         Yields:
             List[Dict[str, Any]]: The entries, to be changed in place.
         """
-        path = cls.index_path()
         with cls._index_guard():
             entries = cls.index_entries(strict=True)
             yield entries
-            staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.tmp")
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-            with os.fdopen(cls.private_open(staging, flags), "w") as out:
-                out.write(json.dumps({"jobs": entries}, indent=1) + "\n")
-                out.flush()
-                os.fsync(out.fileno())
-            staging.chmod(PRIVATE_MODE)
-            staging.replace(path)
-            with cls._directory_fd(path.parent) as directory:
-                os.fsync(directory)
+            cls._replace_index(entries)
+
+    @classmethod
+    def _replace_index(cls, entries: Sequence[Mapping[str, Any]]) -> None:
+        """Replaces the index whole and atomically; the caller holds the index guard."""
+        path = cls.index_path()
+        staging = path.with_name(f".{INDEX_FILE}.{os.getpid()}.tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        with os.fdopen(cls.private_open(staging, flags), "w") as out:
+            out.write(json.dumps({"jobs": list(entries)}, indent=1) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+        staging.chmod(PRIVATE_MODE)
+        staging.replace(path)
+        with cls._directory_fd(path.parent) as directory:
+            os.fsync(directory)
+
+    @classmethod
+    def check_index(cls, entries: Sequence[Mapping[str, Any]]) -> None:
+        """Checks every row the Jobs page may serve: a valid, unique id, its node and its starter.
+
+        Raises:
+            ValueError: When any row has an invalid or repeated id, an invalid node id, or a
+                starter without a nonblank string `id` and `username`.
+        """
+        seen: set[str] = set()
+        for entry in entries:
+            job_id, node = entry.get("id"), entry.get("node")
+            if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+                raise ValueError("invalid job id")
+            if not isinstance(node, str) or not NODE_ID.fullmatch(node):
+                raise ValueError("invalid job owner")
+            if job_id in seen:
+                raise ValueError("ambiguous job binding")
+            if not cls.valid_admin(entry.get("admin")):
+                raise ValueError("unreadable job starter")
+            seen.add(job_id)
+
+    @classmethod
+    def index_reconcile(
+        cls, settle: Callable[[str], Mapping[str, Any] | None]
+    ) -> list[dict[str, Any]]:
+        """Settles this node's jobs into the index in one checked replacement (the Jobs list).
+
+        Under the index guard the whole index and every local binding are checked first with the
+        records as read, before `settle` may write a record; the settled bindings are staged
+        together and checked again. A refusal leaves the index file as it was (same bytes, same
+        inode); a list with nothing to change does not rewrite it.
+
+        Args:
+            settle: Reads a local job's record again, settling a stale unit (`status`).
+
+        Returns:
+            List[Dict[str, Any]]: The checked entries, as now stored.
+
+        Raises:
+            ValueError: When any row or binding is refused.
+        """
+        with cls._index_guard():
+            entries = cls.index_entries(strict=True)
+            cls.check_index(entries)
+            local = cls.records()
+            for settled in (False, True):
+                staged = copy.deepcopy(entries)
+                for record in local:
+                    current = settle(str(record["id"])) if settled else None
+                    cls._stage_record(staged, current or record)
+                cls.check_index(staged)
+            if staged != entries:
+                cls._replace_index(staged)
+            return staged
 
     @classmethod
     def index_entries(cls, *, strict: bool = False) -> list[dict[str, Any]]:
@@ -1917,67 +1978,96 @@ class AdminJobs:
         Raises:
             ValueError: When the binding is ambiguous, expired or has an invalid starter.
         """
+        with cls.index_locked() as entries:
+            return cls._stage_record(entries, record, refresh=refresh, keep=keep)
+
+    @classmethod
+    def _stage_record(
+        cls,
+        entries: list[dict[str, Any]],
+        record: Mapping[str, Any],
+        *,
+        refresh: bool = False,
+        keep: bool = False,
+    ) -> dict[str, Any]:
+        """Applies one `index_record` to `entries` in place; raises before changing anything."""
         job_id = cls.job_dir(record.get("id")).name
         if not isinstance(record.get("node"), str) or not NODE_ID.fullmatch(record["node"]):
             raise ValueError("not a node id")
         entry = {field: record.get(field) for field in INDEX_FIELDS}
-        with cls.index_locked() as entries:
-            owner = cls.job_owner(job_id, entries)
-            if owner is not None and owner != entry["node"]:
-                raise ValueError("ambiguous job owner")
-            matches = [old for old in entries if old.get("id") == job_id]
-            if refresh and not matches:
-                raise ValueError("job expired")
-            if (keep or not matches) and not cls.valid_admin(entry["admin"]):
-                raise ValueError("invalid job starter")
-            if matches:
-                bound = matches[0]
-                entry["admin"] = cls._retained_starter(bound.get("admin"), entry["admin"])
-                if refresh:
-                    entry["action"] = record.get("action", bound.get("action"))
-                if bound.get("action") != entry["action"]:
-                    raise ValueError("job bound to another action")
-                if not isinstance(entry["action"], str) or not entry["action"].strip():
-                    raise ValueError("unreadable job action")
-                if keep:
-                    return dict(bound)
-            entries[:] = [
-                old
-                for old in entries
-                if (old.get("node"), old.get("id")) != (entry["node"], entry["id"])
-            ]
-            entries.append(entry)
-            entries.sort(key=lambda item: str(item.get("started", "")), reverse=True)
-            mine = [item for item in entries if item.get("node") == entry["node"]]
-            dropped = {id(item) for item in cls.expired(mine, cls.now())}
-            entries[:] = [item for item in entries if id(item) not in dropped]
+        owner = cls.job_owner(job_id, entries)
+        if owner is not None and owner != entry["node"]:
+            raise ValueError("ambiguous job owner")
+        matches = [old for old in entries if old.get("id") == job_id]
+        if refresh and not matches:
+            raise ValueError("job expired")
+        if (keep or not matches) and not cls.valid_admin(entry["admin"]):
+            raise ValueError("invalid job starter")
+        if matches:
+            bound = matches[0]
+            entry["admin"] = cls._retained_starter(bound.get("admin"), entry["admin"])
+            if refresh:
+                entry["action"] = record.get("action", bound.get("action"))
+            if bound.get("action") != entry["action"]:
+                raise ValueError("job bound to another action")
+            if not isinstance(entry["action"], str) or not entry["action"].strip():
+                raise ValueError("unreadable job action")
+            if keep:
+                return dict(bound)
+        entries[:] = [
+            old
+            for old in entries
+            if (old.get("node"), old.get("id")) != (entry["node"], entry["id"])
+        ]
+        entries.append(entry)
+        entries.sort(key=lambda item: str(item.get("started", "")), reverse=True)
+        mine = [item for item in entries if item.get("node") == entry["node"]]
+        dropped = {id(item) for item in cls.expired(mine, cls.now())}
+        entries[:] = [item for item in entries if id(item) not in dropped]
         return entry
 
     @classmethod
-    def index_unknown(cls, node: str) -> int:
-        """Marks a node's open jobs "state unknown" after its connection was lost (§5.4).
+    def index_unknown(cls, node: str, job_id: str) -> dict[str, Any] | None:
+        """Marks one open job "state unknown" after its node's connection was lost (§5.4).
+
+        The job is read again under the index lock: a job settled since the caller's snapshot
+        keeps its terminal state and is returned as it now stands.
 
         Args:
             node: The node's id.
+            job_id: The job's id, bound to `node` in the index.
 
         Returns:
-            int: How many entries were marked; the next `index_record` of each clears the mark.
+            Optional[Dict[str, Any]]: The job's entry as it now stands (an open one carries
+                `unknown`; the next `index_record` of it clears the mark), or None when the
+                index no longer holds the job.
+
+        Raises:
+            ValueError: When the node or job id is invalid, the job is bound to another node, or
+                any of the node's rows has a repeated id or an unreadable starter.
         """
-        marked = 0
+        if not NODE_ID.fullmatch(node) or not JOB_ID.fullmatch(job_id):
+            raise ValueError("invalid job binding")
         with cls.index_locked() as entries:
             counts = Counter(item["id"] for item in entries if isinstance(item.get("id"), str))
+            if counts[job_id] > 1:
+                raise ValueError("ambiguous job binding")
             for entry in entries:
                 if entry.get("node") != node:
                     continue
-                job_id = cls.job_dir(entry.get("id")).name
-                if counts[job_id] != 1:
+                listed = cls.job_dir(entry.get("id")).name
+                if counts[listed] != 1:
                     raise ValueError("ambiguous job binding")
                 if not cls.valid_admin(entry.get("admin")):
                     raise ValueError("unreadable job starter")
-                if entry.get("state") in OPEN_STATES:
-                    entry["unknown"] = True
-                    marked += 1
-        return marked
+            found = next((item for item in entries if item.get("id") == job_id), None)
+            if found is None:
+                return None
+            if found.get("node") != node:
+                raise ValueError("job bound to another node")
+            if found.get("state") in OPEN_STATES:
+                found["unknown"] = True
+            return dict(found)
 
     @classmethod
     def index_list(
@@ -2012,8 +2102,12 @@ class AdminJobs:
                 and (state is None or entry.get("state") == state)
             )
 
-        matching = [entry for entry in cls.index_entries(strict=strict) if wanted(entry)]
-        matching.sort(key=lambda entry: str(entry.get("started", "")), reverse=True)
+        return cls.board_order(entry for entry in cls.index_entries(strict=strict) if wanted(entry))
+
+    @staticmethod
+    def board_order(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Orders entries as the Jobs page lists them: running first, then history, newest first."""
+        matching = sorted(entries, key=lambda entry: str(entry.get("started", "")), reverse=True)
         return [entry for entry in matching if entry.get("state") in OPEN_STATES] + [
             entry for entry in matching if entry.get("state") not in OPEN_STATES
         ]

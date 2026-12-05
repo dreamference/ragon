@@ -1375,13 +1375,34 @@ def test_the_index_lists_running_jobs_first_and_filters(manager, clock):
 
 
 def test_the_index_marks_a_lost_node_unknown_until_its_next_read(manager):
-    record = start(node="node-b")
-    AdminJobs.index_record(record)
-    assert AdminJobs.index_unknown("node-b") == 1
-    assert AdminJobs.index_list()[0]["unknown"] is True
+    record, other = start(node="node-b"), start(node="node-b")
+    for item in (record, other):
+        AdminJobs.index_record(item)
+    entry = AdminJobs.index_unknown("node-b", record["id"])
+    assert (entry["id"], entry["state"], entry["unknown"]) == (record["id"], "queued", True)
+    listed = {item["id"]: item for item in AdminJobs.index_list()}
+    assert listed[record["id"]]["unknown"] is True and "unknown" not in listed[other["id"]]
     AdminJobs.index_record(dict(record, state="running"))
-    entry = AdminJobs.index_list()[0]
+    entry = next(item for item in AdminJobs.index_list() if item["id"] == record["id"])
     assert entry["state"] == "running" and "unknown" not in entry
+
+
+def test_a_lost_node_answers_the_requested_jobs_locked_row(manager):
+    record, other = start(node="node-b"), start(node="node-b")
+    for item in (record, other):
+        AdminJobs.index_record(item)
+    # Settled since the caller's snapshot: the terminal state stands and nothing is marked.
+    AdminJobs.index_record(dict(other, state="done", ended=AdminJobs.stamp()))
+    settled = AdminJobs.index_unknown("node-b", other["id"])
+    assert settled["state"] == "done" and "unknown" not in settled
+    assert AdminJobs.index_unknown("node-b", "0123456789abcdef") is None
+    path = AdminJobs.index_path()
+    before = path.read_bytes(), path.stat().st_ino
+    for node, job in (("node-c", record["id"]), ("node-b", "not-a-job"), ("../b", record["id"])):
+        with pytest.raises(ValueError):
+            AdminJobs.index_unknown(node, job)
+        assert (path.read_bytes(), path.stat().st_ino) == before
+    assert all("unknown" not in item for item in AdminJobs.index_list())
 
 
 def test_the_index_prunes_per_node(manager, clock):
