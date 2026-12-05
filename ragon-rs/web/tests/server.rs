@@ -666,7 +666,7 @@ async fn the_automations_routes_answer_503_then_reach_the_installed_handler() {
     let (status, _, body) = call(&server, get("/api/automations")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 
-    let installed = ragon_web_server::automations::install(std::sync::Arc::new(|method, path, query, body| {
+    let installed = server.automations.install(std::sync::Arc::new(|method, path, query, body| {
         path.starts_with("/api/automations").then(|| (201, json!({ "method": method, "path": path, "after": query.get("after"), "body": String::from_utf8_lossy(body) })))
     }));
     assert!(installed);

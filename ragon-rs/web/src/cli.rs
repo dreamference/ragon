@@ -94,13 +94,9 @@ impl RunnerGate {
 }
 
 fn runner_present_beside(ragon: &Path) -> bool {
-    let runner_name = if cfg!(windows) {
-        "ragon-automation-run-one.exe"
-    } else {
-        "ragon-automation-run-one"
-    };
-    let resolved = ragon.canonicalize().unwrap_or_else(|_| ragon.to_path_buf());
-    resolved.with_file_name(runner_name).is_file()
+    use ragon_automations_sched::host::{runner_beside_launcher, runner_is_executable};
+
+    runner_is_executable(&runner_beside_launcher(ragon))
 }
 
 /// Whether this machine is an advertised node that shares its web UI
@@ -672,9 +668,16 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         let model_host = environment.child_env.iter()
             .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
             .map(|(_, value)| value.clone());
-        spawn_gated_scheduler(
+        let (prepared, api) = ragon_automations_sched::serve::prepare(
             environment.codex_home.clone(),
             environment.home.clone(),
+            std::sync::Arc::new(|| {
+                server::user_airgap_level().level == ragon_airgapped::Level::On
+            }),
+        );
+        server.automations.install(ragon_automations_sched::serve::web_handler(api));
+        spawn_gated_scheduler(
+            prepared,
             environment.ragon.clone(),
             model_host,
             runner_gate,
@@ -723,8 +726,7 @@ async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
 
 #[cfg(target_os = "linux")]
 fn spawn_gated_scheduler(
-    codex_home: PathBuf,
-    home: PathBuf,
+    prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
     model_host: Option<String>,
     gate: RunnerGate,
@@ -739,17 +741,7 @@ fn spawn_gated_scheduler(
                 ready = (gate.check)() => ready,
             };
             if ready && runner_present_beside(&ragon) {
-                let (scheduler, api) = ragon_automations_sched::serve::start_with_runner(
-                    codex_home,
-                    &home,
-                    &ragon,
-                    model_host,
-                    std::sync::Arc::new(|| {
-                        server::user_airgap_level().level == ragon_airgapped::Level::On
-                    }),
-                );
-                crate::automations::install(ragon_automations_sched::serve::web_handler(api));
-                return Some(scheduler);
+                return Some(prepared.start_with_runner(&ragon, model_host));
             }
             tokio::select! {
                 () = wait_for_stop(&mut stop_rx) => return None,
@@ -1193,10 +1185,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn serve_defers_scheduler_startup_across_failed_repair_and_dispatches_due_run_once_runner_arrives()
+    async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable()
     {
         use std::os::unix::fs::PermissionsExt;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let home = scratch("deferred-runner-repair");
@@ -1247,32 +1239,46 @@ mod tests {
         )
         .unwrap();
 
-        let attempts = std::sync::Arc::new(AtomicUsize::new(0));
-        let allow_repair = std::sync::Arc::new(AtomicBool::new(false));
-        let attempts_gate = attempts.clone();
-        let allow_gate = allow_repair.clone();
-        let gate_bin_dir = bin_dir.clone();
+        // A second due automation has history and can be paused before the first tick.
+        let paused_dir = codex_home.join("automations/pause-repair");
+        let paused_runs = codex_home.join("ragon-automations/pause-repair/runs");
+        std::fs::create_dir_all(&paused_dir).unwrap();
+        std::fs::create_dir_all(&paused_runs).unwrap();
+        let automation = std::fs::read_to_string(auto_dir.join("automation.toml")).unwrap();
+        std::fs::write(
+            paused_dir.join("automation.toml"),
+            automation.replace("due-repair", "pause-repair"),
+        )
+        .unwrap();
+        std::fs::write(
+            paused_runs.join("previous-run.json"),
+            json!({
+                "run_id": "previous-run",
+                "automation_id": "pause-repair",
+                "scheduled_at_ms": now_ms - 180_000,
+                "state": "done",
+            })
+            .to_string(),
+        )
+        .unwrap();
 
+        // Leave the actual script in place but non-executable. A positive repair callback must
+        // still pass the independent sibling check before the scheduler consumes anything.
+        let runner = bin_dir.join(ragon_automations_sched::host::RUNNER_NAME);
+        let script = "#!/bin/sh\n\
+            set -eu\n\
+            run_file=\"$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json\"\n\
+            sed 's/\"state\"[[:space:]]*:[[:space:]]*\"starting\"/\"state\": \"done\"/' \"$run_file\" > \"$run_file.tmp\"\n\
+            mv \"$run_file.tmp\" \"$run_file\"\n";
+        std::fs::write(&runner, script).unwrap();
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let attempts_gate = attempts.clone();
         let gate = RunnerGate {
             check: std::sync::Arc::new(move || {
-                let attempts_gate = attempts_gate.clone();
-                let allow_gate = allow_gate.clone();
-                let gate_bin_dir = gate_bin_dir.clone();
-                Box::pin(async move {
-                    attempts_gate.fetch_add(1, Ordering::SeqCst);
-                    if !allow_gate.load(Ordering::SeqCst) {
-                        return false;
-                    }
-                    let runner = gate_bin_dir.join("ragon-automation-run-one");
-                    let script = "#!/bin/sh\n\
-                        set -eu\n\
-                        run_file=\"$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json\"\n\
-                        sed 's/\"state\"[[:space:]]*:[[:space:]]*\"starting\"/\"state\": \"done\"/' \"$run_file\" > \"$run_file.tmp\"\n\
-                        mv \"$run_file.tmp\" \"$run_file\"\n";
-                    std::fs::write(&runner, script).unwrap();
-                    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
-                    true
-                })
+                let attempt = attempts_gate.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move { attempt != 0 })
             }),
             initial_retry: Duration::from_millis(25),
             max_retry: Duration::from_millis(50),
@@ -1303,8 +1309,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        // Web routes answer 200 OK while required runner repair is failing, and the due run in the
-        // store remains completely unconsumed (neither `starting` nor `failed`).
+        // Management is available while the due run still has no admission record.
         // Sign in with a one-time local login code so session-authenticated routes (`/healthz` and
         // `/api/automations`) can be queried while repair is still gated.
         let login_code = auth::issue_login_code(&codex_home.join("web")).unwrap();
@@ -1324,10 +1329,11 @@ mod tests {
             })
             .expect("login response must set session cookie");
 
-        let http_get = |path: &str| {
-            let cookie = session_cookie.clone();
+        let loopback = std::net::Ipv4Addr::LOCALHOST;
+        let request = |method: &str, path: &str, body: &str| {
             let req = format!(
-                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+                "{method} {path} HTTP/1.1\r\nHost: {loopback}:{port}\r\nOrigin: http://{loopback}:{port}\r\nCookie: {session_cookie}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
             );
             async move {
                 let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -1337,10 +1343,25 @@ mod tests {
                 resp
             }
         };
-        let health = http_get("/healthz").await;
+        let health = request("GET", "/healthz", "").await;
         assert!(health.starts_with("HTTP/1.1 200"), "{health}");
-        let auto_gated = http_get("/api/automations").await;
-        assert!(auto_gated.starts_with("HTTP/1.1 503"), "{auto_gated}");
+        let list = request("GET", "/api/automations", "").await;
+        assert!(list.starts_with("HTTP/1.1 200") && list.contains("due-repair"), "{list}");
+        let history = request("GET", "/api/automations/runs?after=0", "").await;
+        assert!(
+            history.starts_with("HTTP/1.1 200") && history.contains("previous-run"),
+            "{history}",
+        );
+        let manual = request("POST", "/api/automations/due-repair/run", "{}").await;
+        assert!(manual.starts_with("HTTP/1.1 503"), "{manual}");
+        let pause = request("PATCH", "/api/automations/pause-repair", r#"{"status":"PAUSED"}"#).await;
+        assert!(pause.starts_with("HTTP/1.1 200"), "{pause}");
+        let stored = std::fs::read_to_string(paused_dir.join("automation.toml")).unwrap();
+        assert!(stored.contains(r#"status = "PAUSED""#), "{stored}");
+        let scheduler_state = codex_home.join("ragon-automations/scheduler.json");
+        let initial_tick = json!({ "last_tick_ms": now_ms - 90_000, "next_due_ms": {} });
+        let saved: Value = serde_json::from_slice(&std::fs::read(scheduler_state).unwrap()).unwrap();
+        assert_eq!(saved, initial_tick, "no scheduler tick may run during repair");
 
         let runs_dir = sidecar_dir.join("runs");
         let pre_runs: Vec<_> = std::fs::read_dir(&runs_dir)
@@ -1350,11 +1371,11 @@ mod tests {
             .collect();
         assert!(
             pre_runs.is_empty(),
-            "due run must stay unconsumed while runner binary is absent, found {pre_runs:?}"
+            "due run must stay unconsumed while the runner is not executable, found {pre_runs:?}"
         );
 
-        // Allow repair to succeed: the gated scheduler starts and dispatches the due run to `done`.
-        allow_repair.store(true, Ordering::SeqCst);
+        // Make the runner executable: the existing due occurrence can now reach `done`.
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
         let dispatch_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let completed_record = loop {
             let mut records = Vec::new();
@@ -1384,7 +1405,8 @@ mod tests {
         assert_eq!(completed_record["automation_id"], "due-repair");
         assert!(completed_record["error"].is_null(), "{completed_record}");
 
-        let runs_http = http_get("/api/automations/runs?after=0").await;
+        assert_eq!(std::fs::read_dir(paused_runs).unwrap().count(), 1);
+        let runs_http = request("GET", "/api/automations/runs?after=0", "").await;
         assert!(runs_http.starts_with("HTTP/1.1 200"), "{runs_http}");
         assert!(runs_http.contains("\"state\":\"done\"") || runs_http.contains("\"state\": \"done\""), "{runs_http}");
 

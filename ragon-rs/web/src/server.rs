@@ -130,6 +130,8 @@ pub struct Server {
     pub login: Arc<crate::web_login::Login>,
     /// Admin mode's routes: the change lock, presence, nonces and the parts other rows fill in (admin/).
     pub admin: crate::admin::Admin,
+    /// Automations management for this server's store.
+    pub automations: crate::automations::Routes,
 }
 
 impl Config {
@@ -186,6 +188,7 @@ impl Server {
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
             admin: crate::admin::Admin::new(),
+            automations: crate::automations::Routes::default(),
             config,
         }))
     }
@@ -1331,12 +1334,12 @@ async fn night_add(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
 
 /// `/api/automations/*` (automations.rs): behind the same credentials as `/api/night/*`; the router
 /// already refuses a `watch` device everything but a read.
-async fn automations_route(method: Method, uri: axum::http::Uri, body: axum::body::Bytes) -> Response {
+async fn automations_route(State(server): State<Arc<Server>>, method: Method, uri: axum::http::Uri, body: axum::body::Bytes) -> Response {
     let query: HashMap<String, String> = uri
         .query()
         .map(form_urlencoded_pairs)
         .unwrap_or_default();
-    let (status, value) = crate::automations::answer(method.as_str(), uri.path(), &query, &body);
+    let (status, value) = server.automations.answer(method.as_str(), uri.path(), &query, &body);
     json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), value)
 }
 
