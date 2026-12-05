@@ -2433,3 +2433,16 @@ def test_node_remote_memory_is_none_when_this_machine_cannot_read_its_memory(mon
     monkeypatch.setattr(NightShiftHost, "mem_available_bytes", classmethod(unreadable))
     monkeypatch.setattr(NightShiftHost, "mem_total_bytes", classmethod(lambda cls: 128 << 30))
     assert NodeRemote.memory("n-1", "n-1", {}) is None
+
+
+def test_forge_service_on_can_suppress_one_time_password_output(monkeypatch):
+    seen: list[bool] = []
+
+    def fake_setup(cls, show_password: bool = True) -> bool:
+        seen.append(show_password)
+        return True
+
+    monkeypatch.setattr(ForgeService, "setup", classmethod(fake_setup))
+    assert ForgeService.on(show_password=False) == 0
+    assert ForgeSettings.enabled() is True
+    assert seen == [False]
