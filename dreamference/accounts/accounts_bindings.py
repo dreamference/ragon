@@ -6,9 +6,10 @@ key, and the chat identity is bound to that user. One chat identity maps to exac
 re-pairing moves it. Each binding has its own API key for the bridge, revoked with the binding.
 """
 
-import contextlib
 import hashlib
+import re
 import secrets
+import sqlite3
 import time
 from typing import Any, Final
 
@@ -24,6 +25,26 @@ MAX_IDENTITY: Final[int] = 256
 KEY_PREFIX: Final[str] = "bridge-"
 SEPARATORS: Final[str] = " -"
 
+# Only minting a binding key creates this link. Legacy and restored bindings have none.
+CREDENTIAL_SCHEMA: Final[str] = """
+CREATE TABLE IF NOT EXISTS binding_credentials (
+    chat_kind TEXT NOT NULL, chat_identity TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (chat_kind, chat_identity)
+);
+CREATE TRIGGER IF NOT EXISTS forget_deleted_binding AFTER DELETE ON bindings BEGIN
+    DELETE FROM binding_credentials
+    WHERE chat_kind = OLD.chat_kind AND chat_identity = OLD.chat_identity;
+END;
+CREATE TRIGGER IF NOT EXISTS forget_updated_binding AFTER UPDATE ON bindings BEGIN
+    DELETE FROM binding_credentials
+    WHERE chat_kind = OLD.chat_kind AND chat_identity = OLD.chat_identity;
+END;
+CREATE TRIGGER IF NOT EXISTS revoke_binding_credential AFTER DELETE ON binding_credentials BEGIN
+    UPDATE keys SET revoked = CAST(strftime('%s', 'now') AS REAL)
+    WHERE key_hash = OLD.key_hash AND revoked IS NULL;
+END;
+"""
+
 
 class AccountsBindings:
     """Pairing codes and bindings over one `AccountsStore`."""
@@ -35,6 +56,7 @@ class AccountsBindings:
             store: The account store.
         """
         self.store = store
+        store.db.executescript(CREDENTIAL_SCHEMA)
 
     @classmethod
     def binding_id(cls, kind: str, identity: str) -> str:
@@ -101,22 +123,17 @@ class AccountsBindings:
         if not identity or len(identity) > MAX_IDENTITY:
             raise AccountsError("The chat identity is missing or too long.")
         db = self.store.db
-        row = db.execute(
-            "SELECT * FROM pairing_codes WHERE code = ?", (self.normalize(code),)
-        ).fetchone()
-        if (
-            row is None
-            or row["consumed"]
-            or row["expires"] < time.time()
-            or row["chat_kind"] != kind
-        ):
-            self.store.audit("pairing", "-", kind, "failed")
-            raise AccountsError("That pairing code is not valid.")
-        user = self.store.user_by_id(row["user_id"])
-        if user is None:
-            raise AccountsError("That pairing code is not valid.")
-        db.execute("UPDATE pairing_codes SET consumed = 1 WHERE code = ?", (row["code"],))
-        return self.bind(user, kind, identity)
+        with db:
+            row = db.execute(
+                "UPDATE pairing_codes SET consumed = 1 WHERE code = ? AND consumed = 0"
+                " AND expires >= ? AND chat_kind = ? RETURNING user_id",
+                (self.normalize(code), time.time(), kind),
+            ).fetchone()
+            user = self.store.user_by_id(row["user_id"]) if row else None
+            if user is None:
+                self.store.audit("pairing", "-", kind, "failed")
+                raise AccountsError("That pairing code is not valid.")
+            return self.bind(user, kind, identity)
 
     def bind(self, user: dict[str, Any], kind: str, identity: str) -> dict[str, Any]:
         """Binds the chat identity to the user and mints the binding's bridge key.
@@ -136,26 +153,34 @@ class AccountsBindings:
         if not identity or len(identity) > MAX_IDENTITY:
             raise AccountsError("The chat identity is missing or too long.")
         db = self.store.db
-        previous = db.execute(
-            "SELECT user_id FROM bindings WHERE chat_kind = ? AND chat_identity = ?",
-            (kind, identity),
-        ).fetchone()
-        if previous is not None:
-            self._revoke_key(previous["user_id"], kind, identity)
-        db.execute(
-            "INSERT INTO bindings (chat_kind, chat_identity, user_id, created) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(chat_kind, chat_identity) DO UPDATE SET user_id = excluded.user_id,"
-            " created = excluded.created",
-            (kind, identity, user["user_id"], time.time()),
-        )
-        db.commit()
-        key = self.store.mint_key(user["username"], self.key_name(kind, identity))
-        self.store.audit("pairing", user["username"], kind, "ok")
+        with db:
+            previous = self._delete_binding(kind, identity)
+            recipient = db.execute(
+                "SELECT * FROM users WHERE user_id = ? AND removed IS NULL", (user["user_id"],)
+            ).fetchone()
+            if recipient is None:
+                raise AccountsError("The binding recipient is unavailable.")
+            now = time.time()
+            key = self.store._insert_key(recipient, self.key_name(kind, identity), now)
+            db.execute(
+                "INSERT INTO bindings (chat_kind, chat_identity, user_id, created)"
+                " VALUES (?, ?, ?, ?)",
+                (kind, identity, recipient["user_id"], now),
+            )
+            db.execute(
+                "INSERT INTO binding_credentials (chat_kind, chat_identity, key_hash)"
+                " VALUES (?, ?, ?)",
+                (kind, identity, self.store._hash(key)),
+            )
+        if previous is not None and previous["revoked_user"] is not None:
+            self.store.audit("revoke", previous["revoked_user"], "admin", "ok")
+        self.store.audit("key", recipient["username"], "admin", "ok")
+        self.store.audit("pairing", recipient["username"], kind, "ok")
         return {
             "id": self.binding_id(kind, identity),
             "chat_kind": kind,
             "chat_identity": identity,
-            "username": user["username"],
+            "username": recipient["username"],
             "key": key,
         }
 
@@ -184,12 +209,14 @@ class AccountsBindings:
         """
         for item in self.list(user_id):
             if item["id"] == binding_id:
-                self.store.db.execute(
-                    "DELETE FROM bindings WHERE chat_kind = ? AND chat_identity = ?",
-                    (item["chat_kind"], item["chat_identity"]),
-                )
-                self.store.db.commit()
-                self._revoke_key(user_id, item["chat_kind"], item["chat_identity"])
+                with self.store.db:
+                    deleted = self._delete_binding(
+                        item["chat_kind"], item["chat_identity"], user_id
+                    )
+                if deleted is None:
+                    return False
+                if deleted["revoked_user"] is not None:
+                    self.store.audit("revoke", deleted["revoked_user"], "admin", "ok")
                 user = self.store.user_by_id(user_id)
                 self.store.audit(
                     "unpair", user["username"] if user else "-", item["chat_kind"], "ok"
@@ -197,9 +224,34 @@ class AccountsBindings:
                 return True
         return False
 
-    def _revoke_key(self, user_id: str, kind: str, identity: str) -> None:
-        user = self.store.user_by_id(user_id)
-        if user is None:
-            return
-        with contextlib.suppress(AccountsError):
-            self.store.revoke_key(user["username"], self.key_name(kind, identity))
+    def _delete_binding(
+        self, kind: str, identity: str, user_id: str | None = None
+    ) -> sqlite3.Row | None:
+        # RETURNING reads the exact live credential's owner for the post-commit audit
+        # before the AFTER DELETE triggers discard provenance and revoke the key.
+        return self.store.db.execute(
+            "DELETE FROM bindings WHERE chat_kind = ? AND chat_identity = ?"
+            " AND (? IS NULL OR user_id = ?) RETURNING ("
+            " SELECT u.username FROM binding_credentials c JOIN keys k USING (key_hash)"
+            " JOIN users u ON u.user_id = k.user_id WHERE c.chat_kind = bindings.chat_kind"
+            " AND c.chat_identity = bindings.chat_identity AND k.user_id = bindings.user_id"
+            " AND k.revoked IS NULL) AS revoked_user",
+            (kind, identity, user_id, user_id),
+        ).fetchone()
+
+    def verified(self, credential: str, user_id: str, role: str) -> bool:
+        """Check the profile's recipient and role against the presented live binding key."""
+        if not re.fullmatch(r"[0-9a-f]{32}", user_id):
+            return False
+        return (
+            self.store.db.execute(
+                "SELECT 1 FROM binding_credentials c JOIN bindings b USING (chat_kind, chat_identity)"
+                " JOIN keys k ON k.key_hash = c.key_hash AND k.user_id = b.user_id"
+                " JOIN users u ON u.user_id = k.user_id"
+                " WHERE c.key_hash = ? AND k.revoked IS NULL AND u.removed IS NULL"
+                " AND u.user_id = ? AND u.role = ?"
+                " AND NOT EXISTS (SELECT 1 FROM admin_key_expiry a WHERE a.key_hash = k.key_hash)",
+                (self.store._hash(credential), user_id, role),
+            ).fetchone()
+            is not None
+        )

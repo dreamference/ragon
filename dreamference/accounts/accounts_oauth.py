@@ -738,7 +738,17 @@ class AccountsOauth:
             return self.only(method, DELETE) or self.revoke_own_key(user, name)
         actions: dict[str, dict[str, Callable[[], Answer]]] = {
             ME_PATH: {
-                GET: lambda: (200, {}, self.profile(user)),
+                GET: lambda: (
+                    200,
+                    {},
+                    {
+                        **self.profile(user),
+                        "binding_verified": sid is None
+                        and self.bindings.verified(
+                            self.credential(headers) or "", user["user_id"], user["role"]
+                        ),
+                    },
+                ),
                 DELETE: lambda: self.delete_account(user),
             },
             ME_PATH + "/password": {POST: lambda: self.change_password(user, headers, body)},
@@ -868,7 +878,6 @@ class AccountsOauth:
             "primary_name": primary,
             "must_change": user["must_change"],
             "has_password": self.step_up.has_password(user["username"]),
-            # Only for an API key: its name, so `ragon web` knows a bridge's binding key (§14.1).
             **({"key_name": user["key_name"]} if user.get("key_name") else {}),
         }
 
