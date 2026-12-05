@@ -2511,6 +2511,8 @@ def test_a_record_written_by_the_launcher_reads_and_round_trips(setup):
 
 
 def test_enable_writes_absolute_paths_and_the_window(tmp_path, monkeypatch):
+    from dreamference.night_shift import NightShiftAutomations
+
     commands = []
     monkeypatch.setattr(
         NightShiftScheduler,
@@ -2520,9 +2522,9 @@ def test_enable_writes_absolute_paths_and_the_window(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
-    assert NightShiftScheduler.enable("01:30-06:15")
-    timer = (NightShiftScheduler.unit_dir() / "ragon-night.timer").read_text()
-    service = (NightShiftScheduler.unit_dir() / "ragon-night.service").read_text()
+    timer, service = NightShiftScheduler.render_units(
+        "01:30-06:15", NightShiftScheduler.admin_executable()
+    )
     assert timer.startswith("# Night Shift window: 01:30-06:15\n")
     assert "OnCalendar=*-*-* 01:30:00" in timer
     # A night missed while the machine was off is not made up for in the morning.
@@ -2532,10 +2534,19 @@ def test_enable_writes_absolute_paths_and_the_window(tmp_path, monkeypatch):
         "night run --until 06:15"
     )
     assert "/.local/bin" in service and "/.cargo/bin" in service
-    assert commands == [["daemon-reload"], ["enable", "--now", "ragon-night.timer"]]
+
+    assert NightShiftScheduler.enable("01:30-06:15")
+    codex_home = NightShiftAutomations.codex_home()
+    loaded = NightShiftAutomations.read_automation(codex_home, "night-shift")
+    assert loaded is not None
+    assert loaded[0]["status"] == "ACTIVE"
+    assert loaded[0]["rrule"] == "FREQ=DAILY;BYHOUR=1;BYMINUTE=30"
+    assert loaded[1]["window_end"] == "06:15"
+    assert commands == []
     assert "window 01:30-06:15" in NightShiftScheduler.status()
     assert NightShiftScheduler.disable()
-    assert not (NightShiftScheduler.unit_dir() / "ragon-night.timer").exists()
+    paused = NightShiftAutomations.read_automation(codex_home, "night-shift")
+    assert paused is not None and paused[0]["status"] == "PAUSED"
 
 
 def test_enable_refuses_a_window_it_cannot_read_and_installs_nothing(monkeypatch, capsys):
@@ -2554,6 +2565,7 @@ def test_enable_refuses_a_window_it_cannot_read_and_installs_nothing(monkeypatch
 
 def test_enable_fails_when_systemctl_fails_and_starts_nothing_after(monkeypatch, capsys):
     commands = []
+    monkeypatch.setattr(NightShiftScheduler, "_uses_automations", classmethod(lambda cls: False))
     monkeypatch.setattr(
         NightShiftScheduler,
         "systemctl",
@@ -2572,6 +2584,13 @@ def test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it(monke
     ok = staticmethod(lambda args: subprocess.CompletedProcess(args, 0, "", ""))
     monkeypatch.setattr(NightShiftScheduler, "systemctl", ok)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
+    unit_dir = NightShiftScheduler.unit_dir()
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    timer_txt, service_txt = NightShiftScheduler.render_units(
+        "01:30-06:15", NightShiftScheduler.admin_executable()
+    )
+    (unit_dir / "ragon-night.timer").write_text(timer_txt)
+    (unit_dir / "ragon-night.service").write_text(service_txt)
     assert NightShiftScheduler.enable("01:30-06:15")
     monkeypatch.setattr(
         NightShiftScheduler,
@@ -2585,6 +2604,7 @@ def test_disable_says_so_and_keeps_the_timer_when_systemctl_cannot_stop_it(monke
     assert (NightShiftScheduler.unit_dir() / "ragon-night.timer").exists()
     # With no timer installed there is nothing to stop.
     (NightShiftScheduler.unit_dir() / "ragon-night.timer").unlink()
+    (NightShiftScheduler.unit_dir() / "ragon-night.service").unlink()
     assert NightShiftScheduler.disable()
 
 

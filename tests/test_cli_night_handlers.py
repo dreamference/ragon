@@ -9,6 +9,7 @@ from dreamference.cli.dreamference_cli_controller import DreamferenceCLIControll
 from dreamference.night_shift import (
     NightShiftArchive,
     NightShiftAutofill,
+    NightShiftAutomations,
     NightShiftQueue,
     NightShiftRecurring,
     NightShiftSettings,
@@ -38,42 +39,42 @@ def _every(command, **kw):
 def test_every_add_without_a_cadence_flag_is_daily(monkeypatch, capsys):
     seen = {}
 
-    def add(night_dir, cwd, task, cadence, value, test):
-        seen.update(task=task, cadence=cadence, value=value)
+    def add(*args):
+        seen.update(task=args[2], cadence=args[3], value=args[4], best_of=args[6])
         return {"id": "r1"}
 
-    monkeypatch.setattr(NightShiftRecurring, "add", staticmethod(add))
+    monkeypatch.setattr(NightShiftAutomations, "add_template", staticmethod(add))
     monkeypatch.setattr(NightShiftRecurring, "describe", staticmethod(lambda t: "every day"))
     assert Cli.handle_night_every(_every("add", task=["fix", "it"])) == 0
-    assert seen == {"task": "fix it", "cadence": "daily", "value": None}
+    assert seen == {"task": "fix it", "cadence": "daily", "value": None, "best_of": None}
     assert "Repeating task r1, every day" in capsys.readouterr().out
 
 
 def test_every_add_uses_the_first_cadence_flag_that_is_set(monkeypatch):
     seen = {}
 
-    def add(night_dir, cwd, task, cadence, value, test):
-        seen.update(cadence=cadence, value=value)
+    def add(*args):
+        seen.update(cadence=args[3], value=args[4], best_of=args[6])
         return {"id": "r"}
 
-    monkeypatch.setattr(NightShiftRecurring, "add", staticmethod(add))
+    monkeypatch.setattr(NightShiftAutomations, "add_template", staticmethod(add))
     monkeypatch.setattr(NightShiftRecurring, "describe", staticmethod(lambda t: ""))
-    Cli.handle_night_every(_every("add", days=3))
-    assert seen == {"cadence": "days", "value": 3}
+    Cli.handle_night_every(_every("add", days=3, best_of=2))
+    assert seen == {"cadence": "days", "value": 3, "best_of": 2}
 
 
 def test_every_add_reports_a_refused_task(monkeypatch, capsys):
     def add(*args):
         raise ValueError("no such day")
 
-    monkeypatch.setattr(NightShiftRecurring, "add", staticmethod(add))
+    monkeypatch.setattr(NightShiftAutomations, "add_template", staticmethod(add))
     assert Cli.handle_night_every(_every("add")) == 1
     assert "no such day" in capsys.readouterr().out
 
 
 def test_every_list_prints_one_json_line_per_template(monkeypatch, capsys):
     monkeypatch.setattr(
-        NightShiftRecurring, "templates", staticmethod(lambda d: [{"id": "a"}, {"id": "b"}])
+        NightShiftAutomations, "list_templates", staticmethod(lambda d: [{"id": "a"}, {"id": "b"}])
     )
     assert Cli.handle_night_every(_every("list")) == 0
     assert capsys.readouterr().out.splitlines() == ['{"id": "a"}', '{"id": "b"}']
@@ -81,7 +82,7 @@ def test_every_list_prints_one_json_line_per_template(monkeypatch, capsys):
 
 @pytest.mark.parametrize(("dropped", "code"), [(True, 0), (False, 1)])
 def test_every_drop_exit_code(monkeypatch, capsys, dropped, code):
-    monkeypatch.setattr(NightShiftRecurring, "drop", staticmethod(lambda d, i: dropped))
+    monkeypatch.setattr(NightShiftAutomations, "drop_template", staticmethod(lambda d, i: dropped))
     assert Cli.handle_night_every(_every("drop", id="x")) == code
     assert ("dropped" in capsys.readouterr().out) is dropped
 

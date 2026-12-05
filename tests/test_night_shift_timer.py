@@ -3,11 +3,12 @@
 No test here runs systemctl or loginctl: both are replaced, and HOME is a throwaway directory.
 """
 
+import json
 import subprocess
+from datetime import UTC, datetime
 
-from dreamference.night_shift import NightShiftScheduler
+from dreamference.night_shift import NightShiftAutomations, NightShiftScheduler
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
-from dreamference.night_shift.night_shift_scheduler import UNIT
 
 
 def _systemctl(monkeypatch, stdout: str = "") -> list:
@@ -24,11 +25,12 @@ def _systemctl(monkeypatch, stdout: str = "") -> list:
 def test_enable_without_lingering_warns_that_the_timer_needs_a_login(monkeypatch, capsys):
     _systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: False))
-    # The timer is still installed: the warning says how to make it fire after logout.
+    # Night Shift is still enabled: the warning says how to make it fire after logout.
     assert NightShiftScheduler.enable("01:30-06:15")
     out = capsys.readouterr().out
     assert "Lingering is off" in out and "sudo loginctl enable-linger" in out
-    assert (NightShiftScheduler.unit_dir() / f"{UNIT}.timer").is_file()
+    codex_home = NightShiftAutomations.codex_home()
+    assert (codex_home / "automations" / "night-shift" / "automation.toml").is_file()
 
 
 def test_lingering_is_on_only_when_loginctl_says_yes(monkeypatch):
@@ -55,9 +57,15 @@ def test_lingering_is_off_when_loginctl_cannot_answer(monkeypatch):
 
 
 def test_status_shows_the_next_run_a_run_in_progress_and_each_repositorys_queue(monkeypatch):
-    _systemctl(monkeypatch, stdout="Fri 2020-10-31 01:30:00 UTC  17h left  -  -  ragon-night.timer")
+    _systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
     assert NightShiftScheduler.enable("01:30-06:15")
+    codex_home = NightShiftAutomations.codex_home()
+    due_ms = int(datetime(2020, 10, 30, 1, 30, tzinfo=UTC).timestamp() * 1000)
+    (codex_home / "ragon-automations" / "scheduler.json").write_text(
+        json.dumps({"last_tick_ms": due_ms - 1000, "next_due_ms": {"night-shift": due_ms}}),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda cls: True))
     tasks = [
         {"repo": "/src/app", "status": "queued"},
@@ -69,7 +77,7 @@ def test_status_shows_the_next_run_a_run_in_progress_and_each_repositorys_queue(
     monkeypatch.setattr(NightShiftQueue, "tasks", classmethod(lambda cls, night_dir: tasks))
     assert NightShiftScheduler.status().splitlines() == [
         "Timer: enabled, window 01:30-06:15",
-        "Next: Fri 2020-10-31 01:30:00 UTC",
+        "Next: Fri 2020-10-30 01:30:00 UTC",
         "A night run is in progress.",
         "/src/app: 1 done, 2 queued",
         "/src/lib: 1 failed",
