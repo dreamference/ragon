@@ -163,6 +163,7 @@
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
+/ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent

@@ -201,7 +201,7 @@ where
     Ok(origins)
 }
 
-fn canonical_origin(value: &str) -> Option<String> {
+pub(crate) fn canonical_origin(value: &str) -> Option<String> {
     let (scheme, authority) = value.split_once("://")?;
     let authority = authority.strip_suffix('/').unwrap_or(authority);
     // Check the spelling before URL parsing can normalize paths or discard whitespace.

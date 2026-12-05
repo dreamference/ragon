@@ -18,6 +18,7 @@ fn main() -> anyhow::Result<()> {
 mod unix {
     use anyhow::{Context, Result, ensure};
     use codex_extension_api::ExtensionRegistryBuilder;
+    use codex_protocol::approvals::{ElicitationAction, ElicitationRequest};
     use codex_protocol::protocol::{
         EventMsg, HookEventName, HookRunStatus, Op, SessionSource, SubAgentSource,
     };
@@ -89,9 +90,10 @@ mod unix {
                     .enable_all()
                     .build()?
                     .block_on(async {
-                        timeout(DEADLINE * 3, async {
+                        timeout(DEADLINE * 5, async {
                             stop_and_interrupt().await?;
                             hooks_disabled().await?;
+                            elicitations_and_approvals().await?;
                             println!("browser lifecycle scenarios passed");
                             Ok(())
                         })
@@ -104,16 +106,45 @@ mod unix {
 
     fn serve() -> Result<()> {
         let path = std::env::var(EVENTS_ENV)?;
-        ragon_browser::mcp::run_with_dispatcher(
-            io::stdin().lock(),
-            io::stdout().lock(),
+        let policy = ragon_browser::config::OriginPolicy {
+            access: None,
+            downloads: None,
+            access_approval_lifetime: ragon_browser::config::ApprovalLifetime::Turn,
+            persistent_approval_permitted: false,
+        };
+        ragon_browser::mcp::run_with_elicitor(
+            io::BufReader::new(io::stdin()),
+            io::stdout(),
             std::env::var(ragon_browser::CHANNEL_ENV).ok(),
-            |_, args, turn| {
+            DEADLINE,
+            move |_, args, call| {
                 let label = args["url"]
                     .as_str()
                     .unwrap()
                     .trim_start_matches("https://example.test/");
                 let datagram = BlockingDatagram::unbound().unwrap();
+                if let Some(rest) = label.strip_prefix("ask/") {
+                    let subject = rest.split('/').next().unwrap();
+                    let prompt = ragon_browser::elicit::ApprovalPrompt::origin_access(
+                        &format!("https://{subject}.example"),
+                        &policy,
+                    )
+                    .unwrap();
+                    let outcome = call.authorize(&prompt);
+                    let _ = datagram.send_to(
+                        format!("outcome {subject} {outcome:?}").as_bytes(),
+                        &path,
+                    );
+                    return if outcome.is_approved() {
+                        ragon_browser::mcp::ToolOutput::ok(format!(
+                            "approved {:?}",
+                            outcome.decision()
+                        ))
+                    } else {
+                        ragon_browser::mcp::ToolOutput::denied(outcome)
+                    };
+                }
+                let turn = call.turn().unwrap();
                 let end = format!("end {label} {}", turn.id());
                 let end_path = path.clone();
                 let end_datagram = datagram.try_clone().unwrap();
@@ -129,7 +160,7 @@ mod unix {
                         "browser call was not cancelled"
                     );
                 }
-                format!("{label} ran")
+                ragon_browser::mcp::ToolOutput::error(format!("{label} ran"))
             },
         )?;
         Ok(())
@@ -160,6 +191,14 @@ mod unix {
         enabled: bool,
         response_sequence: Vec<String>,
     ) -> Result<(TestCodex, UnixDatagram, wiremock::MockServer, ResponseMock)> {
+        fixture_with_mode(enabled, false, response_sequence).await
+    }
+
+    async fn fixture_with_mode(
+        enabled: bool,
+        prompt_user: bool,
+        response_sequence: Vec<String>,
+    ) -> Result<(TestCodex, UnixDatagram, wiremock::MockServer, ResponseMock)> {
         let home = Arc::new(tempfile::tempdir()?);
         let events_path = home.path().join("events");
         let events = UnixDatagram::bind(&events_path)?;
@@ -179,7 +218,7 @@ mod unix {
             }],
             ..Plan::default()
         };
-        let settings = [
+        let mut settings = vec![
             format!("features.hooks={enabled}"),
             format!(
                 "mcp_servers.ragon_browser.command={}",
@@ -191,6 +230,10 @@ mod unix {
                 toml::Value::String(events_path.to_string_lossy().into_owned())
             ),
         ];
+        if prompt_user {
+            settings.push(r#"approval_policy="on-request""#.into());
+            settings.push(r#"sandbox_mode="workspace-write""#.into());
+        }
         let base_args = std::iter::once(executable.into_os_string())
             .chain(
                 settings
@@ -385,6 +428,184 @@ mod unix {
             assert_eq!(events.try_recv(&mut [0; 128]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
             Ok(())
         }.await;
+        if result.is_err() {
+            model.reset().await;
+        }
+        result
+    }
+
+    async fn elicitations_and_approvals() -> Result<()> {
+        let (test, events, model, responses) = fixture_with_mode(
+            false,
+            true,
+            vec![
+                call("ask/shop/1"),
+                call("ask/shop/2"),
+                stop("turn1-done"),
+                call("ask/shop/3"),
+                stop("turn2-done"),
+                call("ask/shop/4"),
+                stop("turn3-done"),
+                call("ask/shop/5"),
+            ],
+        )
+        .await?;
+        let result = async {
+            // Turn 1: elicit approval, verify schema puts deny first and default with no _meta,
+            // grant "turn", and confirm the second call in Turn 1 reuses without re-asking.
+            start(&test).await?;
+            let first_prompt = wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::ElicitationRequest(_)),
+                DEADLINE,
+            )
+            .await;
+            let EventMsg::ElicitationRequest(first_prompt) = first_prompt else {
+                unreachable!()
+            };
+            assert_eq!(first_prompt.server_name, "ragon_browser");
+            let ElicitationRequest::Form {
+                meta,
+                requested_schema,
+                ..
+            } = first_prompt.request
+            else {
+                anyhow::bail!("expected form elicitation");
+            };
+            assert!(meta.is_none());
+            assert_eq!(requested_schema["required"], json!(["decision"]));
+            assert_eq!(
+                requested_schema["properties"]["decision"]["enum"][0],
+                "deny"
+            );
+            assert_eq!(
+                requested_schema["properties"]["decision"]["default"],
+                "deny"
+            );
+            test.codex
+                .submit(Op::ResolveElicitation {
+                    server_name: first_prompt.server_name,
+                    request_id: first_prompt.id,
+                    decision: ElicitationAction::Accept,
+                    content: Some(json!({"decision": "turn"})),
+                    meta: None,
+                })
+                .await?;
+            assert_eq!(event(&events, "outcome shop ").await?, "Approved(Turn)");
+            assert_eq!(event(&events, "outcome shop ").await?, "Approved(Turn)");
+            wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::TurnComplete(_)),
+                DEADLINE,
+            )
+            .await;
+
+            // Turn 2 (hooks disabled): new turn_id on the thread must not reuse Turn 1's approval;
+            // declining fails closed.
+            start(&test).await?;
+            let second_prompt = wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::ElicitationRequest(_)),
+                DEADLINE,
+            )
+            .await;
+            let EventMsg::ElicitationRequest(second_prompt) = second_prompt else {
+                unreachable!()
+            };
+            test.codex
+                .submit(Op::ResolveElicitation {
+                    server_name: second_prompt.server_name,
+                    request_id: second_prompt.id,
+                    decision: ElicitationAction::Decline,
+                    content: None,
+                    meta: None,
+                })
+                .await?;
+            assert_eq!(event(&events, "outcome shop ").await?, "Denied(Declined)");
+            wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::TurnComplete(_)),
+                DEADLINE,
+            )
+            .await;
+            let turn2_out = responses.requests()[4].function_call_output("ask/shop/3");
+            assert!(
+                turn2_out
+                    .to_string()
+                    .contains("needs approval; nothing was sent"),
+                "unexpected decline output: {turn2_out}"
+            );
+
+            // Turn 3: unoffered choice ("always" when persistent_approval_permitted = false) denies.
+            start(&test).await?;
+            let third_prompt = wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::ElicitationRequest(_)),
+                DEADLINE,
+            )
+            .await;
+            let EventMsg::ElicitationRequest(third_prompt) = third_prompt else {
+                unreachable!()
+            };
+            test.codex
+                .submit(Op::ResolveElicitation {
+                    server_name: third_prompt.server_name,
+                    request_id: third_prompt.id,
+                    decision: ElicitationAction::Accept,
+                    content: Some(json!({"decision": "always"})),
+                    meta: None,
+                })
+                .await?;
+            assert_eq!(
+                event(&events, "outcome shop ").await?,
+                "Denied(Unparseable)"
+            );
+            wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::TurnComplete(_)),
+                DEADLINE,
+            )
+            .await;
+
+            // Turn 4: interrupt while an elicitation is open denies fail-closed when the turn ends.
+            start(&test).await?;
+            let fourth_prompt = wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::ElicitationRequest(_)),
+                DEADLINE,
+            )
+            .await;
+            let EventMsg::ElicitationRequest(fourth_prompt) = fourth_prompt else {
+                unreachable!()
+            };
+            test.codex.submit(Op::Interrupt).await?;
+            let interrupted_outcome = event(&events, "outcome shop ").await?;
+            assert!(
+                matches!(
+                    interrupted_outcome.as_str(),
+                    "Denied(TurnEnded)" | "Denied(Cancelled)"
+                ),
+                "unexpected interrupted outcome: {interrupted_outcome}"
+            );
+            let _ = test
+                .codex
+                .submit(Op::ResolveElicitation {
+                    server_name: fourth_prompt.server_name,
+                    request_id: fourth_prompt.id,
+                    decision: ElicitationAction::Accept,
+                    content: Some(json!({"decision": "turn"})),
+                    meta: None,
+                })
+                .await;
+            wait_for_event_with_timeout(
+                &test.codex,
+                |event| matches!(event, EventMsg::TurnAborted(_)),
+                DEADLINE,
+            )
+            .await;
+            Ok(())
+        }
+        .await;
         if result.is_err() {
             model.reset().await;
         }

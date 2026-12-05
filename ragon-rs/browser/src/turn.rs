@@ -63,6 +63,7 @@ impl State {
 /// The lifecycle closes even when stdio is busy executing a tool.
 pub struct TurnLifecycle {
     id: String,
+    socket: PathBuf,
     state: Arc<State>,
     connection: UnixStream,
 }
@@ -86,6 +87,7 @@ impl TurnLifecycle {
             })?;
         Ok(Self {
             id: id.into(),
+            socket: socket.to_path_buf(),
             state,
             connection,
         })
@@ -97,6 +99,20 @@ impl TurnLifecycle {
 
     pub fn is_active(&self) -> bool {
         self.state.handlers.lock().unwrap().is_some()
+    }
+
+    /// Re-check the host's turn socket so an answer arriving right after `turn_ended`
+    /// cannot be accepted before the background reader observes EOF.
+    pub fn check_live(&self) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        if request(&self.socket, CHECK).is_ok() {
+            true
+        } else {
+            self.state.end();
+            false
+        }
     }
 
     /// Wait for cancellation or completion, returning true if the turn ended.

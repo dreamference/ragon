@@ -1,14 +1,137 @@
 //! `ragon browser serve`: the stdio MCP loop, one JSON-RPC message per line.
 
 use crate::config::{BrowserConfig, system_requirements_file};
+use crate::elicit::{
+    ApprovalPrompt, CallGuard, CallScope, DEFAULT_TIMEOUT, Elicitor, HandoffOutcome, HandoffStep,
+    NEEDS_APPROVAL_MESSAGE, Outcome,
+};
 use crate::tools;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 #[cfg(unix)]
 use crate::turn;
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
+const SCOPE_REQUIRED: &str = "browser tools require a live Codex turn";
+const TOO_MANY_CALLS: &str = "too many concurrent browser calls";
+const MAX_IN_FLIGHT_CALLS: usize = 16;
+
+/// Output of one dispatched browser tool call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolOutput {
+    pub text: String,
+    pub is_error: bool,
+}
+
+impl ToolOutput {
+    pub fn ok(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: false,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_error: true,
+        }
+    }
+
+    pub fn denied(outcome: Outcome) -> Self {
+        Self::error(outcome.denial_message().unwrap_or(NEEDS_APPROVAL_MESSAGE))
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "isError": self.is_error,
+            "content": [{"type": "text", "text": self.text}],
+        })
+    }
+}
+
+struct SharedWriter<W> {
+    output: Mutex<W>,
+    write_error: Mutex<Option<io::Error>>,
+}
+
+impl<W: Write> SharedWriter<W> {
+    fn new(output: W) -> Self {
+        Self {
+            output: Mutex::new(output),
+            write_error: Mutex::new(None),
+        }
+    }
+
+    fn write_message(&self, message: &Value) -> io::Result<()> {
+        let mut out = self.output.lock().unwrap();
+        if let Err(err) = writeln!(out, "{message}").and_then(|()| out.flush()) {
+            let copy = io::Error::new(err.kind(), err.to_string());
+            let mut slot = self.write_error.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(err);
+            }
+            return Err(copy);
+        }
+        Ok(())
+    }
+
+    fn take_error(&self) -> io::Result<()> {
+        match self.write_error.lock().unwrap().take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Per-call context passed to concurrent browser tool handlers.
+pub struct Call<'a, W: Write> {
+    guard: &'a CallGuard,
+    writer: &'a SharedWriter<W>,
+    elicitor: &'a Elicitor,
+}
+
+impl<'a, W: Write> Call<'a, W> {
+    pub fn scope(&self) -> &CallScope {
+        self.guard.scope()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.guard.is_cancelled()
+    }
+
+    #[cfg(unix)]
+    pub fn turn(&self) -> Option<&std::sync::Arc<turn::TurnLifecycle>> {
+        self.guard.turn()
+    }
+
+    pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
+        self.elicitor
+            .authorize(self.guard, prompt, |msg| self.writer.write_message(msg))
+    }
+
+    pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
+        self.elicitor.elicit_handoff(
+            self.guard,
+            origin,
+            reason,
+            step,
+            |msg| self.writer.write_message(msg),
+        )
+    }
+}
+
+struct InFlightSlot<'a>(&'a AtomicUsize);
+
+impl Drop for InFlightSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Runs the server on the process's stdin and stdout. Returns the exit code.
 pub fn serve() -> i32 {
@@ -27,7 +150,19 @@ fn serve_stdio() -> io::Result<()> {
     let requirements = system_requirements_file();
     let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
     enabled()?;
-    run_with_feature(io::stdin().lock(), io::stdout().lock(), enabled)
+    #[cfg(unix)]
+    return run_with_feature_and_elicitor(
+        io::BufReader::new(io::stdin()),
+        io::stdout(),
+        std::env::var(turn::CHANNEL_ENV).ok(),
+        DEFAULT_TIMEOUT,
+        enabled,
+        |name, _arguments, _call| ToolOutput::error(format!("{name} is not implemented yet.")),
+    );
+    #[cfg(not(unix))]
+    run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |_, _| {
+        SCOPE_REQUIRED.into()
+    })
 }
 
 /// `ragon browser …` from a shell. Returns the exit code.
@@ -58,8 +193,6 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     }
 }
-
-const SCOPE_REQUIRED: &str = "browser tools require a live Codex turn";
 
 /// The protocol loop used by the browser process.
 pub fn run(input: impl BufRead, output: impl Write) -> std::io::Result<()> {
@@ -93,6 +226,168 @@ pub fn run_with_dispatcher(
     dispatch: impl FnMut(&str, &Value, std::sync::Arc<turn::TurnLifecycle>) -> String,
 ) -> io::Result<()> {
     run_with_feature_and_dispatcher(input, output, channel, || Ok(true), dispatch)
+}
+
+/// Dispatches managed browser calls concurrently so tool handlers can elicit user approvals
+/// while the server continues reading responses, cancellations, and turn transitions.
+#[cfg(unix)]
+pub fn run_with_elicitor<W, F>(
+    input: impl BufRead,
+    output: W,
+    channel: Option<String>,
+    timeout: Duration,
+    dispatch: F,
+) -> io::Result<()>
+where
+    W: Write + Send,
+    F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
+{
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), dispatch)
+}
+
+#[cfg(unix)]
+fn run_with_feature_and_elicitor<W, E, F>(
+    input: impl BufRead,
+    output: W,
+    channel: Option<String>,
+    timeout: Duration,
+    enabled: E,
+    dispatch: F,
+) -> io::Result<()>
+where
+    W: Write + Send,
+    E: Fn() -> io::Result<bool>,
+    F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
+{
+    let writer = SharedWriter::new(output);
+    let elicitor = Elicitor::new(timeout);
+    let mut turns = turn::Session::new(channel);
+    let in_flight = AtomicUsize::new(0);
+
+    let read_result = std::thread::scope(|scope| -> io::Result<()> {
+        let loop_result: io::Result<()> = (|| {
+            for line in input.lines() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    writer.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": {"code": -32700, "message": "parse error"},
+                    }))?;
+                    continue;
+                };
+                if elicitor.deliver_response(&message) {
+                    continue;
+                }
+                if message.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                {
+                    if let Some(request_id) = message
+                        .get("params")
+                        .and_then(|params| params.get("requestId"))
+                    {
+                        let _ = elicitor.cancel_call(request_id);
+                    }
+                    continue;
+                }
+                let Some(id) = message.get("id").cloned() else {
+                    continue;
+                };
+                let method = message
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                if method != "tools/call" {
+                    if let Some(reply) = handle_with(&message, &enabled, |_, _| unreachable!()) {
+                        writer.write_message(&reply)?;
+                    }
+                    continue;
+                }
+                match enabled() {
+                    Err(_) => {
+                        writer.write_message(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32603, "message": "could not read browser configuration"},
+                        }))?;
+                        continue;
+                    }
+                    Ok(false) => {
+                        writer.write_message(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32602, "message": "browser use is disabled"},
+                        }))?;
+                        continue;
+                    }
+                    Ok(true) => {}
+                }
+                let name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if !tools::all().iter().any(|tool| tool.name == name) {
+                    writer.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32602, "message": format!("unknown tool: {name}")},
+                    }))?;
+                    continue;
+                }
+                let call_scope = CallScope::from_params(&params);
+                let Ok(turn) = turns.before_call(&params) else {
+                    writer.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": ToolOutput::error(SCOPE_REQUIRED).to_json(),
+                    }))?;
+                    continue;
+                };
+                let (guard, _) = elicitor.begin_turn_call(Some(id.clone()), call_scope, turn);
+                if in_flight
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                        (count < MAX_IN_FLIGHT_CALLS).then_some(count + 1)
+                    })
+                    .is_err()
+                {
+                    writer.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": ToolOutput::error(TOO_MANY_CALLS).to_json(),
+                    }))?;
+                    continue;
+                }
+                let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+                let writer_ref = &writer;
+                let elicitor_ref = &elicitor;
+                let dispatch_ref = &dispatch;
+                let in_flight_ref = &in_flight;
+                scope.spawn(move || {
+                    let _slot = InFlightSlot(in_flight_ref);
+                    let call = Call {
+                        guard: &guard,
+                        writer: writer_ref,
+                        elicitor: elicitor_ref,
+                    };
+                    let output = dispatch_ref(&name, &arguments, &call);
+                    let _ = writer_ref.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": output.to_json(),
+                    }));
+                });
+            }
+            Ok(())
+        })();
+        elicitor.close();
+        loop_result
+    });
+    read_result?;
+    writer.take_error()
 }
 
 #[cfg(unix)]
@@ -242,7 +537,8 @@ mod tests {
     #[test]
     fn checks_feature_on_each_tool_request_and_fails_closed_on_reload_error() {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
+        let call =
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
         let input = format!("{list}\n{list}\n{call}\n{list}\n");
         let states = std::cell::RefCell::new(
             [
@@ -319,5 +615,347 @@ mod tests {
         let mut out = Vec::new();
         run("{nope\n".as_bytes(), &mut out).unwrap();
         assert!(String::from_utf8(out).unwrap().contains("-32700"));
+    }
+
+    #[cfg(unix)]
+    mod unix_elicitation_tests {
+        use super::*;
+        use crate::config::{ApprovalLifetime, OriginPolicy};
+        use crate::elicit::DENIED_BY_USER_MESSAGE;
+        use std::io::{BufReader, Read};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::path::Path;
+        use std::sync::Arc;
+
+        struct FakeTurnOwner {
+            path: std::path::PathBuf,
+            stop: Arc<std::sync::atomic::AtomicBool>,
+            watchers: Arc<Mutex<Vec<UnixStream>>>,
+            join: Option<std::thread::JoinHandle<()>>,
+        }
+
+        impl FakeTurnOwner {
+            fn start(channel: &str, turn_id: &str) -> Self {
+                let path = turn::socket_path(channel, turn_id).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let listener = UnixListener::bind(&path).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let watchers = Arc::new(Mutex::new(Vec::new()));
+                let stop_bg = Arc::clone(&stop);
+                let watchers_bg = Arc::clone(&watchers);
+                let path_bg = path.clone();
+                let join = std::thread::spawn(move || {
+                    while !stop_bg.load(Ordering::SeqCst) {
+                        match listener.accept() {
+                            Ok((mut stream, _)) => {
+                                let mut cmd = [0u8; 1];
+                                if stream.read_exact(&mut cmd).is_ok() {
+                                    match cmd[0] {
+                                        turn::WATCH => {
+                                            let _ = stream.write_all(&[turn::WATCH]);
+                                            watchers_bg.lock().unwrap().push(stream);
+                                        }
+                                        turn::CHECK => {
+                                            let _ = stream.write_all(&[turn::CHECK]);
+                                        }
+                                        turn::INTERRUPT => {
+                                            let _ = std::fs::remove_file(&path_bg);
+                                            watchers_bg.lock().unwrap().clear();
+                                            let _ = stream.write_all(&[turn::INTERRUPT]);
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = std::fs::remove_file(&path_bg);
+                    watchers_bg.lock().unwrap().clear();
+                });
+                Self {
+                    path,
+                    stop,
+                    watchers,
+                    join: Some(join),
+                }
+            }
+
+            fn end(&mut self) {
+                self.stop.store(true, Ordering::SeqCst);
+                let _ = std::fs::remove_file(&self.path);
+                self.watchers.lock().unwrap().clear();
+                if let Some(join) = self.join.take() {
+                    let _ = join.join();
+                }
+            }
+        }
+
+        impl Drop for FakeTurnOwner {
+            fn drop(&mut self) {
+                self.end();
+            }
+        }
+
+        fn channel_in(dir: &Path) -> String {
+            dir.join("0123456789abcdef01234567")
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        fn read_msg(reader: &mut BufReader<UnixStream>) -> Value {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        fn send_msg(writer: &mut UnixStream, msg: &Value) {
+            writeln!(writer, "{msg}").unwrap();
+            writer.flush().unwrap();
+        }
+
+        #[test]
+        fn stdio_loop_multiplexes_elicitations_drops_old_turn_approvals_and_denies_after_turn_ended()
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let channel = channel_in(dir.path());
+            let mut turn1 = FakeTurnOwner::start(&channel, "turn-1");
+            let mut turn2 = FakeTurnOwner::start(&channel, "turn-2");
+            let mut turn3 = FakeTurnOwner::start(&channel, "turn-3");
+
+            let (mut client_write, server_read) = UnixStream::pair().unwrap();
+            let (server_write, client_read) = UnixStream::pair().unwrap();
+            client_read
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut client_reader = BufReader::new(client_read);
+            let channel_srv = channel.clone();
+
+            let server = std::thread::spawn(move || {
+                let policy = OriginPolicy {
+                    access: None,
+                    downloads: None,
+                    access_approval_lifetime: ApprovalLifetime::Turn,
+                    persistent_approval_permitted: false,
+                };
+                run_with_elicitor(
+                    BufReader::new(server_read),
+                    server_write,
+                    Some(channel_srv),
+                    Duration::from_secs(5),
+                    move |_, args, call| {
+                        let url = args["url"].as_str().unwrap_or("https://example.com");
+                        if url == "https://noop.example" {
+                            return ToolOutput::ok("noop");
+                        }
+                        let prompt = ApprovalPrompt::origin_access(url, &policy).unwrap();
+                        let outcome = call.authorize(&prompt);
+                        if outcome.is_approved() {
+                            ToolOutput::ok(format!("approved {:?}", outcome.decision()))
+                        } else {
+                            ToolOutput::denied(outcome)
+                        }
+                    },
+                )
+                .unwrap();
+            });
+
+            // 1. Turn 1 call elicits; interleaved ping is answered while elicitation waits;
+            //    user approves "turn", and second call on turn-1 reuses without re-asking.
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": "https://example.com"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-1"}
+                        }
+                    }
+                }),
+            );
+            let elicit1 = read_msg(&mut client_reader);
+            assert_eq!(elicit1["method"], "elicitation/create");
+            assert_eq!(
+                elicit1["params"]["requestedSchema"]["properties"]["decision"]["enum"][0],
+                "deny"
+            );
+            assert_eq!(
+                elicit1["params"]["requestedSchema"]["properties"]["decision"]["default"],
+                "deny"
+            );
+
+            send_msg(
+                &mut client_write,
+                &json!({"jsonrpc": "2.0", "id": 99, "method": "ping"}),
+            );
+            let ping_reply = read_msg(&mut client_reader);
+            assert_eq!(ping_reply["id"], 99);
+
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": elicit1["id"],
+                    "result": {"action": "accept", "content": {"decision": "turn"}}
+                }),
+            );
+            let res1 = read_msg(&mut client_reader);
+            assert_eq!(res1["id"], 1);
+            assert_eq!(res1["result"]["isError"], false);
+            assert_eq!(res1["result"]["content"][0]["text"], "approved Turn");
+
+            // Reuse on same (thr-1, turn-1): no elicitation emitted.
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": "https://example.com"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-1"}
+                        }
+                    }
+                }),
+            );
+            let res2 = read_msg(&mut client_reader);
+            assert_eq!(res2["id"], 2);
+            assert_eq!(res2["result"]["isError"], false);
+
+            // Missing threadId never reuses turn-1's approval: must elicit again, and user "deny"
+            // returns DENIED_BY_USER_MESSAGE.
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": "https://example.com"},
+                        "_meta": {"x-codex-turn-metadata": {"turn_id": "turn-1"}}
+                    }
+                }),
+            );
+            let elicit_missing_thread = read_msg(&mut client_reader);
+            assert_eq!(elicit_missing_thread["method"], "elicitation/create");
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": elicit_missing_thread["id"],
+                    "result": {"action": "accept", "content": {"decision": "deny"}}
+                }),
+            );
+            let res3 = read_msg(&mut client_reader);
+            assert_eq!(res3["id"], 3);
+            assert_eq!(res3["result"]["isError"], true);
+            assert_eq!(res3["result"]["content"][0]["text"], DENIED_BY_USER_MESSAGE);
+
+            // 2. Turn 2 arrives on thr-1 WITHOUT turn-1 ever ending on its socket (simulating
+            //    Replaced / BudgetLimited / error with no turn_ended): even a non-gated call
+            //    advances thr-1's turn and drops turn-1's approvals!
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": "https://noop.example"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-2"}
+                        }
+                    }
+                }),
+            );
+            assert_eq!(read_msg(&mut client_reader)["id"], 4);
+
+            // Subsequent call on turn-2 must re-elicit because turn-1's approval was dropped.
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": "https://example.com"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-2"}
+                        }
+                    }
+                }),
+            );
+            let elicit2 = read_msg(&mut client_reader);
+            assert_eq!(elicit2["method"], "elicitation/create");
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": elicit2["id"],
+                    "result": {"action": "decline"}
+                }),
+            );
+            let res5 = read_msg(&mut client_reader);
+            assert_eq!(res5["id"], 5);
+            assert_eq!(res5["result"]["isError"], true);
+            assert_eq!(
+                res5["result"]["content"][0]["text"],
+                NEEDS_APPROVAL_MESSAGE
+            );
+
+            // 3. Turn 3 elicits, then turn_ended (ragon browser turn-ended Interrupt hook) fires
+            //    BEFORE the user's "accept" arrives: server cancels and denies fail-closed.
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": "https://example.com"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-3"}
+                        }
+                    }
+                }),
+            );
+            let elicit3 = read_msg(&mut client_reader);
+            assert_eq!(elicit3["method"], "elicitation/create");
+
+            turn3.end();
+            // Late accept sent after turn-3 ended: must NOT approve!
+            send_msg(
+                &mut client_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": elicit3["id"],
+                    "result": {"action": "accept", "content": {"decision": "turn"}}
+                }),
+            );
+            // Drain notifications/cancelled (if emitted before late accept) and read result for id 6.
+            let mut res6 = read_msg(&mut client_reader);
+            if res6.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+                res6 = read_msg(&mut client_reader);
+            }
+            assert_eq!(res6["id"], 6);
+            assert_eq!(res6["result"]["isError"], true);
+            assert_eq!(
+                res6["result"]["content"][0]["text"],
+                NEEDS_APPROVAL_MESSAGE
+            );
+
+            drop(client_write);
+            server.join().unwrap();
+            turn1.end();
+            turn2.end();
+        }
     }
 }
