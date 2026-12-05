@@ -12,11 +12,12 @@ import getpass
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.night_shift.night_shift_automations import (
     STATUS_ACTIVE,
@@ -60,6 +61,16 @@ class NightShiftScheduler:
             Path: the directory.
         """
         return Path("~/.config/systemd/user").expanduser()
+
+    @classmethod
+    @contextlib.contextmanager
+    def legacy_unit_lock(cls) -> Iterator[None]:
+        """Serializes changes to this user's units across Night Shift stores."""
+        directory = cls.unit_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / ".ragon-night.lock").open("a", encoding="utf-8") as lock:
+            FileLock.lock(lock)
+            yield
 
     @classmethod
     def admin_executable(cls) -> str:
@@ -317,7 +328,8 @@ class NightShiftScheduler:
             bool: True on success.
         """
         if cls._uses_automations():
-            return cls._enable_linux(window)
+            with cls.legacy_unit_lock():
+                return cls._enable_linux(window)
 
         try:
             timer, service = cls.render_units(window, cls.admin_executable())
@@ -349,16 +361,17 @@ class NightShiftScheduler:
             bool: True on success; False, with the unit files kept, when a legacy timer could not be stopped.
         """
         if cls._uses_automations():
-            codex_home = NightShiftAutomations.codex_home()
-            try:
-                NightShiftAutomations.pause_window(codex_home)
-            except OSError as error:
-                _say(f"❌ {error}")
-                return False
-            if not cls._remove_legacy_timer_if_present():
-                return False
-            _say("✅ Night Shift disabled.")
-            return True
+            with cls.legacy_unit_lock():
+                codex_home = NightShiftAutomations.codex_home()
+                try:
+                    NightShiftAutomations.pause_window(codex_home)
+                except OSError as error:
+                    _say(f"❌ {error}")
+                    return False
+                if not cls._remove_legacy_timer_if_present():
+                    return False
+                _say("✅ Night Shift disabled.")
+                return True
 
         stopped = cls.systemctl(["disable", "--now", f"{UNIT}.timer"])
         disabled = stopped.returncode == 0 or not (cls.unit_dir() / f"{UNIT}.timer").exists()

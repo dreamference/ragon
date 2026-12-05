@@ -20,8 +20,8 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
+from uuid import uuid4
 
-from dreamference.config.file_lock import FileLock
 from dreamference.night_shift.night_shift_automations import (
     ISO_DATE_RE,
     KIND_NIGHT,
@@ -50,6 +50,7 @@ from dreamference.night_shift.night_shift_settings import NightShiftSettings
 MIGRATION_FILE: Final[str] = "migration.json"
 UPDATE_MIGRATION_DONE: Final[str] = ".update-migration-done"
 MIGRATED: Final[str] = "migrated"
+UNDONE: Final[str] = "undone"
 RETRY_UNIT: Final[str] = "ragon-night-migrate-retry"
 SCHEDULER_STALE_MS: Final[int] = 60_000
 SCHEDULER_WAIT_S: Final[float] = 1.5
@@ -157,20 +158,42 @@ class NightShiftMigrate:
         return from_auto[1] if from_auto else NightShiftSettings().window
 
     @classmethod
-    def _schedule_retry_after_window(cls, window: str, *, update_home: Path | None = None) -> int:
+    def _defer_migration(
+        cls, codex_home: Path, unit_dir: Path, *, from_update: bool
+    ) -> dict[str, Any]:
         from dreamference.night_shift.night_shift_runner import NightShiftRunner
 
         now = datetime.now().astimezone()
+        window = cls._window_for_retry(codex_home, unit_dir)
         end = NightShiftRunner.window_end(now, None, None, window)
         delay_s = max(RETRY_BUFFER_S, int((end - now).total_seconds()) + RETRY_BUFFER_S)
-        args = [f"--on-active={delay_s}s", f"--unit={RETRY_UNIT}"]
-        if update_home is not None:
-            args.append(f"--setenv=CODEX_HOME={update_home.resolve()}")
-        args.extend([NightShiftScheduler.admin_executable(), "night", "migrate"])
-        if update_home is not None:
+        # A retry can itself defer again. A new transient unit lets it register while
+        # its current unit is still running, without sharing a name with another store.
+        args = [
+            f"--on-active={delay_s}s",
+            f"--unit={RETRY_UNIT}-{uuid4().hex}",
+            f"--setenv=CODEX_HOME={codex_home.resolve()}",
+            "--",
+            NightShiftScheduler.admin_executable(),
+            "night",
+            "migrate",
+        ]
+        if from_update:
             args.append("--from-update")
-        cls.systemd_run(args)
-        return delay_s
+        try:
+            registered = cls.systemd_run(args)
+        except OSError as error:
+            reason = str(error)
+        else:
+            if registered.returncode == 0:
+                cls._say(
+                    "⏳ A night run holds runner.lock; migration did nothing. "
+                    f"A retry was scheduled in {delay_s}s."
+                )
+                return {"ok": True, "status": "deferred", "retry_after_s": delay_s}
+            reason = registered.stderr.strip() or f"systemd-run exited {registered.returncode}"
+        cls._say(f"❌ A night run holds runner.lock; no retry was scheduled: {reason}")
+        return {"ok": False, "status": "failed", "reason": reason}
 
     @classmethod
     def _manifest_path(cls, night_dir: Path) -> Path:
@@ -218,7 +241,11 @@ class NightShiftMigrate:
             enabled = cls._timer_is_enabled(unit_dir)
             return window, True, enabled, enabled
         if prior is not None:
-            window = str(prior.get("window") or NightShiftSettings().window)
+            window = (
+                existing_auto[1]
+                if existing_auto
+                else str(prior.get("window") or NightShiftSettings().window)
+            )
             enabled = bool(prior.get("timer_enabled", False))
             active = existing_auto[0] == STATUS_ACTIVE if existing_auto else enabled
             return window, bool(prior.get("had_timer", False)), enabled, active
@@ -309,7 +336,7 @@ class NightShiftMigrate:
                     dest_path.replace(src_path)
             if prior_status is None:
                 cls._remove_new_template_dirs(codex_home, tid)
-            else:
+            elif prior_status != STATUS_ACTIVE:
                 with contextlib.suppress(OSError, ValueError):
                     NightShiftAutomations.pause_automation(codex_home, tid)
         migrated_dir = NightShiftRecurring.folder(night_dir) / "migrated"
@@ -333,15 +360,11 @@ class NightShiftMigrate:
         if not NightShiftAutomations.verify_window_persisted(
             codex_home, window, active=target_active
         ):
-            with contextlib.suppress(OSError, ValueError):
-                NightShiftAutomations.pause_automation(codex_home, WINDOW_AUTOMATION_ID)
             return "verification of night-shift automation failed; keeping ragon-night.timer"
         if had_timer_now and not cls.scheduler_ready(codex_home):
-            NightShiftAutomations.pause_window(codex_home)
             return "automation scheduler stopped before cutover; keeping ragon-night.timer"
         stopped = NightShiftScheduler.systemctl(["disable", "--now", f"{UNIT}.timer"])
         if stopped.returncode != 0 and timer_path.is_file():
-            NightShiftAutomations.pause_window(codex_home)
             return f"systemctl --user disable --now {UNIT}.timer: {stopped.stderr.strip()}"
         timer_path.unlink(missing_ok=True)
         service_path.unlink(missing_ok=True)
@@ -349,10 +372,9 @@ class NightShiftMigrate:
         return None
 
     @classmethod
-    def _write_and_cutover_window(
+    def _prepare_window(
         cls,
         codex_home: Path,
-        unit_dir: Path,
         window: str,
         *,
         target_active: bool,
@@ -365,13 +387,7 @@ class NightShiftMigrate:
                 with contextlib.suppress(OSError, ValueError):
                     NightShiftAutomations.pause_automation(codex_home, WINDOW_AUTOMATION_ID)
             return f"Migration failed: {error}"
-        return cls._cutover_legacy_timer(
-            codex_home,
-            unit_dir,
-            window,
-            target_active=target_active,
-            had_timer_now=had_timer_now,
-        )
+        return None
 
     @classmethod
     def _migrate_templates_and_manifest(
@@ -379,12 +395,13 @@ class NightShiftMigrate:
         codex_home: Path,
         night_dir: Path,
         manifest_base: dict[str, Any],
-        prior_manifest: dict[str, Any] | None,
         now: datetime | None,
+        window: str,
+        cutover: Callable[[], str | None],
     ) -> tuple[int, str | None]:
+        prior_manifest = cls._read_manifest(night_dir)
         prior_ids = list(prior_manifest.get("templates", [])) if prior_manifest else []
         rollback_log: list[tuple[str, str | None, Path, Path]] = []
-        window = str(manifest_base["window"])
         try:
             new_ids, converted = cls._migrate_templates(
                 codex_home, night_dir, window, now, rollback_log
@@ -394,34 +411,35 @@ class NightShiftMigrate:
                 if tid not in merged_ids:
                     merged_ids.append(tid)
             cls._write_manifest(night_dir, {**manifest_base, "templates": merged_ids})
+            if error := cutover():
+                raise OSError(error)
         except (OSError, ValueError) as error:
             cls._rollback_templates(codex_home, night_dir, rollback_log)
-            if manifest_base.get("had_timer") and prior_manifest is None:
-                with contextlib.suppress(OSError):
-                    cls._write_manifest(night_dir, {**manifest_base, "templates": prior_ids})
+            with contextlib.suppress(OSError):
+                if prior_manifest is None:
+                    cls._manifest_path(night_dir).unlink(missing_ok=True)
+                else:
+                    cls._write_manifest(night_dir, prior_manifest)
             return 0, str(error)
         return converted, None
+
+    @staticmethod
+    def _owns_legacy_units(codex_home: Path) -> bool:
+        # The shipped legacy service does not set CODEX_HOME for the runner.
+        return codex_home.resolve() == Path("~/.ragon").expanduser().resolve()
+
+    @classmethod
+    def _legacy_store_mismatch(cls) -> dict[str, Any]:
+        cls._say("❌ The legacy Night Shift units belong to the default store (~/.ragon).")
+        return {"ok": False, "status": "failed", "reason": "legacy store mismatch"}
 
     @classmethod
     def run_command(cls, *, undo: bool, from_update: bool) -> int:
         """Serializes CLI cutovers and records completion for the Linux updater."""
         if from_update and not NightShiftScheduler._uses_automations():
             return 0
-        night_dir = NightShiftQueue.night_dir()
-        completed = night_dir / UPDATE_MIGRATION_DONE
-        # Keep completion separate from the undo manifest, which can record partial work and
-        # is removed by an explicit undo. A completed cutover makes a later automatic run moot.
-        night_dir.mkdir(parents=True, exist_ok=True)
-        with (night_dir / ".migration.lock").open("a", encoding="utf-8") as lock:
-            FileLock.lock(lock)
-            if from_update and completed.is_file():
-                return 0
-            outcome = (
-                cls.undo(night_dir) if undo else cls.migrate(night_dir, from_update=from_update)
-            )
-            if outcome["status"] == MIGRATED:
-                NightShiftAutomations.atomic_write_bytes(completed, b"")
-            return 0 if outcome["ok"] else 1
+        outcome = cls.undo() if undo else cls.migrate(from_update=from_update)
+        return 0 if outcome["ok"] else 1
 
     @classmethod
     def migrate(
@@ -435,18 +453,33 @@ class NightShiftMigrate:
         """Migrates `ragon-night.timer` and `night/recurring/r*.json` to automations (§4.8)."""
         resolved_night = night_dir or NightShiftQueue.night_dir()
         resolved_home = codex_home or NightShiftAutomations.codex_home(resolved_night)
+        completed = resolved_night / UPDATE_MIGRATION_DONE
         unit_dir = NightShiftScheduler.unit_dir()
+        with NightShiftScheduler.legacy_unit_lock():
+            if from_update and completed.is_file():
+                return {"ok": True, "status": "already complete"}
+            has_legacy_units = NightShiftScheduler._has_legacy_units()
+            if has_legacy_units and not cls._owns_legacy_units(resolved_home):
+                return cls._legacy_store_mismatch()
+            if (
+                from_update
+                and not has_legacy_units
+                and not cls._manifest_path(resolved_night).is_file()
+                and not any(NightShiftRecurring.folder(resolved_night).glob("r*.json"))
+            ):
+                return {"ok": True, "status": "nothing to migrate"}
+            with NightShiftQueue.runner_lock(resolved_night, "a Night Shift migration") as held:
+                if not held:
+                    return cls._defer_migration(resolved_home, unit_dir, from_update=from_update)
+                outcome = cls._migrate_locked(resolved_night, resolved_home, unit_dir, now)
+                if outcome["status"] == MIGRATED:
+                    NightShiftAutomations.atomic_write_bytes(completed, b"")
+                return outcome
 
-        if NightShiftQueue.runner_active(resolved_night):
-            delay_s = cls._schedule_retry_after_window(
-                cls._window_for_retry(resolved_home, unit_dir),
-                update_home=resolved_home if from_update else None,
-            )
-            cls._say(
-                f"⏳ A night run holds runner.lock; migration did nothing and will retry in {delay_s}s."
-            )
-            return {"ok": True, "status": "deferred", "retry_after_s": delay_s}
-
+    @classmethod
+    def _migrate_locked(
+        cls, resolved_night: Path, resolved_home: Path, unit_dir: Path, now: datetime | None
+    ) -> dict[str, Any]:
         had_timer_now = (unit_dir / f"{UNIT}.timer").is_file()
         if had_timer_now and not cls.scheduler_ready(resolved_home):
             cls._say(
@@ -460,25 +493,40 @@ class NightShiftMigrate:
         )
         prior_manifest = cls._read_manifest(resolved_night)
 
-        window_err = cls._write_and_cutover_window(
-            resolved_home,
-            unit_dir,
-            window,
-            target_active=target_active,
-            had_timer_now=had_timer_now,
-        )
-        if window_err is not None:
-            cls._say(f"❌ {window_err}")
-            return {"ok": False, "status": "failed", "reason": window_err}
+        has_legacy_units = NightShiftScheduler._has_legacy_units()
+        if has_legacy_units or NightShiftAutomations.window_from_automation(resolved_home) is None:
+            window_err = cls._prepare_window(
+                resolved_home, window, target_active=target_active, had_timer_now=had_timer_now
+            )
+            if window_err is not None:
+                cls._say(f"❌ {window_err}")
+                return {"ok": False, "status": "failed", "reason": window_err}
 
+        manifest_window = (
+            prior_manifest.get("window") if prior_manifest and not had_timer_now else None
+        )
         converted, post_err = cls._migrate_templates_and_manifest(
             resolved_home,
             resolved_night,
-            {"had_timer": had_timer, "timer_enabled": timer_enabled, "window": window},
-            prior_manifest,
+            {
+                "had_timer": had_timer,
+                "timer_enabled": timer_enabled,
+                "window": manifest_window or window,
+            },
             now,
+            window,
+            lambda: cls._cutover_legacy_timer(
+                resolved_home,
+                unit_dir,
+                window,
+                target_active=target_active,
+                had_timer_now=had_timer_now,
+            ),
         )
         if post_err is not None:
+            if had_timer_now:
+                with contextlib.suppress(OSError, ValueError):
+                    NightShiftAutomations.pause_window(resolved_home)
             cls._say(f"❌ Migration failed: {post_err}")
             return {"ok": False, "status": "failed", "reason": post_err}
 
@@ -612,17 +660,36 @@ class NightShiftMigrate:
         """Reverses `night migrate` (§4.8 step 6): restores templates, pauses automations, reinstalls timer."""
         resolved_night = night_dir or NightShiftQueue.night_dir()
         resolved_home = codex_home or NightShiftAutomations.codex_home(resolved_night)
-        if NightShiftQueue.runner_active(resolved_night):
-            cls._say("❌ A night run holds runner.lock; wait until it finishes before --undo.")
-            return {"ok": False, "status": "busy"}
+        with NightShiftScheduler.legacy_unit_lock():
+            manifest = cls._read_manifest(resolved_night) or {}
+            if (
+                NightShiftScheduler._has_legacy_units() or manifest.get("had_timer")
+            ) and not cls._owns_legacy_units(resolved_home):
+                return cls._legacy_store_mismatch()
+            with NightShiftQueue.runner_lock(
+                resolved_night, "a Night Shift migration undo"
+            ) as held:
+                if not held:
+                    cls._say(
+                        "❌ A night run holds runner.lock; wait until it finishes before --undo."
+                    )
+                    return {"ok": False, "status": "busy"}
+                # Record the owner's decision before undo can restore any legacy files.
+                NightShiftAutomations.atomic_write_bytes(
+                    resolved_night / UPDATE_MIGRATION_DONE, b"undo\n"
+                )
+                return cls._undo_locked(resolved_night, resolved_home, manifest)
 
-        manifest = cls._read_manifest(resolved_night) or {}
+    @classmethod
+    def _undo_locked(
+        cls, resolved_night: Path, resolved_home: Path, manifest: dict[str, Any]
+    ) -> dict[str, Any]:
         from_auto = NightShiftAutomations.window_from_automation(resolved_home)
         auto_on = from_auto is not None and from_auto[0] == STATUS_ACTIVE
         window = str(
             manifest.get("window") or (from_auto[1] if from_auto else NightShiftSettings().window)
         )
-        had_timer = bool(manifest.get("had_timer", auto_on))
+        had_timer = bool(manifest.get("had_timer"))
         timer_enabled = bool(manifest.get("timer_enabled", auto_on))
 
         restored, paused_ids = cls._restore_templates(
@@ -644,7 +711,7 @@ class NightShiftMigrate:
         cls._say(f"✅ Night Shift migration undone: {restored} template(s) restored{suffix}")
         return {
             "ok": True,
-            "status": "undone",
+            "status": UNDONE,
             "restored_templates": restored,
             "window": window,
             "timer_reinstalled": had_timer,
