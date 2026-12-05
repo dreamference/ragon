@@ -577,8 +577,8 @@ fn spawn_stub_api_server(
     expected_cookie: &str,
 ) -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
     let control = Arc::new(Control::default());
-    let api = Api::new(
-        store,
+    let api = Api::open(
+        store.codex_home(),
         machine.to_string(),
         control,
         Arc::new(|| {}),
@@ -934,7 +934,7 @@ fn exercise_foreign_owner(third_machine: bool) {
         wrong_pairing.api_cookie = Some("ragon_device=pairedsecret".into());
         assert_eq!(FixturePeers(wrong_pairing).request("GET", "/api/automations", &[]).status, 401);
         let peers = FixturePeers(pairing.env.clone());
-        let primary = Api::new(primary_store.clone(), "node-primary", Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+        let primary = Api::open(primary_store.codex_home(), "node-primary", Arc::default(), Arc::new(|| {}), Arc::new(|| false));
         spawn_http_fixture("ragon_device=pairedsecret", move |method, path, body| {
             primary.handle_primary(&peers, method, path, &HashMap::new(), body, 1_796_000_050_000)
                 .unwrap_or(ApiResponse { status: 404, body: Value::Null })

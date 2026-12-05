@@ -145,8 +145,29 @@ impl Api {
         }
     }
 
+    pub fn open(
+        codex_home: impl Into<std::path::PathBuf>,
+        machine: impl Into<String>,
+        control: Arc<Control>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        Self::new(
+            AutomationStore::new(codex_home),
+            machine,
+            control,
+            wake,
+            airgapped,
+        )
+    }
+
     pub(crate) fn set_dispatch_available(&self, available: bool) {
         self.dispatch_available.store(available, Ordering::Relaxed);
+    }
+
+    /// Canonical machine identifier of this store's scheduler.
+    pub fn machine(&self) -> &str {
+        &self.machine
     }
 
     /// Answers one request, or `None` when `path` is not under `/api/automations`.
