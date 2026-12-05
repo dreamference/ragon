@@ -105,9 +105,14 @@ pub const SIGNAL_COMMAND: &str = "ragon-signal";
 /// `ragon automations …`.
 pub const AUTOMATIONS_RUNNER_COMMAND: &str = "ragon-automation-run-one";
 
+/// Scheduled automations' CLI (`ragon-rs/automations-cli/`, Linux only until phase 12). The
+/// launcher dispatches `ragon automations <command>` to it beside `ragon` (`automations.rs`),
+/// never looking it up on PATH.
+pub const AUTOMATIONS_CLI_COMMAND: &str = "ragon-automations";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
-pub fn optional_commands() -> [&'static str; 6] {
+pub fn optional_commands() -> [&'static str; 7] {
     [
         WEB_COMMANDS[0],
         WEB_COMMANDS[1],
@@ -115,12 +120,16 @@ pub fn optional_commands() -> [&'static str; 6] {
         DOCS_COMMAND,
         SIGNAL_COMMAND,
         AUTOMATIONS_RUNNER_COMMAND,
+        AUTOMATIONS_CLI_COMMAND,
     ]
 }
 
 /// Whether an optional command is linked into `~/.local/bin` beside `ragon`.
 pub fn linked_onto_path(name: &str) -> bool {
-    !matches!(name, SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND)
+    !matches!(
+        name,
+        SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+    )
 }
 
 /// Lock file inside the shared binary installation directory serializing explicit updates and
@@ -160,10 +169,17 @@ pub struct DestinationLock {
 /// `ragon-automation-run-one`, so upgrading from one of those builds leaves the new `ragon` at
 /// `latest` without its sibling runner.
 pub fn runner_missing_beside(install_dir: &Path) -> bool {
+    sibling_missing_beside(install_dir, ragon_automations_sched::host::RUNNER_NAME)
+}
+
+/// Whether the Linux automations CLI sibling `ragon-automations` is absent or not executable beside `ragon`.
+pub fn automations_cli_missing_beside(install_dir: &Path) -> bool {
+    sibling_missing_beside(install_dir, AUTOMATIONS_CLI_COMMAND)
+}
+
+fn sibling_missing_beside(install_dir: &Path, binary_name: &str) -> bool {
     cfg!(target_os = "linux")
-        && !ragon_automations_sched::host::runner_is_executable(
-            &install_dir.join(ragon_automations_sched::host::RUNNER_NAME),
-        )
+        && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(binary_name))
 }
 
 /// Whether `ragon update` may exit before fetching the release's checksum manifests.
@@ -262,7 +278,7 @@ pub fn asset_names(target: &str) -> [String; 3] {
 }
 
 /// Asset names of the optional commands for a target, in `optional_commands` order.
-pub fn optional_asset_names(target: &str) -> [String; 6] {
+pub fn optional_asset_names(target: &str) -> [String; 7] {
     optional_commands().map(|name| format!("{name}-{target}.gz"))
 }
 
@@ -603,10 +619,12 @@ pub async fn run() -> anyhow::Result<()> {
         .filter(|node| matches!(decide(Some(node.tag.trim_start_matches('v')), latest), Decision::Install));
 
     let runner_missing = runner_missing_beside(install_dir);
+    let cli_missing = automations_cli_missing_beside(install_dir);
+    let sibling_missing = runner_missing || cli_missing;
     let version_decision = decide(RAGON_VERSION, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
-        runner_missing,
+        sibling_missing,
         app.is_some(),
         node.is_some(),
     ) {
@@ -621,7 +639,7 @@ pub async fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     let mut binaries_due = match version_decision {
-        Decision::UpToDate if runner_missing => false,
+        Decision::UpToDate if sibling_missing => false,
         Decision::UpToDate | Decision::NewerThanRelease => {
             println!("⬆️  ragon is current; updating {} to {latest}", if node.is_some() { "the node" } else { "the desktop app" });
             false
@@ -668,10 +686,32 @@ pub async fn run() -> anyhow::Result<()> {
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
 
-    if version_decision == Decision::UpToDate && runner_missing {
-        if release_carries_runner(&sums, &signed_sums, &assets, &target) {
+    if version_decision == Decision::UpToDate && sibling_missing {
+        let missing_command = if runner_missing
+            && release_carries_sibling(
+                AUTOMATIONS_RUNNER_COMMAND,
+                &sums,
+                &signed_sums,
+                &assets,
+                &target,
+            ) {
+            Some(AUTOMATIONS_RUNNER_COMMAND)
+        } else if cli_missing
+            && release_carries_sibling(
+                AUTOMATIONS_CLI_COMMAND,
+                &sums,
+                &signed_sums,
+                &assets,
+                &target,
+            )
+        {
+            Some(AUTOMATIONS_CLI_COMMAND)
+        } else {
+            None
+        };
+        if let Some(missing_command) = missing_command {
             println!(
-                "⬆️  Ragon {latest} is missing {AUTOMATIONS_RUNNER_COMMAND}; installing release {tag}"
+                "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
             binaries_due = true;
         } else if app.is_none() && node.is_none() {
@@ -823,17 +863,21 @@ where
         optional.extend(WINDOWS_SANDBOX_HELPERS);
     }
     for name in optional {
-        // Only Linux releases build the file index, the Signal bridge and the automations runner;
-        // elsewhere their absence is not news.
-        if matches!(name, DOCS_COMMAND | SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND)
-            && !cfg!(target_os = "linux")
+        // Only Linux releases build the file index, the Signal bridge, and the automations
+        // runner and CLI; elsewhere their absence is not news.
+        if matches!(
+            name,
+            DOCS_COMMAND | SIGNAL_COMMAND | AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND
+        ) && !cfg!(target_os = "linux")
         {
             continue;
         }
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
-        } else if name == AUTOMATIONS_RUNNER_COMMAND && sums.contains_key(&asset) {
+        } else if matches!(name, AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND)
+            && sums.contains_key(&asset)
+        {
             bail!(
                 "release {tag} is missing {asset} listed in {sums_asset}; nothing was installed"
             );
@@ -948,8 +992,9 @@ pub fn require_signature(has_sums: bool, has_signature: bool) -> anyhow::Result<
     )
 }
 
-/// Whether the release carries `ragon-automation-run-one-$target.gz` on Linux.
-fn release_carries_runner(
+/// Whether the release carries `<command>-$target.gz` on Linux.
+fn release_carries_sibling(
+    command: &str,
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
     assets: &HashMap<&str, &str>,
@@ -958,14 +1003,14 @@ fn release_carries_runner(
     if !cfg!(target_os = "linux") {
         return false;
     }
-    let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
-    sums.contains_key(&runner_asset)
-        || signed_sums.contains_key(&runner_asset)
-        || assets.contains_key(runner_asset.as_str())
+    let asset = format!("{command}-{target}.gz");
+    sums.contains_key(&asset)
+        || signed_sums.contains_key(&asset)
+        || assets.contains_key(asset.as_str())
 }
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
-/// `ragon-automation-run-one-$target.gz` on Linux.
+/// `ragon-automation-run-one-$target.gz` or `ragon-automations-$target.gz` on Linux.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
@@ -975,19 +1020,21 @@ pub fn check_manifest_runner_consistency(
     if !cfg!(target_os = "linux") {
         return Ok(());
     }
-    let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
-    if let Some(signed_digest) = signed_sums.get(&runner_asset) {
-        let Some(target_digest) = sums.get(&runner_asset) else {
-            bail!(
-                "{} lists {runner_asset}, but {sums_asset} has no checksum for it; nothing was installed",
-                release_signature::SUMS_ASSET
-            );
-        };
-        if signed_digest != target_digest {
-            bail!(
-                "{runner_asset} has mismatched checksums between {sums_asset} and {}; nothing was installed",
-                release_signature::SUMS_ASSET
-            );
+    for command in [AUTOMATIONS_RUNNER_COMMAND, AUTOMATIONS_CLI_COMMAND] {
+        let sibling_asset = format!("{command}-{target}.gz");
+        if let Some(signed_digest) = signed_sums.get(&sibling_asset) {
+            let Some(target_digest) = sums.get(&sibling_asset) else {
+                bail!(
+                    "{} lists {sibling_asset}, but {sums_asset} has no checksum for it; nothing was installed",
+                    release_signature::SUMS_ASSET
+                );
+            };
+            if signed_digest != target_digest {
+                bail!(
+                    "{sibling_asset} has mismatched checksums between {sums_asset} and {}; nothing was installed",
+                    release_signature::SUMS_ASSET
+                );
+            }
         }
     }
     Ok(())
@@ -1037,6 +1084,16 @@ where
 /// Returns an explicit [`RunnerRepairStatus`] so callers never enter the scheduler admission loop
 /// while the required Linux sibling binary is still unavailable.
 pub async fn reconcile_missing_runner(_codex_home: &Path) -> RunnerRepairStatus {
+    reconcile_missing_sibling(AUTOMATIONS_RUNNER_COMMAND).await
+}
+
+/// Installs `ragon-automations` beside this executable on Linux when an earlier updater replaced
+/// `ragon` from a signed release without fetching the new CLI sibling binary.
+pub async fn reconcile_missing_automations_cli() -> RunnerRepairStatus {
+    reconcile_missing_sibling(AUTOMATIONS_CLI_COMMAND).await
+}
+
+async fn reconcile_missing_sibling(command: &'static str) -> RunnerRepairStatus {
     if !cfg!(target_os = "linux") {
         return RunnerRepairStatus::NotRequired;
     }
@@ -1044,11 +1101,12 @@ pub async fn reconcile_missing_runner(_codex_home: &Path) -> RunnerRepairStatus 
         Ok(resolved) => resolved,
         Err(error) => {
             let reason = format!("{error:#}");
-            eprintln!("⚠️  could not resolve launcher path for {AUTOMATIONS_RUNNER_COMMAND}: {reason}");
+            eprintln!("⚠️  could not resolve launcher path for {command}: {reason}");
             return RunnerRepairStatus::Missing { reason };
         }
     };
-    reconcile_missing_runner_with(
+    reconcile_missing_sibling_with(
+        command,
         &install_dir,
         &launcher_name,
         RAGON_VERSION,
@@ -1057,7 +1115,7 @@ pub async fn reconcile_missing_runner(_codex_home: &Path) -> RunnerRepairStatus 
             let dir = dir.to_path_buf();
             let name = name.to_string();
             let version = version.to_string();
-            async move { fetch_and_install_missing_runner(&dir, &name, &version).await }
+            async move { fetch_and_install_missing_sibling(command, &dir, &name, &version).await }
         },
     )
     .await
@@ -1109,16 +1167,40 @@ where
     F: FnOnce(&Path, &str, &str) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<bool>>,
 {
+    reconcile_missing_sibling_with(
+        AUTOMATIONS_RUNNER_COMMAND,
+        install_dir,
+        launcher_name,
+        current_version,
+        is_airgapped,
+        installer,
+    )
+    .await
+}
+
+async fn reconcile_missing_sibling_with<A, F, Fut>(
+    command: &str,
+    install_dir: &Path,
+    launcher_name: &str,
+    current_version: Option<&str>,
+    is_airgapped: A,
+    installer: F,
+) -> RunnerRepairStatus
+where
+    A: FnOnce() -> bool,
+    F: FnOnce(&Path, &str, &str) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<bool>>,
+{
     if !cfg!(target_os = "linux") {
         return RunnerRepairStatus::NotRequired;
     }
-    if !runner_missing_beside(install_dir) {
+    if !sibling_missing_beside(install_dir, command) {
         return RunnerRepairStatus::Ready;
     }
     let exe_display = install_dir.join(launcher_name);
     let Some(current_version) = current_version else {
         let reason = format!(
-            "{AUTOMATIONS_RUNNER_COMMAND} is absent or not executable beside unstamped build {}; run `ragon-admin codex build` or install a complete bundle",
+            "{command} is absent or not executable beside unstamped build {}; run `ragon-admin codex build` or install a complete bundle",
             exe_display.display()
         );
         eprintln!("⚠️  {reason}");
@@ -1126,7 +1208,7 @@ where
     };
     if is_airgapped() {
         let reason = format!(
-            "{AUTOMATIONS_RUNNER_COMMAND} is absent or not executable beside {} and /airgapped is on; install from a release bundle (`install.sh --from <dir>`) before running automations",
+            "{command} is absent or not executable beside {} and /airgapped is on; install from a release bundle (`install.sh --from <dir>`) before running automations",
             exe_display.display()
         );
         eprintln!("⚠️  {reason}.");
@@ -1135,9 +1217,10 @@ where
     let preflight_dir = install_dir.to_path_buf();
     let preflight_launcher = launcher_name.to_string();
     let preflight_version = current_version.to_string();
-    let preflight = run_blocking("runner repair lock preflight failed", move || {
+    let preflight_cmd = command.to_string();
+    let preflight = run_blocking("sibling repair lock preflight failed", move || {
         let _lock = acquire_destination_lock(&preflight_dir)?;
-        if !runner_missing_beside(&preflight_dir) {
+        if !sibling_missing_beside(&preflight_dir, &preflight_cmd) {
             return Ok(false);
         }
         ensure_installed_launcher_matches(&preflight_dir, &preflight_launcher, &preflight_version)?;
@@ -1150,28 +1233,28 @@ where
         Err(error) => {
             let reason = format!("{error:#}");
             eprintln!(
-                "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {reason}"
+                "⚠️  could not install missing {command} for Ragon {current_version}: {reason}"
             );
             return RunnerRepairStatus::Missing { reason };
         }
     }
     match installer(install_dir, launcher_name, current_version).await {
-        Ok(true) if !runner_missing_beside(install_dir) => RunnerRepairStatus::Repaired,
-        Ok(_) if !runner_missing_beside(install_dir) => RunnerRepairStatus::Ready,
+        Ok(true) if !sibling_missing_beside(install_dir, command) => RunnerRepairStatus::Repaired,
+        Ok(_) if !sibling_missing_beside(install_dir, command) => RunnerRepairStatus::Ready,
         Ok(_) => {
             let reason = format!(
-                "release v{} does not carry {AUTOMATIONS_RUNNER_COMMAND} for this target",
+                "release v{} does not carry {command} for this target",
                 current_version.trim_start_matches('v')
             );
             eprintln!(
-                "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {reason}"
+                "⚠️  could not install missing {command} for Ragon {current_version}: {reason}"
             );
             RunnerRepairStatus::Missing { reason }
         }
         Err(error) => {
             let reason = format!("{error:#}");
             eprintln!(
-                "⚠️  could not install missing {AUTOMATIONS_RUNNER_COMMAND} for Ragon {current_version}: {reason}"
+                "⚠️  could not install missing {command} for Ragon {current_version}: {reason}"
             );
             RunnerRepairStatus::Missing { reason }
         }
@@ -1323,7 +1406,8 @@ fn ensure_installed_launcher_matches(
     Ok(())
 }
 
-async fn fetch_and_install_missing_runner(
+async fn fetch_and_install_missing_sibling(
+    command: &'static str,
     install_dir: &Path,
     launcher_name: &str,
     current_version: &str,
@@ -1419,7 +1503,8 @@ async fn fetch_and_install_missing_runner(
         }
     };
     let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
-    reconcile_runner_from_release(
+    reconcile_sibling_from_release(
+        command,
         install_dir,
         launcher_name,
         &assets,
@@ -1431,7 +1516,35 @@ async fn fetch_and_install_missing_runner(
     .await
 }
 
+#[cfg(test)]
 async fn reconcile_runner_from_release<F, Fut>(
+    install_dir: &Path,
+    launcher_name: &str,
+    assets: &HashMap<&str, &str>,
+    download: &F,
+    tag: &str,
+    target: &str,
+    trusted: &[[u8; 32]],
+) -> anyhow::Result<bool>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    reconcile_sibling_from_release(
+        AUTOMATIONS_RUNNER_COMMAND,
+        install_dir,
+        launcher_name,
+        assets,
+        download,
+        tag,
+        target,
+        trusted,
+    )
+    .await
+}
+
+async fn reconcile_sibling_from_release<F, Fut>(
+    command: &str,
     install_dir: &Path,
     launcher_name: &str,
     assets: &HashMap<&str, &str>,
@@ -1450,34 +1563,35 @@ where
     }
     let (_, sums, signed_sums) =
         verify_target_manifests(assets, download, tag, &sums_asset, target, trusted, false).await?;
-    if !release_carries_runner(&sums, &signed_sums, assets, target) {
+    if !release_carries_sibling(command, &sums, &signed_sums, assets, target) {
         return Ok(false);
     }
-    let runner_asset = format!("{AUTOMATIONS_RUNNER_COMMAND}-{target}.gz");
-    if !assets.contains_key(runner_asset.as_str()) {
+    let sibling_asset = format!("{command}-{target}.gz");
+    if !assets.contains_key(sibling_asset.as_str()) {
         bail!(
-            "release {tag} is missing {runner_asset} listed in {sums_asset}; nothing was installed"
+            "release {tag} is missing {sibling_asset} listed in {sums_asset}; nothing was installed"
         );
     }
     let expected = sums
-        .get(&runner_asset)
-        .with_context(|| format!("{sums_asset} has no checksum for {runner_asset}"))?;
-    let archive = download(runner_asset.clone()).await?;
+        .get(&sibling_asset)
+        .with_context(|| format!("{sums_asset} has no checksum for {sibling_asset}"))?;
+    let archive = download(sibling_asset.clone()).await?;
     if &hex_sha256(&archive) != expected {
-        bail!("{runner_asset} does not match its checksum in {sums_asset}; nothing was installed");
+        bail!("{sibling_asset} does not match its checksum in {sums_asset}; nothing was installed");
     }
     let mut binary = Vec::new();
     flate2::read::GzDecoder::new(archive.as_slice()).read_to_end(&mut binary)?;
     let dir = install_dir.to_path_buf();
     let launcher = launcher_name.to_string();
     let tag_owned = tag.to_string();
-    run_blocking("runner installation worker failed", move || {
+    let cmd_owned = command.to_string();
+    run_blocking("sibling installation worker failed", move || {
         let _lock = acquire_destination_lock(&dir)?;
         ensure_installed_launcher_matches(&dir, &launcher, &tag_owned)?;
-        if runner_missing_beside(&dir) {
-            replace(&dir, &installed_name(AUTOMATIONS_RUNNER_COMMAND), &binary)?;
+        if sibling_missing_beside(&dir, &cmd_owned) {
+            replace(&dir, &installed_name(&cmd_owned), &binary)?;
             eprintln!(
-                "✅ Installed {AUTOMATIONS_RUNNER_COMMAND} ({tag_owned}) in {}",
+                "✅ Installed {cmd_owned} ({tag_owned}) in {}",
                 dir.display()
             );
         }
@@ -2101,15 +2215,18 @@ mod tests {
                 "ragon-code-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-docs-aarch64-unknown-linux-gnu.gz".to_string(),
                 "ragon-signal-aarch64-unknown-linux-gnu.gz".to_string(),
-                "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string()
+                "ragon-automation-run-one-aarch64-unknown-linux-gnu.gz".to_string(),
+                "ragon-automations-aarch64-unknown-linux-gnu.gz".to_string()
             ]
         );
-        // `ragon signal setup` and the automations scheduler find their sibling binaries beside
+        // `ragon signal setup` and the automations scheduler/CLI find their sibling binaries beside
         // `ragon`, and nothing puts them on PATH.
         assert!(optional_commands().contains(&"ragon-signal"));
         assert!(optional_commands().contains(&"ragon-automation-run-one"));
+        assert!(optional_commands().contains(&"ragon-automations"));
         assert!(!linked_onto_path("ragon-signal") && linked_onto_path("ragon-code"));
         assert!(!linked_onto_path("ragon-automation-run-one"));
+        assert!(!linked_onto_path("ragon-automations"));
         // The launcher finds the router and the file index by these names beside `ragon`
         // (code_index::binary, docs_index::binary).
         assert!(optional_commands().contains(&"ragon-code"));
@@ -2408,7 +2525,7 @@ mod tests {
         .unwrap_err();
         assert!(format!("{mismatch:#}").contains("mismatched checksums"));
 
-        // Older release manifests omit the runner in both files and stay valid.
+        // Older release manifests omit the runner and CLI in both files and stay valid.
         check_manifest_runner_consistency(
             &target_without_runner,
             &target_without_runner,
@@ -2416,6 +2533,116 @@ mod tests {
             "x",
         )
         .unwrap();
+
+        // Signed manifest listing `ragon-automations-x.gz` also requires a matching per-target entry.
+        let cli_bin = gz(b"new cli");
+        let signed_with_cli = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-automations-x.gz", &cli_bin),
+        ]);
+        assert!(
+            check_manifest_runner_consistency(
+                &target_without_runner,
+                &signed_with_cli,
+                "ragon-x.sha256sums",
+                "x",
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reconciling_automations_cli_installs_missing_sibling_and_enforces_listed_checksums() {
+        let dir = install_scratch("reconcile-automations-cli");
+        write_fake_launcher(&dir, "ragon", "0.9.11");
+        assert!(automations_cli_missing_beside(&dir));
+
+        let key = SigningKey::from_bytes(&[11; 32]);
+        let trusted = [key.verifying_key().to_bytes()];
+        let ragon = gz(b"#!/bin/sh\necho \"ragon 0.9.11\"\n");
+        let host = gz(b"already latest host");
+        let cli_bin = gz(b"verified sibling cli");
+        let per_target = format!(
+            "{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automations-x.gz\n",
+            hex_sha256(&ragon),
+            hex_sha256(&host),
+            hex_sha256(&cli_bin),
+        )
+        .into_bytes();
+        let all_sums = format!(
+            "{}  ragon-x.sha256sums\n{}  ragon-x.gz\n{}  codex-code-mode-host-x.gz\n{}  ragon-automations-x.gz\n",
+            hex_sha256(&per_target),
+            hex_sha256(&ragon),
+            hex_sha256(&host),
+            hex_sha256(&cli_bin),
+        )
+        .into_bytes();
+        let signature = sign(&all_sums, &key, release_signature::RELEASE_NAMESPACE);
+
+        // Omitting the listed CLI archive fails closed without partial install.
+        let missing_served = HashMap::from([
+            ("ragon-x.sha256sums".to_string(), per_target.clone()),
+            (release_signature::SUMS_ASSET.to_string(), all_sums.clone()),
+            (
+                release_signature::SIGNATURE_ASSET.to_string(),
+                signature.clone().into_bytes(),
+            ),
+        ]);
+        let missing_assets: HashMap<&str, &str> = missing_served
+            .keys()
+            .map(|name| (name.as_str(), "unused"))
+            .collect();
+        let missing_dl = |name: String| {
+            let found = missing_served.get(&name).cloned();
+            async move { found.ok_or_else(|| anyhow::anyhow!("no such asset {name}")) }
+        };
+        let err = futures::executor::block_on(reconcile_sibling_from_release(
+            AUTOMATIONS_CLI_COMMAND,
+            &dir,
+            "ragon",
+            &missing_assets,
+            &missing_dl,
+            "v0.9.11",
+            "x",
+            &trusted,
+        ))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("missing ragon-automations-x.gz"));
+        assert!(automations_cli_missing_beside(&dir));
+
+        // Serving the verified archive reconciles `ragon-automations` beside `ragon`.
+        let mut full_served = missing_served;
+        full_served.insert("ragon-x.gz".to_string(), ragon);
+        full_served.insert("codex-code-mode-host-x.gz".to_string(), host);
+        full_served.insert("ragon-automations-x.gz".to_string(), cli_bin);
+        let full_assets: HashMap<&str, &str> = full_served
+            .keys()
+            .map(|name| (name.as_str(), "unused"))
+            .collect();
+        let full_dl = |name: String| {
+            let found = full_served.get(&name).cloned();
+            async move { found.ok_or_else(|| anyhow::anyhow!("no such asset {name}")) }
+        };
+        let ok = futures::executor::block_on(reconcile_sibling_from_release(
+            AUTOMATIONS_CLI_COMMAND,
+            &dir,
+            "ragon",
+            &full_assets,
+            &full_dl,
+            "v0.9.11",
+            "x",
+            &trusted,
+        ))
+        .unwrap();
+        assert!(ok);
+        assert!(!automations_cli_missing_beside(&dir));
+        assert_eq!(
+            std::fs::read(dir.join(AUTOMATIONS_CLI_COMMAND)).unwrap(),
+            b"verified sibling cli"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]

@@ -4,8 +4,8 @@
 #   scripts/package_ragon.sh <target> <bin dir> <out dir>
 #
 # Writes <name>-<target>.gz for ragon, codex-code-mode-host, ragon-search, ragon-fetch and
-# ragon-code, and for ragon-docs, ragon-signal, ragon-delegate and ragon-automation-run-one where
-# they were built (Linux only), and
+# ragon-code, and for ragon-docs, ragon-signal, ragon-delegate, ragon-automation-run-one and
+# ragon-automations where they were built (Linux only), and
 # ragon-<target>.sha256sums
 # covering them: the names and the checksum file that
 # install.sh and `ragon update` (ragon-rs/src/update.rs) look for. Portable between Linux and
@@ -24,9 +24,9 @@ for name in "${names[@]}"; do
     gzip -9 -c "$bin/$name" > "$out/$name-$target.gz"
     files+=("$name-$target.gz")
 done
-# The local file index, the Signal bridge, the delegation plugin's server and the automations
-# runner are built on Linux only; elsewhere the release simply does not carry them.
-for name in ragon-docs ragon-signal ragon-delegate ragon-automation-run-one; do
+# The local file index, the Signal bridge, the delegation plugin's server, and the automations
+# runner and CLI are built on Linux only; elsewhere the release simply does not carry them.
+for name in ragon-docs ragon-signal ragon-delegate ragon-automation-run-one ragon-automations; do
     if [ -x "$bin/$name" ]; then
         gzip -9 -c "$bin/$name" > "$out/$name-$target.gz"
         files+=("$name-$target.gz")

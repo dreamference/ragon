@@ -663,7 +663,7 @@ say "$SIGNATURE_NOTE"
 # linked like ragon (see the install loop below).
 REQUIRED="ragon codex-code-mode-host"
 OPTIONAL="ragon-search ragon-fetch ragon-code"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-automation-run-one"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-automation-run-one ragon-automations"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -675,9 +675,13 @@ for name in $REQUIRED $OPTIONAL; do
     if ! fetch "$asset"; then
         [ "$FETCH_ERR" = missing ] || fail "$asset: $FETCH_ERR"
         case " $REQUIRED " in *" $name "*) fail "release $TAG is missing $asset." ;; esac
-        if [ "$name" = "ragon-automation-run-one" ] && { [ -n "$wanted" ] || [ -n "$signed_wanted" ]; }; then
-            fail "release $TAG is missing $asset listed in ${wanted:+$SUMS}${wanted:-SHA256SUMS}; nothing was installed."
-        fi
+        case "$name" in
+            ragon-automation-run-one|ragon-automations)
+                if [ -n "$wanted" ] || [ -n "$signed_wanted" ]; then
+                    fail "release $TAG is missing $asset listed in ${wanted:+$SUMS}${wanted:-SHA256SUMS}; nothing was installed."
+                fi
+                ;;
+        esac
         continue
     fi
     [ -n "$wanted" ] || fail "$SUMS has no checksum for $asset; nothing was installed."
@@ -758,7 +762,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-automation-run-one|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 # What was installed, for `node provision`'s state probe and drift report.
 printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"

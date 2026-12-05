@@ -172,6 +172,8 @@ jobs:
           "$RAGON_BIN/ragon-code" --help | head -3
           if [[ "$(uname -s)" == "Linux" ]]; then
             test -x "$RAGON_BIN/ragon-automation-run-one"
+            test -x "$RAGON_BIN/ragon-automations"
+            "$RAGON_BIN/ragon-automations" --help | head -3
           fi
           file "$RAGON_BIN/ragon"
       # /airgapped on reaches macOS commands only through Seatbelt, which Codex configures from
@@ -247,7 +249,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"
