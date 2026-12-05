@@ -1,12 +1,14 @@
 """Every service unit Ragon writes carries the logging directives of LOGGING §3.3."""
 
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from dreamference.accounts.accounts_home import AccountsHome
 from dreamference.accounts.accounts_service import AccountsService
+from dreamference.admin.backups import SERVICE_UNIT, AdminBackups
 from dreamference.chat.matrix_homeserver import MatrixHomeserver
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.forge.forge_service import ForgeService
@@ -89,6 +91,15 @@ def test_every_python_unit_text_carries_the_log_directives():
     assert serviced >= 8
 
 
+def test_scheduled_admin_backup_unit_carries_the_log_directives():
+    _, service = AdminBackups.render_timer_units(
+        "day", "02:30", datetime(2026, 12, 5, 2, 30, tzinfo=UTC), "/usr/bin/python3"
+    )
+    _check(SERVICE_UNIT, service)
+    assert "SyslogIdentifier=ragon-admin" in service.splitlines()
+    assert "LimitCORE=0" in service.splitlines()
+
+
 def test_inject_replaces_an_old_identifier_and_leaves_other_units_alone():
     text = "[Service]\nSyslogIdentifier=old\nExecStart=/x\n"
     out = UnitLogDirectives.inject(text, "forge")
@@ -135,6 +146,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "chat/matrix_homeserver",
             "accounts/accounts_home",
             "accounts/accounts_service",
+            "admin/backups",
             "vllm_server/model_gate",
             "vllm_server/host_root_helper",
             "vllm_server/network_retry_forever",
