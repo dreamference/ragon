@@ -92,7 +92,11 @@ def test_bindings_repairing_moves_the_identity_and_revokes_the_old_key(oauth, wo
     new = pair(oauth, bob, service)[2]
     assert new["username"] == "bob"
     assert call(oauth, "GET", "/ragon/v1/users/me", old["key"])[0] == 401
-    assert call(oauth, "GET", "/ragon/v1/users/me", new["key"])[0] == 200
+    status, _, profile = call(oauth, "GET", "/ragon/v1/users/me", new["key"])
+    assert status == 200
+    assert profile["binding_verified"] is True
+    assert profile["role"] == "user"
+    assert profile["user_id"] == call(oauth, "GET", "/ragon/v1/users/me", bob)[2]["user_id"]
     assert call(oauth, "GET", "/ragon/v1/bindings", alice)[2]["bindings"] == []
 
 
@@ -150,7 +154,7 @@ def test_bindings_codes_use_an_unambiguous_alphabet():
 
 
 def test_bindings_users_me_names_a_signal_binding_key_and_nothing_for_a_token(oauth, store, world):
-    """`ragon web` tells a bridge's binding key from a person's credential by its name (§14.1)."""
+    """Only the minted key attests, alongside the existing display name."""
     alice, _, service = world
     status, _, bound = pair(oauth, alice, service, kind="signal", identity="+15550001")
     assert status == 200
@@ -158,6 +162,10 @@ def test_bindings_users_me_names_a_signal_binding_key_and_nothing_for_a_token(oa
     assert profile["username"] == "alice"
     assert profile["key_name"] == AccountsBindings.key_name("signal", "+15550001")
     assert profile["key_name"].startswith("bridge-")
+    assert profile["binding_verified"] is True
+    assert profile["role"] == "admin"
+    assert profile["user_id"] == store._row(profile["username"])["user_id"]
+    assert call(oauth, "GET", "/ragon/v1/users/me", alice)[2]["binding_verified"] is False
     assert call(oauth, "GET", "/ragon/v1/users/me", alice)[2]["key_name"] == "k"
     form = {
         "grant_type": "password",
@@ -169,4 +177,95 @@ def test_bindings_users_me_names_a_signal_binding_key_and_nothing_for_a_token(oa
     _, _, token = oauth.handle(
         "POST", "/oauth/token", headers, urllib.parse.urlencode(form).encode()
     )
-    assert "key_name" not in call(oauth, "GET", "/ragon/v1/users/me", token["access_token"])[2]
+    signed_in = call(oauth, "GET", "/ragon/v1/users/me", token["access_token"])[2]
+    assert "key_name" not in signed_in
+    assert signed_in["binding_verified"] is False
+
+
+def test_binding_attestation_tracks_exact_key_and_current_role(oauth, store, world):
+    first, second, service = world
+    me = "/ragon/v1/users/me"
+    owner = call(oauth, "GET", me, first)[2]
+    other = call(oauth, "GET", me, second)[2]
+    key = pair(oauth, first, service)[2]["key"]
+    replacement = pair(oauth, first, service)[2]["key"]
+    assert call(oauth, "GET", me, key)[0] == 401
+    assert not oauth.bindings.verified(replacement, other["user_id"], owner["role"])
+
+    store.set_role(other["username"], "admin")
+    store.set_role(owner["username"], "user")
+    profile = call(oauth, "GET", me, replacement)[2]
+    assert (profile["user_id"], profile["role"], profile["binding_verified"]) == (
+        owner["user_id"],
+        "user",
+        True,
+    )
+    assert not oauth.bindings.verified(replacement, owner["user_id"], "admin")
+    store.revoke_key(owner["username"], profile["key_name"])
+    ordinary = store.mint_key(owner["username"], profile["key_name"])
+    assert call(oauth, "GET", me, replacement)[0] == 401
+    assert call(oauth, "GET", me, ordinary)[2]["binding_verified"] is False
+    assert oauth.bindings.remove(owner["user_id"], AccountsBindings.binding_id("telegram", "42"))
+    assert call(oauth, "GET", me, ordinary)[0] == 200
+
+
+def test_preexisting_binding_requires_reissue(store, tmp_path):
+    owner = store.create_user("test-recipient", "")
+    kind, identity = "signal", "fixture-chat"
+    name = AccountsBindings.key_name(kind, identity)
+    legacy = store.mint_key(owner["username"], name)
+    store.db.execute("INSERT INTO bindings VALUES (?, ?, ?, 1)", (kind, identity, owner["user_id"]))
+    store.db.commit()
+    signer = AccountsJwt(tmp_path / "signing.pem", AccountsService.issuer("box"), "node-1", "box")
+    oauth = AccountsOauth(store, signer)
+    me = "/ragon/v1/users/me"
+    assert call(oauth, "GET", me, legacy)[2]["binding_verified"] is False
+    store.revoke_key(owner["username"], name)
+    issued = oauth.bindings.bind(owner, kind, identity)
+    assert call(oauth, "GET", me, legacy)[0] == 401
+    assert call(oauth, "GET", me, issued["key"])[2]["binding_verified"] is True
+
+
+def test_failed_rebind_keeps_previous_key_binding_and_pairing_code(oauth, store, world):
+    audit = []
+    store.audit_sink = audit.append
+    first, second, service = world
+    me = "/ragon/v1/users/me"
+    old = pair(oauth, first, service)[2]["key"]
+    recipient = call(oauth, "GET", me, second)[2]
+    name = AccountsBindings.key_name("telegram", "42")
+    ordinary = store.mint_key(recipient["username"], name)
+    _, _, code = call(oauth, "POST", "/ragon/v1/bindings", second, {"chat_kind": "telegram"})
+    fields = {"code": code["code"], "chat_kind": "telegram", "chat_identity": "42"}
+    redeem = "/ragon/v1/bindings/redeem"
+    audit.clear()
+    assert call(oauth, "POST", redeem, service, fields)[0] == 400
+    assert not any("event=revoke " in line for line in audit)
+    assert call(oauth, "GET", me, old)[2]["binding_verified"] is True
+    assert call(oauth, "GET", me, ordinary)[2]["binding_verified"] is False
+    store.revoke_key(recipient["username"], name)
+    previous = call(oauth, "GET", me, old)[2]
+    audit.clear()
+    status, _, issued = call(oauth, "POST", redeem, service, fields)
+    assert f"user={previous['username']} event=revoke client=admin result=ok" in audit
+    assert status == 200
+    assert call(oauth, "GET", me, old)[0] == 401
+    profile = call(oauth, "GET", me, issued["key"])[2]
+    assert profile["binding_verified"] is True
+    assert profile["user_id"] == recipient["user_id"]
+
+
+def test_profile_denies_binding_revoked_after_caller_lookup(oauth, store, world, monkeypatch):
+    first, _, service = world
+    key = pair(oauth, first, service)[2]["key"]
+    authenticate = store.verify_key
+
+    def authenticate_then_revoke(credential, **options):
+        user = authenticate(credential, **options)
+        store.revoke_key(user["username"], user["key_name"])
+        return user
+
+    monkeypatch.setattr(store, "verify_key", authenticate_then_revoke)
+    status, _, profile = call(oauth, "GET", "/ragon/v1/users/me", key)
+    assert status == 200
+    assert profile["binding_verified"] is False
