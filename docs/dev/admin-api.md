@@ -111,6 +111,11 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.group.remove` | risky | yes | `group`: `pick:node.group.list` |
 | `node.user.promote` | danger | no (danger) | `name`: `pick:node.user.list` |
 | `node.user.demote` | danger | no (danger) | `name`: `pick:node.user.list` |
+| `second-step.status` | read | yes | none |
+| `second-step.enrol` | change | no (`noKey`) | none |
+| `second-step.confirm` | change | no (`noKey`) | `code`: `secret` |
+| `second-step.remove` | danger | no (`noKey`) | none |
+| `node.user.second-step.reset` | danger | no (`noKey`) | `name`: `pick:node.user.list` |
 | `node.user.key` | risky | no (`noKey`) | `name`: `pick:node.user.list`; `keyName`: `name?`; `revoke`: `pick:node.user.keys?` |
 | `node.user.log` | read | yes | `days`: `int:1..90` |
 | `node.user.usage` | read | yes | `from`: `date`; `to`: `date`; `by`: `user|group|day` |
@@ -267,5 +272,5 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `quiet-hours.set` | change | yes | `node`: `pick:node.list`; `from`: `time`; `to`: `time` |
 | `services.restart` | risky | yes | `node`: `pick:node.list`; `service`: `pick:node.services` |
 | `diag.bundle` | read | yes | `node`: `pick:node.list` |
-| `fleet.export` | risky | yes | `passphrase`: `secret`; `accounts`: `bool` |
+| `fleet.export` | risky | no (can resolve to danger) | `passphrase`: `secret`; `accounts`: `bool` |
 | `fleet.import` | danger | no (danger) | `file`: `upload:json:16777216`; `passphrase`: `secret` |
