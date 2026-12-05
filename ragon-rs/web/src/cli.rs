@@ -1187,7 +1187,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
-        check_deferred_runner_repair(None).await;
+        check_deferred_runner_repair("deferred-runner-repair", None).await;
     }
 
     #[cfg(target_os = "linux")]
@@ -1196,17 +1196,17 @@ mod tests {
     async fn the_packaged_runner_completes_the_retained_occurrence_from_a_native_path() {
         let runner = std::env::var_os("RAGON_AUTOMATIONS_RUNNER_TEST_BIN")
             .expect("set RAGON_AUTOMATIONS_RUNNER_TEST_BIN to the packaged runner");
-        check_deferred_runner_repair(Some(Path::new(&runner))).await;
+        check_deferred_runner_repair("packaged-runner-repair", Some(Path::new(&runner))).await;
     }
 
     #[cfg(target_os = "linux")]
-    async fn check_deferred_runner_repair(packaged_runner: Option<&Path>) {
+    async fn check_deferred_runner_repair(scratch_tag: &str, packaged_runner: Option<&Path>) {
         use std::ffi::OsStr;
         use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let home = scratch("deferred-runner-repair");
+        let home = scratch(scratch_tag);
         let codex_home = home.join(".ragon");
         let bin_dir = home.join(OsStr::from_bytes(b"bin-\xff"));
         let project_dir = home.join("project");
