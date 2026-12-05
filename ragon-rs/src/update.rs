@@ -552,6 +552,36 @@ fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
 
 /// Runs `ragon update`.
 pub async fn run() -> anyhow::Result<()> {
+    update_release().await?;
+    // An already-current release must also retry a deferred or failed migration.
+    #[cfg(target_os = "linux")]
+    if let Some(admin) = crate::node_command::admin_path()
+        && let Err(error) = run_blocking("Night Shift migration task failed", move || {
+            run_night_migration(&admin)
+        })
+        .await
+    {
+        eprintln!(
+            "⚠️  Night Shift migration did not complete: {error:#}. It will be retried on a later update."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_night_migration(admin: &Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new(admin)
+        .args(["night", "migrate", "--from-update"])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .context("could not start ragon-admin night migrate")?;
+    if !status.success() {
+        bail!("ragon-admin night migrate exited with {status}");
+    }
+    Ok(())
+}
+
+async fn update_release() -> anyhow::Result<()> {
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
@@ -2257,6 +2287,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_dispatches_the_shipped_night_migration_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = install_scratch("night-migration");
+        let admin = dir.join("ragon-admin");
+        std::fs::write(
+            &admin,
+            r#"#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = night ] && [ "$2" = migrate ] &&
+    [ "$3" = --from-update ] || exit 99
+[ ! -e "$0.fail" ]
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        run_night_migration(&admin).unwrap();
+        std::fs::write(dir.join("ragon-admin.fail"), "").unwrap();
+        let error = run_night_migration(&admin).unwrap_err();
+        assert!(error.to_string().contains("exit status: 1"), "{error:#}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Runs `install_binaries` for a release that carries only the two required assets, serving
