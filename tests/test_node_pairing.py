@@ -5,10 +5,12 @@ The refusals, the failures half way through a pairing, and what a machine on the
 """
 
 import json
+import socket
 import subprocess
 
 import pytest
 
+from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
@@ -533,6 +535,27 @@ def _browse_shows(monkeypatch, *nodes):
     monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, *a, **k: list(nodes)))
     monkeypatch.setattr(NodePairing, "resolve_wait_s", 0.0)
     NodePairing.forget_resolved()
+
+
+def test_model_probe_resolves_the_paired_id_and_advertised_port_without_writes(monkeypatch):
+    address = socket.gethostbyname("localhost")
+    record = {"node": NODE, "name": "paired", "address": address}
+    path = NodePairing.record_path(NODE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record))
+    before = path.read_bytes()
+
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        lambda: [
+            {"node": "other", "name": "paired", "address": address, "port": "9001"},
+            {"node": NODE, "name": "renamed", "address": address, "port": "9002"},
+        ],
+    )
+
+    assert NodePairing.model_probe_address(NODE) == f"{address}:9002"
+    assert path.read_bytes() == before
 
 
 def test_a_record_with_an_ip_is_resolved_by_id_and_rewritten_without_the_address(
