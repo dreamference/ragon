@@ -46,20 +46,46 @@ pub fn binary() -> Option<PathBuf> {
         && !override_path.is_empty()
     {
         let path = PathBuf::from(override_path);
-        return path.is_file().then_some(path);
+        return ragon_automations_sched::host::runner_is_executable(&path).then_some(path);
     }
     let name = if cfg!(windows) { "ragon-automations.exe" } else { "ragon-automations" };
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let beside = dir.join(name);
-        if beside.is_file() {
-            return Some(beside);
+    if let Ok(exe) = std::env::current_exe() {
+        let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(dir) = resolved.parent() {
+            let beside = dir.join(name);
+            if ragon_automations_sched::host::runner_is_executable(&beside) {
+                return Some(beside);
+            }
         }
     }
     ragon_node_locator::home_dir()
         .map(|home| home.join(".local/share/dreamference/ragon/bin").join(name))
-        .filter(|path| path.is_file())
+        .filter(|path| ragon_automations_sched::host::runner_is_executable(path))
+}
+
+/// Whether `args` names a subcommand that dispatches to the installed `ragon-automations` sibling
+/// (when `RAGON_AUTOMATIONS_BIN` is not explicitly set).
+pub fn needs_installed_binary(args: &[String]) -> bool {
+    if std::env::var_os("RAGON_AUTOMATIONS_BIN").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    matches!(
+        args.first().map(String::as_str),
+        Some(
+            "list"
+                | "show"
+                | "add"
+                | "edit"
+                | "pause"
+                | "resume"
+                | "run"
+                | "rm"
+                | "import"
+                | "doctor"
+                | "serve"
+                | "run-one"
+        )
+    )
 }
 
 /// Runs `ragon automations <args>`, returning the exit code.
@@ -111,5 +137,19 @@ mod tests {
         assert_eq!(run_cli(&words(&["help"])), 0);
         assert_eq!(run_cli(&words(&["help", "extra"])), 2);
         assert_eq!(run_cli(&words(&["unknown-subcommand"])), 2);
+    }
+
+    #[test]
+    fn needs_installed_binary_matches_known_subcommands_only() {
+        assert!(!needs_installed_binary(&[]));
+        assert!(!needs_installed_binary(&words(&["--help"])));
+        assert!(!needs_installed_binary(&words(&["help"])));
+        assert!(!needs_installed_binary(&words(&["unknown-subcommand"])));
+        for known in [
+            "list", "show", "add", "edit", "pause", "resume", "run", "rm", "import", "doctor",
+            "serve", "run-one",
+        ] {
+            assert!(needs_installed_binary(&words(&[known])), "{known}");
+        }
     }
 }

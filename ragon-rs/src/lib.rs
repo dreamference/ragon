@@ -608,7 +608,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "automations"
     {
-        std::process::exit(automations::run_cli(&user_args[index + 1..]));
+        let cli_args = &user_args[index + 1..];
+        #[cfg(target_os = "linux")]
+        if automations::needs_installed_binary(cli_args) && automations::binary().is_none() {
+            let _ = update::reconcile_missing_automations_cli().await;
+        }
+        std::process::exit(automations::run_cli(cli_args));
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
