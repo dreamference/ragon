@@ -59,7 +59,7 @@ export interface AdminTransport {
   jobs(node: string): Job[];
   cancel(id: string): void;
   /** Reads the selected node's structured catalogue fields. */
-  read(node: string, action: string, args: Record<string, string | number>): Promise<unknown>;
+  read(node: string, action: string, args: Record<string, string | number | boolean>): Promise<unknown>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;

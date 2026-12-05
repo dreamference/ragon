@@ -1,0 +1,424 @@
+import { useEffect, useState } from "react";
+import { copyText } from "../../../clipboard";
+import { Confirmation, Dialog, submit } from "../../ActionForm";
+import { en } from "../../english";
+import { inputRisk, needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
+import {
+  formatEpochUtc,
+  groupRemoveRequest,
+  groupSetRequest,
+  inviteDurations,
+  inviteRequest,
+  inviteRevokeRequest,
+  inviteRoles,
+  loadAccounts,
+  removedUserRequest,
+  removeUserRequest,
+  resetRequest,
+  roleRequest,
+  stopKeyRequest,
+  stopTargetRequest,
+  userLimitsRequest,
+  type AccountsSnapshot,
+  type RegularKeyEntry,
+} from "./accounts";
+import { accountsText as text } from "./english";
+
+type Pending = { request: Request; action: Action; handOverUser?: string };
+
+function safeQrSrc(svg: string | undefined): string | undefined {
+  if (!svg || !svg.startsWith("<svg ") || /<script/i.test(svg)) return undefined;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+export function AccountsOnceDialog({ values, handOverUser, close }: {
+  values: Record<string, string>;
+  handOverUser?: string;
+  close(): void;
+}) {
+  const [copied, setCopied] = useState<string>();
+  const qrSrc = safeQrSrc(values.qr);
+  const entries: Array<[string, string]> = [];
+  if (values.link) entries.push([handOverUser ? text.onceResetLink : text.onceLink, values.link]);
+  if (values.code) entries.push([text.onceCode, values.code]);
+  return <Dialog title={en.once} close={close}>
+    <p>{en.onceHint}</p>
+    {handOverUser && <p role="alert">{text.resetHandOverWarning(handOverUser)}</p>}
+    {qrSrc && <img src={qrSrc} alt={text.onceQr} width={180} height={180} />}
+    {entries.map(([label, value]) => <section key={label}>
+      <b>{label}</b> <output>{value}</output>
+      <button type="button" onClick={() => void copyText(value).then(ok => setCopied(ok ? label : undefined))}>
+        {copied === label ? en.copied : en.copy}
+      </button>
+    </section>)}
+    <button type="button" onClick={close}>{en.close}</button>
+  </Dialog>;
+}
+
+export function AccountsPage({ node, session, transport, openJob }: {
+  node: NodeInfo;
+  session: Session;
+  transport: AdminTransport;
+  openJob(id: string): void;
+}) {
+  const [snapshot, setSnapshot] = useState<AccountsSnapshot | undefined | null>(null);
+  const [pending, setPending] = useState<Pending>();
+  const [required, setRequired] = useState(false);
+  const [once, setOnce] = useState<{ values: Record<string, string>; handOverUser?: string }>();
+  const [message, setMessage] = useState("");
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const [resetUser, setResetUser] = useState("");
+  const [resetChannel, setResetChannel] = useState("");
+  const [limitsUser, setLimitsUser] = useState("");
+  const [limitsSessions, setLimitsSessions] = useState("");
+  const [limitsTokens, setLimitsTokens] = useState("");
+  const [groupName, setGroupName] = useState("");
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+  const [groupSessions, setGroupSessions] = useState("");
+  const [groupTokens, setGroupTokens] = useState("");
+  const [stopUser, setStopUser] = useState("");
+  const [stopKind, setStopKind] = useState<"device" | "session">("device");
+  const [stopTarget, setStopTarget] = useState("");
+
+  const catalogue = transport.catalogue(node.id);
+  const find = (id: string) => catalogue.find(entry => entry.id === id);
+  const primaryNode = transport.nodes.find(item => item.id === transport.primary);
+
+  async function refresh() {
+    const next = await loadAccounts(transport, node.id);
+    setSnapshot(next);
+  }
+
+  useEffect(() => {
+    let live = true;
+    setSnapshot(null);
+    loadAccounts(transport, node.id)
+      .then(next => { if (live) setSnapshot(next); })
+      .catch(() => { if (live) setSnapshot(undefined); });
+    return () => { live = false; };
+  }, [transport, node.id]);
+
+  async function execute(item: Pending, proof?: string) {
+    setPending(undefined);
+    setRequired(false);
+    setBusy(true);
+    try {
+      const answer = await submit(transport, item.request, proof);
+      if (needsStepUp(answer)) {
+        if (proof !== undefined) throw new Error(text.failed);
+        setRequired(true);
+        setPending(item);
+        return;
+      }
+      setMessage(answer.summary);
+      setProblem("");
+      if (answer.once && Object.keys(answer.once).length > 0) {
+        setOnce({ values: answer.once, handOverUser: item.handOverUser });
+      }
+      if (answer.job) openJob(answer.job);
+      await refresh();
+    } catch {
+      setProblem(text.failed);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function dispatch(baseAction: Action | undefined, request: Request, custom?: Partial<Action>, handOverUser?: string) {
+    if (!baseAction) return;
+    const action: Action = { ...baseAction, ...custom };
+    const resolved = inputRisk(action, request.inputs);
+    const item: Pending = { request, action, handOverUser };
+    if (resolved === "danger" || resolved === "risky") setPending(item);
+    else void execute(item);
+  }
+
+  if (snapshot === null) return <p>{text.loading}</p>;
+  if (!snapshot) return <p>{text.unreadable}</p>;
+
+  const usernames = snapshot.users.map(u => u.username);
+  const groupNames = snapshot.groups.map(g => g.name);
+  const openInviteIds = snapshot.invites.map(i => i.id);
+  const selectedResetAccount = snapshot.users.find(u => u.username === resetUser);
+  const selectedStopAccount = snapshot.users.find(u => u.username === stopUser);
+  const fleetSessions = snapshot.fleetLimits.sessions === null ? text.unlimited : String(snapshot.fleetLimits.sessions);
+  const fleetTokens = snapshot.fleetLimits.tokensPerDay === null ? text.unlimited : String(snapshot.fleetLimits.tokensPerDay);
+
+  function revokeKey(entry: RegularKeyEntry) {
+    const base = find("node.user.stop");
+    if (!base) return;
+    try {
+      const req = stopKeyRequest(node.id, entry, snapshot!.keys);
+      dispatch(base, req, {
+        label: text.revokeKey,
+        effect: targetNode => text.revokeKeyEffect(entry.name, entry.username, targetNode),
+      });
+    } catch {
+      setProblem(text.failed);
+    }
+  }
+
+  return <div className="admin-accounts">
+    <p>{text.primaryNote(primaryNode?.name ?? transport.primary)}</p>
+    <p>{text.fleetDefaults(fleetSessions, fleetTokens)}</p>
+    {message && <p role="status">{message}</p>}
+    {problem && <p role="alert">{problem}</p>}
+
+    <section aria-label={text.usersHeading}>
+      <h2>{text.usersHeading}</h2>
+      {snapshot.users.length === 0 ? <p>{text.noUsers}</p> : <ul>
+        {snapshot.users.map(account => {
+          const effSess = account.effectiveLimits.sessions === null ? text.unlimited : String(account.effectiveLimits.sessions);
+          const effTok = account.effectiveLimits.tokensPerDay === null ? text.unlimited : String(account.effectiveLimits.tokensPerDay);
+          const chats = account.channels.map(ch => ch.kind).join(", ") || "none";
+          return <li key={account.username}>
+            <strong>{account.username}</strong> · {account.role}
+            {account.group ? ` · group ${account.group}` : ""}
+            {` · limits ${effSess} / ${effTok} · chats ${chats} · last use ${formatEpochUtc(account.lastUse, text.never)}`}
+            {account.role === "user" && find("node.user.promote") && <button type="button" disabled={busy}
+              onClick={() => dispatch(find("node.user.promote"), roleRequest(node.id, "node.user.promote", account.username, usernames))}>
+              {text.promote}
+            </button>}
+            {account.role === "admin" && find("node.user.demote") && <button type="button" disabled={busy}
+              onClick={() => {
+                const selfDemote = account.username === session.user;
+                dispatch(
+                  find("node.user.demote"),
+                  roleRequest(node.id, "node.user.demote", account.username, usernames),
+                  {
+                    cuts: selfDemote,
+                    effect: targetNode => text.demoteEffect(account.username, targetNode, selfDemote),
+                  },
+                );
+              }}>
+              {text.demote}
+            </button>}
+            {account.username !== session.user && find("node.user.remove") && <button type="button" disabled={busy}
+              onClick={() => dispatch(find("node.user.remove"), removeUserRequest(node.id, account.username, usernames))}>
+              {text.deleteUser}
+            </button>}
+          </li>;
+        })}
+      </ul>}
+    </section>
+
+    {find("node.user.invite") && <section aria-label={text.inviteHeading}>
+      <h2>{text.inviteHeading}</h2>
+      <form onSubmit={event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        try {
+          const req = inviteRequest(
+            node.id,
+            String(data.get("role") ?? "user"),
+            String(data.get("expires") ?? "24h"),
+            groupNames,
+            String(data.get("group") ?? "") || undefined,
+            String(data.get("note") ?? "") || undefined,
+          );
+          dispatch(find("node.user.invite"), req);
+        } catch {
+          setProblem(text.failed);
+        }
+      }}>
+        <label>{text.inviteRole} <select name="role" defaultValue="user">
+          {inviteRoles.map(role => <option key={role} value={role}>{role}</option>)}
+        </select></label>
+        <label>{text.inviteExpires} <select name="expires" defaultValue="24h">
+          {inviteDurations.map(dur => <option key={dur} value={dur}>{dur}</option>)}
+        </select></label>
+        <label>{text.inviteGroup} <select name="group" defaultValue="">
+          <option value="">{text.inviteNoGroup}</option>
+          {groupNames.map(g => <option key={g} value={g}>{g}</option>)}
+        </select></label>
+        <label>{text.inviteNote} <input name="note" type="text" maxLength={200} autoComplete="off" /></label>
+        <button disabled={busy}>{text.createInvite}</button>
+      </form>
+      <h3>{text.openInvites}</h3>
+      {snapshot.invites.length === 0 ? <p>{text.noInvites}</p> : <ul>
+        {snapshot.invites.map(inv => <li key={inv.id}>
+          {inv.id} · {inv.role}{inv.group ? ` · ${inv.group}` : ""} · expires {formatEpochUtc(inv.expires)}
+          {find("node.user.invite-revoke") && <button type="button" disabled={busy}
+            onClick={() => dispatch(find("node.user.invite-revoke"), inviteRevokeRequest(node.id, inv.id, openInviteIds))}>
+            {text.revokeInvite}
+          </button>}
+        </li>)}
+      </ul>}
+    </section>}
+
+    {find("node.user.reset") && <section aria-label={text.resetHeading}>
+      <h2>{text.resetHeading}</h2>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!selectedResetAccount) return;
+        try {
+          const hasChats = selectedResetAccount.channels.length > 0;
+          const req = hasChats
+            ? resetRequest(node.id, selectedResetAccount, resetChannel, false)
+            : resetRequest(node.id, selectedResetAccount, undefined, true);
+          dispatch(find("node.user.reset"), req, undefined, hasChats ? undefined : selectedResetAccount.username);
+        } catch {
+          setProblem(text.failed);
+        }
+      }}>
+        <label>{text.resetAccount} <select value={resetUser} required
+          onChange={e => { setResetUser(e.target.value); setResetChannel(""); }}>
+          <option value="">{text.choose}</option>
+          {usernames.map(name => <option key={name} value={name}>{name}</option>)}
+        </select></label>
+        {selectedResetAccount && (selectedResetAccount.channels.length > 0 ? <label>{text.resetChannel} <select
+          value={resetChannel} required onChange={e => setResetChannel(e.target.value)}>
+          <option value="">{text.choose}</option>
+          {selectedResetAccount.channels.map(ch => <option key={ch.id} value={ch.id}>{ch.kind} ({ch.id.slice(0, 8)})</option>)}
+        </select></label> : <p>{text.resetHandOverWarning(selectedResetAccount.username)}</p>)}
+        <button disabled={busy || !selectedResetAccount || (selectedResetAccount.channels.length > 0 && !resetChannel)}>
+          {selectedResetAccount && selectedResetAccount.channels.length === 0 ? text.issueHandOver : text.sendReset}
+        </button>
+      </form>
+    </section>}
+
+    {find("node.user.limits") && <section aria-label={text.limitsHeading}>
+      <h2>{text.limitsHeading}</h2>
+      <form onSubmit={event => {
+        event.preventDefault();
+        try {
+          const req = userLimitsRequest(node.id, limitsUser, usernames, limitsSessions, limitsTokens);
+          dispatch(find("node.user.limits"), req);
+        } catch {
+          setProblem(text.failed);
+        }
+      }}>
+        <label>{text.limitsAccount} <select value={limitsUser} required onChange={e => setLimitsUser(e.target.value)}>
+          <option value="">{text.choose}</option>
+          {usernames.map(name => <option key={name} value={name}>{name}</option>)}
+        </select></label>
+        <label>{text.maxSessions} <input type="number" min={0} max={64} value={limitsSessions}
+          onChange={e => setLimitsSessions(e.target.value)} /></label>
+        <label>{text.maxTokens} <input type="number" min={0} max={100_000_000} value={limitsTokens}
+          onChange={e => setLimitsTokens(e.target.value)} /></label>
+        <button disabled={busy || !limitsUser}>{text.saveLimits}</button>
+      </form>
+    </section>}
+
+    <section aria-label={text.groupsHeading}>
+      <h2>{text.groupsHeading}</h2>
+      {snapshot.groups.length === 0 ? <p>{text.noGroups}</p> : <ul>
+        {snapshot.groups.map(grp => <li key={grp.name}>
+          <strong>{grp.name}</strong> ({grp.members.join(", ") || "no members"})
+          {` · sessions ${grp.sessions ?? text.unlimited} · tokens ${grp.tokensPerDay ?? text.unlimited}`}
+          {find("node.group.remove") && <button type="button" disabled={busy}
+            onClick={() => dispatch(find("node.group.remove"), groupRemoveRequest(node.id, grp.name, groupNames))}>
+            {text.removeGroup}
+          </button>}
+        </li>)}
+      </ul>}
+      {find("node.group.set") && <form onSubmit={event => {
+        event.preventDefault();
+        try {
+          const req = groupSetRequest(node.id, groupName.trim(), groupMembers, usernames, groupSessions, groupTokens);
+          dispatch(find("node.group.set"), req);
+        } catch {
+          setProblem(text.failed);
+        }
+      }}>
+        <label>{text.groupName} <input value={groupName} required onChange={e => setGroupName(e.target.value)} autoComplete="off" /></label>
+        <fieldset><legend>{text.groupMembers}</legend>
+          {usernames.map(name => <label key={name}>
+            <input type="checkbox" checked={groupMembers.includes(name)} onChange={e => {
+              setGroupMembers(prev => e.target.checked ? [...prev, name] : prev.filter(m => m !== name));
+            }} />
+            {name}
+          </label>)}
+        </fieldset>
+        <label>{text.groupSessions} <input type="number" min={0} max={64} value={groupSessions}
+          onChange={e => setGroupSessions(e.target.value)} /></label>
+        <label>{text.groupTokens} <input type="number" min={0} max={100_000_000} value={groupTokens}
+          onChange={e => setGroupTokens(e.target.value)} /></label>
+        <button disabled={busy || !groupName.trim()}>{text.saveGroup}</button>
+      </form>}
+    </section>
+
+    {find("node.user.stop") && <section aria-label={text.stopHeading}>
+      <h2>{text.stopHeading}</h2>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!selectedStopAccount) return;
+        try {
+          const req = stopTargetRequest(node.id, selectedStopAccount, stopKind, stopTarget);
+          dispatch(find("node.user.stop"), req, {
+            label: text.stopButton,
+            effect: targetNode => text.stopTargetEffect(stopKind, selectedStopAccount.username, targetNode),
+          });
+        } catch {
+          setProblem(text.failed);
+        }
+      }}>
+        <label>{text.stopAccount} <select value={stopUser} required
+          onChange={e => { setStopUser(e.target.value); setStopTarget(""); }}>
+          <option value="">{text.choose}</option>
+          {usernames.map(name => <option key={name} value={name}>{name}</option>)}
+        </select></label>
+        <label>{text.stopKind} <select value={stopKind}
+          onChange={e => { setStopKind(e.target.value as "device" | "session"); setStopTarget(""); }}>
+          <option value="device">{text.stopDevice}</option>
+          <option value="session">{text.stopSession}</option>
+        </select></label>
+        <label>{text.stopTarget} <select value={stopTarget} required onChange={e => setStopTarget(e.target.value)}>
+          <option value="">{text.choose}</option>
+          {selectedStopAccount && (stopKind === "device"
+            ? selectedStopAccount.devices.map(dev => <option key={dev} value={dev}>{dev}</option>)
+            : selectedStopAccount.sessions.map(s => <option key={s.id} value={s.id}>{s.device} ({s.client} #{s.id})</option>))}
+        </select></label>
+        <button disabled={busy || !selectedStopAccount || !stopTarget}>{text.stopButton}</button>
+      </form>
+    </section>}
+
+    <section aria-label={text.keysHeading}>
+      <h2>{text.keysHeading}</h2>
+      <p>{text.keysNote}</p>
+      {snapshot.keysUnavailable ? <p role="alert">{text.keysUnavailable}</p>
+        : snapshot.keys.length === 0 ? <p>{text.noKeys}</p>
+        : <ul>
+          {snapshot.keys.map(entry => <li key={entry.selector}>
+            <strong>{entry.username}</strong> · <span>{entry.name}</span> · last use {formatEpochUtc(entry.lastUse, text.never)}
+            {find("node.user.stop") && <button type="button" disabled={busy}
+              aria-label={`${text.revokeKey} ${entry.name} (${entry.username})`}
+              onClick={() => revokeKey(entry)}>
+              {text.revokeKey}
+            </button>}
+          </li>)}
+        </ul>}
+    </section>
+
+    <section aria-label={text.removedHeading}>
+      <h2>{text.removedHeading}</h2>
+      {snapshot.removed.length === 0 ? <p>{text.noRemoved}</p> : <ul>
+        {snapshot.removed.map(entry => <li key={entry.selector}>
+          <strong>{entry.name}</strong> · {text.keptUntil(formatEpochUtc(entry.keptUntil))}
+          {find("node.user.restore") && <button type="button" disabled={busy}
+            onClick={() => dispatch(find("node.user.restore"), removedUserRequest(node.id, "node.user.restore", entry.selector, snapshot.removed), {
+              label: text.restoreUser,
+              effect: targetNode => text.restoreEffect(entry.name, targetNode),
+            })}>
+            {text.restoreUser}
+          </button>}
+          {find("node.user.purge") && <button type="button" disabled={busy}
+            onClick={() => dispatch(find("node.user.purge"), removedUserRequest(node.id, "node.user.purge", entry.selector, snapshot.removed), {
+              label: text.purgeUser,
+              effect: targetNode => text.purgeEffect(entry.name, targetNode),
+            })}>
+            {text.purgeUser}
+          </button>}
+        </li>)}
+      </ul>}
+    </section>
+
+    {pending && <Confirmation action={pending.action} inputs={pending.request.inputs} node={node}
+      accounts={session.accounts} stepUp={required}
+      close={() => { setPending(undefined); setRequired(false); }}
+      confirm={proof => void execute(pending, proof === "" ? undefined : proof)} />}
+    {once && <AccountsOnceDialog values={once.values} handOverUser={once.handOverUser} close={() => setOnce(undefined)} />}
+  </div>;
+}

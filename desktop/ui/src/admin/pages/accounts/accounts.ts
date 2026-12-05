@@ -1,0 +1,400 @@
+import type { AdminTransport, Inputs, Request } from "../../transport";
+
+export const inviteRoles = ["user", "admin"] as const;
+export type InviteRole = typeof inviteRoles[number];
+export const inviteDurations = ["1h", "24h", "7d", "30d"] as const;
+
+const KEY_SELECTOR = /^[0-9a-f]{32}:[0-9a-f]{32}$/;
+const SECRET_OR_HASH = /sk-ragon-[A-Za-z0-9_-]{43}|[0-9a-fA-F]{64}/g;
+const GROUP_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const PICK_SAFE = /^[^\u0000-\u001f\u007f-\u009f/\\]{1,256}$/;
+
+export interface LimitPair {
+  sessions: number | null;
+  tokensPerDay: number | null;
+}
+
+export interface SessionEntry {
+  id: string;
+  client: string;
+  device: string;
+  lastUse: number | null;
+}
+
+export interface ChannelEntry {
+  id: string;
+  kind: string;
+}
+
+export interface AccountEntry {
+  username: string;
+  role: "user" | "admin";
+  created: number;
+  lastUse: number | null;
+  group: string | null;
+  limits: LimitPair;
+  effectiveLimits: LimitPair;
+  devices: string[];
+  sessions: SessionEntry[];
+  channels: ChannelEntry[];
+}
+
+export interface RemovedEntry {
+  selector: string;
+  name: string;
+  removed: number;
+  keptUntil: number;
+  hasChat: boolean;
+}
+
+export interface RegularKeyEntry {
+  selector: string;
+  username: string;
+  name: string;
+  lastUse: number | null;
+}
+
+export interface OpenInviteEntry {
+  id: string;
+  role: "user" | "admin";
+  group: string | null;
+  note: string | null;
+  issuedBy: string;
+  expires: number;
+}
+
+export interface GroupEntry {
+  name: string;
+  members: string[];
+  sessions: number | null;
+  tokensPerDay: number | null;
+}
+
+export interface AccountsSnapshot {
+  users: AccountEntry[];
+  removed: RemovedEntry[];
+  keys: RegularKeyEntry[];
+  keysUnavailable: boolean;
+  fleetLimits: LimitPair;
+  invites: OpenInviteEntry[];
+  groups: GroupEntry[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const validPick = (value: unknown): value is string =>
+  typeof value === "string" && value !== "." && value !== ".." && PICK_SAFE.test(value);
+
+const redactLabel = (text: string): string => text.replace(SECRET_OR_HASH, "[redacted]");
+
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** Formats epoch seconds as `YYYY-MM-DD HH:MM UTC` (or `Never` when null/unset). */
+export function formatEpochUtc(epochSeconds: number | null | undefined, empty = "Never"): string {
+  if (typeof epochSeconds !== "number" || !Number.isFinite(epochSeconds) || epochSeconds <= 0) {
+    return empty;
+  }
+  const date = new Date(epochSeconds * 1000);
+  const ymd = `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+  const hm = `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}`;
+  return `${ymd} ${hm} UTC`;
+}
+
+function parseLimitPair(raw: unknown): LimitPair {
+  if (!isRecord(raw)) return { sessions: null, tokensPerDay: null };
+  const sessions = typeof raw.sessions === "number" && Number.isInteger(raw.sessions) ? raw.sessions : null;
+  const tokensPerDay = typeof raw.tokensPerDay === "number" && Number.isInteger(raw.tokensPerDay) ? raw.tokensPerDay : null;
+  return { sessions, tokensPerDay };
+}
+
+/** Parses and strictly minimizes `node.user.list`, `node.user.invites`, and `node.group.list` fields. */
+export function parseAccountsSnapshot(
+  userFields: unknown,
+  inviteFields: unknown,
+  groupFields: unknown,
+): AccountsSnapshot | undefined {
+  if (!isRecord(userFields) || !Array.isArray(userFields.users)) return undefined;
+  const users: AccountEntry[] = [];
+  for (const raw of userFields.users) {
+    if (!isRecord(raw) || !validPick(raw.username)) return undefined;
+    if (raw.service === true) continue;
+    const role = raw.role === "admin" ? "admin" : raw.role === "user" ? "user" : null;
+    if (!role || typeof raw.created !== "number") return undefined;
+    const devices = Array.isArray(raw.devices) ? raw.devices.filter(validPick) : [];
+    const sessions: SessionEntry[] = [];
+    if (Array.isArray(raw.sessions)) {
+      for (const s of raw.sessions) {
+        if (isRecord(s) && validPick(s.id) && typeof s.client === "string" && typeof s.device === "string") {
+          sessions.push({
+            id: s.id,
+            client: redactLabel(s.client),
+            device: redactLabel(s.device),
+            lastUse: typeof s.lastUse === "number" ? s.lastUse : null,
+          });
+        }
+      }
+    }
+    const channels: ChannelEntry[] = [];
+    if (Array.isArray(raw.channels)) {
+      for (const ch of raw.channels) {
+        if (isRecord(ch) && validPick(ch.id) && typeof ch.kind === "string") {
+          channels.push({ id: ch.id, kind: redactLabel(ch.kind) });
+        }
+      }
+    }
+    users.push({
+      username: raw.username,
+      role,
+      created: raw.created,
+      lastUse: typeof raw.lastUse === "number" ? raw.lastUse : null,
+      group: typeof raw.group === "string" ? raw.group : null,
+      limits: parseLimitPair(raw.limits),
+      effectiveLimits: parseLimitPair(raw.effectiveLimits),
+      devices,
+      sessions,
+      channels,
+    });
+  }
+
+  const removed: RemovedEntry[] = [];
+  if (Array.isArray(userFields.removed)) {
+    for (const raw of userFields.removed) {
+      if (!isRecord(raw) || typeof raw.name !== "string" || typeof raw.keptUntil !== "number") return undefined;
+      const selector = validPick(raw.selector) ? raw.selector : validPick(raw.name) ? raw.name : null;
+      if (!selector) continue;
+      removed.push({
+        selector,
+        name: redactLabel(raw.name),
+        removed: typeof raw.removed === "number" ? raw.removed : 0,
+        keptUntil: raw.keptUntil,
+        hasChat: raw.hasChat === true,
+      });
+    }
+  }
+
+  const keysUnavailable = userFields.keysUnavailable === true || userFields.keys === null;
+  const keys: RegularKeyEntry[] = [];
+  if (!keysUnavailable) {
+    if (!Array.isArray(userFields.keys)) return undefined;
+    for (const raw of userFields.keys) {
+      if (
+        !isRecord(raw)
+        || typeof raw.selector !== "string"
+        || !KEY_SELECTOR.test(raw.selector)
+        || !validPick(raw.username)
+        || typeof raw.name !== "string"
+      ) {
+        return undefined;
+      }
+      keys.push({
+        selector: raw.selector,
+        username: raw.username,
+        name: redactLabel(raw.name),
+        lastUse: typeof raw.lastUse === "number" ? raw.lastUse : null,
+      });
+    }
+  }
+
+  const invites: OpenInviteEntry[] = [];
+  if (isRecord(inviteFields) && Array.isArray(inviteFields.invites)) {
+    for (const raw of inviteFields.invites) {
+      if (!isRecord(raw) || !validPick(raw.id) || (raw.role !== "user" && raw.role !== "admin")) return undefined;
+      invites.push({
+        id: raw.id,
+        role: raw.role,
+        group: typeof raw.group === "string" ? raw.group : null,
+        note: typeof raw.note === "string" ? redactLabel(raw.note) : null,
+        issuedBy: typeof raw.issuedBy === "string" ? raw.issuedBy : "",
+        expires: typeof raw.expires === "number" ? raw.expires : 0,
+      });
+    }
+  }
+
+  const groups: GroupEntry[] = [];
+  if (isRecord(groupFields) && Array.isArray(groupFields.groups)) {
+    for (const raw of groupFields.groups) {
+      if (!isRecord(raw) || typeof raw.name !== "string" || !Array.isArray(raw.members)) return undefined;
+      const limits = parseLimitPair(raw);
+      groups.push({
+        name: raw.name,
+        members: raw.members.filter(validPick),
+        sessions: limits.sessions,
+        tokensPerDay: limits.tokensPerDay,
+      });
+    }
+  }
+  const fleetLimits = isRecord(groupFields) && isRecord(groupFields.fleet)
+    ? parseLimitPair(groupFields.fleet)
+    : parseLimitPair(userFields.fleetLimits);
+
+  return { users, removed, keys, keysUnavailable, fleetLimits, invites, groups };
+}
+
+const ACCOUNTS_PICK_LISTS = [
+  "node.user.list",
+  "node.user.invites",
+  "node.group.list",
+  "node.user.removed",
+  "node.user.devices",
+  "node.user.sessions",
+  "node.user.channels",
+] as const;
+
+/** Reads the authoritative primary's Accounts snapshot through `node` and refreshes host pick lists. */
+export async function loadAccounts(transport: AdminTransport, node: string): Promise<AccountsSnapshot | undefined> {
+  const [userFields, inviteFields, groupFields] = await Promise.all([
+    transport.read(node, "node.user.list", { sessions: true }),
+    transport.read(node, "node.user.invites", {}),
+    transport.read(node, "node.group.list", {}),
+  ]);
+  const snapshot = parseAccountsSnapshot(userFields, inviteFields, groupFields);
+  if (!snapshot) return undefined;
+  if (transport.fetchPicks) {
+    await Promise.all(ACCOUNTS_PICK_LISTS.map(list => transport.fetchPicks!(node, list).catch(() => [])));
+    if (!snapshot.keysUnavailable) {
+      await transport.fetchPicks(node, "node.user.keys").catch(() => {
+        snapshot.keysUnavailable = true;
+        snapshot.keys = [];
+      });
+    }
+  }
+  return snapshot;
+}
+
+export function inviteRequest(
+  node: string,
+  role: string,
+  expires: string,
+  groups: readonly string[],
+  group?: string,
+  note?: string,
+): Request {
+  if (!(inviteRoles as readonly string[]).includes(role)) throw new Error("role");
+  if (!/^[1-9][0-9]{0,5}[smhd]$/.test(expires)) throw new Error("expires");
+  const inputs: Inputs = { role, expires };
+  if (group) {
+    if (!groups.includes(group)) throw new Error("group");
+    inputs.group = group;
+  }
+  if (note && note.trim()) {
+    const trimmed = note.trim();
+    if (trimmed.startsWith("-") || trimmed.length > 200) throw new Error("note");
+    inputs.note = trimmed;
+  }
+  return { node, action: "node.user.invite", inputs };
+}
+
+export function inviteRevokeRequest(node: string, invite: string, openIds: readonly string[]): Request {
+  if (!openIds.includes(invite)) throw new Error("invite");
+  return { node, action: "node.user.invite-revoke", inputs: { invite } };
+}
+
+export function resetRequest(
+  node: string,
+  account: AccountEntry,
+  channel?: string,
+  handOver?: boolean,
+): Request {
+  if (channel) {
+    if (handOver || !account.channels.some(entry => entry.id === channel)) throw new Error("channel");
+    return { node, action: "node.user.reset", inputs: { name: account.username, channel } };
+  }
+  if (!handOver || account.channels.length > 0) throw new Error("handOver");
+  return { node, action: "node.user.reset", inputs: { name: account.username, handOver: true } };
+}
+
+export function stopKeyRequest(node: string, entry: RegularKeyEntry, keys: readonly RegularKeyEntry[]): Request {
+  const known = keys.find(item => item.selector === entry.selector && item.username === entry.username);
+  if (!known || !KEY_SELECTOR.test(known.selector)) throw new Error("key");
+  return { node, action: "node.user.stop", inputs: { name: known.username, key: known.selector } };
+}
+
+export function stopTargetRequest(
+  node: string,
+  account: AccountEntry,
+  kind: "device" | "session",
+  target: string,
+): Request {
+  if (kind === "device") {
+    if (!account.devices.includes(target)) throw new Error("device");
+    return { node, action: "node.user.stop", inputs: { name: account.username, device: target } };
+  }
+  if (!account.sessions.some(item => item.id === target)) throw new Error("session");
+  return { node, action: "node.user.stop", inputs: { name: account.username, session: target } };
+}
+
+function parseOptionalInt(raw: string, max: number): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 0 || n > max) throw new Error("limit");
+  return n;
+}
+
+export function userLimitsRequest(
+  node: string,
+  username: string,
+  users: readonly string[],
+  sessionsRaw: string,
+  tokensRaw: string,
+): Request {
+  if (!users.includes(username)) throw new Error("user");
+  const inputs: Inputs = { name: username };
+  const sessions = parseOptionalInt(sessionsRaw, 64);
+  const tokens = parseOptionalInt(tokensRaw, 100_000_000);
+  if (sessions !== undefined) inputs.sessions = sessions;
+  if (tokens !== undefined) inputs.tokensPerDay = tokens;
+  return { node, action: "node.user.limits", inputs };
+}
+
+export function groupSetRequest(
+  node: string,
+  group: string,
+  members: readonly string[],
+  users: readonly string[],
+  sessionsRaw: string,
+  tokensRaw: string,
+): Request {
+  if (!GROUP_NAME.test(group)) throw new Error("group");
+  if (new Set(members).size !== members.length || members.some(m => !users.includes(m))) {
+    throw new Error("members");
+  }
+  const inputs: Record<string, unknown> = { group };
+  if (members.length > 0) inputs.members = [...members];
+  const sessions = parseOptionalInt(sessionsRaw, 64);
+  const tokens = parseOptionalInt(tokensRaw, 100_000_000);
+  if (sessions !== undefined) inputs.sessions = sessions;
+  if (tokens !== undefined) inputs.tokensPerDay = tokens;
+  return { node, action: "node.group.set", inputs: inputs as Inputs };
+}
+
+export function groupRemoveRequest(node: string, group: string, groups: readonly string[]): Request {
+  if (!groups.includes(group)) throw new Error("group");
+  return { node, action: "node.group.remove", inputs: { group } };
+}
+
+export function roleRequest(
+  node: string,
+  action: "node.user.promote" | "node.user.demote",
+  username: string,
+  users: readonly string[],
+): Request {
+  if (!users.includes(username)) throw new Error("user");
+  return { node, action, inputs: { name: username } };
+}
+
+export function removeUserRequest(node: string, username: string, users: readonly string[]): Request {
+  if (!users.includes(username)) throw new Error("user");
+  return { node, action: "node.user.remove", inputs: { name: username } };
+}
+
+export function removedUserRequest(
+  node: string,
+  action: "node.user.restore" | "node.user.purge",
+  selector: string,
+  removed: readonly RemovedEntry[],
+): Request {
+  if (!removed.some(item => item.selector === selector)) throw new Error("removed");
+  return { node, action, inputs: { name: selector } };
+}

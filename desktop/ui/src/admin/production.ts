@@ -1,4 +1,5 @@
 import { en } from "./english";
+import { accountsText } from "./pages/accounts/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
 import { backupsText } from "./pages/backups/english";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
@@ -92,6 +93,78 @@ const backupActions: Action[] = [
     effect: (node, inputs) => backupsText.restoreEffect(String(inputs.backup), node), command: () => "" },
 ];
 
+const accountsActions: Action[] = [
+  { id: "node.user.list", area: "accounts", label: accountsText.title, risk: "read",
+    inputs: { sessions: { label: accountsText.stopSession, kind: "bool" } },
+    effect: node => en.page(accountsText.title, node), command: () => "" },
+  { id: "node.user.invites", area: "accounts", label: accountsText.openInvites, risk: "read", inputs: {},
+    effect: node => en.page(accountsText.openInvites, node), command: () => "" },
+  { id: "node.user.channels", area: "accounts", label: accountsText.resetChannel, risk: "read",
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
+    effect: node => en.page(accountsText.resetChannel, node), command: () => "" },
+  { id: "node.group.list", area: "accounts", label: accountsText.groupsHeading, risk: "read", inputs: {},
+    effect: node => en.page(accountsText.groupsHeading, node), command: () => "" },
+  { id: "node.user.invite", area: "accounts", label: accountsText.createInvite, risk: "change",
+    when: inputs => inputs.role === "admin" ? "danger" : undefined,
+    inputs: { role: { label: accountsText.inviteRole, kind: ["user", "admin"] },
+      expires: { label: accountsText.inviteExpires, kind: "duration" },
+      group: { label: accountsText.inviteGroup, kind: "pick:node.group.list?" },
+      note: { label: accountsText.inviteNote, kind: "text?" } },
+    effect: (node, inputs) => accountsText.inviteEffect(String(inputs.role ?? "user"), node), command: () => "" },
+  { id: "node.user.invite-revoke", area: "accounts", label: accountsText.revokeInvite, risk: "change",
+    inputs: { invite: { label: accountsText.openInvites, kind: "pick:node.user.invites" } },
+    effect: node => en.page(accountsText.revokeInvite, node), command: () => "" },
+  { id: "node.user.reset", area: "accounts", label: accountsText.sendReset, risk: "danger",
+    inputs: { name: { label: accountsText.resetAccount, kind: "pick:node.user.list" },
+      channel: { label: accountsText.resetChannel, kind: "pick:node.user.channels?" },
+      handOver: { label: accountsText.resetHandOverLabel, kind: "bool?" } },
+    effect: (node, inputs) => accountsText.resetEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.user.remove", area: "accounts", label: accountsText.deleteUser, risk: "danger",
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
+    effect: (node, inputs) => accountsText.deleteEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.user.restore", area: "accounts", label: accountsText.restoreUser, risk: "risky",
+    inputs: { name: { label: en.name, kind: "pick:node.user.removed" } },
+    effect: (node, inputs) => accountsText.restoreEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.user.purge", area: "accounts", label: accountsText.purgeUser, risk: "danger",
+    inputs: { name: { label: en.name, kind: "pick:node.user.removed" } },
+    effect: (node, inputs) => accountsText.purgeEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.user.stop", area: "accounts", label: accountsText.stopButton, risk: "risky",
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" },
+      device: { label: accountsText.stopDevice, kind: "pick:node.user.devices?" },
+      key: { label: accountsText.revokeKey, kind: "pick:node.user.keys?" },
+      session: { label: accountsText.stopSession, kind: "pick:node.user.sessions?" } },
+    effect: (node, inputs) => accountsText.stopTargetEffect("session", String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.user.limits", area: "accounts", label: accountsText.saveLimits, risk: "change",
+    inputs: { name: { label: accountsText.limitsAccount, kind: "pick:node.user.list" },
+      sessions: { label: accountsText.maxSessions, kind: "int:0..64?" },
+      tokensPerDay: { label: accountsText.maxTokens, kind: "int:0..100000000?" } },
+    effect: (node, inputs) => accountsText.limitsEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.group.set", area: "accounts", label: accountsText.saveGroup, risk: "change",
+    inputs: { group: { label: accountsText.groupName, kind: "name" },
+      members: { label: accountsText.groupMembers, kind: "list:pick:node.user.list?" },
+      sessions: { label: accountsText.groupSessions, kind: "int:0..64?" },
+      tokensPerDay: { label: accountsText.groupTokens, kind: "int:0..100000000?" } },
+    effect: (node, inputs) => accountsText.groupSetEffect(String(inputs.group ?? ""), node), command: () => "" },
+  { id: "node.group.remove", area: "accounts", label: accountsText.removeGroup, risk: "risky",
+    inputs: { group: { label: accountsText.groupName, kind: "pick:node.group.list" } },
+    effect: (node, inputs) => accountsText.groupRemoveEffect(String(inputs.group ?? ""), node), command: () => "" },
+  { id: "node.user.promote", area: "accounts", label: accountsText.promote, risk: "danger",
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
+    effect: (node, inputs) => accountsText.promoteEffect(String(inputs.name ?? ""), node), command: () => "" },
+  { id: "node.user.demote", area: "accounts", label: accountsText.demote, risk: "danger",
+    inputs: { name: { label: en.name, kind: "pick:node.user.list" } },
+    effect: (node, inputs) => accountsText.demoteEffect(String(inputs.name ?? ""), node, false), command: () => "" },
+];
+
+function allowsOnce(request: Request): boolean {
+  if (request.action.startsWith("backup.") || request.action.startsWith("node.group.")) return false;
+  if (!request.action.startsWith("node.user.")) return true;
+  if (request.action === "node.user.invite") return true;
+  if (request.action === "node.user.key") return Boolean(request.inputs.keyName);
+  if (request.action === "node.user.reset") return request.inputs.handOver === true && !request.inputs.channel;
+  return false;
+}
+
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
     send({ type: "admin/nodes" }).then(successful),
@@ -101,7 +174,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions].filter(action =>
+  const available = [summary, ...backupActions, ...accountsActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
@@ -113,7 +186,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
     return send({ type: "admin/run", action, node, inputs: await encodeInputs(inputs), nonce: nonce(), ...(stepUp && { stepUp }) });
   };
-  const read = async (node: string, action: string, inputs: Record<string, string | number>) => {
+  const read = async (node: string, action: string, inputs: Record<string, string | number | boolean>) => {
     if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
     const body = successful(await submit({ node, action, inputs }));
     if (body.ok !== true) throw new Error(en.failed);
@@ -166,7 +239,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         return { job: body.job, summary: en.started };
       }
       const result = object(body.result);
-      const once = request.action.startsWith("backup.") || result.once == null ? undefined : Object.fromEntries(Object.entries(object(result.once)).filter(
+      const once = !allowsOnce(request) || result.once == null ? undefined : Object.fromEntries(Object.entries(object(result.once)).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ));
       return {

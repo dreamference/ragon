@@ -86,6 +86,42 @@ describe("the forwarder checks in the main process", () => {
     const error = await forwarder.forward({ type: "admin/nodes" }).catch((caught: Error) => caught);
     expect(String((error as Error).message)).not.toContain(TARGET.token);
   });
+
+  it("binds node.user.keys picker items per selected node and refuses unpicked key selectors", async () => {
+    const member = "323e4567-e89b-42d3-a456-426614174222";
+    const keySelector = `${"a".repeat(32)}:${"b".repeat(32)}`;
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(
+      async () => TARGET,
+      async (request) => {
+        seen.push(request);
+        if (request.url.includes("list=node.user.list")) return { status: 200, body: JSON.stringify({ items: ["ana"] }) };
+        if (request.url.includes("list=node.user.keys")) return { status: 200, body: JSON.stringify({ items: [keySelector] }) };
+        return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, summary: "Revoked", fields: { name: "work", last_use: null } } }) };
+      },
+      async () => CA,
+    );
+    await forwarder.forward({ type: "admin/pick", node: member, list: "node.user.list" });
+    await forwarder.forward({ type: "admin/pick", node: member, list: "node.user.keys" });
+    await expect(forwarder.forward({
+      type: "admin/run",
+      node: member,
+      action: "node.user.stop",
+      inputs: { name: "ana", key: `${"c".repeat(32)}:${"d".repeat(32)}` },
+      nonce: NONCE,
+    })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
+
+    const allowed = await forwarder.forward({
+      type: "admin/run",
+      node: member,
+      action: "node.user.stop",
+      inputs: { name: "ana", key: keySelector },
+      nonce: NONCE,
+    });
+    expect(allowed.status).toBe(200);
+    expect(seen).toHaveLength(3);
+  });
 });
 
 describe("the session and the trust root", () => {

@@ -456,3 +456,288 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+const ANA_KEY_SELECTOR = `${"a".repeat(32)}:${"b".repeat(32)}`;
+const PLANTED_RAW_KEY = `sk-ragon-${"z".repeat(43)}`;
+const PLANTED_KEY_HASH = "e".repeat(64);
+
+function syntheticAccountsAdmin() {
+  let keys = [{ selector: ANA_KEY_SELECTOR, username: "ana", name: `workstation-${PLANTED_RAW_KEY}`, lastUse: 1_764_583_200 }];
+  let keysUnavailable = false;
+  let removed = [{ selector: "kept-person", name: "kept-person", removed: 1_764_500_000, keptUntil: 1_767_092_000, hasChat: false }];
+  const groups = new Map([["ops", { name: "ops", members: ["ana"], sessions: 4, tokensPerDay: 50000 }]]);
+  const calls = [];
+  const answer = message => {
+    calls.push(message);
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({ primary: PRIMARY, nodes: [{ id: MEMBER, name: "Member", state: "offline" }, { id: PRIMARY, name: "Primary", state: "online" }] });
+      case "admin/catalogue":
+        return ok({ actions: {
+          "node.user.list": { risk: "read" },
+          "node.user.invites": { risk: "read" },
+          "node.user.channels": { risk: "read" },
+          "node.group.list": { risk: "read" },
+          "node.user.invite": { risk: "change" },
+          "node.user.invite-revoke": { risk: "change" },
+          "node.user.reset": { risk: "danger" },
+          "node.user.remove": { risk: "danger" },
+          "node.user.restore": { risk: "risky" },
+          "node.user.purge": { risk: "danger" },
+          "node.user.stop": { risk: "risky" },
+          "node.user.limits": { risk: "change" },
+          "node.group.set": { risk: "change" },
+          "node.group.remove": { risk: "risky" },
+          "node.user.promote": { risk: "danger" },
+          "node.user.demote": { risk: "danger" },
+        } });
+      case "admin/pick": {
+        assert.ok([MEMBER, PRIMARY].includes(message.node));
+        if (message.list === "node.user.keys") {
+          if (keysUnavailable) return { status: 503, body: { error: "Unavailable" } };
+          return ok({ items: keys.map(k => k.selector) });
+        }
+        if (message.list === "node.user.list") return ok({ items: ["ana", "solo"] });
+        if (message.list === "node.user.removed") return ok({ items: removed.map(r => r.selector) });
+        if (message.list === "node.group.list") return ok({ items: [...groups.keys()] });
+        if (message.list === "node.user.channels") return ok({ items: ["0123456789abcdef"] });
+        if (message.list === "node.user.devices") return ok({ items: ["laptop"] });
+        if (message.list === "node.user.sessions") return ok({ items: ["7"] });
+        if (message.list === "node.user.invites") return ok({ items: ["inv-open-1"] });
+        throw new Error(`Unexpected picker ${message.list}`);
+      }
+      case "admin/stepUp":
+        assert.equal(message.node, MEMBER);
+        assert.equal(message.password, "sample-accounts-proof");
+        assert.ok(["node.user.invite", "node.user.reset", "node.user.stop", "node.user.purge"].includes(message.action));
+        return ok({ token: `accounts-step-up:${message.node}:${message.action}:${message.inputsHash}` });
+      case "admin/run": {
+        assert.match(message.nonce, /^[a-f0-9-]{36}$/);
+        if (message.action === "node.user.list") {
+          assert.deepEqual(message.inputs, { sessions: true });
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            users: [
+              {
+                username: "ana", role: "user", service: false, created: 1_764_000_000, lastUse: 1_764_583_200,
+                group: "ops", limits: { sessions: null, tokensPerDay: null }, effectiveLimits: { sessions: 4, tokensPerDay: 50000 },
+                devices: ["laptop"], sessions: [{ id: "7", client: "ragon-web", device: "laptop", lastUse: 1_764_583_200 }],
+                channels: [{ id: "0123456789abcdef", kind: "signal", chatIdentity: "+15550009999" }],
+              },
+              {
+                username: "solo", role: "user", service: false, created: 1_764_000_100, lastUse: null,
+                group: null, limits: { sessions: null, tokensPerDay: null }, effectiveLimits: { sessions: 8, tokensPerDay: 100000 },
+                devices: [], sessions: [], channels: [],
+              },
+            ],
+            removed,
+            keys: keysUnavailable ? null : keys,
+            keysUnavailable,
+            fleetLimits: { sessions: 8, tokensPerDay: 100000 },
+            plantedHash: PLANTED_KEY_HASH,
+          } } });
+        }
+        if (message.action === "node.user.invites") {
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            invites: [{ id: "inv-open-1", role: "user", group: "ops", note: null, issuedBy: "sample-account", expires: 1_765_000_000 }],
+          } } });
+        }
+        if (message.action === "node.group.list") {
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            groups: [...groups.values()],
+            fleet: { sessions: 8, tokensPerDay: 100000 },
+          } } });
+        }
+        const hash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
+        const expectedStep = `accounts-step-up:${message.node}:${message.action}:${hash}`;
+        if (message.action === "node.user.invite") {
+          assert.equal(message.node, MEMBER);
+          assert.equal(message.stepUp, expectedStep);
+          return ok({ ok: true, risk: "danger", result: {
+            ok: true, summary: "Invite created (admin). Copy it before closing.",
+            once: {
+              link: "https://primary.local/invite?token=once-admin-invite",
+              code: "WXYZ-6789",
+              qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/></svg>',
+            },
+          } });
+        }
+        if (message.action === "node.user.reset") {
+          assert.equal(message.node, MEMBER);
+          assert.equal(message.stepUp, expectedStep);
+          if (message.inputs.channel) {
+            return ok({ ok: true, risk: "danger", result: {
+              ok: true, summary: "Reset link sent to signal. It is never shown here.",
+              once: { link: "https://primary.local/invite?token=must-never-show" },
+            } });
+          }
+          return ok({ ok: true, risk: "danger", result: {
+            ok: true, summary: "Give this link to solo only; using it yourself is recorded.",
+            once: { link: "https://primary.local/invite?token=once-handover-reset" },
+          } });
+        }
+        if (message.action === "node.group.set") {
+          assert.equal(message.node, MEMBER);
+          groups.set(message.inputs.group, {
+            name: message.inputs.group,
+            members: message.inputs.members ?? [],
+            sessions: message.inputs.sessions ?? null,
+            tokensPerDay: message.inputs.tokensPerDay ?? null,
+          });
+          return ok({ ok: true, risk: "change", result: { ok: true, summary: `Group ${message.inputs.group} saved.` } });
+        }
+        if (message.action === "node.user.limits") {
+          assert.equal(message.node, MEMBER);
+          return ok({ ok: true, risk: "change", result: { ok: true, summary: "Limits updated for ana." } });
+        }
+        if (message.action === "node.user.stop") {
+          assert.equal(message.node, MEMBER);
+          assert.deepEqual(message.inputs, { key: ANA_KEY_SELECTOR, name: "ana" });
+          if (message.stepUp !== expectedStep) {
+            return { status: 428, body: { stepUp: "required", risk: "risky" } };
+          }
+          keys = [];
+          return ok({ ok: true, risk: "risky", result: {
+            ok: true, summary: "API key workstation-[redacted] of ana revoked.",
+            fields: { name: "workstation-[redacted]", last_use: 1_764_583_200 },
+            once: { key: PLANTED_RAW_KEY },
+          } });
+        }
+        if (message.action === "node.user.purge") {
+          assert.equal(message.node, MEMBER);
+          assert.equal(message.stepUp, expectedStep);
+          assert.deepEqual(message.inputs, { name: "kept-person" });
+          removed = [];
+          return ok({ ok: true, risk: "danger", result: { ok: true, summary: "kept-person and their data are removed." } });
+        }
+        throw new Error(`Unexpected action ${message.action}`);
+      }
+      default:
+        throw new Error("Unexpected Admin message");
+    }
+  };
+  return { answer, calls, setKeysUnavailable: flag => { keysUnavailable = flag; } };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`T15 primary-authoritative Accounts and A53 keys in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticAccountsAdmin();
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerAccountsAdmin", fixture.answer);
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "sample-account" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          assert.equal(request.method(), "POST");
+          assert.equal(request.headers().origin, origin);
+          assert.equal(request.headers().authorization, "Bearer sample-session");
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(host => {
+        window.ragonWindowType = host;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (message.type === "account/state") return { reachable: true, accounts: true,
+            signedIn: true, user: "sample-account", role: "admin", local: false,
+            apiKey: false, lang: "en", text: {} };
+          if (host === "electron" && message.type.startsWith("admin/")) return window.answerAccountsAdmin(message);
+          if (message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+          }
+        } };
+      }, host);
+      await page.goto(origin);
+      const button = name => page.getByRole("button", { name, exact: true });
+      await button("Admin").click();
+      const target = page.getByLabel("Target node");
+      await target.selectOption(MEMBER);
+      await page.getByRole("navigation", { name: "Areas" }).getByRole("button", { name: "Accounts", exact: true }).click();
+      await page.getByRole("heading", { name: "Accounts on Member" }).waitFor();
+      await page.getByText("Accounts run on the primary node (Primary) whatever node is selected.").waitFor();
+      await page.getByText("Fleet default limits: 8 sessions at once · 100000 tokens per UTC day.").waitFor();
+      await page.getByText("workstation-[redacted]").waitFor();
+
+      const dialog = page.getByRole("dialog");
+      const password = dialog.getByLabel("Enter a sample password");
+
+      // Admin invite shows link + code + QR once, then clears them on Close.
+      await page.getByLabel("Invite role").selectOption("admin");
+      await button("Create invite").click();
+      await password.fill("sample-accounts-proof");
+      await dialog.getByRole("button", { name: "Create invite on Member" }).click();
+      await dialog.getByAltText("Invite QR code").waitFor();
+      await dialog.getByText("https://primary.local/invite?token=once-admin-invite").waitFor();
+      await dialog.getByText("WXYZ-6789").waitFor();
+      await button("Close").click();
+      assert.equal(await page.getByText(/once-admin-invite|WXYZ-6789/).count(), 0);
+
+      // Bound-chat reset suppresses any link; unbound hand-over reset shows warning + once link.
+      await page.getByLabel("Reset account").selectOption("ana");
+      await page.getByLabel("Bound chat").selectOption("0123456789abcdef");
+      await button("Send reset link").click();
+      await password.fill("sample-accounts-proof");
+      await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
+      await page.getByText("Reset link sent to signal. It is never shown here.").waitFor();
+      assert.equal(await page.getByText(/must-never-show/).count(), 0);
+
+      await page.getByLabel("Reset account").selectOption("solo");
+      await page.getByText("Give this link to solo only; using it yourself is recorded").waitFor();
+      await button("Issue hand-over link").click();
+      await password.fill("sample-accounts-proof");
+      await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
+      await dialog.getByText("https://primary.local/invite?token=once-handover-reset").waitFor();
+      await button("Close").click();
+      assert.equal(await page.getByText(/once-handover-reset/).count(), 0);
+
+      // Groups and per-user limits.
+      await page.getByLabel("Group name").fill("research");
+      await page.getByRole("group", { name: "Group members" }).getByLabel("ana").check();
+      await button("Save group").click();
+      await page.getByText("Group research saved.").waitFor();
+      await page.getByLabel("Limits account").selectOption("ana");
+      await page.getByLabel("Max sessions at once (0–64, empty for default)").fill("2");
+      await button("Save user limits").click();
+      await page.getByText("Limits updated for ana.").waitFor();
+
+      // Risky key revoke on Member handles overlay 428 step-up, binds exact selector, and removes key.
+      await page.getByRole("button", { name: "Revoke key workstation-[redacted] (ana)" }).click();
+      await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
+      await dialog.getByText("This action needs your password again.").waitFor();
+      await password.fill("sample-accounts-proof");
+      await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
+      await page.getByText("No live regular API keys.").waitFor();
+
+      // Purge kept account with password step-up.
+      await button("Delete now").click();
+      await password.fill("sample-accounts-proof");
+      await dialog.getByRole("button", { name: "Delete now on Member" }).click();
+      await page.getByText("No removed accounts in the 30-day keep.").waitFor();
+
+      // Primary selection reflects the same authoritative state and renders unavailable key-store alert when unavailable.
+      fixture.setKeysUnavailable(true);
+      await target.selectOption(PRIMARY);
+      await page.getByRole("heading", { name: "Accounts on Primary" }).waitFor();
+      await page.getByText("The primary API key store is unavailable.").waitFor();
+
+      const html = await page.content();
+      for (const secret of [PLANTED_RAW_KEY, PLANTED_KEY_HASH, "+15550009999", ANA_KEY_SELECTOR, "sample-accounts-proof"]) {
+        assert.equal(html.includes(secret), false, `leaked ${secret}`);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}
