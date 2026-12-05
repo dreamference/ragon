@@ -1,9 +1,7 @@
 //! The automations API inside `ragon web` (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §4.1).
 //!
-//! The scheduler, admission and the handlers live in `ragon-rs/automations-sched`; this crate only
-//! carries the routes. The launcher installs the handler at start with [`install`], so this crate
-//! takes no dependency on the automations crate (the release build copies `ragon-rs/` alone, and
-//! the contract's stand-in sits outside it). Until a handler is installed the routes answer 503.
+//! The web CLI installs the real scheduler's handler after binding its listeners. The HTTP
+//! routes return 503 when the server is used without a scheduler.
 
 use std::collections::HashMap;
 use std::sync::Arc;

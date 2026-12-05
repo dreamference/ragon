@@ -618,7 +618,23 @@ async fn serve_command(args: &[String], environment: &Environment) -> i32 {
             _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
         }
     };
+    #[cfg(target_os = "linux")]
+    let scheduler = {
+        let model_host = environment.child_env.iter()
+            .find(|(name, _)| name == "DREAMFERENCE_VLLM_HOST")
+            .map(|(_, value)| value.clone());
+        let (scheduler, api) = ragon_automations_sched::serve::start(
+            environment.codex_home.clone(),
+            &environment.home,
+            model_host,
+            std::sync::Arc::new(|| server::user_airgap_level().level == ragon_airgapped::Level::On),
+        );
+        crate::automations::install(ragon_automations_sched::serve::web_handler(api));
+        scheduler
+    };
     let result = server::serve_with(server, listeners, tls, shutdown).await;
+    #[cfg(target_os = "linux")]
+    scheduler.stop();
     remove_server_file_if_ours(&state, std::process::id());
     match result {
         Ok(()) => 0,
