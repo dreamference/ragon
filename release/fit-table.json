@@ -175,7 +175,7 @@
       "os": "linux",
       "tier": "full",
       "read_tps": {
-        "value": 460,
+        "value": 450,
         "kind": "M",
         "source": "release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md"
       },
@@ -185,7 +185,7 @@
         "source": "release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md"
       },
       "first_token_2k_s": {
-        "value": 3.93,
+        "value": 4.03,
         "kind": "M",
         "source": "release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md"
       },
