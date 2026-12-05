@@ -1246,6 +1246,20 @@ def test_bundle_from_this_includes_runner_in_identity_archive_and_checksums(tmp_
     expected_sha = hashlib.sha256(runner_archive.read_bytes()).hexdigest()
     assert f"{expected_sha}  ragon-automation-run-one-{target}.gz" in runner_sums
 
+    (bin_dir / "ragon-automations").write_bytes(b"#!/bin/sh\necho cli-binary\n")
+    expected_with_cli = FleetBundle.expected_version("this")
+    assert expected_with_cli != expected_with_runner
+    built_with_cli = FleetBundle.build("this")
+    assert built_with_cli is not None and built_with_cli != built_with_runner
+    assert FleetBundle.version(built_with_cli) == expected_with_cli
+    cli_archive = built_with_cli / f"ragon-automations-{target}.gz"
+    assert cli_archive.is_file()
+    with gzip.open(cli_archive, "rb") as handle:
+        assert handle.read() == b"#!/bin/sh\necho cli-binary\n"
+    cli_sums = (built_with_cli / f"ragon-{target}.sha256sums").read_text(encoding="utf-8")
+    expected_cli_sha = hashlib.sha256(cli_archive.read_bytes()).hexdigest()
+    assert f"{expected_cli_sha}  ragon-automations-{target}.gz" in cli_sums
+
 
 def test_bundle_export_with_runner_installs_sibling_checks_checksums_and_keeps_older_bundles_readable(
     tmp_path,
@@ -1261,15 +1275,19 @@ def test_bundle_export_with_runner_installs_sibling_checks_checksums_and_keeps_o
         legacy_home / ".local/share/dreamference/ragon/bin/ragon-automation-run-one"
     ).exists()
 
-    # Current bundle carrying ragon-automation-run-one installs it beside ragon (off PATH).
+    # Current bundle carrying ragon-automation-run-one and ragon-automations installs both beside ragon (off PATH).
     with_runner = make_bundle(tmp_path / "runner-bundle")
     runner_gz = gzip.compress(b"#!/bin/sh\necho runner from the bundle\n")
     runner_sha = hashlib.sha256(runner_gz).hexdigest()
+    cli_gz = gzip.compress(b"#!/bin/sh\necho cli from the bundle\n")
+    cli_sha = hashlib.sha256(cli_gz).hexdigest()
     (with_runner / f"ragon-automation-run-one-{TARGET}.gz").write_bytes(runner_gz)
+    (with_runner / f"ragon-automations-{TARGET}.gz").write_bytes(cli_gz)
     sums_path = with_runner / f"ragon-{TARGET}.sha256sums"
     sums_path.write_text(
         sums_path.read_text(encoding="utf-8")
-        + f"{runner_sha}  ragon-automation-run-one-{TARGET}.gz\n",
+        + f"{runner_sha}  ragon-automation-run-one-{TARGET}.gz\n"
+        + f"{cli_sha}  ragon-automations-{TARGET}.gz\n",
         encoding="utf-8",
     )
     runner_home = tmp_path / "runner-home"
@@ -1277,11 +1295,18 @@ def test_bundle_export_with_runner_installs_sibling_checks_checksums_and_keeps_o
     runner_res = run_install_from(runner_home, with_runner)
     assert runner_res.returncode == 0, runner_res.stderr
     installed_runner = runner_home / ".local/share/dreamference/ragon/bin/ragon-automation-run-one"
+    installed_cli = runner_home / ".local/share/dreamference/ragon/bin/ragon-automations"
     assert installed_runner.is_file()
+    assert installed_cli.is_file()
     assert not (runner_home / ".local/bin/ragon-automation-run-one").exists()
+    assert not (runner_home / ".local/bin/ragon-automations").exists()
     assert (
         subprocess.run([str(installed_runner)], capture_output=True, text=True, check=True).stdout
         == "runner from the bundle\n"
+    )
+    assert (
+        subprocess.run([str(installed_cli)], capture_output=True, text=True, check=True).stdout
+        == "cli from the bundle\n"
     )
 
     # Corrupting or omitting a listed runner archive fails closed without partial installation.
@@ -1311,6 +1336,35 @@ def test_bundle_export_with_runner_installs_sibling_checks_checksums_and_keeps_o
     missing_res = run_install_from(missing_home, missing_bundle)
     assert missing_res.returncode == 1 and "ragon-automation-run-one" in missing_res.stderr
     assert not (missing_home / ".local/share/dreamference/ragon/bin/ragon").exists()
+
+    corrupt_cli_bundle = make_bundle(tmp_path / "corrupt-cli-bundle")
+    (corrupt_cli_bundle / f"ragon-automations-{TARGET}.gz").write_bytes(cli_gz + b"bad")
+    corrupt_cli_sums = corrupt_cli_bundle / f"ragon-{TARGET}.sha256sums"
+    corrupt_cli_sums.write_text(
+        corrupt_cli_sums.read_text(encoding="utf-8")
+        + f"{cli_sha}  ragon-automations-{TARGET}.gz\n",
+        encoding="utf-8",
+    )
+    corrupt_cli_home = tmp_path / "corrupt-cli-home"
+    corrupt_cli_home.mkdir()
+    corrupt_cli_res = run_install_from(corrupt_cli_home, corrupt_cli_bundle)
+    assert (
+        corrupt_cli_res.returncode == 1 and "does not match its checksum" in corrupt_cli_res.stderr
+    )
+    assert not (corrupt_cli_home / ".local/share/dreamference/ragon/bin/ragon").exists()
+
+    missing_cli_bundle = make_bundle(tmp_path / "missing-cli-bundle")
+    missing_cli_sums = missing_cli_bundle / f"ragon-{TARGET}.sha256sums"
+    missing_cli_sums.write_text(
+        missing_cli_sums.read_text(encoding="utf-8")
+        + f"{cli_sha}  ragon-automations-{TARGET}.gz\n",
+        encoding="utf-8",
+    )
+    missing_cli_home = tmp_path / "missing-cli-home"
+    missing_cli_home.mkdir()
+    missing_cli_res = run_install_from(missing_cli_home, missing_cli_bundle)
+    assert missing_cli_res.returncode == 1 and "ragon-automations" in missing_cli_res.stderr
+    assert not (missing_cli_home / ".local/share/dreamference/ragon/bin/ragon").exists()
 
 
 def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
@@ -1370,13 +1424,17 @@ def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
     ]
     assert "v0.10.0" in gh_calls[3]
 
-    # When a release manifest lists ragon-automation-run-one, _release_cached requires its archive.
+    # When a release manifest lists ragon-automation-run-one or ragon-automations, _release_cached requires their archives.
     target = FleetBundle.target()
     (latest / f"ragon-{target}.sha256sums").write_text(
-        f"{'ab' * 32}  ragon-automation-run-one-{target}.gz\n", encoding="utf-8"
+        f"{'ab' * 32}  ragon-automation-run-one-{target}.gz\n"
+        f"{'cd' * 32}  ragon-automations-{target}.gz\n",
+        encoding="utf-8",
     )
     assert not FleetBundle._release_cached(latest, target)
     (latest / f"ragon-automation-run-one-{target}.gz").write_bytes(b"gz")
+    assert not FleetBundle._release_cached(latest, target)
+    (latest / f"ragon-automations-{target}.gz").write_bytes(b"gz")
     assert FleetBundle._release_cached(latest, target)
 
 

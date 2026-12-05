@@ -58,6 +58,12 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     assert 'AGREED_INTERFACE = "ragon-rs-automations@1"' in runner_cfg
     assert 'AGREED_INTERFACE_IMPL = "real"' in runner_cfg
     assert (tmp_path / "src" / "codex-rs" / "ragon" / "automations-runner" / "Cargo.lock").is_file()
+    cli_cfg = (
+        tmp_path / "src" / "codex-rs" / "ragon" / "automations-cli" / ".cargo" / "config.toml"
+    ).read_text()
+    assert 'AGREED_INTERFACE = "ragon-rs-automations@1"' in cli_cfg
+    assert 'AGREED_INTERFACE_IMPL = "real"' in cli_cfg
+    assert (tmp_path / "src" / "codex-rs" / "ragon" / "automations-cli" / "Cargo.lock").is_file()
     cli_manifest = (tmp_path / "src" / "codex-rs" / "cli" / "Cargo.toml").read_text()
     assert 'ragon-launcher = { path = "../ragon" }' in cli_manifest
     cli_main = (tmp_path / "src" / "codex-rs" / "cli" / "src" / "main.rs").read_text()
@@ -707,6 +713,7 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n")
     for name in ("ragon", "codex-code-mode-host"):
@@ -726,6 +733,7 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n")
     for name in ("ragon", "codex-code-mode-host"):
@@ -737,6 +745,26 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
     runner = tmp_path / "bin" / "ragon-automation-run-one"
     runner.write_text("#!/bin/sh\n")
     runner.chmod(0o755)
+    assert CodexBrandedBuilder.is_current() is True
+
+
+def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, monkeypatch):
+    monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
+    monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
+    monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
+    (tmp_path / "build-key").write_text("k\n")
+    for name in ("ragon", "codex-code-mode-host"):
+        path = tmp_path / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    assert CodexBrandedBuilder.is_current() is False
+    cli = tmp_path / "bin" / "ragon-automations"
+    cli.write_text("#!/bin/sh\n")
+    cli.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
 
 
@@ -752,6 +780,7 @@ def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, mon
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1657,6 +1686,7 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1889,6 +1919,7 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", True)
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(builder_module, "IS_WINDOWS", False)
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "elsewhere"))
     monkeypatch.setattr(
@@ -1921,7 +1952,7 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
 ):
     calls, linked = _codex_build(tmp_path, monkeypatch)
     assert CodexBrandedBuilder._build_locked() is True
-    ((command, env), (runner_command, runner_env)) = calls
+    ((command, env), (runner_command, runner_env), (cli_command, cli_env)) = calls
     # The lock pins the third-party crates, but stamp_version rewrites the workspace's own entries.
     assert "--locked" not in command
     assert command[command.index("codex-code-mode-host") - 1] == "-p"
@@ -1930,6 +1961,12 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
     assert runner_env["AGREED_INTERFACE"] == "ragon-rs-automations@1"
     assert runner_env["AGREED_INTERFACE_IMPL"] == "real"
     assert runner_env["RAGON_AUTOMATIONS_REAL_SRC"].endswith(
+        str(Path("codex-rs") / "ragon" / "automations" / "src")
+    )
+    assert cli_command[cli_command.index("--bin") + 1] == "ragon-automations"
+    assert cli_env["AGREED_INTERFACE"] == "ragon-rs-automations@1"
+    assert cli_env["AGREED_INTERFACE_IMPL"] == "real"
+    assert cli_env["RAGON_AUTOMATIONS_REAL_SRC"].endswith(
         str(Path("codex-rs") / "ragon" / "automations" / "src")
     )
     bin_dir = tmp_path / "install" / "bin"
@@ -1941,6 +1978,7 @@ def test_a_codex_build_installs_every_binary_under_its_name_and_stamps_the_key(
         "ragon-signal",
         "ragon-delegate",
         "ragon-automation-run-one",
+        "ragon-automations",
     ):
         assert (bin_dir / name).read_text() == f"built {name}"
         assert os.access(bin_dir / name, os.X_OK)

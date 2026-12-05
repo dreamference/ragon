@@ -543,6 +543,7 @@ def test_the_signal_bridge_is_installed_beside_ragon_without_a_link(tmp_path, re
         "ragon-signal",
         "ragon-delegate",
         "ragon-automation-run-one",
+        "ragon-automations",
     )
     result = run_install(tmp_path, release_server(binaries(names)), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -550,6 +551,7 @@ def test_the_signal_bridge_is_installed_beside_ragon_without_a_link(tmp_path, re
         assert (tmp_path / ".local/share/dreamference/ragon/bin" / name).is_file(), name
     assert not (tmp_path / ".local/bin/ragon-signal").exists()
     assert not (tmp_path / ".local/bin/ragon-automation-run-one").exists()
+    assert not (tmp_path / ".local/bin/ragon-automations").exists()
     assert not (tmp_path / ".local/bin/codex-code-mode-host").exists()
     assert (tmp_path / ".local/bin/ragon-delegate").is_symlink()
 
@@ -594,6 +596,35 @@ def test_corrupt_runner_archive_in_signed_release_fails_without_partial_install(
     assert nothing_installed(tmp_path)
 
 
+def test_omitting_automations_cli_archive_listed_in_signed_manifest_fails_without_partial_install(
+    tmp_path, release_server
+):
+    names = (
+        "ragon",
+        "codex-code-mode-host",
+        "ragon-automation-run-one",
+        "ragon-automations",
+    )
+    assets = binaries(names)
+    del assets[f"ragon-automations-{TARGET}.gz"]
+    result = run_install(tmp_path, release_server(assets), "--role", "client")
+    assert result.returncode == 1
+    assert f"missing ragon-automations-{TARGET}.gz" in result.stderr
+    assert "nothing was installed" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
+def test_corrupt_automations_cli_archive_in_signed_release_fails_without_partial_install(
+    tmp_path, release_server
+):
+    names = ("ragon", "codex-code-mode-host", "ragon-automations")
+    assets = binaries(names, corrupt="ragon-automations")
+    result = run_install(tmp_path, release_server(assets), "--role", "client")
+    assert result.returncode == 1
+    assert f"ragon-automations-{TARGET}.gz does not match its checksum" in result.stderr
+    assert nothing_installed(tmp_path)
+
+
 def test_older_signed_release_manifest_without_runner_still_installs(tmp_path, release_server):
     names = ("ragon", "codex-code-mode-host", "ragon-signal")
     result = run_install(tmp_path, release_server(binaries(names)), "--role", "client")
@@ -602,6 +633,7 @@ def test_older_signed_release_manifest_without_runner_still_installs(tmp_path, r
     assert (bin_dir / "ragon").is_file()
     assert (bin_dir / "ragon-signal").is_file()
     assert not (bin_dir / "ragon-automation-run-one").exists()
+    assert not (bin_dir / "ragon-automations").exists()
 
 
 @pytest.mark.parametrize(
