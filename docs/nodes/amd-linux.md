@@ -57,10 +57,13 @@ Choose the value by the size of your machine:
 | 64 GB | **36 to 40 GB** | The same reason, on the smaller machine. |
 | Any | Not `Auto` | The factory `Auto` setting gives the GPU 0.5 to 4 GB. |
 
-The installer refuses the factory `Auto` setting. It adds the carve-out and the GTT window, the part of
-system memory the driver can also map for the GPU, and refuses the node when the GPU can use less than
-43 GiB. When the total is between 43 and 86 GiB it still installs, and warns that fewer than four
-sessions will run.
+The installer refuses the factory `Auto` setting. It reads the carve-out and the RAM Linux has left:
+
+- A carve-out of 48 GB or more, with at least 24 GB of RAM left, is a full node.
+- A carve-out of 34 GB or more, with at least 16 GB of RAM left, is an entry node. It runs fewer
+  conversations at once.
+- Below 34 GB the installer refuses the node. It also refuses a carve-out so large that Linux keeps
+  less than 16 GB.
 
 Why the installer refuses a small carve-out: without enough reserved memory the model runs from system RAM
 that the GPU borrows. That path works, but it is significantly slower for prefill and for loading the
@@ -117,7 +120,8 @@ sudo reboot
 
 ### The installer refuses the memory
 
-The message names the usable GiB and the 43 GiB minimum, and asks you to raise the firmware's VRAM setting.
+The message gives the carve-out in GiB, the 34 GB minimum, and the firmware setting to raise. If the carve-out
+is too large, the message gives instead the RAM left to Linux and the 16 GB it needs.
 Follow the [graphics memory setting](#graphics-memory-setting) section, reboot, and run the installer again.
 With `--role node` it stops; without a role it installs the client instead and tells you to run again.
 

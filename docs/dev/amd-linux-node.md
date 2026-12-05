@@ -16,8 +16,11 @@ Most of the node is the same Linux code as the GB10 node:
 - Host safety: the PSI memory watchdog, swap, the sysctls and `earlyoom`. These come from
   `vllm_server/host_safety_setup.py` and `check_host_safety()`.
 
-The NVIDIA-only parts are replaced. The container launch uses `--device /dev/kfd --device /dev/dri`,
-`--group-add video` and `--group-add render` instead of `--gpus all`.
+The NVIDIA-only parts are replaced. The container launch uses `--device /dev/kfd --device /dev/dri`
+and one `--group-add` per numeric group id of `/dev/kfd` and `/dev/dri/renderD*` instead of
+`--gpus all` (`gpu_docker_args` in `gpu_platform.py`). Numbers, not names: the image's group database can
+give `render` another id than the host's, and a name would then not open the device. `video` and
+`render` are used by name only when the device nodes cannot be read.
 
 ## Where the model server runs
 
@@ -37,10 +40,20 @@ The GPU's memory has two parts on this chip:
   memory can take it. Borrowed memory works, up to the kernel's system-memory cap, but it is significantly slower than the
   reserved path for prefill and model load.
 
-For that reason the installer does not run a node from borrowed memory. It reads the carve-out and the GTT
-window (`install.sh`, `strix_memory_facts`), and refuses a node whose total usable memory is below
-`STRIX_MIN_USABLE_GIB` (43). It warns below `STRIX_WARN_USABLE_GIB` (86), where fewer than four sessions
-fit. Keep the two constants equal to `STRIX_HALO_*` in `dreamference/hardware/hardware_manager.py`.
+For that reason the installer does not run a node from borrowed memory. `strix_memory_facts` in
+`install.sh` reads the carve-out and the RAM Linux sees (`MemTotal`) and sets a tier:
+
+- **full**: carve-out of at least `STRIX_FULL_MIN_VRAM_GB` (48 GB) and RAM of at least
+  `STRIX_FULL_MIN_RAM_GB` (24 GB).
+- **entry**: at least `STRIX_ENTRY_MIN_VRAM_GB` (34 GB) and `STRIX_ENTRY_MIN_RAM_GB` (16 GB). The node
+  runs fewer conversations at once.
+- **none**: anything else. A carve-out below 34 GB is refused with its size and the firmware setting to
+  change. A carve-out so large that Linux keeps less than 16 GB is also refused.
+
+It prints the GTT window and the kernel's `amdgpu.*`/`ttm.*` options, but the tier does not use them.
+With `--role node` a refusal stops the install. A Strix Halo with no `--role` installs the client and
+says why. Keep the four constants equal to `STRIX_*` in `dreamference/hardware/gpu_platform.py`; a test
+checks it.
 
 The pre-flight refuses a start when memory stays allocated with no engine running:
 `gpu_platform.py` raises `GPU memory still held by a dead process; reboot needed` when
@@ -50,17 +63,27 @@ The pre-flight refuses a start when memory stays allocated with no engine runnin
 The kernel floors (6.18.4, HWE 6.17.0-19, OEM 6.14.0-1018) are the KFD fixes for `gfx1151`. The
 installer checks them before any download.
 
-Nothing in the installer changes the firmware, GRUB or kernel parameters, and nothing reboots. The
-memory tuning that was measured used kernel parameters on a test machine; it is not part of the
-installer.
+Nothing in the installer or `ragon-admin host setup` changes a firmware setting, GRUB or a kernel
+parameter, and nothing reboots. Host setup only says when a newer kernel is needed. The installer
+offers firmware updates (`fwupdmgr`) only at a terminal, with the default answer no; an accepted update
+is staged for the next boot. Over a plain ssh with no terminal, updates are listed and nothing is
+installed. The memory tuning that was measured used kernel parameters on a test machine; it is not part
+of the installer.
 
 ## Release check and node gate
 
-- `scripts/amd_linux_release_check.sh` runs the Linux-AMD release checks on a built release. Its file
-  list is `scripts/amd_linux_release_check.ids`.
-- `scripts/amd_linux_node_gate.sh` is the node gate for a box that will serve. It is planned to read the
-  engine's "free before page pool" line at first start and compare it with the installer's estimate. It has
-  not landed on the main branch yet.
+- `scripts/amd_linux_release_check.sh --host H --workdir DIR` is the release operator's check on each
+  RC. It goes to the box over ssh, takes the GPU lock, and pulls the pinned `ragon-serve-hip` digest.
+  `--no-pull` uses an image already in the box's Docker; `--image` names another one. It then runs the
+  engine's ctest (at least 25 tests) and the 64-token BF16 smoke with the sparse head. The smoke's ids
+  must equal `scripts/amd_linux_release_check.ids`. Last come the quick node checks. It prints one
+  `AMD_LINUX_RELEASE_CHECK PASS|FAIL` line.
+- `scripts/amd_linux_node_gate.sh` is the node acceptance and platform quality gate, G1 to G20. Run it
+  on the node after install. `--stage full` requires all twenty checks. `--stage preview` skips the
+  engine and quality checks (G4-G6, G8, G15, G19, G20) and runs the node plumbing. Live checks probe
+  sysfs, KFD, the kernel floor, the carve-out, stuck GPU memory, the engine, the Avahi TXT record of
+  `_ragon-node._tcp`, and the egress audit. Multi-machine and long checks read `G<n>.env` files with
+  `key=value` lines from `--evidence DIR`. `--dry-run` lists what would run.
 
 ## Tests
 
