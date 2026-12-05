@@ -213,6 +213,7 @@ _FORGE_SECRET_FILES: Final[tuple[str, ...]] = (
     "admin-password",
     "admin-token",
     "mirror-token",
+    "record-mirror-token",
     "oauth-client-secret",
 )
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
