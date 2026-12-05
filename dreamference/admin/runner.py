@@ -32,6 +32,7 @@ from dreamference.admin import catalogue
 from dreamference.admin.catalogue import AdminRefusalError
 from dreamference.admin.jobs import (
     FINAL_STATES,
+    JOB_ID,
     NO_CANCEL_ACTIONS,
     NODE_ID,
     OPEN_STATES,
@@ -731,9 +732,9 @@ class AdminRunner:
             OP_JOB_STATUS: lambda: cls._job_status(request.get("job")),
             OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
             OP_JOB_LOG: lambda: cls._job_log(request.get("job"), request.get("from", 0)),
+            OP_JOB_UNKNOWN: lambda: cls._job_unknown(request.get("node"), request.get("job")),
         }
-        selected = handlers.get(op)
-        return selected() if selected is not None else cls._job_unknown(request.get("node"))
+        return handlers.get(op, handlers[OP_JOB_UNKNOWN])()
 
     @classmethod
     def _job_route(cls, job: object, expected: object) -> dict[str, Any] | None:
@@ -948,15 +949,10 @@ class AdminRunner:
         if node is not None and not isinstance(node, str):
             return cls._refused(cls._text("bad_request"), refused="request")
         own_node = NodeIdentity.read()
-        locals_ = AdminJobs.records()
         try:
-            index = cls._checked_job_list(own_node, locals_)
-            for local_record in locals_:
-                settled = AdminJobs.status(str(local_record["id"])) or local_record
-                with contextlib.suppress(ValueError, OSError):
-                    AdminJobs.index_record(settled)
-            if locals_:
-                index = cls._checked_job_list(own_node, locals_)
+            # Every returned row, primary-local or member, completed or open, is checked, and
+            # the local settling is staged and replaced in one step under the index guard.
+            index = AdminJobs.board_order(AdminJobs.index_reconcile(AdminJobs.status))
         except (KeyError, TypeError, ValueError, OSError):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
         entries: list[dict[str, Any]] = []
@@ -972,25 +968,6 @@ class AdminRunner:
                     projected["state"] = STATE_RUNNING
             entries.append(projected)
         return {"ok": True, "jobs": entries}
-
-    @staticmethod
-    def _checked_job_list(
-        own_node: str | None, locals_: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        """Checks the same index snapshot that the board will project."""
-        entries = AdminJobs.index_list(strict=True)
-        owners: dict[str, str] = {}
-        for entry in entries:
-            job, owner = entry["id"], entry["node"]
-            if job in owners:
-                raise ValueError("ambiguous job binding")
-            if owner != own_node and not AdminJobs.valid_admin(entry.get("admin")):
-                raise ValueError("unreadable job starter")
-            owners[job] = owner
-        for record in locals_:
-            if owners.setdefault(record["id"], record["node"]) != record["node"]:
-                raise ValueError("ambiguous job owner")
-        return entries
 
     @classmethod
     def _job_status(cls, job_id: object) -> dict[str, Any]:
@@ -1102,15 +1079,30 @@ class AdminRunner:
         return entry
 
     @classmethod
-    def _job_unknown(cls, node: object) -> dict[str, Any]:
-        """Marks open entries for `node` unknown in the primary's index."""
-        if not isinstance(node, str) or not node:
+    def _job_unknown(cls, node: object, job: object) -> dict[str, Any]:
+        """Marks one open member job unknown in the primary's index and answers its locked row.
+
+        Answers `{"ok": true, "node", "job", "entry"}` with the entry as it stands under the
+        index lock (open and marked, or settled since and left as it is), or `no_job` when the
+        index no longer holds the job.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
+        if (
+            not isinstance(node, str)
+            or not NODE_ID.fullmatch(node)
+            or not isinstance(job, str)
+            or not JOB_ID.fullmatch(job)
+            or node == NodeIdentity.read()
+        ):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
-            marked = AdminJobs.index_unknown(node)
+            entry = AdminJobs.index_unknown(node, job)
         except (OSError, ValueError):
             return cls._refused(cls._text("bad_request"), refused="request")
-        return {"ok": True, "marked": marked}
+        if entry is None:
+            return cls._refused(cls._text("no_job"), refused="no_job")
+        return {"ok": True, "node": node, "job": job, "entry": entry}
 
     @classmethod
     def execute_job(cls, job_id: str) -> int:

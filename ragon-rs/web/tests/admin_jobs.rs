@@ -1243,16 +1243,30 @@ if sys.argv[1:] == ["admin-exec"]:
             starts.write(req["action"] + "\n")
         sys.exit(1)
     elif op == "job.unknown":
+        with (store / "unknown.log").open("a") as calls:
+            calls.write(json.dumps([req.get("node"), req.get("job")]) + "\n")
         if mode == "offline-refused":
             print(json.dumps({{"ok": False}}))
             sys.exit(0)
         if mode == "offline-helper-unavailable":
             sys.exit(1)
-        for i in items:
-            if i["node"] == req["node"] and i["state"] in ("queued", "running"):
-                i["unknown"] = True
+        if mode == "offline-aggregate":
+            print(json.dumps({{"ok": True, "marked": 0}}))
+            sys.exit(0)
+        found = next((i for i in items if i["id"] == req.get("job")), None)
+        if found is None or found["node"] != req.get("node"):
+            print(json.dumps({{"ok": False, "refused": "no_job" if found is None else "request"}}))
+            sys.exit(0)
+        if mode == "offline-other-job":
+            print(json.dumps({{"ok": True, "node": req["node"], "job": req["job"], "entry": {{**found, "id": "1111222233334444"}}}}))
+            sys.exit(0)
+        if mode == "offline-settled":
+            # A detail read settled the job after the list's snapshot, before this lock.
+            found.update(state="done", ended="2026-12-05T00:01:00Z")
+        if found["state"] in ("queued", "running"):
+            found["unknown"] = True
         idx_path.write_text(json.dumps(items))
-        print(json.dumps({{"ok": True, "marked": 1}}))
+        print(json.dumps({{"ok": True, "node": req["node"], "job": req["job"], "entry": found}}))
     elif op == "job.list":
         out = []
         for i in items:
@@ -1353,6 +1367,12 @@ elif op == f"admin-job status {{jid}}":
     assert env["inputs"] == {{"job": jid}}
     if mode == "spoof":
         print(json.dumps({{"ok": True, "record": {{"id": jid, "node": {n1:?}, "action": "server.stop", "state": "done"}}}}))
+    elif mode == "member-other-job":
+        print(json.dumps({{"ok": True, "record": {{"id": "1111222233334444", "node": {n2:?}, "action": "server.stop", "state": "done"}}}}))
+    elif mode == "member-refused":
+        print(json.dumps({{"ok": False, "refused": "busy", "summary": "busy"}}))
+    elif mode == "member-garbled":
+        print("not json")
     else:
         rec = {{
             "id": jid,
@@ -1476,6 +1496,9 @@ else:
     let (_, list_raw) = send(&env, &Spec::get("jobs")).await;
     assert_eq!(json_of(&list_raw)["jobs"][0]["state"], "unknown");
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
+    // The offline fallback names the requested job, never the node alone.
+    let unknown_calls = || std::fs::read_to_string(store.join("unknown.log")).unwrap_or_default();
+    assert_eq!(unknown_calls().lines().last().map(json_of), Some(json!([N2, job_id])));
 
     let index_path = store.join("index.json");
     let stored = std::fs::read(&index_path).unwrap();
@@ -1484,7 +1507,29 @@ else:
     let mut completed = index[0].clone();
     completed["state"] = json!("done");
     completed["admin"] = json!({"id": "u1", "username": " "});
-    for entries in [json!([invalid]), json!([completed]), json!([index[0], index[0]])] {
+    // Every row is checked, the primary's own and completed member rows included.
+    let mut local_row = index[0].clone();
+    local_row["node"] = json!(N1);
+    local_row["id"] = json!("0123456789abcdef");
+    local_row["state"] = json!("done");
+    local_row["admin"] = json!({"id": "u1", "username": " "});
+    let mut local_partial = local_row.clone();
+    local_partial["admin"] = json!({"id": "u1"});
+    let mut bad_id = index[0].clone();
+    bad_id["state"] = json!("done");
+    bad_id["id"] = json!("not-a-job");
+    let mut bad_node = bad_id.clone();
+    bad_node["id"] = index[0]["id"].clone();
+    bad_node["node"] = json!("../member");
+    for entries in [
+        json!([invalid]),
+        json!([completed]),
+        json!([index[0], index[0]]),
+        json!([index[0], local_row]),
+        json!([index[0], local_partial]),
+        json!([bad_id]),
+        json!([bad_node]),
+    ] {
         let bytes = serde_json::to_vec(&entries).unwrap();
         std::fs::write(&index_path, &bytes).unwrap();
         assert_eq!(send(&env, &Spec::get("jobs")).await.0, StatusCode::BAD_GATEWAY);
@@ -1499,6 +1544,27 @@ else:
         assert_eq!(send(&env, &Spec::get("jobs")).await.0, expected);
         assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, expected);
         assert_eq!(std::fs::read(&index_path).unwrap(), stored);
+    }
+
+    // A reply the member did send that names another node or job, refuses, or cannot be read
+    // fails the list (and detail) closed before `job.unknown` is asked or the index replaced.
+    for mode in ["spoof", "member-other-job", "member-refused", "member-garbled"] {
+        std::fs::write(&mode_file, mode).unwrap();
+        let calls = unknown_calls();
+        assert_eq!(send(&env, &Spec::get("jobs")).await.0, StatusCode::BAD_GATEWAY, "{mode}");
+        assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY, "{mode}");
+        assert_eq!(unknown_calls(), calls, "{mode}");
+        assert_eq!(std::fs::read(&index_path).unwrap(), stored, "{mode}");
+        assert_eq!(lock_of(&env, N2).await["action"], "server.stop", "{mode}");
+    }
+    // The fallback answers for the requested job only: an aggregate count or another job's row
+    // is refused and serves nothing.
+    for mode in ["offline-aggregate", "offline-other-job"] {
+        std::fs::write(&mode_file, mode).unwrap();
+        assert_eq!(send(&env, &Spec::get("jobs")).await.0, StatusCode::BAD_GATEWAY, "{mode}");
+        assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY, "{mode}");
+        assert_eq!(std::fs::read(&index_path).unwrap(), stored, "{mode}");
+        assert_eq!(lock_of(&env, N2).await["action"], "server.stop", "{mode}");
     }
 
     // Spoofed member status naming primary N1 is rejected as unreadable and releases nothing.
@@ -1654,6 +1720,29 @@ else:
     assert_eq!(found, StatusCode::OK, "{found_raw}");
     assert_eq!(json_of(&found_raw)["job"]["id"], job_id.as_str());
     assert_eq!(member_starts(), [job_id.clone()]);
+
+    // A job settled after the list's snapshot keeps its terminal state when its member is
+    // unreachable: the locked row is projected, never `unknown`.
+    std::fs::write(&mode_file, "offline-settled").unwrap();
+    let open_index = |state: &str| {
+        let mut entries: Value = serde_json::from_str(&std::fs::read_to_string(store.join("index.json")).unwrap()).unwrap();
+        entries[0]["state"] = json!(state);
+        entries[0]["ended"] = Value::Null;
+        std::fs::write(store.join("index.json"), entries.to_string()).unwrap();
+    };
+    open_index("running");
+    let (status, settled) = send(&replayed, &Spec::get("jobs")).await;
+    assert_eq!(status, StatusCode::OK, "{settled}");
+    let settled = json_of(&settled)["jobs"][0].clone();
+    assert_eq!((settled["id"].as_str(), settled["state"].as_str()), (Some(job_id.as_str()), Some("done")));
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(store.join("index.json")).unwrap()).unwrap();
+    assert_eq!(index[0]["state"], "done");
+    assert!(index[0].get("unknown").is_none());
+    open_index("queued");
+    let (status, detail) = send(&replayed, &Spec::get(&format!("job?job={job_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(json_of(&detail)["job"]["state"], "done");
+    assert!(lock_of(&replayed, N2).await.is_null());
 }
 
 /// Retries of nonce 8 (first sent to N2 as `server.stop`) aimed at another member, at the primary,

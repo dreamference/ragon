@@ -582,20 +582,36 @@ impl LocalRuntime {
         admin: Option<(&str, &str)>,
         cap: u64,
     ) -> Result<Value, JobError> {
+        self.member_job_call(node, verb, job_id, inputs, admin, cap)
+            .await
+            .map_err(MemberFailure::into_job_error)
+    }
+
+    /// One signed `admin-job` call to a member, telling an unreachable member (no address, or
+    /// no reply line from the hop) apart from a reply it did send that refuses or is invalid.
+    async fn member_job_call(
+        &self,
+        node: &str,
+        verb: &str,
+        job_id: &str,
+        inputs: Value,
+        admin: Option<(&str, &str)>,
+        cap: u64,
+    ) -> Result<Value, MemberFailure> {
         if !self.is_primary() || self.member(node).is_none() {
-            return Err(JobError::Unreadable);
+            return Err(MemberFailure::Reply(JobError::Unreadable));
         }
         let _permit = self
             .members
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| JobError::Unreadable)?;
+            .map_err(|_| MemberFailure::Reply(JobError::Unreadable))?;
         let Some(address) = hop::Resolver::resolve(self, node)
             .await
-            .map_err(|_| JobError::Unreadable)?
+            .map_err(|_| MemberFailure::Unreachable)?
         else {
-            return Err(JobError::Unreadable);
+            return Err(MemberFailure::Unreachable);
         };
         let op = format!("admin-job.{verb}");
         let (sub, name) = admin.unwrap_or(("", ""));
@@ -615,7 +631,7 @@ impl LocalRuntime {
         });
         let token = hop::Signer::sign(self, claims)
             .await
-            .ok_or(JobError::Unreadable)?;
+            .ok_or(MemberFailure::Reply(JobError::Unreadable))?;
         let mut envelope = json!({
             "token": token,
             "action": op,
@@ -633,34 +649,48 @@ impl LocalRuntime {
                 cap,
             )
             .await
-            .map_err(|_| JobError::Unreadable)?;
-        let reply: Value = serde_json::from_str(line.trim()).map_err(|_| JobError::Unreadable)?;
+            .map_err(|_| MemberFailure::Unreachable)?;
+        let reply: Value = serde_json::from_str(line.trim())
+            .map_err(|_| MemberFailure::Reply(JobError::Unreadable))?;
         if reply["ok"] == true {
             return Ok(reply);
         }
-        match reply["refused"].as_str() {
-            Some("no_job") => Err(JobError::Missing),
+        Err(MemberFailure::Reply(match reply["refused"].as_str() {
+            Some("no_job") => JobError::Missing,
             Some("cancel") => {
                 let summary = reply["summary"]
                     .as_str()
                     .unwrap_or("This job cannot be cancelled.");
                 if summary.contains("no such job") {
-                    Err(JobError::Missing)
+                    JobError::Missing
                 } else {
-                    Err(JobError::Refused(summary.to_string()))
+                    JobError::Refused(summary.to_string())
                 }
             }
-            _ => Err(JobError::Unreadable),
-        }
+            _ => JobError::Unreadable,
+        }))
     }
 
-    async fn mark_member_unknown(&self, node: &str) -> Result<(), JobError> {
-        let reply = self.exec_json(json!({ "op": "job.unknown", "node": node }), CONTROL_CAP)
+    /// Marks one job of an unreachable member `unknown` in the primary's index (§4.5, §5.4) and
+    /// answers that job's row as it stands under the index lock: an open job shows `unknown`,
+    /// and a job settled since the caller's snapshot keeps its terminal state.
+    async fn mark_member_unknown(&self, node: &str, id: &str) -> Result<Value, JobError> {
+        let reply = self.exec_json(json!({ "op": "job.unknown", "node": node, "job": id }), CONTROL_CAP)
             .await.map_err(|_| JobError::Unavailable)?;
-        if reply["ok"] != true || reply["marked"].as_u64().is_none() {
+        if reply["ok"] != true {
+            return Err(if reply["refused"] == "no_job" { JobError::Missing } else { JobError::Unreadable });
+        }
+        let entry = &reply["entry"];
+        if reply["node"] != node || reply["job"] != id || !valid_index_row(entry) || !valid_job_record(entry, node, id) {
             return Err(JobError::Unreadable);
         }
-        Ok(())
+        let mut row = index_projection(entry);
+        match entry["state"].as_str() {
+            Some("queued" | "running") if entry["unknown"] == true => row["state"] = json!("unknown"),
+            Some("done" | "failed" | "cancelled" | "interrupted") => {}
+            _ => return Err(JobError::Unreadable),
+        }
+        Ok(row)
     }
 
     async fn board_list(&self, node: Option<&str>) -> Result<Vec<Value>, JobError> {
@@ -671,11 +701,11 @@ impl LocalRuntime {
             return Err(JobError::Unreadable);
         }
         let mut entries = answer["jobs"].as_array().cloned().ok_or(JobError::Unreadable)?;
+        // Every returned row, the primary's own included and completed ones too, names a valid
+        // job id, its node and a complete starter before anything is projected.
         let mut ids = std::collections::HashSet::new();
         for entry in &entries {
-            let id = entry["id"].as_str().ok_or(JobError::Unreadable)?;
-            let node = entry["node"].as_str().ok_or(JobError::Unreadable)?;
-            if !ids.insert(id) || (node != local.id && starter_id(entry).is_none()) {
+            if !valid_index_row(entry) || !ids.insert(entry["id"].as_str()) {
                 return Err(JobError::Unreadable);
             }
         }
@@ -695,7 +725,7 @@ impl LocalRuntime {
                     continue;
                 }
                 match self
-                    .member_job_op(
+                    .member_job_call(
                         &entry_node,
                         "status",
                         &entry_id,
@@ -709,9 +739,14 @@ impl LocalRuntime {
                         let clean = self.refresh_member(&reply["record"]).await?;
                         *entry = index_projection(&clean);
                     }
-                    _ => {
-                        self.mark_member_unknown(&entry_node).await?;
-                        entry["state"] = json!("unknown");
+                    // A reply the member did send, naming another job or node, refusing, or
+                    // unreadable, fails the list closed: it never reaches `job.unknown`.
+                    Ok(_) | Err(MemberFailure::Reply(_)) => return Err(JobError::Unreadable),
+                    Err(MemberFailure::Unreachable) => {
+                        *entry = self
+                            .mark_member_unknown(&entry_node, &entry_id)
+                            .await
+                            .map_err(|error| if error == JobError::Missing { JobError::Unreadable } else { error })?;
                     }
                 }
             }
@@ -746,15 +781,18 @@ impl LocalRuntime {
             Err(()) => return Err(JobError::Unavailable),
         };
         let reply = match self
-            .member_job_op(&target, "status", id, json!({ "job": id }), None, RESPONSE_CAP)
+            .member_job_call(&target, "status", id, json!({ "job": id }), None, RESPONSE_CAP)
             .await
         {
             Ok(reply) => reply,
-            Err(error) => {
-                if error == JobError::Unreadable {
-                    self.mark_member_unknown(&target).await?;
+            Err(MemberFailure::Reply(error)) => return Err(error),
+            Err(MemberFailure::Unreachable) => {
+                let row = self.mark_member_unknown(&target, id).await?;
+                if row["state"] == "unknown" {
+                    return Err(JobError::Unreadable);
                 }
-                return Err(error);
+                self.note_settled(&row);
+                return Ok(row);
             }
         };
         if !valid_job_record(&reply["record"], &target, id) {
@@ -925,6 +963,37 @@ fn starter_id(record: &Value) -> Option<&str> {
     let admin = &record["admin"];
     admin["username"].as_str().filter(|name| !name.trim().is_empty())?;
     admin["id"].as_str().filter(|id| !id.trim().is_empty())
+}
+
+/// Why a signed call to a member failed: no reply reached the primary, or the member's reply
+/// refused or was invalid.
+enum MemberFailure {
+    Unreachable,
+    Reply(JobError),
+}
+
+impl MemberFailure {
+    fn into_job_error(self) -> JobError {
+        match self {
+            MemberFailure::Unreachable => JobError::Unreadable,
+            MemberFailure::Reply(error) => error,
+        }
+    }
+}
+
+/// Whether `id` is a node id as the job store writes them (`NODE_ID` in `admin/jobs.py`).
+fn is_node_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    id.len() <= 128
+        && bytes.next().is_some_and(|first| first.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// Whether an index row names a valid job id, a valid node id and a complete starter.
+fn valid_index_row(entry: &Value) -> bool {
+    entry["id"].as_str().is_some_and(super::jobs::is_job_id)
+        && entry["node"].as_str().is_some_and(is_node_id)
+        && starter_id(entry).is_some()
 }
 
 fn valid_job_record(record: &Value, expected_node: &str, expected_id: &str) -> bool {
@@ -1254,5 +1323,32 @@ esac
         }.await;
         let _ = std::fs::remove_dir_all(&home);
         result.unwrap();
+    }
+
+    #[test]
+    fn every_list_row_needs_a_job_id_a_node_id_and_a_complete_starter() {
+        let row = json!({
+            "id": "abcdef0123456789",
+            "node": "22222222-2222-4222-8222-222222222222",
+            "admin": { "id": "u1", "username": "ana" },
+            "state": "done",
+        });
+        assert!(valid_index_row(&row));
+        for (field, value) in [
+            ("id", json!("not-a-job")),
+            ("id", json!(7)),
+            ("node", json!("../member")),
+            ("node", json!("")),
+            ("node", json!("n".repeat(129))),
+            ("admin", json!({ "id": "u1", "username": " " })),
+            ("admin", json!({ "id": "u1" })),
+            ("admin", json!({ "id": 1, "username": "ana" })),
+            ("admin", Value::Null),
+        ] {
+            let mut bad = row.clone();
+            bad[field] = value;
+            assert!(!valid_index_row(&bad), "{field}: {bad}");
+        }
+        assert!(is_node_id("node-b") && is_node_id("a.b_c-d") && !is_node_id("-node"));
     }
 }

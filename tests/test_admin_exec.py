@@ -1233,7 +1233,7 @@ def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(
 def test_offline_member_bindings_are_checked_before_the_index_is_replaced(monkeypatch):
     from dreamference.admin.jobs import AdminJobs
 
-    _fake_job_units(monkeypatch, Path.home())
+    primary, _, _ = _fake_job_units(monkeypatch, Path.home())
     member = "22222222-2222-4222-8222-222222222222"
     record = {
         "id": "abcdef0123456789",
@@ -1244,7 +1244,7 @@ def test_offline_member_bindings_are_checked_before_the_index_is_replaced(monkey
     }
     path = AdminJobs.index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    unknown = {"op": "job.unknown", "node": member}
+    unknown = {"op": "job.unknown", "node": member, "job": record["id"]}
     listing = {"op": "job.list", "node": member}
     other = {**record, "id": "1111222233334444"}
     for rows in (
@@ -1261,12 +1261,84 @@ def test_offline_member_bindings_are_checked_before_the_index_is_replaced(monkey
             assert (path.read_bytes(), path.stat().st_ino) == before
 
     path.write_text(json.dumps({"jobs": [record, {**other, "state": "done"}]}))
-    assert _exec_json(unknown) == {"ok": True, "marked": 1}
+    assert _exec_json(unknown) == {
+        "ok": True,
+        "node": member,
+        "job": record["id"],
+        "entry": {**record, "unknown": True},
+    }
     jobs = _exec_json(listing)["jobs"]
     assert [(job["state"], job["admin"]) for job in jobs] == [
         ("unknown", record["admin"]),
         ("done", other["admin"]),
     ]
+    # A job settled since the caller's snapshot is answered as it stands, never marked.
+    settled = _exec_json({**unknown, "job": other["id"]})
+    assert settled["entry"] == {**other, "state": "done"}
+    assert _exec_json({**unknown, "job": "0000111122223333"})["refused"] == "no_job"
+    before = path.read_bytes(), path.stat().st_ino
+    for request in (
+        {"op": "job.unknown", "node": member},
+        {**unknown, "job": "not-a-job"},
+        {**unknown, "node": "33333333-3333-4333-8333-333333333333"},
+        {**unknown, "node": primary},
+    ):
+        assert _exec_json(request)["ok"] is False
+        assert (path.read_bytes(), path.stat().st_ino) == before
+
+
+def test_job_list_checks_every_row_and_settles_local_jobs_in_one_replacement(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    admin = {"id": "u1", "username": "admin"}
+
+    def running(action: str) -> str:
+        job = AdminJobs.create(node, action, {}, admin)["id"]
+        AdminJobs.update(job, lambda record: record.update(state="running") is None)
+        return job
+
+    first, second = running("server.stop"), running("server.start")
+    member = {
+        "id": "abcdef0123456789",
+        "node": "22222222-2222-4222-8222-222222222222",
+        "action": "server.stop",
+        "state": "done",
+        "admin": admin,
+    }
+    local = {"id": first, "node": node, "action": "server.stop", "state": "running", "admin": admin}
+    path = AdminJobs.index_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for rows in (
+        [local | {"admin": {"id": "u1", "username": " "}}],
+        [local | {"admin": {"id": "u1"}}],
+        [member | {"id": "not-a-job"}],
+        [member | {"id": 7}],
+        [member | {"node": "../member"}],
+        [member | {"admin": {"id": " ", "username": "admin"}}],
+        [member, local | {"action": "server.start"}],
+        [member, local | {"admin": {"id": "u2", "username": "other"}}],
+        [member, member | {"node": node}],
+    ):
+        path.write_text(json.dumps({"jobs": rows}))
+        before = path.read_bytes(), path.stat().st_ino
+        answer = _exec_json({"op": "job.list"})
+        assert (answer["ok"], answer["refused"]) == (False, "ownership")
+        assert (path.read_bytes(), path.stat().st_ino) == before
+        # Nothing settled: a refused list writes neither the index nor a local record.
+        assert [AdminJobs.read(job)["state"] for job in (first, second)] == ["running"] * 2
+
+    path.write_text(json.dumps({"jobs": [member]}))
+    jobs = {job["id"]: job for job in _exec_json({"op": "job.list"})["jobs"]}
+    assert {job: jobs[job]["state"] for job in jobs} == {
+        first: "interrupted",
+        second: "interrupted",
+        member["id"]: "done",
+    }
+    assert {item["id"] for item in AdminJobs.index_entries()} == set(jobs)
+    before = path.read_bytes(), path.stat().st_ino
+    assert _exec_json({"op": "job.list"})["ok"] is True
+    assert (path.read_bytes(), path.stat().st_ino) == before
 
 
 def test_member_index_repair_requires_the_callers_settled_receipt(monkeypatch):
