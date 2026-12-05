@@ -180,6 +180,24 @@ def test_staging_never_copies_the_cas_key(certificates):
     assert not staged.exists()  # an incomplete set is not served
 
 
+def test_paired_info_attests_only_the_staged_public_leaf(certificates, monkeypatch):
+    from dreamference.node.node_serve import NodeServe
+
+    monkeypatch.setattr(model_gate, "GATE_DIR", certificates["gate"])
+    leaf = certificates["gate"] / "tls" / "server.pem"
+    from dreamference.night_shift import NightShiftHost
+
+    monkeypatch.setattr(NodeServe, "linger", lambda: True)
+    monkeypatch.setattr(NightShiftHost, "mem_available_bytes", lambda: None)
+    monkeypatch.setattr(NightShiftHost, "mem_total_bytes", lambda: None)
+    assert NodeServe.info()["model_probe_leaf"] == leaf.read_text()
+    leaf.write_bytes((certificates["folder"] / "server.key").read_bytes())
+    assert NodeServe.model_probe_certificate() is None
+    leaf.unlink()
+    assert NodeServe.model_probe_certificate() is None
+    assert not leaf.exists()
+
+
 def test_the_fingerprint_is_the_sha256_of_the_certificate(certificates):
     pem = (certificates["folder"] / "ca.pem").read_bytes()
     der = ssl.PEM_cert_to_DER_cert(pem.decode())

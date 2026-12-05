@@ -643,3 +643,71 @@ def test_a_record_written_by_add_carries_no_address(advertised, pairing):
     assert NodePairing.add("spark-1", user="owner")
     saved = json.loads(NodePairing.record_path(NODE).read_text())
     assert "address" not in saved and saved["node"] == NODE and saved["name"] == "spark-1"
+
+
+def test_existing_paired_info_binds_the_gate_leaf_and_refuses_unattested_replies(monkeypatch):
+    from pathlib import Path
+
+    record = {"node": NODE, "user": "peer", "name": "paired", "ssh_port": 22}
+    NodePairing._save(record)
+    alias = NodePairing.host_alias(NODE)
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    NodePairing.known_hosts().write_text(f"{alias} {key}\n")
+    identity = NodePairing.key_path()
+    identity.parent.mkdir(exist_ok=True)
+    identity.write_text("test identity")
+    monkeypatch.setattr(NodePairing, "resolve", lambda _: "paired.invalid")
+    target = NodePairing.nodes_dir() / "model-probe" / f"{NODE}.json"
+    doc = {"node": NODE, "model_probe_leaf": "public leaf fixture", "model_port": 8123}
+    reply = answer(0, json.dumps(doc))
+    run = subprocess.run
+    strict_calls = []
+    direct_config = True
+
+    def synthetic_peer(argv, **kwargs):
+        if argv[0] == "ssh-keygen":
+            return run(argv, **kwargs)
+        if argv[1] == "-G":
+            return answer(
+                0, "hostname paired.invalid" if direct_config or "-F" in argv else "proxyjump relay"
+            )
+        assert argv[0] == "ssh" and argv[-1] == "info"
+        if argv[1:3] == ["-F", "none"]:
+            assert "GlobalKnownHostsFile=none" in argv and "StrictHostKeyChecking=yes" in argv
+            assert "IdentityAgent=none" in argv and f"HostKeyAlias={alias}" in argv
+            assert argv[-3] == "--"
+            snapshot = next(a for a in argv if a.startswith('UserKnownHostsFile="')).split('"')[1]
+            assert Path(snapshot).read_text() == f"{alias} {key}\n"
+            strict_calls.append(1)
+        return reply
+
+    monkeypatch.setattr(subprocess, "run", synthetic_peer)
+    assert NodePairing.run(record, "info") == reply
+    proof = json.loads(target.read_text())
+    assert (proof["node"], proof["port"], proof["leaf"], proof["keys"]) == (
+        NODE,
+        8123,
+        doc["model_probe_leaf"],
+        [key],
+    )
+    stat = identity.stat()
+    assert proof["identity"] == [stat.st_dev, stat.st_ino, stat.st_ctime_ns]
+    for reply in (
+        answer(0, json.dumps({**doc, "node": "another-node"})),
+        answer(0, json.dumps({"node": NODE})),
+        answer(0, "malformed"),
+        answer(1, json.dumps(doc)),
+    ):
+        target.write_text(json.dumps(proof))
+        assert NodePairing.run(record, "info") == reply
+        assert not target.exists()
+    # Ordinary info still works with a different transport, but its output cannot seed a pin.
+    direct_config = False
+    reply = answer(0, json.dumps(doc))
+    assert NodePairing.run(record, "info") == reply
+    assert not target.exists()
+    direct_config = True
+    NodePairing.known_hosts().write_text(f"* {key}\n")
+    assert NodePairing.run(record, "info") == reply
+    assert not target.exists()
+    assert len(strict_calls) == 5
