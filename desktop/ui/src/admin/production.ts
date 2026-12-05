@@ -1,4 +1,6 @@
 import { en } from "./english";
+import { parseNames, parseStatus } from "./pages/backups/backups";
+import { backupsText } from "./pages/backups/english";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 type ObjectValue = Record<string, unknown>;
@@ -42,7 +44,7 @@ function nonce(): string {
 async function encodeInputs(inputs: Inputs): Promise<ObjectValue> {
   return Object.fromEntries(await Promise.all(Object.keys(inputs).sort().map(async key => {
     const value = inputs[key];
-    if (typeof value !== "object") return [key, value];
+    if (Array.isArray(value) || typeof value !== "object") return [key, value];
     const bytes = new Uint8Array(await value.arrayBuffer());
     let binary = "";
     for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -67,6 +69,29 @@ const summary: Action = {
   effect: node => en.page(en.summary, node), command: () => "ragon-admin status",
 };
 
+const backupActions: Action[] = [
+  { id: "backup.status", area: "backups", label: en.backupStatus, risk: "read", inputs: {},
+    effect: node => en.page(en.backupStatus, node), command: () => "" },
+  { id: "backup.destinations", area: "backups", label: en.backupDestinations, risk: "read",
+    inputs: { node: { label: en.node, kind: "pick:node.list" } },
+    effect: node => en.page(en.backupDestinations, node), command: () => "" },
+  { id: "backup.destination", area: "backups", label: backupsText.setDestination, risk: "danger",
+    inputs: { destination: { label: backupsText.destination, kind: "pick:backup.destinations" },
+      passphrase: { label: backupsText.passphrase, kind: "secret" } },
+    effect: (node, inputs) => backupsText.destinationEffect(String(inputs.destination), node), command: () => "" },
+  { id: "backup.set", area: "backups", label: backupsText.setSchedule, risk: "change",
+    inputs: { every: { label: backupsText.schedule, kind: ["day", "week"] },
+      at: { label: backupsText.at, kind: "time" } },
+    effect: en.backupScheduleEffect, command: () => "" },
+  { id: "backup.now", area: "backups", label: backupsText.backUpNow, risk: "change",
+    inputs: { nodes: { label: en.node, kind: "list:pick:node.list?" } },
+    effect: en.backupNowEffect, command: () => "" },
+  { id: "backup.restore", area: "backups", label: backupsText.restoreButton, risk: "danger",
+    inputs: { backup: { label: backupsText.restore, kind: "pick:backup.list" },
+      passphrase: { label: backupsText.restorePassphrase, kind: "secret?" } },
+    effect: (node, inputs) => backupsText.restoreEffect(String(inputs.backup), node), command: () => "" },
+];
+
 export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
   const [inventory, catalogue] = await Promise.all([
     send({ type: "admin/nodes" }).then(successful),
@@ -76,6 +101,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
+  const available = [summary, ...backupActions].filter(action =>
+    Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
   const known = (node: string) => {
@@ -86,13 +113,25 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
     return send({ type: "admin/run", action, node, inputs: await encodeInputs(inputs), nonce: nonce(), ...(stepUp && { stepUp }) });
   };
+  const read = async (node: string, action: string, inputs: Record<string, string | number>) => {
+    if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
+    const body = successful(await submit({ node, action, inputs }));
+    if (body.ok !== true) throw new Error(en.failed);
+    return object(body.result).fields;
+  };
   return {
     nodes, primary,
-    catalogue: () => actions[summary.id] && object(actions[summary.id]).risk === "read" ? [summary] : [],
+    catalogue: () => available,
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);
-      const values = successful(await send({ type: "admin/pick", node, list })).items;
+      // These picks come from the selected node's backup reads. backup.list is a
+      // picker identifier, and the node returns its inventory in backup.status.
+      const values = list === "backup.destinations"
+        ? parseNames({ summary: "", fields: object(await read(node, list, { node })) })
+        : list === "backup.list"
+          ? parseStatus({ summary: "", fields: object(await read(node, "backup.status", {})) })?.backups?.map(backup => backup.file) ?? []
+          : successful(await send({ type: "admin/pick", node, list })).items;
       if (!Array.isArray(values) || !values.every(value => typeof value === "string")) throw new Error(en.failed);
       picks.set(JSON.stringify([node, list]), values);
       return values;
@@ -127,7 +166,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         return { job: body.job, summary: en.started };
       }
       const result = object(body.result);
-      const once = result.once == null ? undefined : Object.fromEntries(Object.entries(object(result.once)).filter(
+      const once = request.action.startsWith("backup.") || result.once == null ? undefined : Object.fromEntries(Object.entries(object(result.once)).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ));
       return {
@@ -136,12 +175,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ...(once && Object.keys(once).length ? { once } : {}),
       };
     },
-    async read(node, action, inputs) {
-      if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
-      const body = successful(await submit({ node, action, inputs }));
-      if (body.ok !== true) throw new Error(en.failed);
-      return object(body.result).fields;
-    },
+    read,
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);

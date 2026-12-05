@@ -4,6 +4,7 @@ import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
+import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
 import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
@@ -40,6 +41,9 @@ export function AdminPage({ area, node, session, transport, openJob, save = down
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
+    : area === "backups" ? actions.some(action => action.id === "backup.status")
+      && actions.some(action => action.id === "backup.destinations")
+      ? <BackupsPage key={node.id} {...{ node, session, transport }} /> : <p>{en.unavailable}</p>
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />

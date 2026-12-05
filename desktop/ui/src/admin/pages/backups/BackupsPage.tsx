@@ -5,6 +5,7 @@ import { backupsText as text } from "./english";
 import {
   backupNeedsPassphrase,
   destinationRequest,
+  destinationsRequest,
   everyChoices,
   formatUtc,
   nowRequest,
@@ -70,7 +71,9 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
   const find = (id: string) => catalogue.find(entry => entry.id === id);
   async function load() {
     const next = await readStatus(transport, node.id);
-    const names = parseNames(await transport.run({ node: node.id, action: "backup.destinations", inputs: { node: node.id } }));
+    const names = transport.fetchPicks
+      ? await transport.fetchPicks(node.id, "backup.destinations")
+      : parseNames(await transport.run(destinationsRequest(node.id)));
     setPlaces(names ?? []);
     setEntries(resolvePickerEntries(next, transport.picks(node.id, "backup.list")));
     setStatus(next);

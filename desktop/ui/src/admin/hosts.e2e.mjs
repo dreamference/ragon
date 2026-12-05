@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { createServer } from "vite";
 
 const { chromium } = createRequire(new URL("../../../electron/package.json", import.meta.url))("playwright");
@@ -170,8 +171,12 @@ for (const host of ["web", "electron"]) {
 const PRIMARY = "11111111-1111-4111-8111-111111111111";
 const MEMBER = "22222222-2222-4222-8222-222222222222";
 
+const PRIMARY_BACKUP = "ragon-backup-20261130T023000Z.bak";
+const MEMBER_BACKUP = "ragon-backup-20261201T041500Z.bak";
+
 function syntheticAdmin() {
   const values = new Map([[PRIMARY, false], [MEMBER, false]]);
+  const schedules = new Map([[PRIMARY, { every: "day", at: "02:30" }], [MEMBER, { every: "week", at: "04:15" }]]);
   const calls = [];
   const answer = message => {
     calls.push(message);
@@ -185,11 +190,19 @@ function syntheticAdmin() {
           "server.start": { risk: "risky", long: true }, "server.stop": { risk: "risky", long: true },
           "energy.show": { risk: "read" }, "quiet-hours.set": { risk: "change" },
           "labs.list": { risk: "read" }, "labs.set": { risk: "change" },
+          "backup.status": { risk: "read" }, "backup.destinations": { risk: "read" },
+          "backup.destination": { risk: "danger", noKey: true }, "backup.set": { risk: "change" },
+          "backup.now": { risk: "change", long: true }, "backup.restore": { risk: "danger", long: true },
         } });
       case "admin/pick":
         assert.ok(values.has(message.node));
         assert.equal(message.list, "labs.list");
         return ok({ items: ["sample_switch"] });
+      case "admin/stepUp":
+        assert.equal(message.node, MEMBER);
+        assert.equal(message.password, "sample-backup-admin-proof");
+        assert.ok(["backup.destination", "backup.restore"].includes(message.action));
+        return ok({ token: `sample-step-up:${message.action}:${message.inputsHash}` });
       case "admin/run": {
         assert.match(message.nonce, /^[a-f0-9-]{36}$/);
         assert.ok(values.has(message.node));
@@ -217,6 +230,46 @@ function syntheticAdmin() {
           assert.deepEqual(message.inputs, { node: MEMBER, from: "22:00", to: "06:00" });
           return ok({ ok: true, risk: "change", result: { ok: true, summary: "Quiet hours saved." } });
         }
+        if (message.action === "backup.status") {
+          const member = message.node === MEMBER;
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: {
+            destination: member ? "member-share" : "this-node",
+            fingerprint: member ? "sample-member-fingerprint" : "sample-primary-fingerprint",
+            schedule: schedules.get(message.node),
+            next: "", last: { ok: true, at: "2026-12-01T04:15:00Z", message: member ? "Member backup saved." : "Primary backup saved." },
+            backups: [{ file: member ? MEMBER_BACKUP : PRIMARY_BACKUP, createdAt: "2026-12-01T04:15:00Z", verified: true }],
+            key: "never-render-backup-key",
+          }, once: { key: "never-render-backup-once" } } });
+        }
+        if (message.action === "backup.destinations") {
+          assert.deepEqual(message.inputs, { node: message.node });
+          const items = message.node === MEMBER ? ["this-node", "member-share"] : ["this-node", "primary-share"];
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: { node: message.node, items } } });
+        }
+        if (message.action === "backup.set") {
+          assert.equal(message.node, MEMBER);
+          assert.deepEqual(message.inputs, { at: "05:45", every: "week" });
+          schedules.set(message.node, message.inputs);
+          return ok({ ok: true, risk: "change", result: { ok: true, summary: "Schedule saved." } });
+        }
+        if (message.action === "backup.now") {
+          assert.deepEqual(message.inputs, { nodes: [MEMBER] });
+          assert.equal(message.node, MEMBER);
+          return { status: 202, body: { ok: true, job: "sample-backup-job" } };
+        }
+        if (message.action === "backup.destination" || message.action === "backup.restore") {
+          assert.equal(message.node, MEMBER);
+          const hash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
+          if (message.stepUp !== `sample-step-up:${message.action}:${hash}`) {
+            return { status: 428, body: { stepUp: "required", risk: "danger" } };
+          }
+          if (message.action === "backup.destination") {
+            assert.deepEqual(message.inputs, { destination: "member-share", passphrase: "sample-backup-passphrase" });
+            return { status: 403, body: { ok: false } };
+          }
+          assert.deepEqual(message.inputs, { backup: MEMBER_BACKUP });
+          return { status: 202, body: { ok: true, job: "sample-restore-job" } };
+        }
         if (message.action === "labs.list") {
           return ok({ ok: true, risk: "read", result: { ok: true, fields: {
             switches: [{ name: "sample_switch", on: values.get(message.node), effect: "Sample effect.", rollback: "Sample rollback." }],
@@ -235,7 +288,7 @@ function syntheticAdmin() {
 }
 
 for (const host of ["web", "electron"]) {
-  test(`selected-node Admin transport in the ${host} renderer`, async () => {
+  test(`T15 selected-node Admin transport and Backups in the ${host} renderer`, async () => {
     const page = await browser.newPage({ bypassCSP: true });
     const origin = new URL(server.resolvedUrls.local[0]).origin;
     const fixture = syntheticAdmin();
@@ -264,7 +317,8 @@ for (const host of ["web", "electron"]) {
         window.electronBridge = { async sendMessageFromView(message) {
           if (message.type === "prefs/read") return { welcomed: true };
           if (message.type === "account/state") return { reachable: true, accounts: true,
-            signedIn: true, user: "sample-account", role: "admin", local: false, apiKey: false, lang: "en", text: {} };
+            signedIn: true, user: "sample-account", role: "admin", local: false,
+            apiKey: sessionStorage.getItem("sample-api-key") === "true", lang: "en", text: {} };
           if (host === "electron" && message.type.startsWith("admin/")) return window.answerAdmin(message);
           if (message.type === "work/start") return { started: true, served_model: null };
           if (message.type === "work/send") {
@@ -320,8 +374,59 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.getByText("member-holder", { exact: true }).count(), 0);
       assert.equal(await page.getByText("never-render-request-content").count(), 0);
 
+      const button = name => page.getByRole("button", { name, exact: true });
+      const backupPicker = page.locator('select[name="backup"]');
+      const destinationPicker = page.locator('select[name="destination"]');
+      await button("Backups").click();
+      await page.getByRole("heading", { name: "Backups on Primary" }).waitFor();
+      await page.getByText(/Every day · 02:30 UTC/).waitFor();
+      await page.getByText(/Primary backup saved/).waitFor();
+      await destinationPicker.selectOption("primary-share");
+      await backupPicker.selectOption(PRIMARY_BACKUP);
+
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Backups on Member" }).waitFor();
+      await page.getByText(/Every week · 04:15 UTC/).waitFor();
+      await page.getByText(/Member backup saved/).waitFor();
+      await destinationPicker.selectOption("member-share");
+      await backupPicker.selectOption(MEMBER_BACKUP);
+      assert.equal(await destinationPicker.getByRole("option", { name: "primary-share", exact: true }).count(), 0);
+      assert.equal(await backupPicker.locator(`option[value="${PRIMARY_BACKUP}"]`).count(), 0);
+
+      await page.getByLabel("At (UTC)").fill("05:45");
+      await button("Save schedule").click();
+      await page.getByText(/Every week · 05:45 UTC/).waitFor();
+      await button("Back up now").click();
+      await page.getByText("Job started.", { exact: true }).waitFor();
+      const dialog = page.getByRole("dialog");
+      const password = dialog.getByLabel("Enter a sample password");
+      await destinationPicker.selectOption("member-share");
+      await page.getByLabel("Backup passphrase", { exact: true }).fill("sample-backup-passphrase");
+      await page.getByLabel("Backup passphrase again").fill("sample-backup-passphrase");
+      await button("Set destination").click();
+      await dialog.getByText("Member will write its backups to member-share, encrypted with a key from the passphrase you typed.").waitFor();
+      const setDestination = dialog.getByRole("button", { name: "Set destination on Member" });
+      assert.equal(await setDestination.isEnabled(), false);
+      assert.ok(!fixture.calls.some(call => call.action === "backup.destination"));
+      await password.fill("sample-backup-admin-proof");
+      await setDestination.click();
+      await page.getByText("The action could not be completed.", { exact: true }).waitFor();
+
+      await backupPicker.selectOption(MEMBER_BACKUP);
+      await button("Restore…").click();
+      await dialog.getByText(`Member will replace its accounts and settings with those in ${MEMBER_BACKUP}.`).waitFor();
+      const restore = dialog.getByRole("button", { name: "Restore… on Member" });
+      assert.equal(await restore.isEnabled(), false);
+      assert.ok(!fixture.calls.some(call => call.action === "backup.restore"));
+      await password.fill("sample-backup-admin-proof");
+      await restore.click();
+      await page.getByText("Job started.", { exact: true }).waitFor();
+      assert.equal(await page.getByText("Key sample-member-fingerprint", { exact: true }).count(), 1);
+      assert.equal(await page.getByText(/never-render-backup|sample-backup-(passphrase|admin-proof)/).count(), 0);
+      assert.equal(await page.getByText("Shown once", { exact: true }).count(), 0);
+
       const addressed = fixture.calls.filter(call => call.node);
-      for (const action of ["status", "server.logs"]) {
+      for (const action of ["status", "server.logs", "backup.status", "backup.destinations"]) {
         assert.deepEqual(new Set(addressed.filter(call => call.action === action).map(call => call.node)), new Set([MEMBER, PRIMARY]));
       }
       assert.ok(addressed.every(call => !["server.start", "server.stop", "server.restart"].includes(call.action)));
@@ -330,7 +435,22 @@ for (const host of ["web", "electron"]) {
       assert.equal(addressed.find(call => call.type === "admin/pick").node, MEMBER);
       assert.deepEqual(addressed.filter(call => call.action === "labs.set").map(call => call.node), [MEMBER]);
       assert.ok(addressed.some(call => call.action === "labs.list" && call.node === PRIMARY));
+      assert.deepEqual(addressed.filter(call => call.type === "admin/stepUp").map(call => call.action), ["backup.destination", "backup.restore"]);
+      for (const action of ["backup.destination", "backup.restore"]) {
+        const run = addressed.filter(call => call.type === "admin/run" && call.action === action);
+        assert.equal(run.length, 1);
+        assert.ok(run[0].stepUp.startsWith(`sample-step-up:${action}:`));
+      }
       assert.ok(addressed.filter(call => call.action === "labs.list" && call.node === MEMBER).length >= 2);
+      const sessionCalls = fixture.calls.length;
+      await page.evaluate(() => {
+        sessionStorage.setItem("sample-api-key", "true");
+        localStorage.setItem("ragon.account.token", "sk-ragon-sample-e2e-key");
+        window.dispatchEvent(new Event("storage"));
+      });
+      await button("Admin").waitFor({ state: "hidden" });
+      await page.getByRole("heading", { name: "Backups on Member" }).waitFor({ state: "hidden" });
+      assert.equal(fixture.calls.length, sessionCalls);
     } finally {
       await page.close();
     }
