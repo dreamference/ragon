@@ -48,6 +48,8 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
     ticket="",
     act=None,
     op="admin-action",
+    sub="admin-1",
+    name="a",
     now=None,
     request_key=None,
 ):
@@ -58,8 +60,8 @@ def _envelope(  # noqa: PLR0913 - one per field of the envelope
         request_key = __import__("hashlib").sha256(f"request:{nonce}".encode()).hexdigest()
     claims = {
         "iss": "ragon-primary",
-        "sub": "admin-1",
-        "name": "a",
+        "sub": sub,
+        "name": name,
         "op": act or op,
         "node": node,
         "act": act or action,
@@ -1182,3 +1184,149 @@ def test_member_inline_action_reusing_job_request_key_runs_nothing(member, units
     fresh = _envelope("chat.stop", nonce="n-inline-2", request_key="d" * 64)
     assert _answer(fresh) == {"ok": True, "summary": "done"}
     assert member == ["chat.stop"]
+
+
+def test_hop_answer_refuses_missing_or_mismatched_signed_op_and_caller(member):
+    now = int(time.time())
+    base_claims = {
+        "iss": "ragon-primary",
+        "sub": "admin-1",
+        "name": "a",
+        "op": "admin-action",
+        "node": NODE,
+        "act": "status",
+        "ih": Hop.hop_hash("status", {}),
+        "th": "",
+        "iat": now,
+        "exp": now + 100,
+    }
+    for idx, broken in enumerate(
+        (
+            {k: v for k, v in base_claims.items() if k != "op"},
+            {k: v for k, v in base_claims.items() if k != "name"},
+            {**base_claims, "op": "admin-job.start"},
+            {**base_claims, "name": "mallory"},
+            {**base_claims, "sub": "other-id"},
+        )
+    ):
+        env = {
+            "token": _token({**broken, "nonce": f"bad-{idx}"}),
+            "action": "status",
+            "inputs": {},
+            "admin": {"id": "admin-1", "username": "a"},
+            "ticket": "",
+        }
+        assert _answer(env)["refused"] == "changed"
+    assert member == []
+
+
+def _run_overlapping_worker_assertion(monkeypatch, job_id: str) -> None:
+    import threading
+
+    from dreamference.admin.runner import AdminRunner
+
+    entered = threading.Event()
+    finish_worker = threading.Event()
+    invocations: list[tuple[str, dict]] = []
+
+    def harmless_run(_cls, action, inputs):
+        invocations.append((action, dict(inputs)))
+        entered.set()
+        assert finish_worker.wait(timeout=5)
+        return {"ok": True, "summary": "backed up", "fields": {}}
+
+    monkeypatch.setattr(AdminRunner, "_run_queued_action", classmethod(harmless_run))
+    outcomes: list[int] = []
+    worker = threading.Thread(target=lambda: outcomes.append(AdminRunner.execute_job(job_id)))
+    worker.start()
+    assert entered.wait(timeout=5)
+    assert AdminRunner.execute_job(job_id) == 1
+    assert len(invocations) == 1
+    assert (
+        _answer(_envelope("backup.set", {"every": "day", "at": "02:30"}, nonce="chg-overlap"))[
+            "refused"
+        ]
+        == "busy"
+    )
+    finish_worker.set()
+    worker.join(timeout=5)
+    assert outcomes == [0] and len(invocations) == 1
+
+
+def test_job_start_binds_non_empty_admin_and_holds_change_lock_until_terminal(member, monkeypatch):
+    import subprocess as sp
+
+    from dreamference.admin.jobs import AdminJobs
+
+    (Path.home() / ".config" / "dreamference" / "node-id").write_text(f"{NODE}\n", encoding="utf-8")
+    active_units: set[str] = set()
+    unknown_units: set[str] = set()
+
+    def fake_systemctl(_cls, arguments):
+        argv = list(arguments)
+        verb, unit = argv[0], argv[-1]
+        if verb == "start":
+            active_units.add(unit)
+        elif verb == "is-active":
+            if unit in unknown_units:
+                return sp.CompletedProcess(argv, 1, "unknown\n", "")
+            state = "active" if unit in active_units else "inactive"
+            return sp.CompletedProcess(argv, 0, f"{state}\n", "")
+        return sp.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(fake_systemctl))
+    monkeypatch.setattr(
+        "dreamference.node.node_admin_hop.NodeServe.admin_executable",
+        lambda: "/opt/ragon/bin/ragon-admin",
+    )
+
+    empty_sub = _envelope("backup.now", {"nodes": [NODE]}, op="admin-job.start", nonce="adm-empty")
+    empty_sub["admin"] = {"id": "other-admin", "username": "mallory"}
+    assert _answer(empty_sub, "start")["refused"] == "changed"
+    blank_name = _envelope(
+        "backup.now", {"nodes": [NODE]}, op="admin-job.start", name="", nonce="adm-blank"
+    )
+    blank_name["admin"] = {"id": "admin-1", "username": ""}
+    assert _answer(blank_name, "start")["refused"] == "changed"
+    assert (
+        _answer(
+            _envelope("backup.now", {"nodes": [NODE]}, op="admin-action", nonce="adm-op"), "start"
+        )["refused"]
+        == "changed"
+    )
+
+    started = _answer(
+        _envelope("backup.now", {"nodes": [NODE]}, op="admin-job.start", nonce="j-start"), "start"
+    )
+    assert started["ok"] is True
+    job_id = started["job"]
+    unit = AdminJobs.unit_name(job_id)
+
+    busy_change = _answer(_envelope("backup.set", {"every": "day", "at": "02:30"}, nonce="chg-1"))
+    assert busy_change["ok"] is False and busy_change["refused"] == "busy"
+    assert "backup.now" in busy_change["summary"]
+    busy_job = _answer(
+        _envelope("backup.now", {"nodes": [NODE]}, op="admin-job.start", nonce="chg-2"), "start"
+    )
+    assert busy_job["ok"] is False and busy_job["refused"] == "busy"
+    assert _answer(_envelope("backup.destinations", {"node": NODE}, nonce="rd-1"))["ok"] is True
+    status_ans = _answer(
+        _envelope("admin-job.status", {"job": job_id}, act="admin-job.status", nonce="st-1"),
+        "status",
+        job_id,
+    )
+    assert status_ans["ok"] is True and status_ans["record"]["state"] == "queued"
+
+    unknown_units.add(unit)
+    assert (
+        _answer(_envelope("backup.set", {"every": "day", "at": "02:30"}, nonce="chg-unk"))[
+            "refused"
+        ]
+        == "busy"
+    )
+    unknown_units.clear()
+
+    _run_overlapping_worker_assertion(monkeypatch, job_id)
+    active_units.discard(unit)
+    allowed = _answer(_envelope("backup.set", {"every": "day", "at": "02:30"}, nonce="chg-after"))
+    assert allowed["ok"] is True
