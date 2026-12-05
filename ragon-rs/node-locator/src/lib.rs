@@ -876,7 +876,7 @@ fn read_command(argv: &[&str]) -> Option<String> {
 
 /// What `command` prints on success, or `None` when it cannot start, fails, or runs past
 /// `timeout` (it is killed then).
-fn output_within(mut command: Command, timeout: Duration) -> Option<String> {
+pub fn output_within(mut command: Command, timeout: Duration) -> Option<String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

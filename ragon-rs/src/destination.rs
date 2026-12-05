@@ -1,0 +1,659 @@
+//! Classify the actual destination of a gate request before opening a connection.
+//! The connector receives the same addresses that passed the VPN route check.
+
+use anyhow::{Context, Result, bail};
+use ipnet::IpNet;
+use ragon_node_locator as locator;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Network {
+    addresses: Vec<String>,
+    domain: String,
+}
+
+impl Network {
+    fn from_status(text: &str) -> Option<Self> {
+        let status: Value = serde_json::from_str(text).ok()?;
+        let mut addresses = Vec::new();
+        for key in ["netbirdIp", "netbirdIpv6"] {
+            let Some(value) = status[key].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let network = match value.parse::<IpNet>() {
+                Ok(network) => network,
+                Err(_) => {
+                    let ip = value.parse::<IpAddr>().ok()?;
+                    let interface = if_addrs::get_if_addrs()
+                        .ok()?
+                        .into_iter()
+                        .find(|i| i.ip() == ip)?;
+                    let prefix = match interface.addr {
+                        if_addrs::IfAddr::V4(a) => a.prefixlen,
+                        if_addrs::IfAddr::V6(a) => a.prefixlen,
+                    };
+                    IpNet::new(ip, prefix).ok()?
+                }
+            };
+            addresses.push(network.to_string());
+        }
+        let fqdn = status["fqdn"].as_str().unwrap_or("").trim_end_matches('.');
+        let domain = fqdn
+            .split_once('.')
+            .map(|(_, d)| d.to_ascii_lowercase())
+            .unwrap_or_default();
+        (!addresses.is_empty()).then_some(Self { addresses, domain })
+    }
+
+    fn covers_name(&self, host: &str) -> bool {
+        !self.domain.is_empty()
+            && host
+                .trim_end_matches('.')
+                .strip_suffix(&self.domain)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+    }
+
+    fn covers_address(&self, ip: IpAddr) -> Result<bool> {
+        let networks: Vec<IpNet> = self
+            .addresses
+            .iter()
+            .map(|n| n.parse())
+            .collect::<Result<_, _>>()?;
+        Self::on_network(ip, &networks, |address| {
+            let devices: Vec<_> = if_addrs::get_if_addrs()?
+                .into_iter()
+                .filter(|i| networks.iter().any(|net| net.addr() == i.ip()))
+                .collect();
+            if devices.is_empty() {
+                return Ok(false);
+            }
+            routed_by(address, &devices)
+        })
+    }
+
+    fn on_network(
+        ip: IpAddr,
+        networks: &[IpNet],
+        route: impl FnOnce(IpAddr) -> Result<bool>,
+    ) -> Result<bool> {
+        let ip = ip.to_canonical();
+        if networks.iter().any(|net| net.contains(&ip)) {
+            return Ok(true);
+        }
+        if ip.is_loopback() {
+            return Ok(false);
+        }
+        route(ip)
+    }
+
+    fn current(path: &Path) -> Result<Option<Self>> {
+        #[cfg(test)]
+        if let Some(network) = tests::FAKE_NETWORK.with(|value| value.borrow().clone()) {
+            return Self::remember_at(path, Some(network));
+        }
+        let Some(program) = netbird_program() else {
+            // An unsupported install can still own the last network. Never run a PATH lookalike.
+            if netbird_on_path() {
+                let previous = Self::recorded(&read_record(path)?)?;
+                return previous
+                    .map(Some)
+                    .context("cannot read the installed VPN's network");
+            }
+            return Ok(None);
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(["status", "--json"]);
+        let live = locator::output_within(command, std::time::Duration::from_secs(2))
+            .and_then(|s| Self::from_status(&s));
+        Self::remember_at(path, live)
+    }
+
+    fn recorded(record: &Value) -> Result<Option<Self>> {
+        let Some(value) = record.get("netbird_network") else {
+            return Ok(None);
+        };
+        let networks = value.as_str().context("invalid saved VPN network")?;
+        let addresses = networks
+            .split_whitespace()
+            .map(|n| n.parse::<IpNet>().map(|n| n.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(Self {
+            addresses,
+            domain: record["netbird_domain"].as_str().unwrap_or("").to_string(),
+        }))
+    }
+
+    fn remember_at(path: &Path, live: Option<Self>) -> Result<Option<Self>> {
+        let stored = read_record(path)?;
+        if let Some(network) = live {
+            if Self::recorded(&stored)?.as_ref() != Some(&network) {
+                update_record(path, |record| {
+                    record["netbird_network"] = Value::String(network.addresses.join(" "));
+                    record["netbird_domain"] = Value::String(network.domain.clone());
+                    Ok(())
+                })?;
+            }
+            Ok(Some(network))
+        } else {
+            Self::recorded(&stored)
+        }
+    }
+}
+
+fn netbird_program() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates = {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
+        };
+        let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+                KEY_READ | KEY_WOW64_64KEY,
+            )
+            .ok()?;
+        let root = PathBuf::from(
+            key.get_value::<std::ffi::OsString, _>("ProgramFilesDir")
+                .ok()?,
+        );
+        [
+            root.join("Ragon/NetBird/netbird.exe"),
+            root.join("NetBird/netbird.exe"),
+        ]
+    };
+    #[cfg(not(windows))]
+    let candidates = [
+        "/usr/local/bin/netbird",
+        "/usr/bin/netbird",
+        #[cfg(target_os = "macos")]
+        "/Applications/NetBird.app/Contents/MacOS/netbird",
+    ]
+    .map(PathBuf::from);
+    candidates.into_iter().find(|file| file.is_file())
+}
+
+fn netbird_on_path() -> bool {
+    let binary = if cfg!(windows) {
+        "netbird.exe"
+    } else {
+        "netbird"
+    };
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|folder| folder.join(binary).is_file())
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn routed_by(ip: IpAddr, devices: &[if_addrs::Interface]) -> Result<bool> {
+    use std::{process::Command, time::Duration};
+    #[cfg(target_os = "linux")]
+    let command = {
+        let mut command = Command::new(if Path::new("/usr/sbin/ip").is_file() {
+            "/usr/sbin/ip"
+        } else {
+            "/sbin/ip"
+        });
+        command.args(["-j", "route", "get", &ip.to_string()]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let command = {
+        let mut command = Command::new("/sbin/route");
+        command.args([
+            "-n",
+            "get",
+            if ip.is_ipv6() { "-inet6" } else { "-inet" },
+            &ip.to_string(),
+        ]);
+        command
+    };
+    let text = locator::output_within(command, Duration::from_secs(2))
+        .context("cannot determine the route to the node")?;
+    #[cfg(target_os = "linux")]
+    let route: Value = serde_json::from_str(&text)?;
+    #[cfg(target_os = "linux")]
+    let device = route[0]["dev"].as_str();
+    #[cfg(target_os = "macos")]
+    let device = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("interface:").map(str::trim));
+    let name = device.context("the route to the node has no interface")?;
+    Ok(devices.iter().any(|i| i.name == name))
+}
+
+#[cfg(windows)]
+fn routed_by(ip: IpAddr, devices: &[if_addrs::Interface]) -> Result<bool> {
+    use std::mem::MaybeUninit;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestRoute2, MIB_IPFORWARD_ROW2};
+    use windows_sys::Win32::Networking::WinSock::SOCKADDR_INET;
+    let address = socket2::SockAddr::from(SocketAddr::new(ip, 0));
+    let mut row = MaybeUninit::<MIB_IPFORWARD_ROW2>::uninit();
+    let mut source = MaybeUninit::<SOCKADDR_INET>::uninit();
+    // The address is a fully initialized sockaddr of the selected family; both outputs live
+    // through the call and are read only after the IP Helper reports success.
+    let status = unsafe {
+        GetBestRoute2(
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            address.as_ptr().cast(),
+            0,
+            row.as_mut_ptr(),
+            source.as_mut_ptr(),
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32).into());
+    }
+    let index = unsafe { row.assume_init() }.InterfaceIndex;
+    Ok(devices.iter().any(|i| i.index == Some(index)))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn routed_by(_: IpAddr, _: &[if_addrs::Interface]) -> Result<bool> {
+    bail!("cannot determine the route to the node on this platform")
+}
+
+fn read_record(path: &Path) -> io::Result<Value> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(e),
+    }
+}
+
+// Both the remembered node and the VPN snapshot live in node.json. Serialize their updates so
+// a late status read cannot resurrect a previous node or discard a concurrently learned network.
+pub(crate) fn update_record(
+    path: &Path,
+    update: impl FnOnce(&mut Value) -> io::Result<()>,
+) -> io::Result<()> {
+    let _lock = crate::node::node_file_lock(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    let mut record = read_record(path)?;
+    if !record.is_object() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid node record",
+        ));
+    }
+    update(&mut record)?;
+    if record.is_null() {
+        return fs::remove_file(path);
+    }
+    let staging = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&staging, serde_json::to_vec_pretty(&record)?)?;
+    fs::rename(&staging, path).inspect_err(|_| {
+        let _ = fs::remove_file(&staging);
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CheckedRoute(Option<(String, Vec<SocketAddr>)>);
+
+impl CheckedRoute {
+    pub(crate) fn apply(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        match &self.0 {
+            Some((name, addresses)) => bind(
+                builder
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none()),
+                name,
+                addresses,
+            ),
+            None => builder,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Destination {
+    Direct(CheckedRoute),
+    Overlay(Vec<SocketAddr>),
+}
+
+static DIRECT: AddressBook = Mutex::new(BTreeMap::new());
+
+pub(crate) fn reset() {
+    // Clients constructed during a new selection must not fall back to DNS for a formerly
+    // checked name. A new successful check replaces the empty resolution.
+    for entry in DIRECT.lock().expect("destination bindings").values_mut() {
+        entry.clear();
+    }
+}
+
+fn bind(
+    builder: reqwest::ClientBuilder,
+    name: &str,
+    addresses: &[SocketAddr],
+) -> reqwest::ClientBuilder {
+    let dns: Vec<_> = addresses
+        .iter()
+        .map(|a| SocketAddr::new(a.ip(), 0))
+        .collect();
+    builder.resolve_to_addrs(name, &dns)
+}
+
+pub(crate) fn apply(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    for (name, addresses) in DIRECT.lock().expect("destination bindings").iter() {
+        builder = bind(builder, name, addresses);
+    }
+    builder
+}
+
+pub(crate) fn inspect(url: &str, home: &Path) -> Result<Destination> {
+    if crate::proxy::is_overlay_host(url) {
+        return Ok(Destination::Overlay(Vec::new()));
+    }
+    let url = reqwest::Url::parse(url)?;
+    let host = url
+        .host_str()
+        .context("missing node host")?
+        .trim_matches(['[', ']']);
+    let port = url.port_or_known_default().context("missing node port")?;
+    if host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+    {
+        return Ok(Destination::Direct(CheckedRoute::default()));
+    }
+    let Some(network) = Network::current(&home.join(locator::NODE_FILE))? else {
+        DIRECT.lock().expect("destination bindings").remove(host);
+        return Ok(Destination::Direct(CheckedRoute::default()));
+    };
+    if network.covers_name(host) {
+        return Ok(Destination::Overlay(Vec::new()));
+    }
+    let destination = check_addresses(&DIRECT, host, port, resolve, |ip| {
+        network.covers_address(ip)
+    })?;
+    codex_http_client::ragon_set_routes(apply);
+    Ok(destination)
+}
+
+fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
+    #[cfg(test)]
+    if let Some(ip) = tests::FAKE_ADDRESS.with(std::cell::Cell::get) {
+        return vec![SocketAddr::new(ip, port)];
+    }
+    crate::auth::system_resolver(host, port)
+}
+
+type AddressBook = Mutex<BTreeMap<String, Vec<SocketAddr>>>;
+
+fn check_addresses(
+    book: &AddressBook,
+    host: &str,
+    port: u16,
+    resolve: impl FnOnce(&str, u16) -> Vec<SocketAddr>,
+    routed: impl Fn(IpAddr) -> Result<bool>,
+) -> Result<Destination> {
+    let mut bindings = book.lock().expect("destination bindings");
+    let addresses: Vec<_> = match bindings.get(host) {
+        Some(checked) if !checked.is_empty() => checked
+            .iter()
+            .map(|a| SocketAddr::new(a.ip(), port))
+            .collect(),
+        _ => resolve(host, port),
+    };
+    if addresses.is_empty() {
+        bail!("the node's address could not be resolved");
+    }
+    let mut overlay = Vec::new();
+    for address in &addresses {
+        if routed(address.ip())? {
+            overlay.push(*address);
+        }
+    }
+    if !overlay.is_empty() {
+        bindings.insert(host.to_owned(), Vec::new());
+        return Ok(Destination::Overlay(overlay));
+    }
+    bindings.insert(host.to_owned(), addresses.clone());
+    Ok(Destination::Direct(CheckedRoute(Some((
+        host.to_owned(),
+        addresses,
+    )))))
+}
+
+pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
+    if crate::proxy::overlay_binding().is_some_and(|b| b.covers(url)) {
+        return Ok(CheckedRoute::default());
+    }
+    match inspect(url, home)? {
+        Destination::Direct(route) => Ok(route),
+        Destination::Overlay(_) => bail!("{}", crate::auth::NO_PIN_OVERLAY),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    thread_local! {
+        pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
+        pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
+    }
+
+    // Each entry point runs in a fresh process with a private home and a synthetic NetBird view.
+    #[test]
+    fn unpinned_vpn_addresses_are_refused_from_each_host_source() {
+        const DRIVER: &str = "RAGON_TEST_VPN_SOURCE";
+        const NAME: &str = "node-address.invalid";
+        if let Ok(source) = std::env::var(DRIVER) {
+            let home = locator::codex_home().unwrap();
+            let port: u16 = std::env::var("RAGON_TEST_LISTENER_PORT")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let ip = Ipv4Addr::LOCALHOST;
+            let host = format!("http://{NAME}:{port}");
+            let state = Network {
+                addresses: vec![format!("{ip}/32")],
+                domain: "vpn.invalid".into(),
+            };
+            FAKE_NETWORK.with(|slot| *slot.borrow_mut() = Some(state));
+            FAKE_ADDRESS.with(|slot| slot.set(Some(ip.into())));
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                if source == "typed" {
+                    assert_eq!(
+                        crate::node::run_cli(&[
+                            "use".into(),
+                            format!("{NAME}:{port}"),
+                            "--yes".into()
+                        ])
+                        .await,
+                        1
+                    );
+                    assert!(locator::remembered_at(&home.join(locator::NODE_FILE)).is_none());
+                } else {
+                    let err = crate::node::resolve_host(false).await.unwrap_err();
+                    assert!(
+                        err.to_string().contains(crate::auth::NO_PIN_OVERLAY),
+                        "{err}"
+                    );
+                }
+                let err = crate::auth::secure_gate(&host, &home, "", "")
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains(crate::auth::NO_PIN_OVERLAY));
+                assert!(!crate::auth::pin::path(&home, "fixture").exists());
+            });
+            return;
+        }
+        for source in ["environment", "config", "remembered", "typed"] {
+            let sentinel = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            sentinel.set_nonblocking(true).unwrap();
+            let port = sentinel.local_addr().unwrap().port();
+            let host = format!("http://{NAME}:{port}");
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let config = home.join("config.toml");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "destination::tests::unpinned_vpn_addresses_are_refused_from_each_host_source",
+                    "--nocapture",
+                ])
+                .current_dir(home)
+                .env(DRIVER, source)
+                .env("RAGON_TEST_LISTENER_PORT", port.to_string())
+                .env("HOME", home)
+                .env("USERPROFILE", home)
+                .env("ProgramData", home)
+                .env("CODEX_HOME", home)
+                .env("DREAMFERENCE_CONFIG_PATH", &config)
+                .env_remove("DREAMFERENCE_VLLM_HOST")
+                .env_remove(locator::PIN_ENV);
+            match source {
+                "environment" => {
+                    child.env("DREAMFERENCE_VLLM_HOST", &host);
+                }
+                "config" => {
+                    fs::write(&config, format!("vllm_host = \"{host}\"\n")).unwrap();
+                }
+                "remembered" => {
+                    fs::write(
+                        home.join(locator::NODE_FILE),
+                        serde_json::json!({"address": NAME, "model_port": port}).to_string(),
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+            let out = child.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{source}: {} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if source == "typed" {
+                assert!(String::from_utf8_lossy(&out.stderr).contains(crate::auth::NO_PIN_OVERLAY));
+            }
+            assert_eq!(
+                sentinel.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock,
+                "{source} connected to an unpinned node"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_reported_prefix_and_routes_through_its_interface_count() {
+        let local = Ipv4Addr::new(100, 96, 7, 1);
+        let peer = Ipv4Addr::new(100, 96, 8, 1);
+        let other_vpn = Ipv4Addr::new(100, 97, 8, 1);
+        let routed = Ipv4Addr::new(192, 0, 2, 1);
+        let networks = [IpNet::new(local.into(), 16).unwrap()];
+        for (ip, expected) in [(peer, true), (other_vpn, false), (routed, true)] {
+            let route = |addr: IpAddr| Ok(addr == IpAddr::V4(routed));
+            assert_eq!(
+                Network::on_network(ip.into(), &networks, route).unwrap(),
+                expected
+            );
+            assert_eq!(
+                Network::on_network(ip.to_ipv6_mapped().into(), &networks, route).unwrap(),
+                expected
+            );
+        }
+        assert!(
+            Network::on_network(other_vpn.into(), &networks, |_| bail!("route unavailable"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unreadable_status_reuses_the_recorded_network_without_changing_the_node() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(locator::NODE_FILE);
+        let local = Ipv4Addr::new(100, 96, 7, 1);
+        fs::write(
+            &path,
+            serde_json::json!({"address": "test.invalid", "node": "chosen"}).to_string(),
+        )
+        .unwrap();
+        let state = Network::from_status(
+            &serde_json::json!({
+                "netbirdIp": format!("{local}/16"), "fqdn": "peer.overlay.invalid"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(state.covers_name("alias.overlay.invalid."));
+        assert!(!state.covers_name("alias.otheroverlay.invalid"));
+        Network::remember_at(&path, Some(state.clone())).unwrap();
+        assert_eq!(Network::remember_at(&path, None).unwrap(), Some(state));
+        assert_eq!(locator::remembered_at(&path).unwrap().node, "chosen");
+    }
+
+    #[tokio::test]
+    async fn the_http_client_uses_only_the_checked_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let name = "checked-destination.invalid";
+        let book = Mutex::default();
+        let first = check_addresses(
+            &book,
+            name,
+            address.port(),
+            |_, _| vec![address],
+            |_| Ok(false),
+        )
+        .unwrap();
+        let Destination::Direct(route) = first else {
+            panic!("direct route expected")
+        };
+        let next = check_addresses(
+            &book,
+            name,
+            address.port(),
+            |_, _| panic!("second DNS lookup"),
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert!(matches!(next, Destination::Direct(_)));
+        let accept = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = peer.read(&mut request).await.unwrap();
+            peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let client = route.apply(reqwest::Client::builder()).build().unwrap();
+        let response = client
+            .get(format!("http://{name}:{}", address.port()))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        accept.await.unwrap();
+        let refused = check_addresses(
+            &book,
+            name,
+            address.port(),
+            |_, _| panic!("second DNS lookup"),
+            |_| Ok(true),
+        )
+        .unwrap();
+        assert!(matches!(refused, Destination::Overlay(_)));
+        assert!(book.lock().unwrap()[name].is_empty());
+    }
+}
