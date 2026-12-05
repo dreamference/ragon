@@ -79,6 +79,7 @@ READ_RISK: Final[str] = "read"
 OP_SHOW: Final[str] = "show"
 OP_JOB_START: Final[str] = "job.start"
 OP_JOB_RECEIPT: Final[str] = "job.receipt"
+OP_JOB_RESERVE: Final[str] = "job.reserve"
 OP_JOB_LIST: Final[str] = "job.list"
 OP_JOB_STATUS: Final[str] = "job.status"
 OP_JOB_CANCEL: Final[str] = "job.cancel"
@@ -89,6 +90,7 @@ JOB_OPS: Final[frozenset[str]] = frozenset(
     {
         OP_JOB_START,
         OP_JOB_RECEIPT,
+        OP_JOB_RESERVE,
         OP_JOB_LIST,
         OP_JOB_STATUS,
         OP_JOB_CANCEL,
@@ -693,6 +695,8 @@ class AdminRunner:
             return cls._job_start(request, platform=platform, airgapped=airgapped, lists=lists)
         if op == OP_JOB_RECEIPT:
             return cls._local_receipt(request)
+        if op == OP_JOB_RESERVE:
+            return cls._local_receipt(request, reserve=True)
         if op in (OP_JOB_STATUS, OP_JOB_LOG, OP_JOB_CANCEL):
             route = cls._job_route(request.get("job"), request.get("owner"))
             if route is not None:
@@ -832,7 +836,8 @@ class AdminRunner:
         if not cls._valid_request_key(request_key):
             return cls._refused(cls._text("bad_request"), refused="request")
         with AdminJobs.request_receipts() as db:
-            previous = cls._read_receipt(db, request_key, node)
+            # A request reserved for (or bound to) a member, or to another action, starts nothing.
+            previous = cls._read_receipt(db, request_key, node, job_request["action"])
             if previous is not None:
                 return previous
 
@@ -858,40 +863,54 @@ class AdminRunner:
         return isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key) is not None
 
     @classmethod
-    def _read_receipt(cls, db: sqlite3.Connection, key: object, node: str) -> dict[str, Any] | None:
-        """The receipt hit for `node`: `ok`, `job`, `node` and `action`, never a record.
+    def _read_receipt(
+        cls, db: sqlite3.Connection, key: str, node: str, action: str, *, reserve: bool = False
+    ) -> dict[str, Any] | None:
+        """The receipt hit for `node` and `action`: `ok`, `job`, `node` and `action`, never a record.
+
+        Args:
+            db: The open receipt store.
+            key: The request key.
+            node: The node the request goes to.
+            action: The action it runs.
+            reserve: Commit the request's destination when it has none (before a member hop).
 
         Raises:
-            ValueError: When the request is bound to another node, or the index names another
-                owner for the job.
+            ValueError: When the request is bound or reserved to another node or action, or the
+                index names another owner for the job.
         """
-        if not cls._valid_request_key(key):
-            return None
-        found = AdminJobs.receipt(db, key)
+        claim = AdminJobs.reserve if reserve else AdminJobs.check_request
+        found = claim(db, key, node, action)
         if found is None:
             return None
-        if found["node"] != node:
-            raise ValueError("request bound to another node")
         owner = AdminJobs.job_owner(found["job"], AdminJobs.index_entries(strict=True))
         if owner is not None and owner != node:
             raise ValueError("ambiguous job receipt")
         return {"ok": True, "job": found["job"], "node": node, "action": found["action"]}
 
     @classmethod
-    def _local_receipt(cls, request: Mapping[str, Any]) -> dict[str, Any]:
-        """`job.receipt`: the job a request started, on this node or bound to a member here."""
-        key, node = request.get("requestKey"), request.get("node")
+    def _local_receipt(cls, request: Mapping[str, Any], *, reserve: bool = False) -> dict[str, Any]:
+        """`job.receipt` and `job.reserve`: the job a request started here or bound to a member.
+
+        A request with no job yet answers `{"ok": true, "node": <node>, "job": null}`. With
+        `reserve` (`job.reserve`, before a member hop) the request's node and action are
+        committed first, so a retry of it can never go anywhere else.
+        """
+        key, node, action = request.get("requestKey"), request.get("node"), request.get("action")
         if (
             not cls._valid_request_key(key)
             or not isinstance(node, str)
             or not NODE_ID.fullmatch(node)
+            or not isinstance(action, str)
+            or not action
         ):
             return cls._refused(cls._text("bad_request"), refused="request")
         try:
             with AdminJobs.request_receipts() as db:
-                return cls._read_receipt(db, key, node) or {"ok": True, "job": None}
+                found = cls._read_receipt(db, key, node, action, reserve=reserve)
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+        return found or {"ok": True, "node": node, "job": None}
 
     @classmethod
     def _job_list(cls, node: object) -> dict[str, Any]:
@@ -1014,15 +1033,15 @@ class AdminRunner:
         """Binds a member start's index entry and its request's receipt in one claim.
 
         Raises:
-            ValueError: When the request is bound to another job (nothing changes then).
+            ValueError: When the request is bound to another node, job or action, or reserved
+                for another node or action: checked whole before the index changes, so nothing
+                changes then.
         """
+        node, job, action = record.get("node"), record.get("id"), record.get("action")
+        if not (isinstance(node, str) and isinstance(job, str) and isinstance(action, str)):
+            raise ValueError("incomplete job binding")
         with AdminJobs.request_receipts() as db:
-            bound = AdminJobs.receipt(db, request_key)
-            if bound is not None and (bound["node"], bound["job"]) != (
-                record.get("node"),
-                record.get("id"),
-            ):
-                raise ValueError("request bound to another job")
+            AdminJobs.check_request(db, request_key, node, action, job)
             entry = AdminJobs.index_record(record, keep=True)
             AdminJobs.bind_receipt(db, request_key, entry)
         return entry
@@ -1251,10 +1270,13 @@ class AdminRunner:
         hidden = [*secrets, *[t for v in registered for t in AdminJobs.secret_texts(v)]]
         log = cls._clean(text, hidden)
         summary = summary or (log[-1][:200] if log and ok else cls._text("done") if ok else "")
+        # Fields are cached with the answer once `once` is gone, so every value registered
+        # during the call is hidden in them too, by type, as a queued job's result is.
+        typed = {str(number): value for number, value in enumerate(registered)}
         return {
             "ok": ok,
             "summary": cls._scrub(summary, hidden),
-            "fields": result.get("fields", {}) if ok else {},
+            "fields": AdminJobs.scrub(result.get("fields", {}), typed) if ok else {},
             "log": log,
             "once": dict(bag) if ok else {},
         }

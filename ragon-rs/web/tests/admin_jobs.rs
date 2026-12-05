@@ -299,6 +299,23 @@ fn run_body(node: &str, action: &str, inputs: Value, nonce: u32) -> Value {
     json!({ "node": node, "action": action, "inputs": inputs, "nonce": uuid(nonce) })
 }
 
+/// Python for the fake helpers: `vec_reply(name, node=..., job=..., action=...)` prints a reply of
+/// `vectors/admin-job-receipts.json` verbatim, only its node, job or action swapped for the
+/// request's. tests/test_admin_exec.py checks the real helper answers every step exactly so.
+fn receipt_replies() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/admin-job-receipts.json");
+    format!(
+        r#"
+VEC = json.loads(open({path:?}).read())
+def vec_reply(name, **subs):
+    text = json.dumps(next(s["reply"] for s in VEC["steps"] if s["name"] == name))
+    for field, value in subs.items():
+        text = text.replace(json.dumps(VEC[field]), json.dumps(value))
+    return text
+"#
+    )
+}
+
 fn runs(env: &Env) -> usize {
     env.runs.lock().unwrap().len()
 }
@@ -836,6 +853,7 @@ from pathlib import Path
 store = Path({store:?})
 calls = Path({calls:?})
 req = json.loads(sys.stdin.read())
+{replies}
 with calls.open("a") as fh:
     fh.write(json.dumps({{"argv": sys.argv[1:], "op": req.get("op"), "action": req.get("action")}}) + "\n")
 
@@ -889,7 +907,7 @@ if op == "job.start":
     save_idx(items)
     shown = dict(rec)
     shown["result"] = {{"ok": True, "summary": "running"}}
-    (store / req["requestKey"]).write_text(jid)
+    (store / req["requestKey"]).write_text(json.dumps([jid, req["action"]]))
     if n == 1:
         sys.exit(1)
     if conflict == "record":
@@ -899,7 +917,14 @@ if op == "job.start":
     print(json.dumps({{"ok": True, "job": jid, "node": req["node"], "record": shown}}))
 elif op == "job.receipt":
     receipt = store / req["requestKey"]
-    print(json.dumps({{"ok": True, "node": req["node"], "job": receipt.read_text() if receipt.exists() else None}}))
+    if not receipt.exists():
+        print(vec_reply("receipt-miss", node=req["node"]))
+    else:
+        jid, act = json.loads(receipt.read_text())
+        if act != req.get("action"):
+            print(vec_reply("receipt-hit-other-action"))
+        else:
+            print(vec_reply("receipt-hit", node=req["node"], job=jid, action=act))
 elif op == "job.status":
     p = store / f"{{req['job']}}.json"
     if not p.exists():
@@ -944,6 +969,7 @@ else:
             store = store,
             calls = calls_file,
             n3 = N3,
+            replies = receipt_replies(),
         ),
     )
     .unwrap();
@@ -1109,6 +1135,12 @@ async fn production_member_job_hop_tracks_signed_status_spoof_rejection_and_term
         json!({ "node": N2, "name": "Member", "user": "sample" }).to_string(),
     )
     .unwrap();
+    // A second member: a retry may name it (or the primary) while the first attempt's outcome is unknown.
+    std::fs::write(
+        config.join(format!("nodes/{N3}.json")),
+        json!({ "node": N3, "name": "Other", "user": "sample" }).to_string(),
+    )
+    .unwrap();
 
     let ssh = bin.join("fixture-ssh");
     let admin = bin.join("ragon-admin");
@@ -1124,6 +1156,7 @@ from pathlib import Path
 store = Path({store:?})
 idx_path = store / "index.json"
 req = json.loads(sys.stdin.read())
+{replies}
 if sys.argv[1:] == ["node", "admin-hop"]:
     if req.get("op") == "resolve" and req.get("node") == {n2:?}:
         mode = (store / "mode").read_text().strip()
@@ -1139,20 +1172,26 @@ if sys.argv[1:] == ["admin-exec"]:
     op = req.get("op")
     receipts_path = store / "primary-receipts.json"
     receipts = json.loads(receipts_path.read_text()) if receipts_path.exists() else {{}}
+    mode = (store / "mode").read_text().strip()
+    key = req.get("requestKey")
+    bound = receipts.get(key) if key is not None else None
     if op == "job.index":
-        if (store / "mode").read_text().strip() == "index-failure":
+        if mode == "index-failure":
             print(json.dumps({{"ok": False}}))
             sys.exit(0)
         rec = req["record"]
         proj = {{k: rec.get(k) for k in ("id", "node", "action", "admin", "started", "ended", "state")}}
-        key = req.get("requestKey")
         if key is not None:
-            if receipts.get(key, [proj["node"], proj["id"]]) != [proj["node"], proj["id"]]:
-                print(json.dumps({{"ok": False}}))
+            # The whole tuple is checked before the index changes.
+            if bound and ((bound["node"], bound["action"]) != (proj["node"], proj["action"]) or bound["job"] not in (None, proj["id"])):
+                print(vec_reply("bind-other-action"))
                 sys.exit(0)
-            receipts[key] = [proj["node"], proj["id"]]
-            receipts_path.write_text(json.dumps(receipts))
             old = next((i for i in items if (i["node"], i["id"]) == (proj["node"], proj["id"])), None)
+            if old is not None and old["action"] != proj["action"]:
+                print(vec_reply("bind-other-action"))
+                sys.exit(0)
+            receipts[key] = {{"node": proj["node"], "job": proj["id"], "action": proj["action"]}}
+            receipts_path.write_text(json.dumps(receipts))
             if old is not None:
                 print(json.dumps({{"ok": True, "entry": old}}))
                 sys.exit(0)
@@ -1160,12 +1199,24 @@ if sys.argv[1:] == ["admin-exec"]:
         items.insert(0, proj)
         idx_path.write_text(json.dumps(items))
         print(json.dumps({{"ok": True, "entry": proj}}))
-    elif op == "job.receipt":
-        bound = receipts.get(req["requestKey"])
-        if (store / "mode").read_text().strip() == "receipts-refused" or (bound and bound[0] != req["node"]):
-            print(json.dumps({{"ok": False, "refused": "ownership", "summary": "No."}}))
+    elif op in ("job.receipt", "job.reserve"):
+        if mode == "receipts-refused" or (bound and (bound["node"], bound["action"]) != (req["node"], req.get("action"))):
+            print(vec_reply("reserve-other-node"))
+        elif bound and bound["job"]:
+            print(vec_reply("receipt-hit", node=req["node"], job=bound["job"], action=bound["action"]))
+        else:
+            if op == "job.reserve" and not bound:
+                receipts[key] = {{"node": req["node"], "job": None, "action": req["action"]}}
+                receipts_path.write_text(json.dumps(receipts))
+            print(vec_reply("receipt-miss", node=req["node"]))
+    elif op == "job.start":
+        # A primary-local start of a request reserved for a member starts nothing.
+        if bound and (bound["node"], bound["action"]) != (req["node"], req["action"]):
+            print(vec_reply("start-primary"))
             sys.exit(0)
-        print(json.dumps({{"ok": True, "node": req["node"], "job": bound[1] if bound else None}}))
+        with (store / "local-starts.log").open("a") as starts:
+            starts.write(req["action"] + "\n")
+        sys.exit(1)
     elif op == "job.unknown":
         for i in items:
             if i["node"] == req["node"] and i["state"] in ("queued", "running"):
@@ -1196,6 +1247,7 @@ sys.exit(1)
             ssh = ssh.display().to_string(),
             n1 = N1,
             n2 = N2,
+            replies = receipt_replies(),
         ),
     )
     .unwrap();
@@ -1286,17 +1338,28 @@ else:
         std::fs::read_to_string(store.join("member-starts.json")).map_or_else(|_| vec![], |text| serde_json::from_str(&text).unwrap())
     };
     let member_calls = || std::fs::read_to_string(store.join("member-calls.log")).unwrap_or_default().lines().count();
-    // The member started the unit, then its reply was lost.
+    // The first start on an empty store: the helper's real miss (`job: null` with the node) lets
+    // the hop through. The member started the unit, then its reply was lost.
     std::fs::write(&mode_file, "lost-ack").unwrap();
     let lost = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!(lost.0, StatusCode::BAD_GATEWAY, "{}", lost.1);
     assert!(json_of(&lost.1).get("job").is_none());
     assert!(lock_of(&env, N2).await.is_null());
+    assert_eq!((member_calls(), member_starts()), (1, vec!["abcdef0123456789".to_string()]));
+    // While the outcome is unknown, the same request can go nowhere else: not to another member,
+    // not to the primary, not as another action. Nothing is sent and nothing starts.
+    retargeted_retries_start_nothing(&env, &store, "lost reply").await;
     // The retry finds the member's job, but the primary cannot write its index.
     std::fs::write(&mode_file, "index-failure").unwrap();
     let failed = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
     assert_eq!(failed.0, StatusCode::BAD_GATEWAY);
     assert!(json_of(&failed.1).get("job").is_none());
+    assert_eq!(member_starts(), ["abcdef0123456789"]);
+    retargeted_retries_start_nothing(&env, &store, "failed index write").await;
+    // A restarted `ragon web` holds no claim in memory: the primary's store still refuses.
+    let ambiguous = crate::env("prod-member-ambiguous", true, &[]).await;
+    ragon_web_server::admin::runtime::install(&ambiguous.server, &home);
+    retargeted_retries_start_nothing(&ambiguous, &store, "restart").await;
     // The next retry binds it: the first job, no second start.
     std::fs::write(&mode_file, "running").unwrap();
     let (status, started_raw) = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
@@ -1306,6 +1369,8 @@ else:
     assert_eq!(member_starts(), [job_id.clone()]);
     let index: Value = serde_json::from_str(&std::fs::read_to_string(store.join("index.json")).unwrap()).unwrap();
     assert_eq!((index[0]["node"].as_str(), index[0]["id"].as_str()), (Some(N2), Some(job_id.as_str())));
+    let receipts: Value = serde_json::from_str(&std::fs::read_to_string(store.join("primary-receipts.json")).unwrap()).unwrap();
+    assert_eq!(receipts.as_object().unwrap().values().collect::<Vec<_>>(), [&json!({ "node": N2, "job": job_id, "action": "server.stop" })]);
     // Each envelope kept its own single-use nonce.
     let nonces: std::collections::HashSet<String> = std::fs::read_to_string(store.join("member-calls.log")).unwrap()
         .lines().map(|line| serde_json::from_str::<Value>(line).unwrap()[1].as_str().unwrap().to_owned()).collect();
@@ -1376,4 +1441,37 @@ else:
     let (_, pruned) = send(&env, &Spec::get("jobs")).await;
     assert_eq!(json_of(&pruned)["jobs"], json!([]));
     assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::NOT_FOUND);
+    // The primary's receipt outlives the pruned entry: a replay of the request (after a restart)
+    // answers the first job before any step-up and binds its entry again, so lookups find it.
+    let replayed = crate::env("prod-member-pruned-replay", true, &[]).await;
+    ragon_web_server::admin::runtime::install(&replayed.server, &home);
+    let calls_before = member_calls();
+    let replay = send(&replayed, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())), "{}", replay.1);
+    assert_eq!(member_calls(), calls_before);
+    let index: Value = serde_json::from_str(&std::fs::read_to_string(store.join("index.json")).unwrap()).unwrap();
+    assert_eq!((index[0]["node"].as_str(), index[0]["id"].as_str(), index[0]["action"].as_str()), (Some(N2), Some(job_id.as_str()), Some("server.stop")));
+    let (found, found_raw) = send(&replayed, &Spec::get(&format!("job?job={job_id}"))).await;
+    assert_eq!(found, StatusCode::OK, "{found_raw}");
+    assert_eq!(json_of(&found_raw)["job"]["id"], job_id.as_str());
+    assert_eq!(member_starts(), [job_id.clone()]);
+}
+
+/// Retries of nonce 8 (first sent to N2 as `server.stop`, its outcome unknown) aimed at another
+/// member, at the primary or at another action: each refused by the primary's reservation before
+/// anything is sent or started, and none takes or keeps a lock.
+async fn retargeted_retries_start_nothing(env: &Env, store: &std::path::Path, window: &str) {
+    let calls = || std::fs::read_to_string(store.join("member-calls.log")).unwrap_or_default().lines().count();
+    let before = calls();
+    let adapter = json!({ "repo": "sample-org/sample-adapter", "thirdParty": false });
+    for (node, action, inputs) in [(N3, "server.stop", json!({})), (N1, "server.stop", json!({})), (N2, "adapter.install", adapter)] {
+        let (status, body) = send(env, &Spec::post("run", run_body(node, action, inputs, 8))).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{window}: {node} {action}: {body}");
+        assert!(json_of(&body).get("job").is_none(), "{window}: {body}");
+        assert!(lock_of(env, node).await.is_null(), "{window}: {node}");
+    }
+    assert_eq!(calls(), before, "{window}: nothing reaches a member");
+    assert!(!store.join("local-starts.log").exists(), "{window}: nothing starts on the primary");
+    let starts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(store.join("member-starts.json")).unwrap()).unwrap();
+    assert_eq!(starts, ["abcdef0123456789"], "{window}");
 }

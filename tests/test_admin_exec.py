@@ -1085,7 +1085,7 @@ def test_member_start_binding_is_idempotent_and_answers_its_receipt(monkeypatch)
     }
     bind = {"op": "job.index", "record": entry, "requestKey": key}
     assert _exec_json(bind)["entry"]["state"] == "queued"
-    receipt = {"op": "job.receipt", "node": member, "requestKey": key}
+    receipt = {"op": "job.receipt", "node": member, "action": "server.stop", "requestKey": key}
     assert _exec_json(receipt) == {"ok": True, "job": job, "node": member, "action": "server.stop"}
     # A status read settles the entry; a recovered start keeps it and never turns it back.
     AdminJobs.index_record({**entry, "state": "done", "ended": "2026-12-05T00:01:00Z"})
@@ -1118,3 +1118,191 @@ def test_a_hidden_boolean_input_never_rewrites_a_failed_result(monkeypatch):
     ended = AdminJobs.read(record["id"])
     assert ended["state"] == "failed"
     assert ended["result"] == {"ok": False, "flag": "<secret>"}
+
+
+# ---- review-3 of A19/A4: the receipt contract, destination reservations, keys and inline fields --
+
+RECEIPTS_VECTOR = (
+    Path(__file__).resolve().parents[1] / "ragon-rs" / "web" / "vectors" / "admin-job-receipts.json"
+)
+
+
+def test_the_real_helper_answers_every_receipt_step_web_reads(monkeypatch):
+    """The real helper's replies, step by step, are the ones Web's fixtures print verbatim."""
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    vector = json.loads(RECEIPTS_VECTOR.read_text())
+    assert vector["primary"] == node
+    for step in vector["steps"]:
+        assert _exec_json(step["request"]) == step["reply"], step["name"]
+    # A primary start refused for a request reserved for a member creates no record, no unit.
+    assert AdminJobs.records() == []
+    assert not any(args[0] == "start" for args in calls)
+    assert [(item["node"], item["id"]) for item in AdminJobs.index_entries()] == [
+        (vector["node"], vector["job"])
+    ]
+
+
+def test_a_reservation_survives_a_failed_bind_and_only_the_receipt_replaces_it(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    member, other, key = (
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+        "b" * 64,
+    )
+    reserve = {"op": "job.reserve", "node": member, "action": "server.stop", "requestKey": key}
+    assert _exec_json(reserve) == {"ok": True, "node": member, "job": None}
+    entry = {"id": "abcdef0123456789", "node": member, "action": "server.stop", "state": "queued"}
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    original = AdminJobs.__dict__["index_record"]
+    monkeypatch.setattr(AdminJobs, "index_record", classmethod(broken))
+    assert _exec_json({"op": "job.index", "record": entry, "requestKey": key})["ok"] is False
+    monkeypatch.setattr(AdminJobs, "index_record", original)
+    # The failed write rolled nothing back that the reservation holds: the destination stands.
+    with AdminJobs.request_receipts() as db:
+        assert AdminJobs.reservation(db, key) == {"node": member, "action": "server.stop"}
+        assert AdminJobs.receipt(db, key) is None
+    assert _exec_json({**reserve, "node": other})["refused"] == "ownership"
+    assert _exec_json({"op": "job.index", "record": entry, "requestKey": key})["ok"] is True
+    with AdminJobs.request_receipts() as db:
+        assert AdminJobs.reservation(db, key) is None
+        assert AdminJobs.receipt(db, key) == {
+            "node": member,
+            "job": "abcdef0123456789",
+            "action": "server.stop",
+        }
+    # Reservations end with the request's replay window plus a hop, never before the receipt.
+    with AdminJobs.request_receipts() as db:
+        AdminJobs.reserve(db, "f" * 64, member, "server.stop")
+        expires = db.execute(
+            "SELECT expires FROM start_reservations WHERE request = ?", ("f" * 64,)
+        ).fetchone()[0]
+    assert expires - AdminJobs.now().timestamp() > 14 * 60
+
+
+def test_an_action_conflict_over_a_pruned_entry_leaves_the_index_file_untouched(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    member, key, job = "22222222-2222-4222-8222-222222222222", "9" * 64, "abcdef0123456789"
+    entry = {
+        "id": job,
+        "node": member,
+        "action": "server.stop",
+        "admin": {"id": "u1", "username": "ana"},
+        "started": "2026-12-05T00:00:00Z",
+        "ended": None,
+        "state": "queued",
+    }
+    bind = {"op": "job.index", "record": entry, "requestKey": key}
+    assert _exec_json(bind)["ok"] is True
+    path = AdminJobs.index_path()
+    # Pruned, in a form a rewrite would change (no indent, no newline).
+    path.write_text('{"jobs":[]}')
+    before, inode = path.read_bytes(), path.stat().st_ino
+    other_action = {**bind, "record": {**entry, "action": "adapter.install"}}
+    assert _exec_json(other_action)["refused"] == "request"
+    assert (path.read_bytes(), path.stat().st_ino) == (before, inode)
+    # An entry kept for the same job with another action is refused too, before any write.
+    AdminJobs.index_record(entry)
+    before, inode = path.read_bytes(), path.stat().st_ino
+    assert _exec_json({**other_action, "requestKey": "8" * 64})["refused"] == "request"
+    assert (path.read_bytes(), path.stat().st_ino) == (before, inode)
+    # The same tuple restores the pruned entry.
+    path.write_text('{"jobs":[]}')
+    assert _exec_json(bind)["entry"]["action"] == "server.stop"
+    assert [item["id"] for item in AdminJobs.index_entries()] == [job]
+
+
+def test_once_values_used_as_mapping_keys_never_reach_the_record(monkeypatch, tmp_path):
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    monkeypatch.setattr(
+        ConfigPathResolver, "user_path", classmethod(lambda cls: tmp_path / "config.toml")
+    )
+    node_id, states, _ = _fake_job_units(monkeypatch, Path.home())
+    code, ratio = 583104, 3141.5926
+
+    def handler(inputs):
+        AdminRunner.emit_once("code", code)
+        AdminRunner.emit_once("ratio", ratio)
+        AdminRunner.emit_once("flag", True)
+        AdminRunner.emit_once("word", "keyed_once_secret_41")
+        return {
+            "ok": True,
+            "fields": {
+                "byCode": {code: "a", 7: "b"},
+                "byRatio": {ratio: "c"},
+                "byFlag": {True: "d", False: "e"},
+                "nested": [{"keyed_once_secret_41": 1, None: 2}],
+                "odd": {("t", 1): "f"},
+            },
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "adapter.install", handler)
+    started = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "adapter.install",
+            "inputs": {"repo": "sample-org/sample-adapter", "thirdParty": False},
+            "admin": {"id": "u1", "username": "ana"},
+        }
+    )
+    job_id = started["job"]
+    with pytest.raises(SystemExit) as stop:
+        DreamferenceCLIController.run_cli(["admin-exec", "--job", job_id])
+    assert stop.value.code == 0
+    states[AdminJobs.unit_name(job_id)] = "inactive"
+    record = AdminJobs.read(job_id)
+    assert record["state"] == "done"
+    hidden = "<secret>"
+    assert record["result"]["fields"] == {
+        "byCode": {hidden: "a", "7": "b"},
+        "byRatio": {hidden: "c"},
+        "byFlag": {hidden: "d", "false": "e"},
+        "nested": [{hidden: 1, "null": 2}],
+        "odd": {"('t', 1)": "f"},
+    }
+    text = (AdminJobs.job_dir(job_id) / "record.json").read_text()
+    for secret in (str(code), str(ratio), "keyed_once_secret_41"):
+        assert secret not in text
+
+
+def test_inline_handler_fields_hide_every_once_value_and_once_is_still_delivered(monkeypatch):
+    planted = {"code": 482913, "words": ["inline_once_secret_5", "inline_once_secret_6"]}
+
+    def handler(inputs):
+        AdminRunner.emit_once("code", planted["code"])
+        AdminRunner.emit_once("words", list(planted["words"]))
+        return {
+            "ok": True,
+            "summary": "done",
+            "fields": {
+                "copy": {"deep": [planted["code"], "inline_once_secret_6"]},
+                planted["code"]: "keyed",
+                "kept": 9,
+            },
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "server.stop", handler)
+    out = AdminRunner.run(
+        {"action": "server.stop", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert out["ok"] is True
+    assert out["fields"] == {
+        "copy": {"deep": ["<secret>", "<secret>"]},
+        "<secret>": "keyed",
+        "kept": 9,
+    }
+    assert out["once"] == planted
+    cached = json.dumps({key: value for key, value in out.items() if key != "once"})
+    for secret in ("482913", *planted["words"]):
+        assert secret not in cached

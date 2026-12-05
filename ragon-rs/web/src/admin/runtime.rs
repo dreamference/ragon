@@ -87,20 +87,22 @@ impl Fleet for LocalRuntime {
 }
 
 impl Runner for LocalRuntime {
-    fn local_receipt(&self, node: &str, key: &str) -> Boxed<Option<String>> {
+    fn local_receipt(&self, request: &RunRequest) -> Boxed<Option<String>> {
         let runtime = self.clone();
-        let (node, key) = (node.to_owned(), key.to_owned());
+        let request = request.clone();
         Box::pin(async move {
             // The primary also keeps the receipts of the member jobs it bound in its index.
-            if runtime.ready().ok()?.id != node && !(runtime.is_primary() && runtime.member(&node).is_some()) {
+            let own = runtime.ready().ok()?.id == request.node;
+            if !own && !(runtime.is_primary() && runtime.member(&request.node).is_some()) {
                 return None;
             }
-            let answer = runtime.exec_json(json!({ "op": "job.receipt", "node": node, "requestKey": key }), CONTROL_CAP).await.ok()?;
-            if answer.get("record").is_some() {
+            let job = runtime.request_receipt(&request, "job.receipt").await.ok()??;
+            // A replay after the index lost the member's entry binds it again, so the job's
+            // lookups find it; a binding that cannot be written answers nothing here.
+            if !own && runtime.record_member_start(&request, &job).await.is_err() {
                 return None;
             }
-            let job = answer["job"].as_str()?;
-            (answer["ok"] == true && answer["node"] == node && super::jobs::is_job_id(job)).then(|| job.to_owned())
+            Some(job)
         })
     }
 
@@ -134,11 +136,17 @@ impl Runner for LocalRuntime {
             let Ok(_permit) = runtime.members.clone().try_acquire_owned() else {
                 return RunAnswer::Unavailable;
             };
-            // A request the primary already bound (to this member's job, or to another node) is
-            // settled here: nothing reaches a member for a request key it cannot bind.
+            // The request's destination is committed on the primary before anything is sent: a
+            // request already bound to this member's job is settled here (its index entry bound
+            // again), and one bound or reserved for another node or action reaches no member.
             if request.job {
-                match runtime.member_receipt(&request).await {
-                    Ok(Some(job)) => return RunAnswer::Started { job, member: true },
+                match runtime.request_receipt(&request, "job.reserve").await {
+                    Ok(Some(job)) => {
+                        return match runtime.record_member_start(&request, &job).await {
+                            Ok(()) => RunAnswer::Started { job, member: true },
+                            Err(_) => RunAnswer::Failed { reason: "Could not record the member job on the primary.".into() },
+                        };
+                    }
                     Ok(None) => {}
                     Err(()) => return RunAnswer::Failed { reason: "Could not read the primary's job receipts.".into() },
                 }
@@ -344,7 +352,7 @@ impl LocalRuntime {
         // receipt says which job (if any) this request started; the reply's id is never taken.
         let result = match result {
             Ok(reply) if reply["ok"] == false => reply,
-            _ => return match self.local_receipt(&request.node, &request.request_key).await {
+            _ => return match self.local_receipt(&request).await {
                 Some(job) => RunAnswer::Started { job, member: false },
                 None => RunAnswer::Unavailable,
             },
@@ -404,19 +412,15 @@ impl LocalRuntime {
         }
     }
 
-    /// The member job the primary's receipt binds this request to, None when it binds none, and
-    /// an error when the receipts cannot be read or bind the request to another node.
-    async fn member_receipt(&self, request: &RunRequest) -> Result<Option<String>, ()> {
-        let payload = json!({ "op": "job.receipt", "node": request.node, "requestKey": request.request_key });
+    /// The job the primary's receipt binds this request to (`op` is `job.receipt` to read it,
+    /// `job.reserve` to commit the request's node and action first when it has none). None when
+    /// it binds none: the helper's `{"ok": true, "node": <node>, "job": null}`, the `job` field
+    /// present. An error when the store cannot be read, or binds or reserves the request for
+    /// another node or action, or the answer has any other shape.
+    async fn request_receipt(&self, request: &RunRequest, op: &str) -> Result<Option<String>, ()> {
+        let payload = json!({ "op": op, "node": request.node, "action": request.action, "requestKey": request.request_key });
         let answer = self.exec_json(payload, CONTROL_CAP).await?;
-        if answer["ok"] != true || answer["node"] != request.node.as_str() || answer.get("record").is_some() {
-            return Err(());
-        }
-        match &answer["job"] {
-            Value::Null => Ok(None),
-            Value::String(job) if super::jobs::is_job_id(job) => Ok(Some(job.clone())),
-            _ => Err(()),
-        }
+        receipt_job(&answer, &request.node, &request.action)
     }
 
     /// Binds a member start in the primary's index with the request's receipt, in one claim: an
@@ -434,7 +438,11 @@ impl LocalRuntime {
         });
         let payload = json!({ "op": "job.index", "record": entry, "requestKey": request.request_key });
         let answer = self.exec_json(payload, CONTROL_CAP).await.map_err(|_| JobError::Unavailable)?;
-        if answer["ok"] != true || answer["entry"]["node"] != entry["node"] || answer["entry"]["id"] != entry["id"] {
+        if answer["ok"] != true
+            || answer["entry"]["node"] != entry["node"]
+            || answer["entry"]["id"] != entry["id"]
+            || answer["entry"]["action"] != entry["action"]
+        {
             return Err(JobError::Unreadable);
         }
         Ok(())
@@ -802,6 +810,21 @@ impl LocalRuntime {
     }
 }
 
+/// The job a `job.receipt` or `job.reserve` answer names for `node` and `action`: None for the
+/// helper's miss, `{"ok": true, "node": <node>, "job": null}` with the `job` field present; the
+/// job for a hit, `{"ok": true, "job": <id>, "node": <node>, "action": <action>}`. A refusal, a
+/// record, another node or action, or an absent `job` is an error: nothing is dispatched then.
+fn receipt_job(answer: &Value, node: &str, action: &str) -> Result<Option<String>, ()> {
+    if answer["ok"] != true || answer["node"] != node || answer.get("record").is_some() {
+        return Err(());
+    }
+    match answer.get("job") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(job)) if super::jobs::is_job_id(job) && answer["action"] == action => Ok(Some(job.clone())),
+        _ => Err(()),
+    }
+}
+
 fn valid_job_record(record: &Value, expected_node: &str, expected_id: &str) -> bool {
     record.is_object()
         && record.get("id").and_then(Value::as_str) == Some(expected_id)
@@ -938,6 +961,58 @@ mod tests {
     use super::*;
     use crate::server::Config;
 
+    /// The primary's receipt answers as the real helper writes them (tests/test_admin_exec.py
+    /// replays every step against it).
+    const RECEIPTS: &str = include_str!("../../vectors/admin-job-receipts.json");
+
+    fn receipts() -> Value {
+        serde_json::from_str(RECEIPTS).unwrap()
+    }
+
+    fn receipt_reply(name: &str) -> String {
+        let vector = receipts();
+        let step = vector["steps"].as_array().unwrap().iter().find(|step| step["name"] == name).unwrap();
+        step["reply"].to_string()
+    }
+
+    #[test]
+    fn receipt_answers_are_read_exactly_as_the_helper_writes_them() {
+        let vector = receipts();
+        let job = vector["job"].as_str().unwrap();
+        let mut read = 0;
+        for step in vector["steps"].as_array().unwrap() {
+            let request = &step["request"];
+            if !matches!(request["op"].as_str(), Some("job.receipt" | "job.reserve")) {
+                continue;
+            }
+            let (node, action) = (request["node"].as_str().unwrap(), request["action"].as_str().unwrap_or(""));
+            let got = receipt_job(&step["reply"], node, action);
+            let want = match step["expect"].as_str().unwrap() {
+                "miss" => Ok(None),
+                "hit" => Ok(Some(job.to_owned())),
+                _ => Err(()),
+            };
+            assert_eq!(got, want, "{}", step["name"]);
+            read += 1;
+        }
+        assert!(read >= 10);
+        let (node, action) = (vector["node"].as_str().unwrap(), vector["action"].as_str().unwrap());
+        let miss: Value = serde_json::from_str(&receipt_reply("receipt-miss")).unwrap();
+        let hit: Value = serde_json::from_str(&receipt_reply("receipt-hit")).unwrap();
+        // A miss names the node and carries `job: null`; an absent `job` or node is no miss.
+        for field in ["job", "node"] {
+            let mut cut = miss.clone();
+            cut.as_object_mut().unwrap().remove(field);
+            assert_eq!(receipt_job(&cut, node, action), Err(()), "{field}");
+        }
+        assert_eq!(receipt_job(&miss, vector["other"].as_str().unwrap(), action), Err(()));
+        // A hit for another action, or one carrying a record, starts nothing.
+        assert_eq!(receipt_job(&hit, node, "adapter.install"), Err(()));
+        let mut with_record = hit.clone();
+        with_record["record"] = json!({ "id": job, "node": node, "action": action });
+        assert_eq!(receipt_job(&with_record, node, action), Err(()));
+    }
+
     #[tokio::test]
     async fn startup_dispatches_only_the_local_node_through_admin_exec() {
         let home =
@@ -1009,8 +1084,8 @@ esac
 request=$(cat)
 if [ "$*" = "admin-exec" ]; then
   case "$request" in
-    *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef"}}}}'; exit 0 ;;
-    *'"op":"job.receipt"'*) printf '%s\n' '{{"ok":true,"node":"{member}","job":null}}'; exit 0 ;;
+    *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop"}}}}'; exit 0 ;;
+    *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
   esac
 fi
 [ "$*" = "node admin-hop" ] || exit 1
@@ -1019,7 +1094,7 @@ case "$request" in
   *'"iss":"ragon-primary"'*'"node":"{member}"'*'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
   *) exit 1 ;;
 esac
-"#, ssh.display()))?;
+"#, ssh.display(), miss = receipt_reply("reserve-miss")))?;
             std::fs::write(&ssh, r#"#!/bin/sh
 request=$(cat)
 case "$request" in

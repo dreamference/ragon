@@ -1,0 +1,314 @@
+{
+ "about": "The primary's request receipts as the real helper (`ragon-admin admin-exec`) answers them, step by step on one store: tests/test_admin_exec.py replays every step against it, and Web's fixtures print these replies verbatim.",
+ "primary": "11111111-1111-4111-8111-111111111111",
+ "node": "22222222-2222-4222-8222-222222222222",
+ "other": "33333333-3333-4333-8333-333333333333",
+ "action": "server.stop",
+ "job": "abcdef0123456789",
+ "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+ "steps": [
+  {
+   "name": "receipt-miss",
+   "request": {
+    "op": "job.receipt",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": true,
+    "node": "22222222-2222-4222-8222-222222222222",
+    "job": null
+   },
+   "expect": "miss"
+  },
+  {
+   "name": "receipt-without-action",
+   "request": {
+    "op": "job.receipt",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "The request is not one JSON object with an action.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "request"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "reserve-miss",
+   "request": {
+    "op": "job.reserve",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": true,
+    "node": "22222222-2222-4222-8222-222222222222",
+    "job": null
+   },
+   "expect": "miss"
+  },
+  {
+   "name": "reserve-again",
+   "request": {
+    "op": "job.reserve",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": true,
+    "node": "22222222-2222-4222-8222-222222222222",
+    "job": null
+   },
+   "expect": "miss"
+  },
+  {
+   "name": "reserve-other-node",
+   "request": {
+    "op": "job.reserve",
+    "node": "33333333-3333-4333-8333-333333333333",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "reserve-other-action",
+   "request": {
+    "op": "job.reserve",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "adapter.install"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "receipt-other-node",
+   "request": {
+    "op": "job.receipt",
+    "node": "33333333-3333-4333-8333-333333333333",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "receipt-primary",
+   "request": {
+    "op": "job.receipt",
+    "node": "11111111-1111-4111-8111-111111111111",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "start-primary",
+   "request": {
+    "op": "job.start",
+    "node": "11111111-1111-4111-8111-111111111111",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop",
+    "inputs": {},
+    "admin": {
+     "id": "u1",
+     "username": "ana"
+    }
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "receipt-pending",
+   "request": {
+    "op": "job.receipt",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": true,
+    "node": "22222222-2222-4222-8222-222222222222",
+    "job": null
+   },
+   "expect": "miss"
+  },
+  {
+   "name": "bind-other-action",
+   "request": {
+    "op": "job.index",
+    "record": {
+     "id": "abcdef0123456789",
+     "node": "22222222-2222-4222-8222-222222222222",
+     "action": "adapter.install",
+     "admin": {
+      "id": "u1",
+      "username": "ana"
+     },
+     "started": "2026-12-05T00:00:00Z",
+     "ended": null,
+     "state": "queued"
+    },
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "The request is not one JSON object with an action.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "request"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "bind",
+   "request": {
+    "op": "job.index",
+    "record": {
+     "id": "abcdef0123456789",
+     "node": "22222222-2222-4222-8222-222222222222",
+     "action": "server.stop",
+     "admin": {
+      "id": "u1",
+      "username": "ana"
+     },
+     "started": "2026-12-05T00:00:00Z",
+     "ended": null,
+     "state": "queued"
+    },
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+   },
+   "reply": {
+    "ok": true,
+    "entry": {
+     "id": "abcdef0123456789",
+     "node": "22222222-2222-4222-8222-222222222222",
+     "action": "server.stop",
+     "admin": {
+      "id": "u1",
+      "username": "ana"
+     },
+     "started": "2026-12-05T00:00:00Z",
+     "ended": null,
+     "state": "queued"
+    }
+   },
+   "expect": "bound"
+  },
+  {
+   "name": "receipt-hit",
+   "request": {
+    "op": "job.receipt",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": true,
+    "job": "abcdef0123456789",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "action": "server.stop"
+   },
+   "expect": "hit"
+  },
+  {
+   "name": "reserve-hit",
+   "request": {
+    "op": "job.reserve",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": true,
+    "job": "abcdef0123456789",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "action": "server.stop"
+   },
+   "expect": "hit"
+  },
+  {
+   "name": "reserve-hit-other-node",
+   "request": {
+    "op": "job.reserve",
+    "node": "33333333-3333-4333-8333-333333333333",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "server.stop"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  },
+  {
+   "name": "receipt-hit-other-action",
+   "request": {
+    "op": "job.receipt",
+    "node": "22222222-2222-4222-8222-222222222222",
+    "requestKey": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "action": "adapter.install"
+   },
+   "reply": {
+    "ok": false,
+    "summary": "Could not read the running job store on this node.",
+    "fields": {},
+    "log": [],
+    "once": {},
+    "refused": "ownership"
+   },
+   "expect": "refused"
+  }
+ ]
+}

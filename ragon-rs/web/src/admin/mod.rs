@@ -818,8 +818,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         lock::Claim::Fresh => {}
     }
     let request_key = crate::auth::sha256_hex(&json!([caller.user_id, nonce]).to_string());
-    if effective.root == "none" && (effective.long || effective.cuts)
-        && let Some(job) = parts.runner.local_receipt(&node, &request_key).await
+    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    if effective.root == "none" && request.job
+        && let Some(job) = parts.runner.local_receipt(&request).await
     {
         return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
     }
@@ -890,7 +891,6 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
-    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let outcome = if action.starts_with("admin.key.") {
         key_actions::run(server, caller, headers, &action, &inputs).await
     } else {

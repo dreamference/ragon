@@ -45,8 +45,9 @@ pub enum RunAnswer {
 
 /// Carries an action to its node and runs it (the primary's runner and the member hop).
 pub trait Runner: Send + Sync {
-    /// Finds a durable primary-local receipt after a lost reply or Web restart.
-    fn local_receipt(&self, _node: &str, _key: &str) -> Boxed<Option<String>> {
+    /// Finds the job a durable receipt on the primary binds this request to (its node and its
+    /// action) after a lost reply or a Web restart, and restores a member binding the index lost.
+    fn local_receipt(&self, _request: &RunRequest) -> Boxed<Option<String>> {
         Box::pin(async { None })
     }
 
