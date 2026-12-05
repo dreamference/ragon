@@ -3,6 +3,8 @@
 //! Linux: the app-server starts inside `systemd-run --user --scope` with Night Shift's memory and
 //! CPU values plus node jobs' task limit. Mac and Windows take the node specs' limits once built.
 
+use std::ffi::OsString;
+
 use ragon_automations::{DEFAULT_MAX_MINUTES, MAX_MAX_MINUTES, MIN_MAX_MINUTES};
 
 /// `MemoryMax` when `[automations] task_memory` is not set.
@@ -68,8 +70,8 @@ impl Limits {
     }
 
     /// The scope prefix followed by `command`.
-    pub fn wrap(&self, unit: &str, command: &[String]) -> Vec<String> {
-        let mut argv = self.scope_prefix(unit);
+    pub fn wrap(&self, unit: &str, command: &[OsString]) -> Vec<OsString> {
+        let mut argv: Vec<OsString> = self.scope_prefix(unit).into_iter().map(OsString::from).collect();
         argv.extend(command.iter().cloned());
         argv
     }

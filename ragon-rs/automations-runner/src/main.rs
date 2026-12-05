@@ -2,6 +2,13 @@
 //! run-one` calls the same code).
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<Vec<_>, _>>();
+    let Ok(args) = args else {
+        eprintln!("run-one: arguments must be valid UTF-8");
+        std::process::exit(2);
+    };
     std::process::exit(ragon_automations_runner::cli::main_with(&args));
 }

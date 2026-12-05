@@ -3,7 +3,8 @@
 //! The scheduler (phase 2) starts it for a run it has admitted; `ragon automations run <id>` does
 //! the same for "run now". It prints one line, the run's state, and exits 0 unless the run failed.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use ragon_automations::{
     AutomationError, AutomationStore, LoadedAutomation, RunState, validate_automation_id,
@@ -65,8 +66,8 @@ pub fn parse_args(args: &[String], env_codex_home: Option<String>, home: Option<
 }
 
 /// The command `ChildTransport` starts: `ragon app-server`, inside a scope on Linux.
-pub fn app_server_command(limits: &Limits, scope_unit: Option<&str>) -> Vec<String> {
-    let inner = vec![ragon_program().to_string_lossy().into_owned(), "app-server".to_owned()];
+pub fn app_server_command(program: &Path, limits: &Limits, scope_unit: Option<&str>) -> Vec<OsString> {
+    let inner = vec![program.as_os_str().to_owned(), OsString::from("app-server")];
     match scope_unit {
         Some(unit) => limits.wrap(unit, &inner),
         None => inner,
@@ -164,7 +165,7 @@ pub fn main_with(args: &[String]) -> i32 {
         if linux && !scope_works() {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
         }
-        let argv = app_server_command(&limits, linux.then_some(unit.as_str()));
+        let argv = app_server_command(&ragon_program(), &limits, linux.then_some(unit.as_str()));
         ChildTransport::spawn(&argv, &env, cwd).map(Client::new).map_err(|e| e.to_string())
     });
     if linux {

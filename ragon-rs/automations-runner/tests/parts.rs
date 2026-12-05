@@ -33,12 +33,44 @@ fn minutes_are_clamped_and_memory_is_validated() {
 #[test]
 fn the_command_is_wrapped_only_where_a_scope_exists() {
     let limits = Limits::new(Some(5), None);
-    let wrapped = app_server_command(&limits, Some("ragon-automation-r"));
-    assert_eq!(wrapped.last().unwrap(), "app-server");
-    assert!(wrapped.contains(&"RuntimeMaxSec=420".to_owned()));
-    let bare = app_server_command(&limits, None);
+    let program = Path::new("install/ragon");
+    let wrapped = app_server_command(program, &limits, Some("ragon-automation-r"));
+    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=420"));
+    let bare = app_server_command(program, &limits, None);
     assert_eq!(bare.len(), 2);
+    assert_eq!(bare[0], program.as_os_str());
     assert_eq!(bare[1], "app-server");
+    assert!(wrapped.ends_with(&bare));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_scope_command_preserves_native_program_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let program = Path::new(OsStr::from_bytes(b"install-\xff/ragon"));
+    let limits = Limits::new(None, None);
+    let bare = app_server_command(program, &limits, None);
+    let wrapped = app_server_command(program, &limits, Some("ragon-automation-r"));
+    assert_eq!(bare[0], program.as_os_str());
+    assert!(wrapped.ends_with(&bare));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_runner_skips_a_native_argv_zero_before_parsing() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"))
+        .arg0(OsStr::from_bytes(b"install-\xff/ragon-automation-run-one"))
+        .arg("--unknown")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown argument --unknown"));
 }
 
 #[test]

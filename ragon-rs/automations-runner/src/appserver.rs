@@ -5,6 +5,7 @@
 //! real process.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -65,7 +66,7 @@ pub struct ChildTransport {
 impl ChildTransport {
     /// Starts `argv` with `env` added, in `cwd`, stdin and stdout piped; stderr goes to the caller's.
     pub fn spawn(
-        argv: &[String],
+        argv: &[OsString],
         env: &[(String, String)],
         cwd: &std::path::Path,
     ) -> std::io::Result<ChildTransport> {
