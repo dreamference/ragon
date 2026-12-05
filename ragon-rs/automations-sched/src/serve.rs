@@ -105,7 +105,7 @@ pub fn start_with_runner(
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (Handle, Arc<crate::api::Api>) {
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
-    (scheduler.start_with_runner(ragon, model_host), api)
+    (scheduler.start_with_runner_path(runner_beside_launcher(ragon), model_host), api)
 }
 
 /// Management is connected to the store. Scheduled and manual dispatch wait for startup.
@@ -118,12 +118,11 @@ pub struct PreparedScheduler {
 }
 
 impl PreparedScheduler {
-    /// Starts ticking once the sibling runner is executable.
-    pub fn start_with_runner(self, ragon: &Path, model_host: Option<String>) -> Handle {
-        let runner = runner_beside_launcher(ragon).to_string_lossy().into_owned();
+    /// Starts ticking with the sibling runner path already checked by the caller.
+    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>) -> Handle {
         let machine = HostMachine::new(&self.home, &self.codex_home)
             .with_model_host(model_host)
-            .with_runner(vec![runner]);
+            .with_runner(vec![runner.into_os_string()]);
         self.start(machine)
     }
 
@@ -161,6 +160,8 @@ pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Op
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    #[cfg(target_os = "linux")]
+    machine.require_executable_runner()?;
     let handle = spawn(codex_home, settings, machine);
     #[cfg(unix)]
     let result = tokio::select! {

@@ -62,11 +62,15 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_launched_scheduler_persists_consecutive_ticks() {
+fn the_launched_scheduler_retains_a_due_occurrence_until_the_sibling_is_executable() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::os::unix::fs::PermissionsExt;
     use std::process::{Child, Command};
     use std::time::{Duration, Instant};
 
-    use ragon_automations::AutomationStore;
+    use ragon_automations::{AutomationStore, RunState, SchedulerState};
+    use ragon_automations_sched::serve::now_ms;
 
     struct SchedulerProcess(Child);
     impl Drop for SchedulerProcess {
@@ -79,32 +83,101 @@ fn the_launched_scheduler_persists_consecutive_ticks() {
     let dir = tempfile::TempDir::new().unwrap();
     let codex_home = dir.path().join("store");
     let store = AutomationStore::new(codex_home.clone());
-    let fixture = store.automation_toml_path("paused");
+    let fixture = store.automation_toml_path("due");
+    let due = now_ms().div_euclid(1_000) * 1_000 - 5_000;
+    let created = due - 3_600_000;
+    let checkpoint = SchedulerState {
+        last_tick_ms: Some(due - 1_000),
+        next_due_ms: [("due".to_string(), Some(due))].into(),
+    };
     std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
     std::fs::write(
         fixture,
-        r#"version = 1
-id = "paused"
+        format!(r#"version = 1
+id = "due"
 kind = "cron"
-name = "Paused scheduler fixture"
+name = "Due scheduler fixture"
 prompt = "synthetic input"
-status = "PAUSED"
-rrule = "RRULE:FREQ=DAILY"
+status = "ACTIVE"
+rrule = "RRULE:FREQ=HOURLY"
 cwds = []
-created_at = 0
-updated_at = 0
-"#,
+created_at = {created}
+updated_at = {created}
+"#),
     )
     .unwrap();
     assert!(store.list().unwrap()[0].validation_error.is_none());
-    let mut scheduler = SchedulerProcess(
-        Command::new(env!("CARGO_BIN_EXE_ragon-automations-serve"))
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("CODEX_HOME", codex_home)
-            .spawn()
-            .unwrap(),
-    );
+    store.save_scheduler_state(&checkpoint).unwrap();
+
+    let scheduler_binary = dir.path().join("ragon-automations-serve");
+    std::fs::copy(env!("CARGO_BIN_EXE_ragon-automations-serve"), &scheduler_binary).unwrap();
+    let runner = dir.path().join(host::RUNNER_NAME);
+    std::fs::write(
+        &runner,
+        r#"#!/bin/sh
+set -eu
+run_file="$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json"
+sed 's/"state"[[:space:]]*:[[:space:]]*"starting"/"state": "done"/' "$run_file" > "$run_file.tmp"
+mv "$run_file.tmp" "$run_file"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let launch = || {
+        SchedulerProcess(
+            Command::new(&scheduler_binary)
+                .env_clear()
+                .env("HOME", dir.path())
+                .env("CODEX_HOME", &codex_home)
+                .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
+                .env("PATH", "/usr/bin:/bin")
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut scheduler = launch();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = scheduler.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "scheduler did not refuse the 0644 sibling");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(store.load_scheduler_state().unwrap(), checkpoint);
+    assert!(store.list_runs(Some("due"), None).unwrap().is_empty());
+
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut scheduler = launch();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => panic!("scheduler did not check model health: {err}"),
+        }
+    };
+    socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut reader = BufReader::new(&mut socket);
+    let mut request = String::new();
+    reader.read_line(&mut request).unwrap();
+    assert_eq!(request.trim_end(), "GET /health HTTP/1.1");
+    loop {
+        request.clear();
+        if reader.read_line(&mut request).unwrap() == 0 || request == "\r\n" {
+            break;
+        }
+    }
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    drop(socket);
+
     let wait_for_tick = |scheduler: &mut SchedulerProcess, previous: i64, timeout: Duration| {
         let deadline = Instant::now() + timeout;
         loop {
@@ -117,11 +190,12 @@ updated_at = 0
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-
-    let first = wait_for_tick(&mut scheduler, 0, Duration::from_secs(5));
-    assert!(store.scheduler_state_path().is_file());
+    let first = wait_for_tick(&mut scheduler, due, Duration::from_secs(5));
     wait_for_tick(&mut scheduler, first, Duration::from_secs(20));
-    assert_eq!(store.load_scheduler_state().unwrap().next_due_ms.get("paused"), Some(&None));
+    let runs = store.list_runs(Some("due"), None).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].state, RunState::Done);
+    assert_eq!(runs[0].scheduled_at_ms, due);
 }
 
 #[test]

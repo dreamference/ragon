@@ -183,9 +183,24 @@ impl HostMachine {
     }
 
     /// Replaces the runner's command line (tests, and a build that names `ragon` by path).
-    pub fn with_runner(mut self, argv: Vec<String>) -> Self {
-        self.run_one = argv.into_iter().map(OsString::from).collect();
+    pub fn with_runner(mut self, argv: Vec<OsString>) -> Self {
+        self.run_one = argv;
         self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn require_executable_runner(&self) -> std::io::Result<()> {
+        match self.run_one.first() {
+            Some(program) if runner_is_executable(Path::new(program)) => Ok(()),
+            Some(program) => Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("automation runner is not executable: {program:?}"),
+            )),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no automation runner is configured",
+            )),
+        }
     }
 
     fn reap(&mut self) {
