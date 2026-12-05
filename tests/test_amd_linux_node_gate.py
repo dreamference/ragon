@@ -221,7 +221,7 @@ def _write_fake_strix_fs(root: Path, spec: _FakeStrixSpec | None = None) -> Path
     avahi = root / "etc" / "avahi" / "services"
     avahi.mkdir(parents=True, exist_ok=True)
     (avahi / "ragon-node.service").write_text(
-        "<service-group><service><type>_ragon._tcp</type>"
+        "<service-group><service><type>_ragon-node._tcp</type>"
         f"<txt-record>{spec.avahi_txt}</txt-record></service></service-group>\n"
     )
     return root
@@ -448,6 +448,8 @@ def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in
     assert "sparse_head=ok" in rows["G1"][1]
     assert "live_auth_chat=ok" in rows["G3"][1]
     assert "test-gate-token" not in text
+    # G2 browses the type node_service_file.py advertises (_ragon-node._tcp), not a bare _ragon._tcp.
+    assert "AVAHI -rtkp _ragon-node._tcp" in (tmp_path / "ran").read_text()
 
 
 @pytest.mark.parametrize(

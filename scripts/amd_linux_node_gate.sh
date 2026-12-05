@@ -404,7 +404,7 @@ check_G2() {
   # Avahi mDNS service advertisement & platform=strix-halo-linux TXT record.
   local fs="$AMD_LINUX_FS"
   local svc_file="${AVAHI_SERVICE_FILE:-$fs/etc/avahi/services/ragon-node.service}"
-  run_cmd G2 "$AVAHI_BROWSE" -rtkp _ragon._tcp
+  run_cmd G2 "$AVAHI_BROWSE" -rtkp _ragon-node._tcp
   if [ -n "$evidence_dir" ] && [ -f "$evidence_dir/G2.env" ]; then
     local bad="" good="" txt
     expect G2 mdns_discovered eq 1
@@ -418,13 +418,13 @@ check_G2() {
     return
   fi
   if [ "$dry_run" -eq 1 ]; then
-    record G2 dry "would verify _ragon._tcp mDNS and platform=strix-halo-linux TXT ($svc_file or G2.env)"
+    record G2 dry "would verify _ragon-node._tcp mDNS and platform=strix-halo-linux TXT ($svc_file or G2.env)"
     return
   fi
   if [ -f "$svc_file" ] && grep -q "platform=strix-halo-linux" "$svc_file"; then
     record G2 pass "Avahi service file advertises platform=strix-halo-linux"
-  elif "$AVAHI_BROWSE" -rtkp _ragon._tcp 2>/dev/null | grep -q "platform=strix-halo-linux"; then
-    record G2 pass "avahi-browse resolved _ragon._tcp with platform=strix-halo-linux"
+  elif "$AVAHI_BROWSE" -rtkp _ragon-node._tcp 2>/dev/null | grep -q "platform=strix-halo-linux"; then
+    record G2 pass "avahi-browse resolved _ragon-node._tcp with platform=strix-halo-linux"
   else
     record G2 fail "platform=strix-halo-linux TXT not found in $svc_file or avahi-browse"
   fi
