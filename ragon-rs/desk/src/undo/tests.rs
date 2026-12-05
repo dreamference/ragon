@@ -1,0 +1,905 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+use super::*;
+
+struct Fixture {
+    _root: TempDir,
+    user_home: PathBuf,
+    ragon_home: PathBuf,
+    folder: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = TempDir::new().expect("tempdir");
+        let user_home = root.path().join("home");
+        let ragon_home = user_home.join(".ragon");
+        let folder = user_home.join("Documents").join("DeskTask");
+        fs::create_dir_all(&folder).expect("create desk folder");
+        Self {
+            _root: root,
+            user_home,
+            ragon_home,
+            folder,
+        }
+    }
+
+    fn store(&self) -> SnapshotStore {
+        SnapshotStore::open_with_home_check(
+            &self.ragon_home,
+            &self.folder,
+            Limits::default(),
+            Some(&self.user_home),
+        )
+        .expect("open store")
+    }
+
+    fn cli(&self, args: &[&str]) -> (i32, String, String) {
+        let argv: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli_with_io(
+            &argv,
+            Some(&self.folder),
+            Some(self.ragon_home.as_os_str()),
+            Some(&self.user_home),
+            None,
+            None,
+            &mut out,
+            &mut err,
+        );
+        (
+            code,
+            String::from_utf8_lossy(&out).into_owned(),
+            String::from_utf8_lossy(&err).into_owned(),
+        )
+    }
+}
+
+#[test]
+fn spec_constants_match_q7() {
+    assert_eq!(MAX_FILE_BYTES, 200 * 1024 * 1024);
+    assert_eq!(MAX_STORE_BYTES, 2 * 1024 * 1024 * 1024);
+    assert_eq!(MAX_AGE_SECS, 30 * 24 * 60 * 60);
+}
+
+#[test]
+fn three_changes_undo_the_second_then_undo_the_undo() {
+    let fx = Fixture::new();
+    let store = fx.store();
+
+    fs::write(fx.folder.join("report.txt"), "v0\n").unwrap();
+    fs::write(fx.folder.join("keep.txt"), "untouched\n").unwrap();
+
+    // Snapshot #1 before Change 1.
+    let s1 = store.snapshot_at(Some("task-1"), None, 100).unwrap();
+    assert_eq!(s1.snapshot.id, 1);
+    fs::write(fx.folder.join("report.txt"), "v1\n").unwrap();
+    fs::write(fx.folder.join("c1.txt"), "one\n").unwrap();
+
+    // Snapshot #2 before Change 2.
+    let s2 = store.snapshot_at(Some("task-1"), None, 110).unwrap();
+    assert_eq!(s2.snapshot.id, 2);
+    fs::write(fx.folder.join("report.txt"), "v2\n").unwrap();
+    fs::write(fx.folder.join("c2.txt"), "two\n").unwrap();
+
+    // Snapshot #3 before Change 3.
+    let s3 = store.snapshot_at(Some("task-1"), None, 120).unwrap();
+    assert_eq!(s3.snapshot.id, 3);
+    fs::write(fx.folder.join("report.txt"), "v3\n").unwrap();
+    fs::write(fx.folder.join("c3.txt"), "three\n").unwrap();
+
+    // Undo the second change (`ragon desk undo --change 2`).
+    let (code, stdout, stderr) = fx.cli(&["--change", "2"]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert!(stdout.contains("snapshot #2"), "stdout={stdout}");
+    assert_eq!(fs::read_to_string(fx.folder.join("report.txt")).unwrap(), "v1\n");
+    assert_eq!(fs::read_to_string(fx.folder.join("c1.txt")).unwrap(), "one\n");
+    assert!(!fx.folder.join("c2.txt").exists());
+    assert!(!fx.folder.join("c3.txt").exists());
+    assert_eq!(
+        fs::read_to_string(fx.folder.join("keep.txt")).unwrap(),
+        "untouched\n"
+    );
+
+    // Undo the undo (`ragon desk undo` with no flags restores the pre-undo snapshot #4).
+    let (code2, stdout2, stderr2) = fx.cli(&[]);
+    assert_eq!(code2, 0, "stderr={stderr2}");
+    assert!(stdout2.contains("snapshot #4"), "stdout={stdout2}");
+    assert_eq!(fs::read_to_string(fx.folder.join("report.txt")).unwrap(), "v3\n");
+    assert_eq!(fs::read_to_string(fx.folder.join("c1.txt")).unwrap(), "one\n");
+    assert_eq!(fs::read_to_string(fx.folder.join("c2.txt")).unwrap(), "two\n");
+    assert_eq!(fs::read_to_string(fx.folder.join("c3.txt")).unwrap(), "three\n");
+    assert_eq!(
+        fs::read_to_string(fx.folder.join("keep.txt")).unwrap(),
+        "untouched\n"
+    );
+}
+
+#[test]
+fn undo_task_restores_start_of_latest_task_without_losing_earlier_tasks() {
+    let fx = Fixture::new();
+    let store = fx.store();
+
+    fs::write(fx.folder.join("budget.csv"), "base\n").unwrap();
+
+    // Earlier task A.
+    store.snapshot_at(Some("task-a"), None, 100).unwrap();
+    fs::write(fx.folder.join("budget.csv"), "after-a\n").unwrap();
+    fs::write(fx.folder.join("from_a.txt"), "a\n").unwrap();
+
+    // Current task B makes two changes.
+    store.snapshot_at(Some("task-b"), None, 200).unwrap();
+    fs::write(fx.folder.join("budget.csv"), "b-step-1\n").unwrap();
+    fs::write(fx.folder.join("draft_b1.txt"), "b1\n").unwrap();
+
+    store.snapshot_at(Some("task-b"), None, 210).unwrap();
+    fs::write(fx.folder.join("budget.csv"), "b-step-2\n").unwrap();
+    fs::remove_file(fx.folder.join("from_a.txt")).unwrap();
+    fs::write(fx.folder.join("draft_b2.txt"), "b2\n").unwrap();
+
+    let (code, _out, err) = fx.cli(&["--task"]);
+    assert_eq!(code, 0, "err={err}");
+    assert_eq!(
+        fs::read_to_string(fx.folder.join("budget.csv")).unwrap(),
+        "after-a\n"
+    );
+    assert_eq!(fs::read_to_string(fx.folder.join("from_a.txt")).unwrap(), "a\n");
+    assert!(!fx.folder.join("draft_b1.txt").exists());
+    assert!(!fx.folder.join("draft_b2.txt").exists());
+
+    // Undo the task-undo itself.
+    let (code_redo, _out2, err2) = fx.cli(&[]);
+    assert_eq!(code_redo, 0, "err={err2}");
+    assert_eq!(
+        fs::read_to_string(fx.folder.join("budget.csv")).unwrap(),
+        "b-step-2\n"
+    );
+    assert!(!fx.folder.join("from_a.txt").exists());
+    assert_eq!(fs::read_to_string(fx.folder.join("draft_b2.txt")).unwrap(), "b2\n");
+}
+
+#[test]
+fn unchanged_files_add_no_objects_and_duplicate_states_store_blob_once() {
+    let fx = Fixture::new();
+    let store = fx.store();
+
+    let payload_a: Vec<u8> = (0..65_536u32)
+        .map(|i| ((i.wrapping_mul(2654435761)) >> 24) as u8)
+        .collect();
+    let payload_b: Vec<u8> = (0..65_536u32)
+        .map(|i| ((i.wrapping_mul(1597334677)) >> 24) as u8)
+        .collect();
+
+    fs::write(fx.folder.join("slides.pptx"), &payload_a).unwrap();
+    fs::write(fx.folder.join("data.xlsx"), &payload_b).unwrap();
+
+    let s1 = store.snapshot_at(Some("t"), None, 100).unwrap();
+    let objects_after_1 = count_git_objects(store.store_dir());
+
+    let s2 = store.snapshot_at(Some("t"), None, 101).unwrap();
+    let s3 = store.snapshot_at(Some("t"), None, 102).unwrap();
+    assert_eq!(s1.snapshot.tree, s2.snapshot.tree);
+    assert_eq!(s2.snapshot.tree, s3.snapshot.tree);
+    assert_eq!(count_git_objects(store.store_dir()), objects_after_1);
+
+    // Change `slides.pptx` then change it back: the original blob is reused, not duplicated.
+    fs::write(fx.folder.join("slides.pptx"), &payload_b).unwrap();
+    let _ = store.snapshot_at(Some("t"), None, 103).unwrap();
+    let objects_after_swap = count_git_objects(store.store_dir());
+
+    fs::write(fx.folder.join("slides.pptx"), &payload_a).unwrap();
+    let s5 = store.snapshot_at(Some("t"), None, 104).unwrap();
+    assert_eq!(s5.snapshot.tree, s1.snapshot.tree);
+    assert_eq!(count_git_objects(store.store_dir()), objects_after_swap);
+}
+
+fn count_git_objects(store_dir: &Path) -> usize {
+    let mut count = 0;
+    let obj_dir = store_dir.join("objects");
+    if let Ok(entries) = fs::read_dir(&obj_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.len() == 2 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Ok(sub) = fs::read_dir(entry.path())
+            {
+                count += sub.flatten().count();
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn files_over_200_mib_are_not_stored_reported_and_preserved_across_undo() {
+    let fx = Fixture::new();
+    let store = fx.store();
+
+    fs::write(fx.folder.join("letter.docx"), b"initial letter").unwrap();
+    let huge_existing = fx.folder.join("recording.mp4");
+    let f = fs::File::create(&huge_existing).unwrap();
+    f.set_len(MAX_FILE_BYTES + 1).unwrap();
+    drop(f);
+
+    let snap = store.snapshot_at(Some("t1"), None, 500).unwrap();
+    assert_eq!(snap.snapshot.oversized.len(), 1);
+    assert_eq!(snap.snapshot.oversized[0].path, "recording.mp4");
+    assert_eq!(snap.snapshot.oversized[0].bytes, MAX_FILE_BYTES + 1);
+    assert_eq!(
+        snap.oversized_notices(),
+        vec!["recording.mp4 is over 200 MiB and is not stored for Undo."]
+    );
+    assert!(
+        snap.store_bytes < 1024 * 1024,
+        "200+ MiB sparse file must never be hashed into store (got {} bytes)",
+        snap.store_bytes
+    );
+
+    // Task modifies `letter.docx`, creates a normal draft, and creates another >200 MiB file.
+    fs::write(fx.folder.join("letter.docx"), b"edited letter").unwrap();
+    fs::write(fx.folder.join("scratch.txt"), b"remove me on undo").unwrap();
+    let huge_new = fx.folder.join("big_export.zip");
+    let f2 = fs::File::create(&huge_new).unwrap();
+    f2.set_len(MAX_FILE_BYTES + 5).unwrap();
+    drop(f2);
+
+    let (code, _stdout, stderr) = fx.cli(&[]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert!(stderr.contains("big_export.zip is over 200 MiB"), "stderr={stderr}");
+    assert_eq!(fs::read(fx.folder.join("letter.docx")).unwrap(), b"initial letter");
+    assert!(!fx.folder.join("scratch.txt").exists());
+    // Neither >200 MiB file may be deleted because >200 MiB files are not stored in snapshots.
+    assert_eq!(fs::metadata(&huge_existing).unwrap().len(), MAX_FILE_BYTES + 1);
+    assert_eq!(fs::metadata(&huge_new).unwrap().len(), MAX_FILE_BYTES + 5);
+}
+
+#[test]
+fn retention_drops_snapshots_past_30_days_and_caps_store_bytes_oldest_first() {
+    let fx = Fixture::new();
+    // Part 1: 30-day retention.
+    let store = fx.store();
+    fs::write(fx.folder.join("f.txt"), "day-0").unwrap();
+    let s1 = store.snapshot_at(Some("t"), None, 1_000).unwrap();
+    fs::write(fx.folder.join("f.txt"), "day-29").unwrap();
+    let s2 = store
+        .snapshot_at(Some("t"), None, 1_000 + MAX_AGE_SECS - 10)
+        .unwrap();
+    fs::write(fx.folder.join("f.txt"), "day-31").unwrap();
+    let s3 = store
+        .snapshot_at(Some("t"), None, 1_000 + MAX_AGE_SECS + 1)
+        .unwrap();
+
+    assert_eq!(s3.dropped_ids, vec![s1.snapshot.id]);
+    let kept: Vec<u64> = store.list().unwrap().into_iter().map(|r| r.id).collect();
+    assert_eq!(kept, vec![s2.snapshot.id, s3.snapshot.id]);
+    assert!(matches!(
+        store.undo_at(UndoTarget::Change(s1.snapshot.id), 1_000 + MAX_AGE_SECS + 2),
+        Err(UndoError::SnapshotNotFound(1))
+    ));
+
+    // Part 2: per-folder store byte cap, oldest dropped first.
+    let fx_cap = Fixture::new();
+    let make_blob = |seed: u32, len: usize| -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x & 0xff) as u8
+            })
+            .collect()
+    };
+    // Cap store to ~240 KiB; each snapshot writes ~90 KiB of incompressible data.
+    let capped_limits = Limits {
+        max_file_bytes: MAX_FILE_BYTES,
+        max_store_bytes: 240 * 1024,
+        max_age_secs: MAX_AGE_SECS,
+    };
+    let capped = SnapshotStore::open_with_home_check(
+        &fx_cap.ragon_home,
+        &fx_cap.folder,
+        capped_limits,
+        Some(&fx_cap.user_home),
+    )
+    .unwrap();
+
+    fs::write(fx_cap.folder.join("blob.bin"), make_blob(11, 90 * 1024)).unwrap();
+    let c1 = capped.snapshot_at(Some("t"), None, 100).unwrap();
+    let blob2 = make_blob(22, 90 * 1024);
+    fs::write(fx_cap.folder.join("blob.bin"), &blob2).unwrap();
+    let c2 = capped.snapshot_at(Some("t"), None, 101).unwrap();
+    fs::write(fx_cap.folder.join("blob.bin"), make_blob(33, 90 * 1024)).unwrap();
+    let c3 = capped.snapshot_at(Some("t"), None, 102).unwrap();
+
+    assert!(c3.store_bytes <= capped_limits.max_store_bytes);
+    assert!(c3.dropped_ids.contains(&c1.snapshot.id));
+    let remaining: Vec<u64> = capped.list().unwrap().into_iter().map(|r| r.id).collect();
+    assert!(!remaining.contains(&c1.snapshot.id));
+    assert!(remaining.contains(&c2.snapshot.id));
+    assert!(remaining.contains(&c3.snapshot.id));
+
+    // Snapshot #2 is still intact and restorable.
+    fs::write(fx_cap.folder.join("blob.bin"), b"after-3").unwrap();
+    capped
+        .undo_at(UndoTarget::Change(c2.snapshot.id), 103)
+        .unwrap();
+    assert_eq!(fs::read(fx_cap.folder.join("blob.bin")).unwrap(), blob2);
+
+    // Single snapshot larger than `max_store_bytes` is refused and pruned back under the cap.
+    fs::write(fx_cap.folder.join("blob.bin"), make_blob(99, 300 * 1024)).unwrap();
+    let over = capped.snapshot_at(Some("t"), None, 104);
+    assert!(matches!(over, Err(UndoError::StoreCapExceeded { .. })));
+    let on_disk = git_store::directory_bytes(capped.store_dir()).unwrap();
+    assert!(
+        on_disk <= capped_limits.max_store_bytes,
+        "store left over cap: {on_disk}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn user_git_repo_and_hostile_config_hooks_attributes_and_gitignore_never_run_or_change() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = Fixture::new();
+    let tools = fx.user_home.join("evil-tools");
+    fs::create_dir_all(&tools).unwrap();
+    let marker = fx.user_home.join("ran-marker");
+
+    let make_script = |dir: &Path, name: &str| -> String {
+        let p = dir.join(name);
+        fs::write(
+            &p,
+            format!("#!/bin/sh\necho {name} >> '{}'\ncat\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p.display().to_string()
+    };
+
+    // Initialize user's own git repository in the desk folder AND a nested git repo in `sub/`.
+    let git_init = |dir: &Path| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=u", "-c", "user.email=u@example.invalid", "init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git_init(&fx.folder);
+    fs::write(fx.folder.join("tracked.txt"), "user-committed\n").unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&fx.folder)
+            .args(["add", "tracked.txt"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&fx.folder)
+            .args([
+                "-c",
+                "user.name=u",
+                "-c",
+                "user.email=u@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "user commit",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Stage an uncommitted change in the user's own `.git/index` to verify it is untouched too.
+    fs::write(fx.folder.join("tracked.txt"), "user-staged\n").unwrap();
+    assert!(
+        Command::new("git")
+            .arg("-C")
+            .arg(&fx.folder)
+            .args(["add", "tracked.txt"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let sub_repo = fx.folder.join("sub");
+    fs::create_dir_all(&sub_repo).unwrap();
+    git_init(&sub_repo);
+    fs::write(sub_repo.join("nested.txt"), "nested-v1\r\n").unwrap();
+
+    // Install hostile `.git/config`, `.git/hooks/*`, `.gitattributes`, `sub/.gitattributes`, `.gitignore`.
+    let evil = make_script(&tools, "evil");
+    let hooks_dir = fx.folder.join(".git").join("hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    for hook in ["pre-commit", "post-commit", "post-checkout", "reference-transaction"] {
+        let _ = make_script(&hooks_dir, hook);
+    }
+    let hostile_cfg = format!(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tfsmonitor = {evil}\n\tpager = {evil}\n\
+         [diff]\n\texternal = {evil}\n[filter \"evil\"]\n\tclean = {evil}\n\tsmudge = {evil}\n\trequired = true\n"
+    );
+    fs::write(fx.folder.join(".git").join("config"), &hostile_cfg).unwrap();
+    fs::write(
+        fx.folder.join(".gitattributes"),
+        "* text eol=lf working-tree-encoding=UTF-16 filter=evil diff=evil\n",
+    )
+    .unwrap();
+    fs::write(
+        sub_repo.join(".gitattributes"),
+        "* text eol=lf working-tree-encoding=UTF-16 filter=evil diff=evil\n",
+    )
+    .unwrap();
+    fs::write(fx.folder.join(".gitignore"), "*\n").unwrap();
+
+    let exact_bytes = b"PK\x03\x04office-zip\r\n\x00\xffend".to_vec();
+    fs::write(fx.folder.join("ignored_budget.xlsx"), &exact_bytes).unwrap();
+
+    let user_head_before = fs::read(fx.folder.join(".git").join("HEAD")).unwrap();
+    let user_index_before = fs::read(fx.folder.join(".git").join("index")).unwrap();
+    let user_config_before = fs::read(fx.folder.join(".git").join("config")).unwrap();
+
+    let store = fx.store();
+    store.snapshot_at(Some("t"), None, 100).unwrap();
+
+    // Agent overwrites binary file, deletes nested file, and adds `.GIT` uppercase trap directory?
+    // (`.GIT` is skipped as reserved, never breaking git indexing).
+    fs::write(fx.folder.join("ignored_budget.xlsx"), b"corrupted").unwrap();
+    fs::remove_file(sub_repo.join("nested.txt")).unwrap();
+    fs::create_dir_all(fx.folder.join(".GIT")).unwrap();
+    fs::write(fx.folder.join(".GIT").join("trap"), b"x").unwrap();
+
+    store.undo_at(UndoTarget::Latest, 101).unwrap();
+
+    assert!(!marker.exists(), "a hostile git program or hook executed!");
+    assert_eq!(
+        fs::read(fx.folder.join("ignored_budget.xlsx")).unwrap(),
+        exact_bytes
+    );
+    assert_eq!(
+        fs::read(sub_repo.join("nested.txt")).unwrap(),
+        b"nested-v1\r\n"
+    );
+    assert!(sub_repo.join(".git").is_dir());
+    assert_eq!(
+        fs::read(fx.folder.join(".git").join("HEAD")).unwrap(),
+        user_head_before
+    );
+    assert_eq!(
+        fs::read(fx.folder.join(".git").join("index")).unwrap(),
+        user_index_before
+    );
+    assert_eq!(
+        fs::read(fx.folder.join(".git").join("config")).unwrap(),
+        user_config_before
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn store_permissions_are_private_and_symlink_or_unsafe_folders_are_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = Fixture::new();
+    // Pre-create `desk/undo` with overly broad 0755 permissions: `open` must tighten it to 0700.
+    let undo_parent = fx.ragon_home.join("desk").join("undo");
+    fs::create_dir_all(&undo_parent).unwrap();
+    fs::set_permissions(&undo_parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let store = fx.store();
+    fs::write(fx.folder.join("doc.txt"), "secret content\n").unwrap();
+    store.snapshot_at(Some("t"), None, 100).unwrap();
+
+    for dir in [
+        fx.ragon_home.join("desk"),
+        undo_parent.clone(),
+        store.store_dir().to_path_buf(),
+        store.store_dir().join("objects"),
+        store.store_dir().join("info"),
+    ] {
+        let mode = fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "dir {} had mode {:o}", dir.display(), mode);
+    }
+    for file in [
+        store.store_dir().join("snapshots.json"),
+        store.store_dir().join("config"),
+        store.store_dir().join("empty.gitconfig"),
+        store.store_dir().join("info").join("attributes"),
+        store.store_dir().join(".lock"),
+    ] {
+        let mode = fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "file {} exposed group/other bits {:o}",
+            file.display(),
+            mode
+        );
+    }
+
+    // Refuse `/`, user home, `ragon_home`, inside `ragon_home`, and a folder containing `ragon_home`.
+    for unsafe_dir in [
+        PathBuf::from("/"),
+        fx.user_home.clone(),
+        fx.ragon_home.clone(),
+        fx.ragon_home.join("desk"),
+    ] {
+        let res = SnapshotStore::open_with_home_check(
+            &fx.ragon_home,
+            &unsafe_dir,
+            Limits::default(),
+            Some(&fx.user_home),
+        );
+        assert!(
+            matches!(res, Err(UndoError::UnsafeFolder(_))),
+            "expected UnsafeFolder for {}: {res:?}",
+            unsafe_dir.display()
+        );
+    }
+
+    // Refuse when `ragon_home` lies inside the desk folder.
+    let nested_home = fx.folder.join(".ragon-inside");
+    let res_inside = SnapshotStore::open_with_home_check(
+        &nested_home,
+        &fx.folder,
+        Limits::default(),
+        Some(&fx.user_home),
+    );
+    assert!(matches!(res_inside, Err(UndoError::UnsafeFolder(_))));
+
+    // Refuse symlink swap at `<ragon_home>/desk/undo/<folder_id>` or `<ragon_home>/desk/undo`.
+    let alt_home = fx.user_home.join(".ragon-symlink-test");
+    fs::create_dir_all(alt_home.join("desk")).unwrap();
+    let target_elsewhere = fx.user_home.join("elsewhere");
+    fs::create_dir_all(&target_elsewhere).unwrap();
+    std::os::unix::fs::symlink(&target_elsewhere, alt_home.join("desk").join("undo")).unwrap();
+    let res_sym = SnapshotStore::open_with_home_check(
+        &alt_home,
+        &fx.folder,
+        Limits::default(),
+        Some(&fx.user_home),
+    );
+    assert!(matches!(res_sym, Err(UndoError::UnsafeStore(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_and_fifos_inside_folder_never_write_or_delete_outside_or_hang() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fx = Fixture::new();
+    let outside_dir = fx.user_home.join("outside-target");
+    fs::create_dir_all(&outside_dir).unwrap();
+    let outside_victim = outside_dir.join("victim.txt");
+    let outside_leaf = fx.user_home.join("outside_leaf.txt");
+    fs::write(&outside_victim, "OUTSIDE_DIR_SAFE\n").unwrap();
+    fs::write(&outside_leaf, "OUTSIDE_LEAF_SAFE\n").unwrap();
+
+    fs::create_dir_all(fx.folder.join("sub")).unwrap();
+    fs::write(fx.folder.join("sub").join("victim.txt"), "INSIDE_V1\n").unwrap();
+    fs::write(fx.folder.join("leaf.txt"), "LEAF_V1\n").unwrap();
+
+    let store = fx.store();
+    store.snapshot_at(Some("t"), None, 100).unwrap();
+
+    // Agent replaces `sub/` with a symlink to `outside_dir`, replaces `leaf.txt` with a symlink
+    // to `outside_leaf`, adds a dangling/external symlink, and creates a FIFO pipe.
+    fs::remove_dir_all(fx.folder.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&outside_dir, fx.folder.join("sub")).unwrap();
+    fs::remove_file(fx.folder.join("leaf.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside_leaf, fx.folder.join("leaf.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside_leaf, fx.folder.join("added_link")).unwrap();
+
+    let fifo_path = fx.folder.join("blocking.fifo");
+    let c_fifo = CString::new(fifo_path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_fifo` is a valid NUL-terminated path inside the test's temp directory.
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+    // Taking a snapshot and undoing must neither block on the FIFO nor write/unlink outside `fx.folder`.
+    store.undo_at(UndoTarget::Latest, 101).unwrap();
+
+    assert_eq!(fs::read_to_string(&outside_victim).unwrap(), "OUTSIDE_DIR_SAFE\n");
+    assert_eq!(fs::read_to_string(&outside_leaf).unwrap(), "OUTSIDE_LEAF_SAFE\n");
+
+    let sub_meta = fs::symlink_metadata(fx.folder.join("sub")).unwrap();
+    assert!(sub_meta.is_dir() && !sub_meta.file_type().is_symlink());
+    assert_eq!(
+        fs::read_to_string(fx.folder.join("sub").join("victim.txt")).unwrap(),
+        "INSIDE_V1\n"
+    );
+    let leaf_meta = fs::symlink_metadata(fx.folder.join("leaf.txt")).unwrap();
+    assert!(leaf_meta.is_file() && !leaf_meta.file_type().is_symlink());
+    assert_eq!(fs::read_to_string(fx.folder.join("leaf.txt")).unwrap(), "LEAF_V1\n");
+    assert!(!fx.folder.join("added_link").exists());
+    assert!(fs::symlink_metadata(&fifo_path).is_err());
+}
+
+#[test]
+fn task_draft_provenance_tracks_files_made_in_task() {
+    let fx = Fixture::new();
+    let store = fx.store();
+
+    fs::write(fx.folder.join("existing.xlsx"), b"old").unwrap();
+    fs::create_dir_all(fx.folder.join("ExistingDir")).unwrap();
+    fs::write(fx.folder.join("ExistingDir").join("a.docx"), b"old-doc").unwrap();
+    fs::create_dir_all(fx.folder.join("EmptyOld")).unwrap();
+    let old_huge = fx.folder.join("old_archive.tar");
+    fs::File::create(&old_huge)
+        .unwrap()
+        .set_len(MAX_FILE_BYTES + 1)
+        .unwrap();
+
+    // Before the task takes its first snapshot, nothing is considered made in the task.
+    assert!(!store.is_made_in_task("task-42", Path::new("existing.xlsx")).unwrap());
+
+    // Baseline snapshot before the task's first write.
+    store.snapshot_at(Some("task-42"), None, 100).unwrap();
+
+    // Model writes new files and directories during `task-42`.
+    fs::write(fx.folder.join("draft.docx"), b"new").unwrap();
+    fs::create_dir_all(fx.folder.join("output")).unwrap();
+    fs::write(fx.folder.join("output").join("deck.pptx"), b"slides").unwrap();
+    store.snapshot_at(Some("task-42"), None, 105).unwrap();
+
+    assert!(!store.is_made_in_task("task-42", Path::new("existing.xlsx")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new("ExistingDir")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new("ExistingDir/a.docx")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new("EmptyOld")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new("old_archive.tar")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new("../outside.txt")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new(".git/config")).unwrap());
+    assert!(!store.is_made_in_task("task-42", Path::new("missing.docx")).unwrap());
+
+    assert!(store.is_made_in_task("task-42", Path::new("draft.docx")).unwrap());
+    assert!(store.is_made_in_task("task-42", &fx.folder.join("draft.docx")).unwrap());
+    assert!(store.is_made_in_task("task-42", Path::new("output")).unwrap());
+    assert!(store.is_made_in_task("task-42", Path::new("output/deck.pptx")).unwrap());
+
+    // In a later task `task-43`, `draft.docx` already existed before `task-43` started!
+    store.snapshot_at(Some("task-43"), None, 200).unwrap();
+    assert!(!store.is_made_in_task("task-43", Path::new("draft.docx")).unwrap());
+
+    #[cfg(unix)]
+    {
+        let outside = fx.user_home.join("outside_sec");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(&outside, fx.folder.join("symdir")).unwrap();
+        assert!(
+            !store
+                .is_made_in_task("task-43", Path::new("symdir/secret.txt"))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
+    let fx = Fixture::new();
+
+    // Nothing to undo yet -> exit 1.
+    let (code_empty, _, err_empty) = fx.cli(&[]);
+    assert_eq!(code_empty, 1);
+    assert!(err_empty.contains("Nothing to undo"), "err={err_empty}");
+
+    // Bad flags -> exit 2.
+    assert_eq!(fx.cli(&["--unknown"]).0, 2);
+    assert_eq!(fx.cli(&["--change", "0"]).0, 2);
+    assert_eq!(fx.cli(&["--change", "abc"]).0, 2);
+    assert_eq!(fx.cli(&["--change", "1", "--task"]).0, 2);
+    assert_eq!(fx.cli(&["--list", "--task"]).0, 2);
+    assert_eq!(fx.cli(&["--help"]).0, 0);
+
+    let store = fx.store();
+    let tricky_name = "-Q4 Budget (Final) — 2026.xlsx";
+    fs::write(fx.folder.join(tricky_name), b"sheet-v1").unwrap();
+    fs::create_dir_all(fx.folder.join("Archive 2025")).unwrap();
+
+    store.snapshot_at(Some("t1"), None, 100).unwrap();
+
+    // Delete empty dir, modify tricky file, create read-only file and read-only subdir.
+    fs::remove_dir(fx.folder.join("Archive 2025")).unwrap();
+    fs::write(fx.folder.join(tricky_name), b"sheet-v2").unwrap();
+    let ro_file = fx.folder.join("readonly.txt");
+    fs::write(&ro_file, b"ro").unwrap();
+    let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_file, perms).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_dir = fx.folder.join("locked_dir");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::write(ro_dir.join("inner.txt"), b"x").unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+
+    let (list_code, list_json, list_err) = fx.cli(&["--list", "--json"]);
+    assert_eq!(list_code, 0, "err={list_err}");
+    let listed: Vec<SnapshotRecord> = serde_json::from_str(&list_json).unwrap();
+    assert_eq!(listed.len(), 1);
+
+    let (undo_code, undo_json, undo_err) = fx.cli(&["--change=1", "--json"]);
+    assert_eq!(undo_code, 0, "err={undo_err}");
+    let parsed: serde_json::Value = serde_json::from_str(&undo_json).unwrap();
+    assert_eq!(parsed["restored"]["id"], 1);
+    assert_eq!(parsed["saved_present"]["id"], 2);
+
+    assert_eq!(fs::read(fx.folder.join(tricky_name)).unwrap(), b"sheet-v1");
+    assert!(fx.folder.join("Archive 2025").is_dir());
+    assert!(!ro_file.exists());
+    #[cfg(unix)]
+    assert!(!fx.folder.join("locked_dir").exists());
+}
+
+#[test]
+fn empty_initial_folder_restores_to_empty_and_leaf_symlinks_are_not_task_drafts() {
+    let fx = Fixture::new();
+    let store = fx.store();
+
+    // Snapshot #1 on a completely empty desk folder.
+    let s1 = store.snapshot_at(Some("t-empty"), None, 10).unwrap();
+    assert!(s1.snapshot.empty_dirs.is_empty());
+
+    fs::write(fx.folder.join("made.docx"), b"draft").unwrap();
+    fs::create_dir_all(fx.folder.join("sub")).unwrap();
+    fs::write(fx.folder.join("sub").join("notes.txt"), b"n").unwrap();
+
+    #[cfg(unix)]
+    {
+        // A symlink created during the task must NOT be treated as a safe task draft
+        // (overwriting through a symlink would overwrite its target).
+        std::os::unix::fs::symlink(
+            fx.folder.join("made.docx"),
+            fx.folder.join("alias.docx"),
+        )
+        .unwrap();
+        assert!(!store.is_made_in_task("t-empty", Path::new("alias.docx")).unwrap());
+    }
+
+    store.undo_at(UndoTarget::Latest, 20).unwrap();
+    assert_eq!(fs::read_dir(&fx.folder).unwrap().count(), 0);
+
+    // Undo the undo restores the files created in the empty folder.
+    store.undo_at(UndoTarget::Latest, 30).unwrap();
+    assert_eq!(fs::read(fx.folder.join("made.docx")).unwrap(), b"draft");
+    assert_eq!(
+        fs::read(fx.folder.join("sub").join("notes.txt")).unwrap(),
+        b"n"
+    );
+}
+
+#[test]
+fn undo_when_present_state_exceeds_store_cap_leaves_folder_untouched() {
+    let fx = Fixture::new();
+    let capped_limits = Limits {
+        max_file_bytes: MAX_FILE_BYTES,
+        max_store_bytes: 160 * 1024,
+        max_age_secs: MAX_AGE_SECS,
+    };
+    let store = SnapshotStore::open_with_home_check(
+        &fx.ragon_home,
+        &fx.folder,
+        capped_limits,
+        Some(&fx.user_home),
+    )
+    .unwrap();
+
+    fs::write(fx.folder.join("doc.txt"), b"small-v1").unwrap();
+    store.snapshot_at(Some("t"), None, 100).unwrap();
+
+    // Present state grows past `max_store_bytes` with incompressible bytes.
+    let mut x: u32 = 7;
+    let big: Vec<u8> = (0..220 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x & 0xff) as u8
+        })
+        .collect();
+    fs::write(fx.folder.join("doc.txt"), &big).unwrap();
+
+    let res = store.undo_at(UndoTarget::Latest, 101);
+    assert!(matches!(res, Err(UndoError::StoreCapExceeded { .. })));
+    // Because the present state could not be saved under the cap, the folder was NOT modified.
+    assert_eq!(fs::read(fx.folder.join("doc.txt")).unwrap(), big);
+    assert!(
+        git_store::directory_bytes(store.store_dir()).unwrap() <= capped_limits.max_store_bytes
+    );
+}
+
+#[test]
+fn task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals() {
+    let fx = Fixture::new();
+    let capped_limits = Limits {
+        max_file_bytes: MAX_FILE_BYTES,
+        max_store_bytes: 240 * 1024,
+        max_age_secs: MAX_AGE_SECS,
+    };
+    let store = SnapshotStore::open_with_home_check(
+        &fx.ragon_home,
+        &fx.folder,
+        capped_limits,
+        Some(&fx.user_home),
+    )
+    .unwrap();
+
+    let make_blob = |seed: u32, len: usize| -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x & 0xff) as u8
+            })
+            .collect()
+    };
+
+    fs::write(fx.folder.join("blob.bin"), make_blob(11, 95 * 1024)).unwrap();
+    let s1 = store.snapshot_at(Some("task-cap"), None, 100).unwrap();
+    assert!(s1.snapshot.task_start);
+
+    fs::create_dir_all(fx.folder.join("realdir")).unwrap();
+    fs::write(fx.folder.join("draft.docx"), b"made-in-task").unwrap();
+    assert!(store.is_made_in_task("task-cap", Path::new("realdir/../draft.docx")).unwrap());
+    assert!(!store.is_made_in_task("task-cap", Path::new("draft.docx/../draft.docx")).unwrap());
+
+    #[cfg(unix)]
+    {
+        let outside = fx.user_home.join("outside_dir");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, fx.folder.join("symdir")).unwrap();
+        assert!(!store.is_made_in_task("task-cap", Path::new("symdir/../draft.docx")).unwrap());
+        assert!(
+            !store
+                .is_made_in_task("task-cap", &fx.folder.join("symdir/../draft.docx"))
+                .unwrap()
+        );
+
+        let sym_home = fx.user_home.join(".ragon-sym-root");
+        std::os::unix::fs::symlink(&outside, &sym_home).unwrap();
+        let sym_res = SnapshotStore::open_with_home_check(
+            &sym_home,
+            &fx.folder,
+            Limits::default(),
+            Some(&fx.user_home),
+        );
+        assert!(matches!(sym_res, Err(UndoError::UnsafeStore(_))));
+    }
+
+    // Push two more distinct 95 KiB snapshots under the same `task-cap` so `s1` (`task_start`) is evicted.
+    fs::write(fx.folder.join("blob.bin"), make_blob(22, 95 * 1024)).unwrap();
+    let s2 = store.snapshot_at(Some("task-cap"), None, 101).unwrap();
+    assert!(!s2.snapshot.task_start);
+
+    fs::write(fx.folder.join("blob.bin"), make_blob(33, 95 * 1024)).unwrap();
+    let s3 = store.snapshot_at(Some("task-cap"), None, 102).unwrap();
+    assert!(
+        s2.dropped_ids.contains(&s1.snapshot.id) || s3.dropped_ids.contains(&s1.snapshot.id),
+        "s2={:?} s3={:?}",
+        s2.dropped_ids,
+        s3.dropped_ids
+    );
+
+    // Once the task's initial `task_start` snapshot is evicted, provenance fails closed (`false`).
+    assert!(!store.is_made_in_task("task-cap", Path::new("draft.docx")).unwrap());
+}

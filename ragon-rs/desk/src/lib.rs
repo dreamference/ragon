@@ -1,4 +1,6 @@
-//! Subcommand dispatch for desk work.
+//! Subcommand dispatch and file-safety stores for desk work (`specs/DREAMFERENCE_RAGON_DESK_WORK.md`).
+
+pub mod undo;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -6,13 +8,21 @@ use std::process::Command;
 
 /// Runs a desk subcommand with the arguments following `ragon desk`.
 pub fn run(args: &[String], codex_home: Option<&Path>) -> i32 {
-    let [action, file] = args else {
+    match args.first().map(String::as_str) {
+        Some("check") => run_check(&args[1..], codex_home),
+        Some("undo") => run_undo(&args[1..], codex_home),
+        _ => usage(),
+    }
+}
+
+fn run_check(args: &[String], codex_home: Option<&Path>) -> i32 {
+    let [file] = args else {
         return usage();
     };
-    if action != "check" {
-        return usage();
-    }
-    let Some(root) = codex_home.map(|path| path.join("desk")) else {
+    let Some(root) = codex_home
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.join("desk"))
+    else {
         eprintln!("Could not find the desk tools directory.");
         return 2;
     };
@@ -45,6 +55,29 @@ pub fn run(args: &[String], codex_home: Option<&Path>) -> i32 {
             2
         }
     }
+}
+
+fn run_undo(args: &[String], codex_home: Option<&Path>) -> i32 {
+    // Honor `codex_home` consistently with `check`: never fall back to `CODEX_HOME` or
+    // `HOME/.ragon` when `codex_home` is absent or empty, while still supplying `home_dir()`
+    // so `SnapshotStore` refuses `$HOME` itself as a desk folder when `codex_home` is set.
+    let codex_home = codex_home.filter(|path| !path.as_os_str().is_empty());
+    let cwd = std::env::current_dir().ok();
+    let user_home = codex_home.and_then(|_| home_dir());
+    let desk_folder = std::env::var_os(undo::DESK_FOLDER_ENV);
+    let desk_task = std::env::var(undo::DESK_TASK_ENV).ok();
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
+    undo::run_cli_with_io(
+        args,
+        cwd.as_deref(),
+        codex_home.map(Path::as_os_str),
+        user_home.as_deref(),
+        desk_folder.as_deref(),
+        desk_task.as_deref(),
+        &mut stdout,
+        &mut stderr,
+    )
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -80,7 +113,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 }
 
 fn usage() -> i32 {
-    eprintln!("Usage: ragon desk check <file>");
+    eprintln!("Usage: ragon desk check <file> | ragon desk undo [options]");
     2
 }
 
@@ -94,7 +127,57 @@ mod tests {
     fn missing_and_unknown_subcommands_exit_with_usage_error() {
         assert_eq!(run(&[], None), 2);
         assert_eq!(run(&["unknown".into()], None), 2);
+        assert_eq!(run(&["check".into()], None), 2);
         assert_eq!(run(&["check".into(), "file.pdf".into()], None), 2);
+        assert_eq!(run(&["check".into(), "file.pdf".into()], Some(Path::new(""))), 2);
+    }
+
+    #[test]
+    fn undo_subcommand_dispatches_and_honors_codex_home() {
+        assert_eq!(run(&["undo".into(), "--help".into()], None), 0);
+        assert_eq!(run(&["undo".into(), "--bad-flag".into()], None), 2);
+        assert_eq!(run(&["undo".into(), "--list".into()], None), 1);
+        assert_eq!(
+            run(&["undo".into(), "--list".into()], Some(Path::new(""))),
+            1
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+
+            let root = tempfile::TempDir::new().unwrap();
+            let mut dir_builder = fs::DirBuilder::new();
+            dir_builder.mode(0o700);
+            let codex_home = root.path().join("codex-home");
+            let other_home = root.path().join("other-home");
+            let workspace = root.path().join("workspace");
+            dir_builder.create(&codex_home).unwrap();
+            dir_builder.create(&other_home).unwrap();
+            dir_builder.create(&workspace).unwrap();
+
+            let doc = workspace.join("report.txt");
+            fs::write(&doc, b"v1").unwrap();
+            let store = undo::SnapshotStore::open(&codex_home, &workspace).unwrap();
+            store.snapshot(Some("task-1")).unwrap();
+            fs::write(&doc, b"v2").unwrap();
+
+            let ws_arg = workspace.to_str().unwrap().to_string();
+            assert_eq!(
+                run(
+                    &["undo".into(), "-C".into(), ws_arg.clone()],
+                    Some(&other_home),
+                ),
+                1
+            );
+            assert_eq!(fs::read(&doc).unwrap(), b"v2");
+
+            assert_eq!(
+                run(&["undo".into(), "-C".into(), ws_arg], Some(&codex_home)),
+                0
+            );
+            assert_eq!(fs::read(&doc).unwrap(), b"v1");
+        }
     }
 
     #[test]
