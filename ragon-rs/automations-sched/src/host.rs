@@ -15,6 +15,38 @@ use crate::engine::Machine;
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
 
+/// Executable name installed beside Ragon, outside PATH.
+pub const RUNNER_NAME: &str = if cfg!(windows) {
+    "ragon-automation-run-one.exe"
+} else {
+    "ragon-automation-run-one"
+};
+
+/// Resolves the runner beside the actual launcher, including when the launcher is a symlink.
+pub fn runner_beside_launcher(ragon: &Path) -> PathBuf {
+    ragon.canonicalize().unwrap_or_else(|_| ragon.to_path_buf()).with_file_name(RUNNER_NAME)
+}
+
+/// Whether this user can execute the sibling runner. Do not start it as part of the check.
+pub fn runner_is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: path is a NUL-terminated C string valid for the duration of the call.
+        unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
 /// This machine's name for the sidecar's `node` (§4.3): `RAGON_AUTOMATIONS_NODE`, else the node id
 /// file `~/.config/dreamference/node-id`, else `local`.
 pub fn machine_name(home: &Path) -> String {
@@ -129,8 +161,7 @@ pub struct HostMachine {
 impl HostMachine {
     pub fn new(home: &Path, codex_home: &Path) -> Self {
         let model_port = std::env::var("DREAMFERENCE_VLLM_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(8000);
-        let runner_name = if cfg!(windows) { "ragon-automation-run-one.exe" } else { "ragon-automation-run-one" };
-        let run_one = std::env::current_exe().ok().map(|exe| exe.with_file_name(runner_name).into_os_string()).into_iter().collect();
+        let run_one = std::env::current_exe().ok().map(|exe| runner_beside_launcher(&exe).into_os_string()).into_iter().collect();
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),

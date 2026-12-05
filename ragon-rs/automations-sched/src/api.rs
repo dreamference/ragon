@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ragon_automations::{
     AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, LoadedAutomation, MAX_PROJECTS_PER_AUTOMATION,
@@ -74,6 +75,7 @@ pub struct Api {
     store: AutomationStore,
     machine: String,
     control: Arc<Control>,
+    dispatch_available: AtomicBool,
     wake: Arc<dyn Fn() + Send + Sync>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -88,7 +90,18 @@ impl Api {
         wake: Arc<dyn Fn() + Send + Sync>,
         airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
-        Self { store, machine: machine.into(), control, wake, airgapped }
+        Self {
+            store,
+            machine: machine.into(),
+            control,
+            dispatch_available: AtomicBool::new(true),
+            wake,
+            airgapped,
+        }
+    }
+
+    pub(crate) fn set_dispatch_available(&self, available: bool) {
+        self.dispatch_available.store(available, Ordering::Relaxed);
     }
 
     /// Answers one request, or `None` when `path` is not under `/api/automations`.
@@ -282,6 +295,9 @@ impl Api {
     }
 
     fn run_now(&self, id: &str, now_ms: i64) -> ApiResponse {
+        if !self.dispatch_available.load(Ordering::Relaxed) {
+            return error(503, "automation dispatch is paused while the runner is unavailable");
+        }
         let current = match self.store.load(id) {
             Ok(current) => current,
             Err(err) => return from_store(&err),

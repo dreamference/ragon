@@ -320,7 +320,7 @@ pub fn check_apply_patch_setting(setting: Option<&str>) -> Result<(), String> {
 }
 
 /// Refuses to enter the standalone Linux client scheduler loop when [`update::reconcile_missing_runner`]
-/// could not ensure `ragon-automation-run-one` is present beside `ragon`.
+/// could not ensure `ragon-automation-run-one` is executable beside `ragon`.
 pub fn require_runner_ready_for_client_scheduler(
     status: &update::RunnerRepairStatus,
 ) -> anyhow::Result<()> {
@@ -330,7 +330,7 @@ pub fn require_runner_ready_for_client_scheduler(
         | update::RunnerRepairStatus::Repaired => Ok(()),
         update::RunnerRepairStatus::Missing { reason } => {
             bail!(
-                "ragon automations serve: cannot start scheduler while {} is missing ({reason})",
+                "ragon automations serve: cannot start scheduler while {} is unavailable ({reason})",
                 update::AUTOMATIONS_RUNNER_COMMAND
             )
         }

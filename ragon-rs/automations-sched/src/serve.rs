@@ -9,7 +9,7 @@ use ragon_automations::AutomationStore;
 use tokio::sync::Notify;
 
 use crate::engine::{Control, MAX_SLEEP_MS, Scheduler, Settings};
-use crate::host::HostMachine;
+use crate::host::{HostMachine, runner_beside_launcher};
 
 /// Milliseconds since the Unix epoch.
 pub fn now_ms() -> i64 {
@@ -17,7 +17,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// What the API needs to reach the running loop.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     pub control: Arc<Control>,
     wake: Arc<Notify>,
@@ -38,11 +38,16 @@ impl Handle {
 
 /// Starts the loop on the current tokio runtime.
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
-    let handle = Handle { control: Arc::new(Control::default()), wake: Arc::new(Notify::new()), stop: Arc::new(Notify::new()) };
+    let handle = Handle::default();
+    spawn_with_handle(codex_home, settings, machine, handle.clone());
+    handle
+}
+
+fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) {
     let store = AutomationStore::new(codex_home);
     let lock_path = store.sidecars_root().join(".scheduler.lock");
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
-    let task = handle.clone();
+    let task = handle;
     tokio::spawn(async move {
         // Held for the life of the loop; a second loop on the same store waits for it.
         let mut instance_lock: Option<std::fs::File> = None;
@@ -81,17 +86,17 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
             }
         }
     });
-    handle
 }
 
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
 /// same store. `airgapped` says whether `/airgapped` is `on` (no notifications then, §4.10).
 pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<String>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
-    start_with_machine(codex_home, home, machine, airgapped)
+    let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
+    (scheduler.start(machine), api)
 }
 
-/// Starts the scheduler loop and API handlers resolving `ragon-automation-run-one` beside `ragon`.
+/// Starts the scheduler and management API together when the sibling runner is ready.
 pub fn start_with_runner(
     codex_home: PathBuf,
     home: &Path,
@@ -99,35 +104,55 @@ pub fn start_with_runner(
     model_host: Option<String>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (Handle, Arc<crate::api::Api>) {
-    let runner_name = if cfg!(windows) {
-        "ragon-automation-run-one.exe"
-    } else {
-        "ragon-automation-run-one"
-    };
-    let resolved_ragon = ragon.canonicalize().unwrap_or_else(|_| ragon.to_path_buf());
-    let runner = resolved_ragon
-        .with_file_name(runner_name)
-        .to_string_lossy()
-        .into_owned();
-    let machine = HostMachine::new(home, &codex_home)
-        .with_model_host(model_host)
-        .with_runner(vec![runner]);
-    start_with_machine(codex_home, home, machine, airgapped)
+    let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
+    (scheduler.start_with_runner(ragon, model_host), api)
 }
 
-fn start_with_machine(
+/// Management is connected to the store. Scheduled and manual dispatch wait for startup.
+pub struct PreparedScheduler {
     codex_home: PathBuf,
-    home: &Path,
-    machine: HostMachine,
+    home: PathBuf,
+    settings: Settings,
+    handle: Handle,
+    api: Arc<crate::api::Api>,
+}
+
+impl PreparedScheduler {
+    /// Starts ticking once the sibling runner is executable.
+    pub fn start_with_runner(self, ragon: &Path, model_host: Option<String>) -> Handle {
+        let runner = runner_beside_launcher(ragon).to_string_lossy().into_owned();
+        let machine = HostMachine::new(&self.home, &self.codex_home)
+            .with_model_host(model_host)
+            .with_runner(vec![runner]);
+        self.start(machine)
+    }
+
+    fn start(self, machine: HostMachine) -> Handle {
+        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone());
+        self.api.set_dispatch_available(true);
+        self.handle
+    }
+}
+
+/// Connects management to the store and the future scheduler without starting any ticks.
+pub fn prepare(
+    codex_home: PathBuf,
+    home: PathBuf,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> (Handle, Arc<crate::api::Api>) {
-    let machine_name = crate::host::machine_name(home);
-    let settings = Settings::new(machine_name.clone(), crate::host::local_timezone());
-    let store = AutomationStore::new(codex_home.clone());
-    let handle = spawn(codex_home, settings, machine);
+) -> (PreparedScheduler, Arc<crate::api::Api>) {
+    let handle = Handle::default();
     let waker = handle.clone();
-    let api = crate::api::Api::new(store, machine_name, handle.control.clone(), Arc::new(move || waker.wake()), airgapped);
-    (handle, Arc::new(api))
+    let machine = crate::host::machine_name(&home);
+    let settings = Settings::new(machine.clone(), crate::host::local_timezone());
+    let api = Arc::new(crate::api::Api::new(
+        AutomationStore::new(codex_home.clone()),
+        machine,
+        handle.control.clone(),
+        Arc::new(move || waker.wake()),
+        airgapped,
+    ));
+    api.set_dispatch_available(false);
+    (PreparedScheduler { codex_home, home, settings, handle, api: api.clone() }, api)
 }
 
 /// Runs the client scheduler until the service manager stops the process or the user presses Ctrl-C.
@@ -148,7 +173,7 @@ pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Op
     result
 }
 
-/// The handler `ragon web` installs (`ragon_web_server::automations::install`).
+/// The handler `ragon web` installs for its automations routes.
 pub fn web_handler(api: Arc<crate::api::Api>) -> Arc<WebHandler> {
     Arc::new(move |method, path, query, body| api.handle(method, path, query, body, now_ms()).map(|response| (response.status, response.body)))
 }
