@@ -580,8 +580,9 @@ class AdminJobs:
         """
         needles = cls._secret_needles(hidden)
         flags = {item for item in cls.secret_values(dict(hidden)) if isinstance(item, bool)}
-        if not needles and not flags:
+        if isinstance(value, str) and not needles:
             return value
+        # Containers are walked even with nothing to hide: their keys become JSON's text.
         return cast(Scrubbed, cls._scrub_with(value, needles, flags))
 
     @classmethod
