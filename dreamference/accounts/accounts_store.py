@@ -18,6 +18,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Final
 
@@ -218,7 +219,8 @@ class AccountsStore:
         """
         return self._admins() == 0
 
-    def _public(self, row: sqlite3.Row) -> dict[str, Any]:
+    @staticmethod
+    def _public(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "user_id": row["user_id"],
             "username": row["username"],
@@ -485,10 +487,22 @@ class AccountsStore:
 
     def user_by_id(self, user_id: str) -> dict[str, Any] | None:
         """Returns the live user with this id (as `_public`), or None."""
-        row = self.db.execute(
+        return self._active_user(self.db, user_id)
+
+    @classmethod
+    def _active_user(cls, db: sqlite3.Connection, user_id: str) -> dict[str, Any] | None:
+        """Read a live account using an existing row-factory connection, including a read-only one."""
+        row = db.execute(
             "SELECT * FROM users WHERE user_id = ? AND removed IS NULL", (user_id,)
         ).fetchone()
-        return None if row is None else self._public(row)
+        return None if row is None else cls._public(row)
+
+    @classmethod
+    def read_active_user(cls, path: Path, user_id: str) -> dict[str, Any] | None:
+        """Look up a live account without creating, migrating or changing the store."""
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return cls._active_user(db, user_id)
 
     def sessions(self, user_id: str) -> list[dict[str, Any]]:
         """Lists the user's live sessions: id, client, machine, creation and last use."""
