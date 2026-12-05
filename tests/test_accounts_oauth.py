@@ -1096,3 +1096,35 @@ def test_admin_keys_are_scoped_expire_and_release_their_names(
         assert call(oauth, "GET", me, key)[0] == 200
         assert call(oauth, "GET", identity, key)[2]["admin_key"] is False
     assert all(scoped not in line and replacement not in line for line in lines)
+
+
+def test_mint_own_key_records_ordinary_provenance_in_same_transaction(oauth, users, store, lines):
+    import hashlib
+    import sqlite3
+
+    from dreamference.accounts import AccountsBindings
+
+    token = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    name = AccountsBindings.key_name("signal", "atomic-http")
+    store.db.executescript(
+        "CREATE TRIGGER fail_non_binding BEFORE INSERT ON non_binding_keys"
+        " BEGIN SELECT RAISE(ABORT, 'provenance_fault'); END;"
+    )
+    lines.clear()
+    with pytest.raises(sqlite3.IntegrityError, match="provenance_fault"):
+        call(oauth, "POST", KEYS, token, {"name": name})
+    assert not any("event=key " in line for line in lines)
+    assert (
+        store.db.execute("SELECT COUNT(*) FROM keys WHERE key_name = ?", (name,)).fetchone()[0] == 0
+    )
+
+    store.db.executescript("DROP TRIGGER fail_non_binding;")
+    status, _, minted = call(oauth, "POST", KEYS, token, {"name": name})
+    assert status == 200
+    digest = hashlib.sha256(minted["key"].encode()).hexdigest()
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM non_binding_keys WHERE key_hash = ?", (digest,)
+        ).fetchone()[0]
+        == 1
+    )

@@ -185,3 +185,80 @@ def test_cli_role_changes_revoke_only_scoped_keys_without_an_intervening_request
     assert store.admin_key_hashes(person["user_id"]) == []
     replacement = store.mint_admin_key(person["user_id"], session["session_id"], "ci", 60)
     assert store.verify_key(replacement, allow_admin=True) is not None
+
+
+def test_cli_key_mint_records_ordinary_provenance_atomically_and_preserves_key_on_unbind(
+    tmp_path, capsys
+):
+    import hashlib
+    import json
+    import sqlite3
+
+    import pytest
+
+    from dreamference.accounts import AccountsBindings
+
+    lines: list[str] = []
+    store = _store(tmp_path, lines)
+    owner = store.create_user("root", "pw")
+    other = store.create_user("operator", "pw")
+    unbind_name = AccountsBindings.key_name("signal", "cli-unbind")
+    rebind_name = AccountsBindings.key_name("signal", "cli-rebind")
+
+    store.db.executescript(
+        "CREATE TRIGGER fail_non_binding BEFORE INSERT ON non_binding_keys"
+        " BEGIN SELECT RAISE(ABORT, 'provenance_fault'); END;"
+    )
+    lines.clear()
+    with pytest.raises(sqlite3.IntegrityError, match="provenance_fault"):
+        AccountsAdmin.run(_parse("key", "root", "--name", unbind_name, "--json"), store)
+    assert not any("event=key " in line for line in lines)
+    assert (
+        store.db.execute("SELECT COUNT(*) FROM keys WHERE key_name = ?", (unbind_name,)).fetchone()[
+            0
+        ]
+        == 0
+    )
+
+    store.db.executescript("DROP TRIGGER fail_non_binding;")
+    assert AccountsAdmin.run(_parse("key", "root", "--name", unbind_name, "--json"), store) == 0
+    cli_json_key = json.loads(capsys.readouterr().out)["key"]
+    assert AccountsAdmin.run(_parse("key", "root", "--name", rebind_name), store) == 0
+    capsys.readouterr()
+    for name in (unbind_name, rebind_name):
+        assert (
+            store.db.execute(
+                "SELECT COUNT(*) FROM keys k JOIN non_binding_keys n USING (key_hash)"
+                " WHERE k.user_id = ? AND k.key_name = ?",
+                (owner["user_id"], name),
+            ).fetchone()[0]
+            == 1
+        )
+    assert (
+        hashlib.sha256(cli_json_key.encode()).hexdigest()
+        == store.db.execute(
+            "SELECT key_hash FROM keys WHERE user_id = ? AND key_name = ?",
+            (owner["user_id"], unbind_name),
+        ).fetchone()[0]
+    )
+
+    with store.db:
+        store.db.execute(
+            "INSERT INTO bindings VALUES ('signal', 'cli-unbind', ?, 1)", (owner["user_id"],)
+        )
+        store.db.execute(
+            "INSERT INTO bindings VALUES ('signal', 'cli-rebind', ?, 1)", (owner["user_id"],)
+        )
+    assert AccountsAdmin.run(_parse("unbind", "root", "signal", "cli-unbind"), store) == 0
+    capsys.readouterr()
+    assert store.verify_key(cli_json_key) is not None
+    assert AccountsAdmin.run(_parse("bind", other["username"], "signal", "cli-rebind"), store) == 0
+    moved = json.loads(capsys.readouterr().out)
+    assert store.verify_key(moved["key"])["user_id"] == other["user_id"]
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM keys WHERE user_id = ? AND key_name = ? AND revoked IS NULL",
+            (owner["user_id"], rebind_name),
+        ).fetchone()[0]
+        == 1
+    )
