@@ -280,6 +280,7 @@
 /specs/DREAMFERENCE_MONITORING.md                @dreamference/nodes
 /specs/DREAMFERENCE_FLEET_MONITORING.md          @dreamference/nodes
 /ragon-web-rs/src/node_locator.rs                @dreamference/nodes
+/ragon-rs/src/destination.rs                     @dreamference/nodes @dreamference/security
 /ragon-rs/src/node.rs                            @dreamference/nodes
 /ragon-rs/src/node_advertise_macos.rs            @dreamference/nodes
 /ragon-rs/src/node_advertise_windows.rs          @dreamference/nodes
