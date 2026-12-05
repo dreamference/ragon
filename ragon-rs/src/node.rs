@@ -2423,12 +2423,23 @@ mod tests {
         let inputs = Inputs { remembered: Some(node.clone()), overlay: true, network_error: Some("different network".into()), ..Inputs::default() };
         assert!(matches!(resolve(&inputs, &Fixed::new(vec![])), Resolution::Refused(line) if line.contains("different network")));
         write_node_file(&path, &node).unwrap();
+        crate::destination::update_record(&path, |record| {
+            record["netbird_network"] = serde_json::json!(["100.64.0.1/24"]);
+            record["netbird_domain"] = "vpn.example".into();
+            Ok(())
+        }).unwrap();
         node.remote_management.clear();
         write_node_file(&path, &node).unwrap();
         assert_eq!(locator::remembered_at(&path).unwrap().remote_management, "home.example");
         node.node = "another".into();
         write_node_file(&path, &node).unwrap();
         assert!(locator::remembered_at(&path).unwrap().remote_management.is_empty());
+        forget(&path);
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(record, serde_json::json!({
+            "netbird_network": ["100.64.0.1/24"],
+            "netbird_domain": "vpn.example",
+        }));
     }
 
     #[test]
