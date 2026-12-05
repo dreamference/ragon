@@ -1164,6 +1164,29 @@ def test_holding_a_new_branch_refuses_a_base_github_lacks(keys: Path, repo: Path
     assert as_team.PublishQueue().entries() == []
 
 
+def test_a_held_publish_of_an_executable_file_takes_the_git_route(keys: Path, repo: Path):
+    script = repo / "run.sh"
+    script.write_text("echo hi\n")
+    script.chmod(0o755)
+    git(repo, "add", "run.sh")
+    git(repo, "commit", "-q", "-m", "Add a script")
+    base = git(repo, "rev-parse", "HEAD~1")
+    client, _session = github(
+        {
+            **token_routes(),
+            ("GET", f"/repos/{REPO}/git/ref/heads/work"): (404, {"message": "Not Found"}),
+            ("GET", f"/repos/{REPO}/git/commits/{base}"): (
+                200,
+                {"sha": base, "tree": {"sha": git(repo, "rev-parse", "HEAD~1^{tree}")}},
+            ),
+        }
+    )
+    held = ["queue", "publish", "agent", "--branch", "work", "--base", "HEAD~1"]
+    assert as_team.main(held, github=client, cwd=repo, clock=lambda: AT_NOON) == 0
+    (entry,) = as_team.PublishQueue().entries()
+    assert json.loads(entry.read_text())["argv"][-2:] == ["--via", "git"]
+
+
 def test_a_held_command_records_the_clone_not_a_linked_worktree(keys: Path, repo: Path):
     worktree = repo.parent / "linked"
     git(repo, "worktree", "add", "-q", str(worktree), "-b", "side")

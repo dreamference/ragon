@@ -731,6 +731,23 @@ class Git:
             raise Refusal(f"nothing to publish: {base}..{head} is empty")
         return series
 
+    def needs_git_route(self, base: str, head: str) -> bool:
+        """Return whether a series changes a mode GitHub's commit API cannot write.
+
+        Mirrors the refusal in `changes`: the flush would otherwise stop on it hours later.
+        """
+        for commit, _parents in self.series(base, head):
+            raw = self.run(
+                "diff-tree", "-r", "--no-renames", "--no-commit-id", "--raw", f"{commit}^", commit
+            ).decode()
+            for line in raw.splitlines():
+                old_mode, new_mode, _o, _n, status = line.lstrip(":").split()[:5]
+                if not status.startswith("D") and (
+                    new_mode != PLAIN_FILE_MODE or old_mode not in (PLAIN_FILE_MODE, ABSENT_MODE)
+                ):
+                    return True
+        return False
+
     def changes(self, commit: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         """Return a commit's file additions (base64) and deletions, refusing what GitHub cannot take.
 
@@ -1506,6 +1523,8 @@ class PublishQueue:
         if args.command == "publish":
             pinned += ["--base", git.text("rev-parse", f"{args.base}^{{commit}}")]
             pinned += ["--head", git.text("rev-parse", f"{args.head}^{{commit}}")]
+            if args.via == "api" and git.needs_git_route(pinned[-3], pinned[-1]):
+                pinned += ["--via", VIA_GIT]
         if getattr(args, "body_file", None):
             copy = self.folder / f"{name}.body"
             copy.write_text(args.body_file.read_text())
