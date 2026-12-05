@@ -1186,8 +1186,21 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable()
-    {
+    async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
+        check_deferred_runner_repair(None).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a packaged runner and a Linux systemd user manager"]
+    async fn the_packaged_runner_completes_the_retained_occurrence_from_a_native_path() {
+        let runner = std::env::var_os("RAGON_AUTOMATIONS_RUNNER_TEST_BIN")
+            .expect("set RAGON_AUTOMATIONS_RUNNER_TEST_BIN to the packaged runner");
+        check_deferred_runner_repair(Some(Path::new(&runner))).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn check_deferred_runner_repair(packaged_runner: Option<&Path>) {
         use std::ffi::OsStr;
         use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1201,7 +1214,47 @@ mod tests {
         std::fs::create_dir_all(&project_dir).unwrap();
 
         let ragon = bin_dir.join("ragon");
-        std::fs::write(&ragon, b"#!/bin/sh\necho \"ragon 0.9.11\"\n").unwrap();
+        std::fs::write(&ragon, r#"#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+if sys.argv[1:] == ["--version"]:
+    print("ragon 0.9.11")
+    sys.exit(0)
+if sys.argv[1:3] == ["airgapped", "--json"]:
+    print('{"level":"off"}')
+    sys.exit(0)
+assert sys.argv[1:] == ["app-server"], sys.argv
+
+def send(message):
+    print(json.dumps(message), flush=True)
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialized":
+        continue
+    results = {
+        "initialize": {"userAgent": "fixture"},
+        "configRequirements/read": {"requirements": None},
+        "config/read": {"config": {"sandbox_mode": "workspace-write"}, "origins": {}},
+        "thread/start": {"thread": {"id": "fixture-thread"},
+                         "sandbox": {"type": "workspaceWrite", "networkAccess": False},
+                         "approvalPolicy": "never"},
+        "turn/start": {"turn": {"id": "fixture-turn", "status": "inProgress"}},
+    }
+    if method == "turn/start":
+        with (Path(os.environ["CODEX_HOME"]) / "fixture-turns.jsonl").open("a") as log:
+            log.write(json.dumps(request["params"]) + "\n")
+    send({"id": request["id"], "result": results[method]})
+    if method == "turn/start":
+        send({"method": "item/completed", "params": {"threadId": "fixture-thread",
+              "item": {"type": "agentMessage", "text": "fixture response"}}})
+        send({"method": "turn/completed", "params": {"threadId": "fixture-thread",
+              "turn": {"id": "fixture-turn", "status": "completed"}}})
+"#).unwrap();
         std::fs::set_permissions(&ragon, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         // Stand-in model health endpoint so admission does not wait on model health once started.
@@ -1217,9 +1270,10 @@ mod tests {
             }
         });
 
-        // Seed a due ACTIVE automation and `scheduler.json` 90s in the past so a run is due
-        // immediately on the first scheduler tick.
-        let now_ms = ragon_automations_sched::serve::now_ms();
+        // Seed exactly one due occurrence, with the next occurrence an hour later.
+        let due = ragon_automations_sched::serve::now_ms().div_euclid(1_000) * 1_000 - 5_000;
+        let created = due - 3_600_000;
+        let initial_tick = json!({ "last_tick_ms": due - 1_000, "next_due_ms": {} });
         let auto_dir = codex_home.join("automations/due-repair");
         let sidecar_dir = codex_home.join("ragon-automations/due-repair");
         std::fs::create_dir_all(&auto_dir).unwrap();
@@ -1227,17 +1281,17 @@ mod tests {
         std::fs::write(
             auto_dir.join("automation.toml"),
             format!(
-                "version = 1\nid = \"due-repair\"\nkind = \"cron\"\nname = \"Due repair test\"\nprompt = \"check\"\nstatus = \"ACTIVE\"\nrrule = \"RRULE:FREQ=MINUTELY;INTERVAL=1\"\ncwds = [{:?}]\ncreated_at = {}\nupdated_at = {}\n",
+                "version = 1\nid = \"due-repair\"\nkind = \"cron\"\nname = \"Due repair test\"\nprompt = \"check\"\nstatus = \"ACTIVE\"\nrrule = \"RRULE:FREQ=HOURLY\"\ncwds = [{:?}]\ncreated_at = {}\nupdated_at = {}\n",
                 project_dir.to_string_lossy(),
-                now_ms - 180_000,
-                now_ms - 180_000,
+                created,
+                created,
             ),
         )
         .unwrap();
         std::fs::write(sidecar_dir.join("ragon.toml"), "node = \"local\"\n").unwrap();
         std::fs::write(
             codex_home.join("ragon-automations/scheduler.json"),
-            json!({ "last_tick_ms": now_ms - 90_000, "next_due_ms": {} }).to_string(),
+            initial_tick.to_string(),
         )
         .unwrap();
 
@@ -1257,22 +1311,20 @@ mod tests {
             json!({
                 "run_id": "previous-run",
                 "automation_id": "pause-repair",
-                "scheduled_at_ms": now_ms - 180_000,
+                "scheduled_at_ms": created,
                 "state": "done",
             })
             .to_string(),
         )
         .unwrap();
 
-        // Leave the actual script in place but non-executable. A positive repair callback must
-        // still pass the independent sibling check before the scheduler consumes anything.
+        // Even after the repair callback succeeds, Web must check the actual sibling.
         let runner = bin_dir.join(ragon_automations_sched::host::RUNNER_NAME);
-        let script = "#!/bin/sh\n\
-            set -eu\n\
-            run_file=\"$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json\"\n\
-            sed 's/\"state\"[[:space:]]*:[[:space:]]*\"starting\"/\"state\": \"done\"/' \"$run_file\" > \"$run_file.tmp\"\n\
-            mv \"$run_file.tmp\" \"$run_file\"\n";
-        std::fs::write(&runner, script).unwrap();
+        if let Some(binary) = packaged_runner {
+            std::fs::copy(binary, &runner).unwrap();
+        } else {
+            std::fs::write(&runner, []).unwrap();
+        }
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         let attempts = std::sync::Arc::new(AtomicUsize::new(0));
@@ -1361,9 +1413,10 @@ mod tests {
         let stored = std::fs::read_to_string(paused_dir.join("automation.toml")).unwrap();
         assert!(stored.contains(r#"status = "PAUSED""#), "{stored}");
         let scheduler_state = codex_home.join("ragon-automations/scheduler.json");
-        let initial_tick = json!({ "last_tick_ms": now_ms - 90_000, "next_due_ms": {} });
-        let saved: Value = serde_json::from_slice(&std::fs::read(scheduler_state).unwrap()).unwrap();
-        assert_eq!(saved, initial_tick, "no scheduler tick may run during repair");
+        let checkpoint = || -> Value {
+            serde_json::from_slice(&std::fs::read(&scheduler_state).unwrap()).unwrap()
+        };
+        assert_eq!(checkpoint(), initial_tick, "no scheduler tick may run during repair");
 
         let runs_dir = sidecar_dir.join("runs");
         let pre_runs: Vec<_> = std::fs::read_dir(&runs_dir)
@@ -1376,27 +1429,35 @@ mod tests {
             "due run must stay unconsumed while the runner is not executable, found {pre_runs:?}"
         );
 
-        // Make the runner executable: the existing due occurrence can now reach `done`.
+        if packaged_runner.is_none() {
+            serve_task.abort();
+            model_task.abort();
+            let _ = std::fs::remove_dir_all(&home);
+            return;
+        }
+
+        // Make the packaged runner executable and wait for its protocol result.
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let read_runs = || -> Vec<Value> {
+            std::fs::read_dir(&runs_dir)
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+                .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
+                .collect()
+        };
         let dispatch_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let completed_record = loop {
-            let mut records = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&runs_dir) {
-                for entry in entries.flatten() {
-                    if entry.path().extension().and_then(|e| e.to_str()) == Some("json")
-                        && let Ok(text) = std::fs::read_to_string(entry.path())
-                        && let Ok(val) = serde_json::from_str::<Value>(&text)
-                    {
-                        records.push(val);
-                    }
+        let (completed_record, first_tick) = loop {
+            let records = read_runs();
+            assert!(records.len() <= 1, "duplicate scheduled runs: {records:?}");
+            let tick = checkpoint()["last_tick_ms"].as_i64().unwrap();
+            if let Some(record) = records.into_iter().next() {
+                match record["state"].as_str() {
+                    Some("done") if tick >= due => break (record, tick),
+                    Some("starting" | "running" | "done") => {}
+                    _ => panic!("unexpected run state: {record}"),
                 }
-            }
-            assert!(
-                records.iter().all(|rec| rec["state"] != "failed"),
-                "due run must never enter failed state: {records:?}"
-            );
-            if let Some(done) = records.into_iter().find(|rec| rec["state"] == "done") {
-                break done;
             }
             assert!(
                 tokio::time::Instant::now() < dispatch_deadline,
@@ -1405,7 +1466,25 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         };
         assert_eq!(completed_record["automation_id"], "due-repair");
+        assert_eq!(completed_record["scheduled_at_ms"], due);
+        assert_eq!(completed_record["thread_id"], "fixture-thread");
+        assert_eq!(completed_record["final_message"], "fixture response");
         assert!(completed_record["error"].is_null(), "{completed_record}");
+
+        // An edit wakes the scheduler. The same completed occurrence must survive another tick.
+        let edit = request("PATCH", "/api/automations/pause-repair", r#"{"name":"Still paused"}"#).await;
+        assert!(edit.starts_with("HTTP/1.1 200"), "{edit}");
+        let tick_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while checkpoint()["last_tick_ms"].as_i64().unwrap() <= first_tick {
+            assert!(tokio::time::Instant::now() < tick_deadline, "scheduler did not tick after edit");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(read_runs(), vec![completed_record]);
+        let turns = std::fs::read_to_string(codex_home.join("fixture-turns.jsonl")).unwrap();
+        let turn: Value = serde_json::from_str(&turns).unwrap();
+        assert_eq!(turn["threadId"], "fixture-thread");
+        assert_eq!(turn["input"][0]["text"], "check");
+        assert_eq!(turn["turnTrigger"], "automation_cron_scheduled");
 
         assert_eq!(std::fs::read_dir(paused_runs).unwrap().count(), 1);
         let runs_http = request("GET", "/api/automations/runs?after=0", "").await;
