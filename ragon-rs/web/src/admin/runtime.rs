@@ -81,10 +81,22 @@ impl Fleet for LocalRuntime {
 
     fn primary(&self) -> Option<String> {
         let local = self.local_node()?;
-        match self.advertisement()["primary"].as_str() {
-            Some(id) if crate::policy::admin_node_id(id) => Some(id.to_owned()),
-            _ => Some(local.id),
+        let settings = self.role_settings().ok()?;
+        let Some(settings) = settings else {
+            return Some(local.id);
+        };
+        if let Some(primary) = settings.get("primary")
+            && !primary.is_null()
+        {
+            return primary
+                .as_str()
+                .filter(|id| crate::policy::admin_node_id(id))
+                .map(str::to_owned);
         }
+        settings
+            .get("auth")
+            .is_none_or(|auth| auth.is_null() || auth == "primary")
+            .then_some(local.id)
     }
 }
 
@@ -120,7 +132,7 @@ impl Runner for LocalRuntime {
         })
     }
 
-    fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
+    fn run(&self, mut request: RunRequest) -> Boxed<RunAnswer> {
         let runtime = self.clone();
         Box::pin(async move {
             let effective = runtime.catalogue.effective(&request.action, &request.inputs);
@@ -128,12 +140,20 @@ impl Runner for LocalRuntime {
             if effective.root != "none" || super::lock::group_wide(&request.action, &request.inputs) {
                 return RunAnswer::Unavailable;
             }
-            if request.job && !(effective.long || effective.cuts) {
+            let self_demote = request.action == "node.user.demote"
+                && request.inputs.get("name").and_then(Value::as_str) == Some(request.admin_name.as_str());
+            if request.job && !(effective.long || effective.cuts || self_demote) {
                 return RunAnswer::Unavailable;
             }
             let Some(local) = runtime.local_node() else {
                 return RunAnswer::Unavailable;
             };
+            if super::is_accounts_action(&request.action) {
+                if !runtime.owns_local() || runtime.primary().as_deref() != Some(local.id.as_str()) {
+                    return RunAnswer::Unavailable;
+                }
+                request.node = local.id.clone();
+            }
             if request.node == local.id {
                 if !runtime.owns_local() {
                     return RunAnswer::Unavailable;
@@ -357,6 +377,9 @@ impl LocalRuntime {
         if !request.request_key.is_empty() {
             payload["requestKey"] = json!(request.request_key);
         }
+        if request.step_up {
+            payload["stepUp"] = json!(true);
+        }
         let payload = payload.to_string();
         let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
             return RunAnswer::Unavailable;
@@ -387,7 +410,7 @@ impl LocalRuntime {
     }
 
     async fn local_job(&self, request: RunRequest) -> RunAnswer {
-        let payload = json!({
+        let mut payload = json!({
             "op": "job.start",
             "node": request.node,
             "action": request.action,
@@ -395,6 +418,9 @@ impl LocalRuntime {
             "requestKey": request.request_key,
             "admin": { "id": request.admin_id, "username": request.admin_name },
         });
+        if request.step_up {
+            payload["stepUp"] = json!(true);
+        }
         let result = self.exec_json(payload, RESPONSE_CAP).await;
         if let Ok(ref reply) = result
             && let Some(job) = super::jobs::started_job(reply, &request.node, &request.action)
@@ -1250,7 +1276,7 @@ esac
             assert_eq!(parts.fleet.nodes()[0].id, id);
             let request = RunRequest {
                 node: id.into(), action: "labs.list".into(), inputs: json!({}),
-                risk: "read".into(), job: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
+                risk: "read".into(), job: false, step_up: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
             };
             assert!(matches!(parts.runner.run(request.clone()).await, RunAnswer::Done { result } if result["ok"] == true));
             let member = "22222222-2222-4222-8222-222222222222";
@@ -1301,6 +1327,7 @@ if [ "$*" = "admin-exec" ]; then
   case "$request" in
     *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef","action":"server.stop","admin":{{"id":"sample","username":"sample"}}}}}}'; exit 0 ;;
     *'"op":"job.reserve"'*) printf '%s\n' '{miss}'; exit 0 ;;
+    *'"action":"node.user.stop"'*'"stepUp":true'*) printf '%s\n' '{{"ok":true,"summary":"API key revoked.","fields":{{"name":"work","last_use":null}}}}'; exit 0 ;;
   esac
 fi
 [ "$*" = "node admin-hop" ] || exit 1
@@ -1338,7 +1365,7 @@ esac
 
             let request = RunRequest {
                 node: member.into(), action: "labs.list".into(), inputs: json!({}),
-                risk: "read".into(), job: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
+                risk: "read".into(), job: false, step_up: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
             };
             assert!(matches!(parts.runner.run(request.clone()).await, RunAnswer::Done { result } if result["summary"] == "member replied"));
 
@@ -1351,8 +1378,20 @@ esac
 
             let missing = RunRequest { node: unpaired.into(), ..request.clone() };
             assert!(matches!(parts.runner.run(missing).await, RunAnswer::Failed { reason } if reason.contains("Pair ")));
+            let accounts_on_member = RunRequest {
+                action: "node.user.stop".into(),
+                inputs: json!({ "name": "sample", "key": format!("{}:{}", "a".repeat(32), "b".repeat(32)) }),
+                risk: "risky".into(),
+                step_up: true,
+                ..request.clone()
+            };
+            assert!(matches!(parts.runner.run(accounts_on_member.clone()).await, RunAnswer::Done { result }
+                if result["ok"] == true && result["fields"] == json!({ "name": "work", "last_use": Value::Null })));
             let root = RunRequest { action: "node.reboot".into(), ..request };
             assert!(matches!(parts.runner.run(root).await, RunAnswer::Unavailable));
+            std::fs::write(config.join("node-advertise.json"), "{corrupt")?;
+            assert_eq!(parts.fleet.primary(), None);
+            assert!(matches!(parts.runner.run(accounts_on_member).await, RunAnswer::Unavailable));
             Ok::<_, std::io::Error>(())
         }.await;
         let _ = std::fs::remove_dir_all(&home);

@@ -123,6 +123,22 @@ impl Fleet for Nodes {
     fn nodes(&self) -> Vec<NodeInfo> {
         self.0.clone()
     }
+
+    fn primary(&self) -> Option<String> {
+        self.0.first().map(|node| node.id.clone())
+    }
+}
+
+struct UnresolvedPrimaryFleet(Vec<NodeInfo>, Option<String>);
+
+impl Fleet for UnresolvedPrimaryFleet {
+    fn nodes(&self) -> Vec<NodeInfo> {
+        self.0.clone()
+    }
+
+    fn primary(&self) -> Option<String> {
+        self.1.clone()
+    }
 }
 
 struct Env {
@@ -1297,4 +1313,138 @@ async fn picker_runs_only_the_selected_nodes_read_and_projects_values() {
     let calls = env.runs.lock().unwrap();
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|call| call.node == N2 && call.action == "labs.list" && call.risk == "read" && !call.job));
+}
+
+#[tokio::test]
+async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
+    let env = env("a32-a53-accounts", true, &[]).await;
+    real_step_up(&env);
+    let key_sel = format!("{}:{}", "a".repeat(32), "b".repeat(32));
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "fields": {
+                "users": [
+                    {
+                        "username": "ana",
+                        "service": false,
+                        "devices": ["laptop"],
+                        "sessions": [{ "id": "7" }],
+                        "channels": [{ "id": "0123456789abcdef", "kind": "signal" }]
+                    },
+                    { "username": "ragon-node-2", "service": true }
+                ],
+                "removed": [{ "selector": "gone-user", "name": "gone-user" }],
+                "keys": [{ "selector": key_sel, "username": "ana", "name": "work", "lastUse": 10.0 }],
+                "keysUnavailable": false
+            },
+            "once": { "secret": "never-in-picker" }
+        }),
+    };
+    for (list, expected) in [
+        ("node.user.list", json!({ "items": ["ana"] })),
+        ("node.user.removed", json!({ "items": ["gone-user"] })),
+        ("node.user.keys", json!({ "items": [key_sel] })),
+        ("node.user.devices", json!({ "items": ["laptop"] })),
+        ("node.user.sessions", json!({ "items": ["7"] })),
+        ("node.user.channels", json!({ "items": ["0123456789abcdef"] })),
+    ] {
+        let (status, body) = send(&env, &Spec::post("pick", json!({ "node": N2, "list": list }))).await;
+        assert_eq!(status, StatusCode::OK, "{list}: {body}");
+        assert_eq!(json_of(&body), expected, "{list}");
+    }
+    assert!(env.runs.lock().unwrap().iter().all(|call| call.node == N1 && call.action == "node.user.list"));
+    env.runs.lock().unwrap().clear();
+
+    // Unavailable key store fails closed (503), never returning an empty list.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "fields": { "users": [], "removed": [], "keys": Value::Null, "keysUnavailable": true } }),
+    };
+    assert_eq!(
+        send(&env, &Spec::post("pick", json!({ "node": N2, "list": "node.user.keys" }))).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    env.runs.lock().unwrap().clear();
+
+    // Selected-node binding on overlay risky `node.user.stop`: step-up binds N2 while execution resolves N1.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "summary": "API key work of ana revoked.", "fields": { "name": "work", "last_use": 10.0 } }),
+    };
+    let stop_inputs = json!({ "name": "ana", "key": key_sel });
+    let overlay_no_step = Spec::post("run", run_body(N2, "node.user.stop", stop_inputs.clone(), 10)).from("100.101.102.103");
+    assert_eq!(send(&env, &overlay_no_step).await.0, StatusCode::PRECONDITION_REQUIRED);
+    let wrong_node_tok = token_for(&env, "node.user.stop", N2, &stop_inputs).await;
+    assert_eq!(
+        send(&env, &run_with("node.user.stop", N1, stop_inputs.clone(), 11, &wrong_node_tok).from("100.101.102.103")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(runs(&env), 0);
+
+    let bound_tok = token_for(&env, "node.user.stop", N2, &stop_inputs).await;
+    let stop_req = run_with("node.user.stop", N2, stop_inputs.clone(), 12, &bound_tok).from("100.101.102.103");
+    let (status, _) = send(&env, &stop_req).await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let calls = env.runs.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].node.as_str(), calls[0].admin_id.as_str(), calls[0].admin_name.as_str(), calls[0].step_up), (N1, "u1", "ana", true));
+    }
+    assert_eq!(last_audit(&env)["node"], N2);
+    // Retargeting the same nonce to N1 conflicts.
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "node.user.stop", stop_inputs, 12))).await.0, StatusCode::CONFLICT);
+
+    // Invite decorates QR + full link once only; replay omits all once secrets.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite?token=secret-invite-tok", "code": "ABCD-2345" } }),
+    };
+    let invite_inputs = json!({ "role": "admin", "expires": "1d" });
+    let inv_tok = token_for(&env, "node.user.invite", N2, &invite_inputs).await;
+    let inv_req = run_with("node.user.invite", N2, invite_inputs, 13, &inv_tok);
+    let (status, first_body) = send(&env, &inv_req).await;
+    assert_eq!(status, StatusCode::OK);
+    let first_json = json_of(&first_body);
+    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=secret-invite-tok"));
+    assert!(first_json["result"]["once"]["qr"].as_str().unwrap().starts_with("<svg "));
+    let (_, replay_body) = send(&env, &inv_req).await;
+    assert!(!replay_body.contains("secret-invite-tok") && !replay_body.contains("ABCD-2345") && !replay_body.contains("<svg "));
+
+    // Hand-over reset preserves once.link once and scrubs fields/logs/replay.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Give this link to ana only; using it yourself is recorded.",
+            "fields": { "handOver": true, "leakedLink": "/invite?token=hand-tok" },
+            "log": ["/invite?token=hand-tok"],
+            "once": { "link": "/invite?token=hand-tok" }
+        }),
+    };
+    let ho_inputs = json!({ "name": "ana", "handOver": true });
+    let ho_tok = token_for(&env, "node.user.reset", N2, &ho_inputs).await;
+    let ho_req = run_with("node.user.reset", N2, ho_inputs, 14, &ho_tok);
+    let (ho_status, ho_first) = send(&env, &ho_req).await;
+    assert_eq!(ho_status, StatusCode::OK);
+    let ho_json = json_of(&ho_first);
+    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=hand-tok"));
+    assert!(ho_json["result"]["fields"].get("leakedLink").is_none());
+    let (_, ho_replay) = send(&env, &ho_req).await;
+    assert!(!ho_replay.contains("hand-tok"));
+
+    // Primary lock serializes member-selected Accounts mutations against primary jobs.
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "bbbbbbbbbbbbbbbb".into(), member: false };
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 15))).await.0, StatusCode::ACCEPTED);
+    assert_eq!(
+        send(&env, &Spec::post("run", run_body(N2, "node.user.limits", json!({ "name": "ana", "sessions": 2 }), 16))).await.0,
+        StatusCode::CONFLICT
+    );
+    env.server.admin.finished(N1, "bbbbbbbbbbbbbbbb");
+
+    // Closed failure when the authoritative primary is unavailable or unlisted.
+    env.runs.lock().unwrap().clear();
+    for primary_id in [None, Some(uuid(99))] {
+        let nodes = vec![NodeInfo { id: N1.into(), name: "studio".into() }, NodeInfo { id: N2.into(), name: "attic".into() }];
+        env.server.admin.set_parts(move |parts| parts.fleet = Arc::new(UnresolvedPrimaryFleet(nodes, primary_id)));
+        assert_eq!(send(&env, &Spec::post("pick", json!({ "node": N2, "list": "node.user.keys" }))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(send(&env, &Spec::post("run", run_body(N2, "node.user.list", json!({ "sessions": false }), 20))).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(runs(&env), 0);
 }

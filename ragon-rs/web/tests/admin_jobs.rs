@@ -124,6 +124,10 @@ impl Fleet for Nodes {
     fn nodes(&self) -> Vec<NodeInfo> {
         self.0.clone()
     }
+
+    fn primary(&self) -> Option<String> {
+        self.0.first().map(|node| node.id.clone())
+    }
 }
 
 struct Env {

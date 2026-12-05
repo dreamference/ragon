@@ -1,0 +1,759 @@
+"""Primary-authoritative Accounts actions for Admin mode (ADMIN_UI §7.4, §7.16, §12.4, A32/A53).
+
+Every Accounts action and picker executes only on an existing authoritative primary store on behalf
+of an authenticated live admin account. Uninitialized or secondary stores fail closed without
+creating or migrating database files, and responses expose only minimized metadata with one-time
+secrets routed exclusively through ``AdminRunner.emit_once``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, ClassVar, Final
+
+from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_store import (
+    KEY_SECRET_IN_LABEL,
+    KEY_STORE_UNAVAILABLE,
+    KEY_UNAVAILABLE,
+    PASSWORD_EMPTY,
+    ROLE_ADMIN,
+    ROLE_USER,
+    AccountsStore,
+)
+from dreamference.accounts.groups import AccountsGroups
+from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
+from dreamference.accounts.lifecycle import AccountLifecycle
+from dreamference.node.node_settings import NodeSettings
+
+ACCOUNTS_PREFIXES: Final[tuple[str, str]] = ("node.user.", "node.group.")
+ACCOUNTS_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "node.user.list",
+        "node.user.invite",
+        "node.user.invites",
+        "node.user.invite-revoke",
+        "node.user.reset",
+        "node.user.channels",
+        "node.user.remove",
+        "node.user.restore",
+        "node.user.purge",
+        "node.user.stop",
+        "node.user.limits",
+        "node.group.list",
+        "node.group.set",
+        "node.group.remove",
+        "node.user.promote",
+        "node.user.demote",
+        "node.user.key",
+    }
+)
+DANGER_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "node.user.reset",
+        "node.user.remove",
+        "node.user.purge",
+        "node.user.promote",
+        "node.user.demote",
+    }
+)
+ACT_INVITE: Final[str] = "node.user.invite"
+ACT_KEY: Final[str] = "node.user.key"
+ACT_DEMOTE: Final[str] = "node.user.demote"
+SESSIONS_FIELD: Final[str] = "sessions"
+TOKENS_FIELD: Final[str] = "tokensPerDay"
+OWNER_ACTOR_ID: Final[str] = "owner"
+GROUPS_FILE: Final[str] = "groups.json"
+_PICK_SAFE: Final[re.Pattern[str]] = re.compile(r"^[^\x00-\x1f\x7f-\x9f/\\]{1,256}$")
+_DURATION: Final[re.Pattern[str]] = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
+_KEY_SELECTOR: Final[re.Pattern[str]] = re.compile(r"^([0-9a-f]{32}):([0-9a-f]{32})$")
+_HEX_32: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{32}$")
+_UNIT_SECONDS: Final[dict[str, int]] = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+TEXT: Final[dict[str, str]] = {
+    "unavailable": "The primary accounts store is unavailable.",
+    "step_up": "This action needs the admin's password (step-up).",
+    "no_password": "Set a password for your account first.",
+    "bad_user": "No such live user account.",
+    "invite_created": "Invite created ({role}). Copy it before closing.",
+    "invite_revoked": "Invite {invite} revoked.",
+    "invite_missing": "That invite is no longer open.",
+    "reset_sent": "Reset link {sent}. It is never shown here.",
+    "key_revoked": "API key {name} of {user} revoked.",
+    "key_created": "API key {name} created for {user}.",
+    "limits_saved": "Limits updated for {name}.{undo}",
+    "group_saved": "Group {group} saved.",
+    "group_removed": "Group {group} removed.",
+    "role_set": "{name} is now {role}. To undo, run {undo_action} for {name}.",
+}
+
+
+class AdminAccounts:
+    """Authoritative primary adapter for Admin Accounts and A53 regular-key actions."""
+
+    CHAT_SENDER: ClassVar[Sender | None] = None
+
+    def __init__(self, home: Path | None = None) -> None:
+        """Binds an adapter to ``home`` (defaults to ``Path.home()`` at call time).
+
+        Args:
+            home: Optional home directory override for tests.
+        """
+        self.home = Path(home) if home is not None else Path.home()
+
+    @property
+    def store_path(self) -> Path:
+        """Path to the primary's existing ``accounts.db`` file."""
+        return self.home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+
+    @property
+    def groups_path(self) -> Path:
+        """Path to the primary's ``groups.json`` file beside ``accounts.db``."""
+        return self.store_path.parent / GROUPS_FILE
+
+    @classmethod
+    def handles(cls, action: str) -> bool:
+        """Returns whether ``action`` belongs to the wired Accounts adapter."""
+        return action in ACCOUNTS_ACTIONS
+
+    @classmethod
+    def runner_handlers(cls) -> dict[str, Callable[[Mapping[str, Any]], dict[str, Any]]]:
+        """Returns ``AdminRunner`` handlers bound to ``Path.home()`` at invocation time."""
+
+        def make(action: str) -> Callable[[Mapping[str, Any]], dict[str, Any]]:
+            return lambda inputs: cls().dispatch(action, inputs)
+
+        return {action: make(action) for action in ACCOUNTS_ACTIONS}
+
+    def owns_primary(self) -> bool:
+        """Checks that this host owns the authoritative primary role and is not a secondary."""
+        adv_path = self.home / ".config" / "dreamference" / "node-advertise.json"
+        if NodeSettings.pinned_primary() is not None or adv_path.is_symlink():
+            return False
+        if not adv_path.exists():
+            return True
+        try:
+            data = json.loads(adv_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return (
+            isinstance(data, dict)
+            and data.get("primary") is None
+            and data.get("auth") in (None, "primary")
+        )
+
+    def _verified_actor(self) -> dict[str, str] | None:
+        """Verifies the active runner caller against the existing primary store read-only."""
+        from dreamference.admin.runner import AdminRunner
+
+        path = self.store_path
+        actor = AdminRunner.current_admin() if self.owns_primary() else None
+        if not actor or path.is_symlink() or not path.is_file():
+            return None
+        admin_id = actor.get("id", "").strip()
+        admin_name = actor.get("username", "").strip()
+        if not admin_id or not admin_name or admin_id == OWNER_ACTOR_ID:
+            return None
+        try:
+            active = AccountsStore.read_active_user(path, admin_id)
+        except (OSError, sqlite3.Error):
+            return None
+        valid = (
+            active is not None
+            and not active.get("service")
+            and active.get("role") == ROLE_ADMIN
+            and active.get("username") == admin_name
+        )
+        return {"id": admin_id, "username": admin_name} if valid else None
+
+    def lists(self) -> dict[str, list[str]]:
+        """Builds live authoritative picker lists when primary ownership and actor checks pass."""
+        if self._verified_actor() is None:
+            return {}
+        try:
+            store = AccountsStore(self.store_path)
+        except (OSError, sqlite3.Error, AccountsError):
+            return {}
+        try:
+            users = [row for row in store.list_users() if not row["service"]]
+            out: dict[str, list[str]] = {
+                "node.user.list": [
+                    row["username"] for row in users if self._valid_pick(row["username"])
+                ],
+                "node.user.removed": self._removed_pick_items(store.db),
+                "node.user.invites": [
+                    row["id"] for row in self._read_invites(store.db) if self._valid_pick(row["id"])
+                ],
+                "node.group.list": self._group_names(),
+                "node.user.devices": self._device_picks(store, users),
+                "node.user.sessions": self._session_picks(store, users),
+                "node.user.channels": self._channel_picks(store.db, users),
+            }
+            try:
+                keys = store.regular_key_inventory()
+                out["node.user.keys"] = [f"{row['user_id']}:{row['key_ref']}" for row in keys]
+            except AccountsError:
+                pass
+            return out
+        except (OSError, sqlite3.Error, AccountsError):
+            return {}
+        finally:
+            store.db.close()
+
+    def dispatch(self, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """Executes one vetted Accounts action on the authoritative primary.
+
+        Args:
+            action: Catalogue action identifier.
+            inputs: Vetted action inputs.
+
+        Returns:
+            Runner result mapping.
+        """
+        from dreamference.admin.runner import AdminRunner
+
+        actor = self._verified_actor()
+        if actor is None:
+            return {"ok": False, "summary": TEXT["unavailable"], "refused": "ownership"}
+        needs_step_up = self._needs_step_up(action, inputs)
+        stepped = AdminRunner.current_step_up()
+        if needs_step_up and not stepped:
+            return {"ok": False, "summary": TEXT["step_up"], "refused": "step_up"}
+        try:
+            store = AccountsStore(self.store_path)
+        except (OSError, sqlite3.Error, AccountsError):
+            return {"ok": False, "summary": TEXT["unavailable"], "refused": "ownership"}
+        try:
+            if needs_step_up and store.password_state(actor["username"], "") == PASSWORD_EMPTY:
+                return {"ok": False, "summary": TEXT["no_password"], "refused": "step_up"}
+            return self._run_action(store, actor["username"], action, inputs, stepped=stepped)
+        except AccountsError as error:
+            return {"ok": False, "summary": str(error), "fields": {}}
+        finally:
+            store.db.close()
+
+    @staticmethod
+    def _needs_step_up(action: str, inputs: Mapping[str, Any]) -> bool:
+        if action in DANGER_ACTIONS:
+            return True
+        if action == ACT_INVITE and inputs.get("role") == ROLE_ADMIN:
+            return True
+        return action == ACT_KEY and bool(inputs.get("keyName"))
+
+    @classmethod
+    def _valid_pick(cls, value: object) -> bool:
+        return (
+            isinstance(value, str)
+            and value not in (".", "..")
+            and _PICK_SAFE.fullmatch(value) is not None
+        )
+
+    @staticmethod
+    def _table_exists(db: sqlite3.Connection, table: str) -> bool:
+        row = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        return row is not None
+
+    def _run_action(
+        self,
+        store: AccountsStore,
+        admin: str,
+        action: str,
+        inputs: Mapping[str, Any],
+        *,
+        stepped: bool,
+    ) -> dict[str, Any]:
+        routes: dict[str, Callable[[], dict[str, Any]]] = {
+            "node.user.list": lambda: self._user_list(store, bool(inputs.get("sessions", False))),
+            "node.user.invites": lambda: self._invites_list(store.db),
+            "node.user.invite": lambda: self._user_invite(store, admin, inputs, stepped=stepped),
+            "node.user.invite-revoke": lambda: self._user_invite_revoke(
+                store, admin, str(inputs["invite"])
+            ),
+            "node.user.channels": lambda: self._channels_for(store, str(inputs["name"])),
+            "node.user.reset": lambda: self._user_reset(store, admin, inputs, stepped=stepped),
+            "node.user.remove": lambda: self._user_remove(store, admin, str(inputs["name"])),
+            "node.user.restore": lambda: self._user_restore(store, admin, str(inputs["name"])),
+            "node.user.purge": lambda: self._user_purge(store, admin, str(inputs["name"])),
+            "node.user.stop": lambda: self._user_stop(store, admin, inputs),
+            "node.user.key": lambda: self._user_key(store, admin, inputs),
+            "node.user.limits": lambda: self._user_limits(store, admin, inputs),
+            "node.group.list": self._group_list,
+            "node.group.set": lambda: self._group_set(store, admin, inputs),
+            "node.group.remove": lambda: self._group_remove(store, admin, str(inputs["group"])),
+            "node.user.promote": lambda: self._user_role(
+                store, admin, str(inputs["name"]), ROLE_ADMIN
+            ),
+            "node.user.demote": lambda: self._user_role(
+                store, admin, str(inputs["name"]), ROLE_USER
+            ),
+        }
+        route = routes.get(action)
+        if route is None:
+            raise AccountsError(TEXT["unavailable"])
+        return route()
+
+    def _invites_list(self, db: sqlite3.Connection) -> dict[str, Any]:
+        invites = self._read_invites(db)
+        return {"summary": f"{len(invites)} open invite(s)", "fields": {"invites": invites}}
+
+    def _channels_for(self, store: AccountsStore, name: str) -> dict[str, Any]:
+        user = self._active_person(store, name)
+        channels = self._user_channels(store.db, user["user_id"])
+        return {"summary": f"{len(channels)} bound chat(s)", "fields": {"channels": channels}}
+
+    @staticmethod
+    def _user_restore(store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
+        out = AccountLifecycle(store).restore(name, admin)
+        return {"summary": out["message"], "fields": {"name": out["name"]}}
+
+    @staticmethod
+    def _active_person(store: AccountsStore, name: str) -> dict[str, Any]:
+        user = store.user_by_name(name)
+        if user.get("service") or user.get("username") != name:
+            raise AccountsError(TEXT["bad_user"])
+        return user
+
+    def _read_groups_raw(self) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, Any]]:
+        if not self.groups_path.exists():
+            return {}, {}, {"sessions": None, "tokensPerDay": None}
+        groups = AccountsGroups(self.groups_path)
+        raw = groups._load()
+        return groups.list_groups(), groups.user_groups(), dict(raw["fleet"])
+
+    def _group_names(self) -> list[str]:
+        if not self.groups_path.exists():
+            return []
+        groups = AccountsGroups(self.groups_path)
+        return sorted(name for name in groups.list_groups() if self._valid_pick(name))
+
+    def _user_list(self, store: AccountsStore, include_sessions: bool) -> dict[str, Any]:
+        groups_map, membership, fleet_limits = self._read_groups_raw()
+        groups_obj = AccountsGroups(self.groups_path) if self.groups_path.exists() else None
+        raw_users = store.list_users(sessions=False)
+        users_out: list[dict[str, Any]] = []
+        for row in raw_users:
+            username = row["username"]
+            uid = row["user_id"]
+            group_name = membership.get(username)
+            own_limits = (
+                groups_obj._load()["users"].get(username, {"sessions": None, "tokensPerDay": None})
+                if groups_obj is not None
+                else {"sessions": None, "tokensPerDay": None}
+            )
+            effective = (
+                groups_obj.effective_limits(username)
+                if groups_obj is not None
+                else {"sessions": None, "tokensPerDay": None}
+            )
+            entry: dict[str, Any] = {
+                "username": username,
+                "role": row["role"],
+                "service": bool(row["service"]),
+                "created": row["created"],
+                "lastUse": row["last_use"],
+                "group": group_name,
+                "limits": own_limits,
+                "effectiveLimits": effective,
+            }
+            if include_sessions and not row["service"]:
+                sessions = store.sessions(uid)
+                entry["sessions"] = [
+                    {
+                        "id": str(item["id"]),
+                        "client": item["client_id"],
+                        "device": item["machine"],
+                        "created": item["created"],
+                        "lastUse": item["last_use"],
+                    }
+                    for item in sessions
+                ]
+                entry["devices"] = sorted(
+                    {item["machine"] for item in sessions if self._valid_pick(item["machine"])}
+                )
+                entry["channels"] = self._user_channels(store.db, uid)
+            users_out.append(entry)
+
+        removed = self._read_removed(store.db)
+        keys_out: list[dict[str, Any]] | None = None
+        keys_unavailable = False
+        try:
+            inventory = store.regular_key_inventory()
+            keys_out = [
+                {
+                    "selector": f"{item['user_id']}:{item['key_ref']}",
+                    "username": item["username"],
+                    "name": item["name"],
+                    "lastUse": item["last_use"],
+                }
+                for item in inventory
+            ]
+        except AccountsError:
+            keys_unavailable = True
+
+        fields: dict[str, Any] = {
+            "users": users_out,
+            "removed": removed,
+            "keys": keys_out,
+            "keysUnavailable": keys_unavailable,
+            "fleetLimits": fleet_limits,
+            "groupCount": len(groups_map),
+        }
+        if keys_unavailable:
+            fields["keysError"] = KEY_STORE_UNAVAILABLE
+        active_count = sum(1 for item in users_out if not item["service"])
+        return {"summary": f"{active_count} account(s)", "fields": fields}
+
+    def _read_invites(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
+        if not self._table_exists(db, "invites"):
+            return []
+        now = time.time()
+        rows = db.execute(
+            "SELECT invite_id, role, group_name, note, issued_by, created, expires FROM invites"
+            " WHERE kind = ? AND used IS NULL AND revoked IS NULL AND expires > ? ORDER BY created",
+            (KIND_INVITE, now),
+        ).fetchall()
+        return [
+            {
+                "id": row["invite_id"],
+                "role": row["role"],
+                "group": row["group_name"],
+                "note": row["note"],
+                "issuedBy": row["issued_by"],
+                "created": row["created"],
+                "expires": row["expires"],
+            }
+            for row in rows
+        ]
+
+    def _read_removed(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
+        if not self._table_exists(db, "lifecycle_removed"):
+            return []
+        now = time.time()
+        rows = db.execute(
+            "SELECT user_id, username, removed, purge_after, bindings FROM lifecycle_removed"
+            " WHERE purge_after > ? ORDER BY removed",
+            (now,),
+        ).fetchall()
+        counts: dict[str, int] = {}
+        for row in rows:
+            key = str(row["username"]).lower()
+            counts[key] = counts.get(key, 0) + 1
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            username = str(row["username"])
+            uid = str(row["user_id"])
+            unambiguous = (
+                counts[username.lower()] == 1
+                and self._valid_pick(username)
+                and not _HEX_32.fullmatch(username)
+            )
+            selector = username if unambiguous else uid
+            if not self._valid_pick(selector):
+                continue
+            try:
+                bound = bool(json.loads(row["bindings"]))
+            except (TypeError, ValueError):
+                bound = False
+            out.append(
+                {
+                    "selector": selector,
+                    "name": username,
+                    "removed": row["removed"],
+                    "keptUntil": row["purge_after"],
+                    "hasChat": bound,
+                }
+            )
+        return out
+
+    def _removed_pick_items(self, db: sqlite3.Connection) -> list[str]:
+        entries = self._read_removed(db)
+        seen: list[str] = []
+        for item in entries:
+            if item["selector"] not in seen:
+                seen.append(item["selector"])
+        return seen
+
+    def _user_channels(self, db: sqlite3.Connection, user_id: str) -> list[dict[str, str]]:
+        if not self._table_exists(db, "bindings"):
+            return []
+        rows = db.execute(
+            "SELECT chat_kind, chat_identity FROM bindings WHERE user_id = ? ORDER BY created DESC",
+            (user_id,),
+        ).fetchall()
+        out: list[dict[str, str]] = []
+        for row in rows:
+            bid = AccountsBindings.binding_id(row["chat_kind"], row["chat_identity"])
+            if self._valid_pick(bid):
+                out.append({"id": bid, "kind": str(row["chat_kind"])})
+        return out
+
+    def _device_picks(self, store: AccountsStore, users: list[dict[str, Any]]) -> list[str]:
+        seen: list[str] = []
+        for user in users:
+            for item in store.sessions(user["user_id"]):
+                machine = item["machine"]
+                if self._valid_pick(machine) and machine not in seen:
+                    seen.append(machine)
+        return seen
+
+    def _session_picks(self, store: AccountsStore, users: list[dict[str, Any]]) -> list[str]:
+        seen: list[str] = []
+        for user in users:
+            for item in store.sessions(user["user_id"]):
+                sid = str(item["id"])
+                if self._valid_pick(sid) and sid not in seen:
+                    seen.append(sid)
+        return seen
+
+    def _channel_picks(self, db: sqlite3.Connection, users: list[dict[str, Any]]) -> list[str]:
+        seen: list[str] = []
+        for user in users:
+            for channel in self._user_channels(db, user["user_id"]):
+                if channel["id"] not in seen:
+                    seen.append(channel["id"])
+        return seen
+
+    @staticmethod
+    def _duration_seconds(raw: object) -> int:
+        if not isinstance(raw, str):
+            raise AccountsError("An invite expires after 1 minute to 30 days.")
+        match = _DURATION.fullmatch(raw)
+        if match is None:
+            raise AccountsError("An invite expires after 1 minute to 30 days.")
+        return int(match[1]) * _UNIT_SECONDS[match[2]]
+
+    def _user_invite(
+        self, store: AccountsStore, admin: str, inputs: Mapping[str, Any], *, stepped: bool
+    ) -> dict[str, Any]:
+        from dreamference.admin.runner import AdminRunner
+
+        role = str(inputs["role"])
+        ttl = self._duration_seconds(inputs["expires"])
+        group = str(inputs["group"]) if inputs.get("group") else None
+        if group is not None and group not in self._group_names():
+            raise AccountsError("There is no such group.")
+        note = str(inputs["note"]) if inputs.get("note") else None
+        made = AccountsInvites(store).issue(
+            admin=admin, role=role, expires=ttl, group=group, note=note, step_up=stepped
+        )
+        AdminRunner.emit_once("link", made["link"])
+        AdminRunner.emit_once("code", made["code"])
+        return {
+            "summary": TEXT["invite_created"].format(role=role),
+            "fields": {
+                "inviteId": made["invite_id"],
+                "role": role,
+                "expires": made["expires"],
+                "group": group,
+            },
+        }
+
+    @staticmethod
+    def _user_invite_revoke(store: AccountsStore, admin: str, invite_id: str) -> dict[str, Any]:
+        if not AccountsInvites(store).revoke(invite_id, admin):
+            raise AccountsError(TEXT["invite_missing"])
+        return {
+            "summary": TEXT["invite_revoked"].format(invite=invite_id),
+            "fields": {"invite": invite_id},
+        }
+
+    def _user_reset(
+        self, store: AccountsStore, admin: str, inputs: Mapping[str, Any], *, stepped: bool
+    ) -> dict[str, Any]:
+        from dreamference.admin.runner import AdminRunner
+
+        user = self._active_person(store, str(inputs["name"]))
+        channel = str(inputs["channel"]) if inputs.get("channel") else None
+        hand_over = inputs.get("handOver") is True
+        sender: Sender | None = AdminAccounts.__dict__.get("CHAT_SENDER")
+        answer = AccountsInvites(store, sender=sender).reset(
+            admin=admin,
+            name=user["username"],
+            channel=channel,
+            hand_over=hand_over,
+            step_up=stepped,
+        )
+        if channel:
+            sent = str(answer.get("sent", ""))
+            return {
+                "summary": TEXT["reset_sent"].format(sent=sent),
+                "fields": {"sent": sent},
+            }
+        AdminRunner.emit_once("link", answer["once"])
+        page_text = str(answer["page"])
+        return {
+            "summary": page_text,
+            "fields": {"handOver": True, "page": page_text},
+        }
+
+    def _user_remove(self, store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
+        user = self._active_person(store, name)
+        out = AccountLifecycle(store).remove(user["username"], admin)
+        if self.groups_path.exists():
+            AccountsGroups(self.groups_path).forget_user(out["name"])
+        return {
+            "summary": out["message"],
+            "fields": {"name": out["name"], "keptUntil": out["keptUntil"]},
+        }
+
+    def _user_purge(self, store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
+        life = AccountLifecycle(store)
+        row = life._by_name(name)
+        username = str(row["username"])
+        life._erase(str(row["user_id"]), username)
+        life._audit("purge", username, admin)
+        if self.groups_path.exists():
+            AccountsGroups(self.groups_path).forget_user(username)
+        return {
+            "summary": life.text("lifecycle.purged", name=username),
+            "fields": {"name": username},
+        }
+
+    def _user_stop(
+        self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        user = self._active_person(store, str(inputs["name"]))
+        if inputs.get("key"):
+            return self._stop_regular_key(store, user, str(inputs["key"]), admin)
+        if inputs.get("device"):
+            out = AccountLifecycle(store).stop(
+                user["username"], admin, "device", str(inputs["device"])
+            )
+            return {"summary": out["message"], "fields": {"kind": "device"}}
+        if inputs.get("session"):
+            out = AccountLifecycle(store).stop(
+                user["username"], admin, "session", str(inputs["session"])
+            )
+            return {"summary": out["message"], "fields": {"kind": "session"}}
+        raise AccountsError(AccountLifecycle.text("lifecycle.stop_kind"))
+
+    @staticmethod
+    def _stop_regular_key(
+        store: AccountsStore, user: dict[str, Any], selector: str, admin: str
+    ) -> dict[str, Any]:
+        match = _KEY_SELECTOR.fullmatch(selector)
+        if match is None or match[1] != user["user_id"]:
+            raise AccountsError(KEY_UNAVAILABLE)
+        stopped = AccountLifecycle(store).stop_regular_key(match[1], match[2], admin)
+        return {
+            "summary": TEXT["key_revoked"].format(name=stopped["name"], user=user["username"]),
+            "fields": {"name": stopped["name"], "last_use": stopped["last_use"]},
+        }
+
+    def _user_key(
+        self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        from dreamference.admin.runner import AdminRunner
+
+        user = self._active_person(store, str(inputs["name"]))
+        if inputs.get("revoke"):
+            return self._stop_regular_key(store, user, str(inputs["revoke"]), admin)
+        key_name = str(inputs.get("keyName") or "")
+        raw_key = store.mint_key(user["username"], key_name, client=f"admin:{admin}")
+        AdminRunner.emit_once("key", raw_key)
+        safe_label = KEY_SECRET_IN_LABEL.sub("[redacted]", key_name)
+        return {
+            "summary": TEXT["key_created"].format(name=safe_label, user=user["username"]),
+            "fields": {"name": safe_label},
+        }
+
+    def _user_limits(
+        self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        user = self._active_person(store, str(inputs["name"]))
+        sessions = inputs.get(SESSIONS_FIELD) if SESSIONS_FIELD in inputs else None
+        tokens = inputs.get(TOKENS_FIELD) if TOKENS_FIELD in inputs else None
+        groups = AccountsGroups(self.groups_path)
+        changes = groups.set_user_limits(user["username"], sessions=sessions, tokens_per_day=tokens)
+        store.audit(
+            f"limits:sessions={sessions}:tokens={tokens}:by={admin}",
+            user["username"],
+            "admin",
+            "ok",
+        )
+        old = changes["old"]
+        if old["sessions"] is None and old["tokensPerDay"] is None:
+            undo = " To undo, leave both limits empty for the group or fleet default."
+        else:
+            undo = (
+                f" To undo, set sessions={old['sessions']} and tokensPerDay={old['tokensPerDay']}."
+            )
+        return {
+            "summary": TEXT["limits_saved"].format(name=user["username"], undo=undo),
+            "fields": {
+                "name": user["username"],
+                "old": old,
+                "new": changes["new"],
+                "effective": groups.effective_limits(user["username"]),
+            },
+        }
+
+    def _group_list(self) -> dict[str, Any]:
+        groups_map, _membership, fleet_limits = self._read_groups_raw()
+        items = [
+            {
+                "name": name,
+                "members": list(entry["members"]),
+                "sessions": entry["sessions"],
+                "tokensPerDay": entry["tokensPerDay"],
+            }
+            for name, entry in sorted(groups_map.items())
+        ]
+        return {
+            "summary": f"{len(items)} group(s)",
+            "fields": {"groups": items, "fleet": fleet_limits},
+        }
+
+    def _group_set(
+        self, store: AccountsStore, admin: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        group_name = str(inputs["group"])
+        members_raw = inputs.get("members") or []
+        members = [str(member) for member in members_raw]
+        for member in members:
+            self._active_person(store, member)
+        sessions = inputs.get(SESSIONS_FIELD) if SESSIONS_FIELD in inputs else None
+        tokens = inputs.get(TOKENS_FIELD) if TOKENS_FIELD in inputs else None
+        groups = AccountsGroups(self.groups_path)
+        groups.set_group(group_name, members, sessions=sessions, tokens_per_day=tokens)
+        store.audit(f"group-set:group={group_name}:by={admin}", admin, "admin", "ok")
+        return {
+            "summary": TEXT["group_saved"].format(group=group_name),
+            "fields": {
+                "group": group_name,
+                "members": sorted(set(members)),
+                "sessions": sessions,
+                "tokensPerDay": tokens,
+            },
+        }
+
+    def _group_remove(self, store: AccountsStore, admin: str, group_name: str) -> dict[str, Any]:
+        AccountsGroups(self.groups_path).remove_group(group_name)
+        store.audit(f"group-remove:group={group_name}:by={admin}", admin, "admin", "ok")
+        return {
+            "summary": TEXT["group_removed"].format(group=group_name),
+            "fields": {"group": group_name},
+        }
+
+    def _user_role(
+        self, store: AccountsStore, admin: str, name: str, target_role: str
+    ) -> dict[str, Any]:
+        user = self._active_person(store, name)
+        old_role = str(user["role"])
+        store.set_role(user["username"], target_role)
+        store.audit(f"role:{old_role}->{target_role}:by={admin}", user["username"], "admin", "ok")
+        undo_action = "demote" if target_role == ROLE_ADMIN else "promote"
+        return {
+            "summary": TEXT["role_set"].format(
+                name=user["username"], role=target_role, undo_action=undo_action
+            ),
+            "fields": {"name": user["username"], "oldRole": old_role, "role": target_role},
+        }

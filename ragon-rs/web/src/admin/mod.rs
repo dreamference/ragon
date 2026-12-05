@@ -114,6 +114,141 @@ impl Fleet for LocalNode {
             .unwrap_or_else(|| "primary".to_string());
         vec![NodeInfo { name: id.clone(), id }]
     }
+
+    fn primary(&self) -> Option<String> {
+        self.nodes().into_iter().next().map(|node| node.id)
+    }
+}
+
+pub(super) fn is_accounts_action(action: &str) -> bool {
+    action.starts_with("node.user.") || action.starts_with("node.group.")
+}
+
+fn is_accounts_pick(list: &str) -> bool {
+    matches!(
+        list,
+        "node.user.list"
+            | "node.user.invites"
+            | "node.user.removed"
+            | "node.user.channels"
+            | "node.user.keys"
+            | "node.user.devices"
+            | "node.user.sessions"
+            | "node.group.list"
+    )
+}
+
+fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
+    let primary = fleet.primary()?;
+    fleet.nodes().into_iter().any(|known| known.id == primary).then_some(primary)
+}
+
+fn valid_pick_item(value: &str) -> bool {
+    let chars = value.chars().count();
+    (1..=256).contains(&chars)
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
+}
+
+fn valid_key_selector(value: &str) -> bool {
+    let Some((user_id, key_ref)) = value.split_once(':') else {
+        return false;
+    };
+    user_id.len() == 32
+        && key_ref.len() == 32
+        && user_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && key_ref.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn extract_accounts_pick(list: &str, fields: &Value) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut push = |item: &str| {
+        if valid_pick_item(item) && !out.iter().any(|seen| seen == item) {
+            out.push(item.to_string());
+        }
+    };
+    match list {
+        "node.user.list" => {
+            for user in fields.get("users")?.as_array()? {
+                if user.get("service").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                push(user.get("username")?.as_str()?);
+            }
+        }
+        "node.user.removed" => {
+            for entry in fields.get("removed")?.as_array()? {
+                let value = entry.get("selector").or_else(|| entry.get("name"))?.as_str()?;
+                push(value);
+            }
+        }
+        "node.user.invites" => {
+            for invite in fields.get("invites")?.as_array()? {
+                push(invite.get("id")?.as_str()?);
+            }
+        }
+        "node.group.list" => {
+            for group in fields.get("groups")?.as_array()? {
+                push(group.get("name")?.as_str()?);
+            }
+        }
+        "node.user.keys" => {
+            if fields.get("keysUnavailable").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            for entry in fields.get("keys")?.as_array()? {
+                let selector = entry.get("selector")?.as_str()?;
+                if !valid_key_selector(selector) {
+                    return None;
+                }
+                push(selector);
+            }
+        }
+        "node.user.devices" => {
+            for user in fields.get("users")?.as_array()? {
+                if let Some(devices) = user.get("devices").and_then(Value::as_array) {
+                    for device in devices {
+                        push(device.as_str()?);
+                    }
+                }
+            }
+        }
+        "node.user.sessions" => {
+            for user in fields.get("users")?.as_array()? {
+                if let Some(sessions) = user.get("sessions").and_then(Value::as_array) {
+                    for session in sessions {
+                        push(session.get("id")?.as_str()?);
+                    }
+                }
+            }
+        }
+        "node.user.channels" => {
+            for user in fields.get("users")?.as_array()? {
+                if let Some(channels) = user.get("channels").and_then(Value::as_array) {
+                    for channel in channels {
+                        push(channel.get("id")?.as_str()?);
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn invite_base_origin(headers: &HeaderMap) -> Option<String> {
+    if let Some(origin) = header_str(headers, header::ORIGIN).map(str::trim)
+        && (origin.starts_with("https://") || origin.starts_with("http://"))
+    {
+        return Some(origin.trim_end_matches('/').to_string());
+    }
+    header_str(headers, header::HOST)
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(|host| format!("https://{}", host.trim_end_matches('/')))
 }
 
 /// The audit of a node with no home folder: nothing can be written, and that is said once per line.
@@ -694,6 +829,40 @@ async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -
     if !parts.fleet.nodes().iter().any(|known| known.id == node) {
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     }
+    if is_accounts_pick(&list) {
+        if caller.owner {
+            return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
+        }
+        let Some(primary_id) = authoritative_primary(parts.fleet.as_ref()) else {
+            return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
+        };
+        let (read_action, read_inputs) = match list.as_str() {
+            "node.user.invites" => ("node.user.invites", json!({})),
+            "node.group.list" => ("node.group.list", json!({})),
+            _ => ("node.user.list", json!({ "sessions": true })),
+        };
+        let request = RunRequest {
+            node: primary_id,
+            action: read_action.to_string(),
+            inputs: read_inputs,
+            risk: "read".to_string(),
+            job: false,
+            step_up: false,
+            request_key: String::new(),
+            admin_id: caller.user_id.clone(),
+            admin_name: caller.username.clone(),
+        };
+        return match parts.runner.run(request).await {
+            RunAnswer::Done { result } if result["ok"] == true => {
+                match extract_accounts_pick(&list, &result["fields"]) {
+                    Some(items) => answer(StatusCode::OK, json!({ "items": items })),
+                    None => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
+                }
+            }
+            RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
+            _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
+        };
+    }
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
         _ => return failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({})),
@@ -707,7 +876,7 @@ async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -
         return bad();
     }
     let request = RunRequest {
-        node, action: list, inputs, risk: effective.risk, job: false, request_key: String::new(),
+        node, action: list, inputs, risk: effective.risk, job: false, step_up: false, request_key: String::new(),
         admin_id: caller.user_id.clone(), admin_name: caller.username.clone(),
     };
     match parts.runner.run(request).await {
@@ -738,8 +907,9 @@ fn resolve(server: &Server, caller: &Caller, action: &str, inputs: &Value) -> cr
     effective
 }
 
-/// What a reset's answer may not carry: the link goes to the person's own chat only (T21).
-fn scrub(action: &str, result: &Value) -> Value {
+/// What a reset's answer may not carry: a chat reset goes to the person's own chat only (T21),
+/// while a hand-over reset keeps only `once.link` for the first answer and scrubs fields and logs.
+fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
     if action != "node.user.reset" {
         return result.clone();
     }
@@ -759,7 +929,42 @@ fn scrub(action: &str, result: &Value) -> Value {
             other => other.clone(),
         }
     }
-    clean(result)
+    let hand_over = inputs.get("handOver") == Some(&Value::Bool(true))
+        && !inputs.get("channel").and_then(Value::as_str).is_some_and(|ch| !ch.is_empty());
+    let mut cleaned = clean(result);
+    if hand_over
+        && let Some(link) = result.pointer("/once/link").and_then(Value::as_str).filter(|s| !s.is_empty())
+        && let Some(map) = cleaned.as_object_mut()
+    {
+        map.insert("once".to_string(), json!({ "link": link }));
+    }
+    cleaned
+}
+
+fn decorate_once(action: &str, headers: &HeaderMap, mut once: Value) -> Value {
+    if !matches!(action, "node.user.invite" | "node.user.reset") {
+        return once;
+    }
+    let Some(map) = once.as_object_mut() else {
+        return once;
+    };
+    if let Some(link) = map.get("link").and_then(Value::as_str).map(str::to_string) {
+        let full = if link.starts_with('/')
+            && let Some(base) = invite_base_origin(headers)
+        {
+            format!("{base}{link}")
+        } else {
+            link
+        };
+        if action == "node.user.invite"
+            && !map.contains_key("qr")
+            && let Some(svg) = crate::qr::svg(&full)
+        {
+            map.insert("qr".to_string(), Value::String(svg));
+        }
+        map.insert("link".to_string(), Value::String(full));
+    }
+    once
 }
 
 /// `admin/run`.
@@ -814,10 +1019,21 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().recovers_group_locks() {
         return refuse(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
     }
+    let target_node = if is_accounts_action(&action) {
+        if caller.owner {
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, "accounts off", json!({}));
+        }
+        let Some(primary_id) = authoritative_primary(parts.fleet.as_ref()) else {
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, "primary unavailable", json!({}));
+        };
+        primary_id
+    } else {
+        node.clone()
+    };
     // A repeated nonce does not run the action again. Its cached answer omits once-only output,
     // and a cached job answer is reconciled against durable receipt and index state first.
     let request_key = caller.request_key(&nonce);
-    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
     let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);
     match claimed {
@@ -880,9 +1096,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     let locked: Vec<String> = if !changing {
         Vec::new()
     } else if lock::group_wide(&action, &inputs) {
-        std::iter::once(node.clone()).chain(parts.fleet.nodes().into_iter().map(|known| known.id).filter(|id| *id != node)).collect()
+        std::iter::once(target_node.clone()).chain(parts.fleet.nodes().into_iter().map(|known| known.id).filter(|id| *id != target_node)).collect()
     } else {
-        vec![node.clone()]
+        vec![target_node.clone()]
     };
     if changing {
         let held_jobs: Vec<String> = {
@@ -911,6 +1127,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
+    request.step_up = stepped;
     let outcome = if action.starts_with("admin.key.") {
         match parts.runner.allow_inline(&request).await {
             Ok(()) => key_actions::run(server, caller, headers, &action, &inputs).await,
@@ -950,12 +1167,12 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 Some(_) => false,
             };
             write(if ok { "ok" } else { "failed" }, None);
-            let mut result = scrub(&action, &result);
+            let mut result = scrub(&action, &inputs, &result);
             let once = result.as_object_mut().and_then(|fields| fields.remove("once"));
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             if ok && let Some(once) = once {
-                first["result"]["once"] = once;
+                first["result"]["once"] = decorate_once(&action, headers, once);
             }
             answer(StatusCode::OK, first)
         }

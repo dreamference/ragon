@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
 from dreamference.admin import catalogue
+from dreamference.admin.accounts import ACT_DEMOTE, AdminAccounts
 from dreamference.admin.backups import AdminBackups
 from dreamference.admin.catalogue import AdminRefusalError
 from dreamference.admin.jobs import (
@@ -209,6 +210,9 @@ class AdminRunner:
     _admin: ClassVar[contextvars.ContextVar[dict[str, str] | None]] = contextvars.ContextVar(
         "admin_runner_admin", default=None
     )
+    _step_up: ClassVar[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+        "admin_runner_step_up", default=False
+    )
     _platform: ClassVar[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
         "admin_runner_platform", default=None
     )
@@ -235,6 +239,7 @@ class AdminRunner:
                 LABS_SET: cls.labs_set,
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
+            or AdminAccounts.runner_handlers().get(action)
         )
 
     @classmethod
@@ -316,6 +321,11 @@ class AdminRunner:
         """The initiating admin (`id`, `username`) bound to the active runner request, if any."""
         current = cls._admin.get()
         return dict(current) if current is not None else None
+
+    @classmethod
+    def current_step_up(cls) -> bool:
+        """Whether the active runner request proved the admin's password via step-up."""
+        return cls._step_up.get()
 
     @classmethod
     def current_platform(cls) -> str | None:
@@ -630,9 +640,11 @@ class AdminRunner:
             return cls._job_op(op, request, platform=platform, airgapped=airgapped, lists=lists)
         action, inputs = request.get("action"), request.get("inputs", {})
         raw_admin = request.get("admin")
+        raw_step = request.get("stepUp")
         if (
             not isinstance(action, str)
             or not isinstance(inputs, dict)
+            or (raw_step is not None and not isinstance(raw_step, bool))
             or (raw_admin is not None and not isinstance(raw_admin, Mapping))
             or (
                 isinstance(raw_admin, Mapping)
@@ -649,7 +661,9 @@ class AdminRunner:
             else cls._admin.get()
         )
         effective_platform = platform if platform is not None else cls._platform.get()
+        step_up_flag = raw_step is True if raw_step is not None else cls._step_up.get()
         admin_token = cls._admin.set(admin_ctx)
+        step_token = cls._step_up.set(step_up_flag)
         platform_token = cls._platform.set(effective_platform)
         try:
             section = catalogue.load_catalogue()
@@ -662,13 +676,27 @@ class AdminRunner:
                 return cls._refused(str(error), refused="inputs")
             if op == OP_SHOW:
                 return cls._show(action, inputs)
-            blocked = cls._blocked(action, inputs, section, effective_platform, airgapped)
-            blocked = blocked or cls._unsafe_inputs(action, inputs, picker_lists, section)
-            blocked = blocked or cls._inline_request_checked(request.get("requestKey"))
+            blocked = (
+                cls._accounts_gate(action)
+                or cls._blocked(action, inputs, section, effective_platform, airgapped)
+                or cls._unsafe_inputs(action, inputs, picker_lists, section)
+                or cls._inline_request_checked(request.get("requestKey"))
+            )
             return blocked or cls._execute_checked(action, inputs, section, effective_platform)
         finally:
             cls._platform.reset(platform_token)
+            cls._step_up.reset(step_token)
             cls._admin.reset(admin_token)
+
+    @classmethod
+    def _accounts_gate(cls, action: str) -> dict[str, Any] | None:
+        if (
+            action not in cls.HANDLERS
+            and AdminAccounts.handles(action)
+            and AdminAccounts()._verified_actor() is None
+        ):
+            return cls._refused("The primary accounts store is unavailable.", refused="ownership")
+        return None
 
     @classmethod
     def _inline_request_checked(cls, request_key: object) -> dict[str, Any] | None:
@@ -717,6 +745,8 @@ class AdminRunner:
         resolved = (
             {**AdminBackups().lists(), **dict(lists or {})}
             if action.startswith(BACKUP_PREFIX)
+            else {**AdminAccounts().lists(), **dict(lists or {})}
+            if AdminAccounts.handles(action)
             else dict(lists or {})
         )
         if lists is None and action in (ENERGY, QUIET_HOURS):
@@ -870,7 +900,10 @@ class AdminRunner:
         from dreamference.node.node_serve import NodeServe
 
         effective = catalogue.effective(action, inputs, section)
-        if not (effective["long"] or effective["cuts"]):
+        self_demote = action == ACT_DEMOTE and (cls.current_admin() or {}).get(
+            "username"
+        ) == inputs.get("name")
+        if not (effective["long"] or effective["cuts"] or self_demote):
             return cls._refused(cls._text("not_long"), refused="not_long")
         if effective["root"] != NO_ROOT:
             return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
@@ -923,9 +956,14 @@ class AdminRunner:
         entry = section["actions"].get(action)
         if entry is None:
             return cls._refused(cls._text("unknown_action"), refused="unknown_action")
-        refusal = cls._job_vet(
-            action, inputs, section, platform=platform, airgapped=airgapped, lists=lists
-        )
+        admin_ctx = {"id": str(admin["id"]), "username": str(admin["username"])}
+        admin_token = cls._admin.set(admin_ctx)
+        try:
+            refusal = cls._accounts_job_gate(action, inputs, request.get("stepUp")) or cls._job_vet(
+                action, inputs, section, platform=platform, airgapped=airgapped, lists=lists
+            )
+        finally:
+            cls._admin.reset(admin_token)
         if refusal is not None:
             return refusal
         changing = catalogue.effective(action, inputs, section)["risk"] != READ_RISK
@@ -943,6 +981,24 @@ class AdminRunner:
             return cls._start_bound(job_request, request.get("requestKey"), changing)
         except (OSError, ValueError, sqlite3.Error):
             return cls._refused(cls._text("busy_unreadable"), refused="ownership")
+
+    @classmethod
+    def _accounts_job_gate(
+        cls, action: str, inputs: Mapping[str, Any], raw_step: object
+    ) -> dict[str, Any] | None:
+        gate = cls._accounts_gate(action)
+        if gate is not None:
+            return gate
+        if (
+            action not in cls.HANDLERS
+            and AdminAccounts.handles(action)
+            and AdminAccounts._needs_step_up(action, inputs)
+            and raw_step is not True
+        ):
+            return cls._refused(
+                "This action needs the admin's password (step-up).", refused="step_up"
+            )
+        return None
 
     @classmethod
     def _start_bound(
@@ -1240,9 +1296,13 @@ class AdminRunner:
             if refusal is not None:
                 return {"ok": False, "summary": str(refusal.get("summary", cls._text("failed")))}
             admin_token = cls._admin.set(admin_ctx)
+            step_token = cls._step_up.set(
+                AdminAccounts.handles(action) and AdminAccounts._needs_step_up(action, inputs)
+            )
             try:
                 return cls._run_queued_action(action, inputs)
             finally:
+                cls._step_up.reset(step_token)
                 cls._admin.reset(admin_token)
 
         private_output = isinstance(action, str) and (
@@ -1448,6 +1508,8 @@ class AdminRunner:
             "log": log,
             "once": dict(bag) if ok else {},
         }
+        if not ok and isinstance(result.get("refused"), str):
+            envelope["refused"] = str(result["refused"])
         if not ok and result.get("greyed") is True and isinstance(result.get("reason"), str):
             envelope["greyed"] = True
             envelope["reason"] = cls._scrub(str(result["reason"]), hidden)

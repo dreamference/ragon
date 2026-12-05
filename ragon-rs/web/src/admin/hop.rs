@@ -282,6 +282,7 @@ mod tests {
             inputs: json!({"b": 1, "a": [true, "x"]}),
             risk: "read".into(),
             job,
+            step_up: false,
             request_key: "ab".repeat(32),
             admin_id: "u1".into(),
             admin_name: "ann".into(),

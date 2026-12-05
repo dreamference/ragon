@@ -24,6 +24,8 @@ pub struct RunRequest {
     pub risk: String,
     /// Runs as a job in its own unit (a long action, or one that cuts the admin's connection).
     pub job: bool,
+    /// Whether the authenticated caller proved step-up for this request.
+    pub step_up: bool,
     /// Digest of the authenticated caller and the run nonce.
     pub request_key: String,
     pub admin_id: String,
@@ -117,6 +119,10 @@ pub struct SoleNode(pub NodeInfo);
 impl Fleet for SoleNode {
     fn nodes(&self) -> Vec<NodeInfo> {
         vec![self.0.clone()]
+    }
+
+    fn primary(&self) -> Option<String> {
+        Some(self.0.id.clone())
     }
 }
 

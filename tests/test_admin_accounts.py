@@ -1,0 +1,332 @@
+"""Focused tests for AdminAccounts: primary gate, actor binding, A32 lifecycle and A53 keys."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.accounts.accounts_bindings import AccountsBindings
+from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.lifecycle import AccountLifecycle
+from dreamference.admin.accounts import AdminAccounts
+from dreamference.admin.runner import AdminRunner
+
+
+class PrimaryAccountsEnv:
+    """Isolated primary accounts fixture for AdminRunner dispatch."""
+
+    def __init__(self, home: Path) -> None:
+        """Creates an initialized primary ``accounts.db`` with an ``admin`` account."""
+        self.home = home
+        self.audit_lines: list[str] = []
+        self.store_path = home / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+        store = AccountsStore(self.store_path, audit_sink=self.audit_lines.append)
+        try:
+            root = store.create_user("root", "strong-admin-pass")
+            ana = store.create_user("ana", "member-pass")
+            self.admin = {"id": root["user_id"], "username": "root"}
+            self.ana_id = str(ana["user_id"])
+        finally:
+            store.db.close()
+
+    def open_store(self) -> AccountsStore:
+        """Opens the fixture's primary ``accounts.db``."""
+        return AccountsStore(self.store_path, audit_sink=self.audit_lines.append)
+
+    def run(
+        self,
+        action: str,
+        inputs: dict[str, Any] | None = None,
+        *,
+        step_up: bool = False,
+        actor: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Runs ``action`` through ``AdminRunner.run`` as the authenticated admin."""
+        request: dict[str, Any] = {
+            "action": action,
+            "inputs": inputs or {},
+            "admin": self.admin if actor is None else actor,
+        }
+        if step_up:
+            request["stepUp"] = True
+        return AdminRunner.run(request, platform="linux", airgapped=False)
+
+
+@pytest.fixture
+def primary_env(monkeypatch: pytest.MonkeyPatch) -> PrimaryAccountsEnv:
+    """Builds a primary accounts store in pytest's isolated ``HOME``."""
+    return PrimaryAccountsEnv(Path.home())
+
+
+def test_accounts_fail_closed_without_existing_primary_store() -> None:
+    """Missing store or secondary advertisement refuses without creating ``accounts.db``."""
+    store_path = Path.home() / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+    assert not store_path.exists()
+    out = AdminRunner.run(
+        {
+            "action": "node.user.list",
+            "inputs": {"sessions": True},
+            "admin": {"id": "0" * 32, "username": "root"},
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert out["ok"] is False
+    assert out["refused"] == "ownership"
+    assert not store_path.exists()
+
+
+def test_secondary_and_actor_checks_fail_closed(primary_env: PrimaryAccountsEnv) -> None:
+    """Secondary role, unreadable role config, non-admin and mismatched actor fail closed."""
+    store = primary_env.open_store()
+    try:
+        ana = store.user_by_name("ana")
+        svc = store.ensure_service_account("node-2")
+    finally:
+        store.db.close()
+
+    for bad_actor in (
+        {"id": "owner", "username": "owner"},
+        {"id": ana["user_id"], "username": "ana"},
+        {"id": svc["user_id"], "username": svc["username"]},
+        {"id": primary_env.admin["id"], "username": "spoofed"},
+    ):
+        out = primary_env.run("node.user.list", {"sessions": False}, actor=bad_actor)
+        assert out["ok"] is False and out["refused"] == "ownership"
+
+    adv = primary_env.home / ".config" / "dreamference" / "node-advertise.json"
+    adv.parent.mkdir(parents=True, exist_ok=True)
+    for payload in (
+        '{"primary": "11111111-1111-4111-8111-111111111111", "auth": "secondary"}',
+        '{"auth": "secondary"}',
+        "{corrupt-json",
+    ):
+        adv.write_text(payload, encoding="utf-8")
+        out = primary_env.run("node.user.list", {"sessions": False})
+        assert out["ok"] is False and out["refused"] == "ownership"
+    adv.write_text('{"auth": "primary"}', encoding="utf-8")
+    assert primary_env.run("node.user.list", {"sessions": False})["ok"] is True
+
+
+def test_danger_actions_require_step_up_and_non_empty_admin_password(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """Danger actions refuse missing step-up and empty-password admins."""
+    denied = primary_env.run("node.user.invite", {"role": "admin", "expires": "1d"}, step_up=False)
+    assert denied["ok"] is False and denied["refused"] == "step_up"
+    allowed_user = primary_env.run(
+        "node.user.invite", {"role": "user", "expires": "1d"}, step_up=False
+    )
+    assert allowed_user["ok"] is True and "link" in allowed_user["once"]
+
+    store = primary_env.open_store()
+    try:
+        empty_admin = store.create_user("nopass", "")
+        store.set_role("nopass", "admin")
+    finally:
+        store.db.close()
+    empty_out = primary_env.run(
+        "node.user.invite",
+        {"role": "admin", "expires": "1d"},
+        step_up=True,
+        actor={"id": empty_admin["user_id"], "username": "nopass"},
+    )
+    assert empty_out["ok"] is False and empty_out["refused"] == "step_up"
+
+
+def test_regular_key_inventory_and_exact_stop_minimize_all_outputs(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """A53 regular keys bind exact account+key_ref, preserve imported IDs and exclude secrets."""
+    imported_id = "0123456789ab4def8123456789abcdef"
+    imported_secret = "sk-ragon-" + ("a" * 43)
+    store = primary_env.open_store()
+    try:
+        ana_key = store.mint_key("ana", "shared")
+        root_key = store.mint_key("root", "shared")
+        store.verify_key(ana_key)
+        token = store.issue_refresh_token("root", "ragon-web", "workstation")
+        sid = store.sessions(primary_env.admin["id"])[0]["id"]
+        scoped_key = store.mint_admin_key(primary_env.admin["id"], sid, "ops", 3600)
+        entry = {
+            "user_id": imported_id,
+            "username": "imported",
+            "password_hash": "",
+            "role": "user",
+            "service": False,
+            "must_change": False,
+            "created": 1.0,
+            "keys": [
+                {
+                    "key_hash": hashlib.sha256(imported_secret.encode()).hexdigest(),
+                    "key_name": f"label-{imported_secret}",
+                    "created": 2.0,
+                }
+            ],
+        }
+        assert store.import_json(json.dumps({"version": 1, "users": [entry]})) == 1
+        code = AccountsBindings(store).create_code(primary_env.ana_id, "signal")["code"]
+        binding = AccountsBindings(store).redeem(code, "signal", "+15550001111")
+    finally:
+        store.db.close()
+
+    listed = primary_env.run("node.user.list", {"sessions": True})
+    assert listed["ok"] is True
+    serialized = json.dumps(listed)
+    for forbidden in (
+        ana_key,
+        root_key,
+        scoped_key,
+        imported_secret,
+        token,
+        binding["key"],
+        "+15550001111",
+        hashlib.sha256(ana_key.encode()).hexdigest(),
+        hashlib.sha256(imported_secret.encode()).hexdigest(),
+    ):
+        assert forbidden not in serialized
+
+    keys = listed["fields"]["keys"]
+    ana_entry = next(
+        item for item in keys if item["username"] == "ana" and item["name"] == "shared"
+    )
+    imp_entry = next(item for item in keys if item["username"] == "imported")
+    assert imp_entry["name"] == "label-[redacted]"
+    assert ana_entry["lastUse"] is not None
+
+    # Cross-account selector mismatch and raw key values fail closed without revoking anything.
+    mismatch = primary_env.run("node.user.stop", {"name": "root", "key": ana_entry["selector"]})
+    assert mismatch["ok"] is False
+    raw_attempt = AdminAccounts(primary_env.home).dispatch(
+        "node.user.stop", {"name": "ana", "key": ana_key}
+    )
+    assert raw_attempt["ok"] is False and ana_key not in json.dumps(raw_attempt)
+
+    # Exact stop revokes imported account's key, leaves root's shared key intact, and minimizes reply.
+    stopped = primary_env.run("node.user.stop", {"name": "imported", "key": imp_entry["selector"]})
+    assert stopped["ok"] is True
+    assert stopped["fields"] == {"name": "label-[redacted]", "last_use": None}
+    assert imp_entry["selector"] not in json.dumps(stopped)
+
+    store = primary_env.open_store()
+    try:
+        assert store.verify_key(imported_secret) is None
+        assert store.verify_key(root_key) is not None
+        assert store.verify_key(ana_key) is not None
+        assert AccountLifecycle(store).notices(imported_id) == [
+            "An admin revoked the key label-[redacted]."
+        ]
+    finally:
+        store.db.close()
+
+
+def test_unrepresentable_legacy_key_marks_key_inventory_unavailable(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """Legacy non-hex account ID with a live key marks ``keysUnavailable`` without hiding users."""
+    store = primary_env.open_store()
+    try:
+        entry = {
+            "user_id": "legacy-user-id",
+            "username": "legacy",
+            "password_hash": "",
+            "role": "user",
+            "service": False,
+            "must_change": False,
+            "created": 1.0,
+            "keys": [
+                {
+                    "key_hash": hashlib.sha256(b"legacy-secret").hexdigest(),
+                    "key_name": "old",
+                    "created": 1.0,
+                }
+            ],
+        }
+        store.import_json(json.dumps({"version": 1, "users": [entry]}))
+    finally:
+        store.db.close()
+
+    listed = primary_env.run("node.user.list", {"sessions": False})
+    assert listed["ok"] is True
+    assert listed["fields"]["keys"] is None
+    assert listed["fields"]["keysUnavailable"] is True
+    assert "node.user.keys" not in AdminAccounts(primary_env.home).lists()
+
+
+def test_invites_reset_groups_limits_stop_and_lifecycle(
+    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Covers A32 invite, reset, groups, limits, device stop, delete, restore and purge."""
+    # Group creation and user limits.
+    grp = primary_env.run(
+        "node.group.set",
+        {"group": "research", "members": ["ana"], "sessions": 4, "tokensPerDay": 50000},
+    )
+    assert grp["ok"] is True
+    lim = primary_env.run("node.user.limits", {"name": "ana", "sessions": 2})
+    assert lim["ok"] is True
+    assert lim["fields"]["effective"] == {"sessions": 2, "tokensPerDay": 50000}
+
+    # Invite issue + once minimization + revoke.
+    inv = primary_env.run(
+        "node.user.invite", {"role": "admin", "expires": "7d", "group": "research"}, step_up=True
+    )
+    assert inv["ok"] is True
+    assert set(inv["once"]) == {"link", "code"}
+    assert inv["once"]["link"] not in json.dumps(inv["fields"])
+    assert inv["once"]["code"] not in json.dumps(inv["fields"])
+    invite_id = inv["fields"]["inviteId"]
+    assert primary_env.run("node.user.invite-revoke", {"invite": invite_id})["ok"] is True
+
+    # Hand-over reset while unbound; then bound-chat reset never returns a link.
+    hand = primary_env.run("node.user.reset", {"name": "ana", "handOver": True}, step_up=True)
+    assert hand["ok"] is True
+    assert "Give this link to ana only; using it yourself is recorded." in hand["summary"]
+    assert hand["once"]["link"].startswith("/invite?token=")
+
+    delivered: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        AdminAccounts,
+        "CHAT_SENDER",
+        lambda kind, ident, text: delivered.append((kind, ident, text)),
+    )
+    store = primary_env.open_store()
+    try:
+        code = AccountsBindings(store).create_code(primary_env.ana_id, "telegram")["code"]
+        bound = AccountsBindings(store).redeem(code, "telegram", "tg-chat-99")
+        store.issue_refresh_token("ana", "ragon-web", "laptop")
+    finally:
+        store.db.close()
+
+    refused_hand = primary_env.run(
+        "node.user.reset", {"name": "ana", "handOver": True}, step_up=True
+    )
+    assert refused_hand["ok"] is False and refused_hand["once"] == {}
+
+    sent = primary_env.run("node.user.reset", {"name": "ana", "channel": bound["id"]}, step_up=True)
+    assert sent["ok"] is True and sent["once"] == {}
+    assert "/invite?token=" not in json.dumps(sent)
+    assert len(delivered) == 1 and delivered[0][0] == "telegram"
+
+    # Device stop leaves notice.
+    store = primary_env.open_store()
+    try:
+        store.issue_refresh_token("ana", "ragon-web", "laptop")
+    finally:
+        store.db.close()
+    dev_stop = primary_env.run("node.user.stop", {"name": "ana", "device": "laptop"})
+    assert dev_stop["ok"] is True
+
+    # Remove -> Restore -> Remove -> Purge with step-up.
+    rem = primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)
+    assert rem["ok"] is True and "keptUntil" in rem["fields"]
+    res = primary_env.run("node.user.restore", {"name": "ana"})
+    assert res["ok"] is True
+    assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"] is True
+    assert primary_env.run("node.user.purge", {"name": "ana"}, step_up=False)["ok"] is False
+    purged = primary_env.run("node.user.purge", {"name": "ana"}, step_up=True)
+    assert purged["ok"] is True
