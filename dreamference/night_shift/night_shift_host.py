@@ -80,6 +80,7 @@ NON_INTERACTIVE: Final[frozenset] = frozenset(
         "audit",
         "docs",
         "desk",
+        "automations",
         "chat",
         "signal",
         "ledger",
