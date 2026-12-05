@@ -719,22 +719,25 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
 
     store.snapshot_at(Some("t1"), None, 100).unwrap();
 
-    // Delete empty dir, modify tricky file, create read-only file and read-only subdir.
+    // Delete empty dir, create surplus empty dir, modify/add tricky filenames, and create 0444 file.
     fs::remove_dir(fx.folder.join("Archive 2025")).unwrap();
+    let surplus_empty = fx.folder.join("Surplus Empty 2026");
+    fs::create_dir_all(&surplus_empty).unwrap();
     fs::write(fx.folder.join(tricky_name), b"sheet-v2").unwrap();
+    let surplus_special = fx.folder.join("--surplus [draft] #1.txt");
+    fs::write(&surplus_special, b"draft").unwrap();
     let ro_file = fx.folder.join("readonly.txt");
     fs::write(&ro_file, b"ro").unwrap();
-    let mut perms = fs::metadata(&ro_file).unwrap().permissions();
-    perms.set_readonly(true);
-    fs::set_permissions(&ro_file, perms).unwrap();
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let ro_dir = fx.folder.join("locked_dir");
-        fs::create_dir_all(&ro_dir).unwrap();
-        fs::write(ro_dir.join("inner.txt"), b"x").unwrap();
-        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        fs::set_permissions(&ro_file, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&ro_file, perms).unwrap();
     }
 
     let (list_code, list_json, list_err) = fx.cli(&["--list", "--json"]);
@@ -750,9 +753,9 @@ fn cli_list_json_empty_dirs_readonly_and_special_filenames() {
 
     assert_eq!(fs::read(fx.folder.join(tricky_name)).unwrap(), b"sheet-v1");
     assert!(fx.folder.join("Archive 2025").is_dir());
+    assert!(!surplus_empty.exists());
+    assert!(!surplus_special.exists());
     assert!(!ro_file.exists());
-    #[cfg(unix)]
-    assert!(!fx.folder.join("locked_dir").exists());
 }
 
 #[test]
@@ -1026,34 +1029,129 @@ fn reopen_selects_recovery_after_a_late_blob_read_error() {
     assert_eq!(fs::read(draft).unwrap(), b"recover me");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn unavailable_directory_move_is_detected_before_other_cleanup() {
     use std::os::unix::fs::PermissionsExt;
 
     let fx = Fixture::new();
     let store = fx.store();
-    let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
+    let now = current_epoch_secs();
+    let baseline = fx.folder.join("baseline.txt");
+    fs::write(&baseline, b"v1").unwrap();
+    let target = store.snapshot_at(Some("t"), None, now).unwrap().snapshot.id;
+
+    fs::write(&baseline, b"v2").unwrap();
     let unrelated = fx.folder.join("a-live-document");
-    let locked = fx.folder.join("z-read-only");
+    let locked_dir = fx.folder.join("locked_dir");
     fs::write(&unrelated, b"preserve on refusal").unwrap();
-    fs::create_dir(&locked).unwrap();
-    fs::write(locked.join("child"), b"keep").unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::create_dir(&locked_dir).unwrap();
+    fs::write(locked_dir.join("inner.txt"), b"keep").unwrap();
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o500)).unwrap();
+
     let movable = rustix::fs::accessat(
-        rustix::fs::CWD, &locked, rustix::fs::Access::WRITE_OK, rustix::fs::AtFlags::EACCESS,
-    ).is_ok();
-    let result = store.undo_at(UndoTarget::Change(target), 2);
+        rustix::fs::CWD,
+        &locked_dir,
+        rustix::fs::Access::WRITE_OK,
+        rustix::fs::AtFlags::EACCESS,
+    )
+    .is_ok();
+    let result = store.undo_at(UndoTarget::Change(target), now + 1);
     if !movable {
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(result, Err(UndoError::UnsafeFolder(_))));
-        assert_eq!(fs::read(unrelated).unwrap(), b"preserve on refusal");
-        assert_eq!(fs::read(locked.join("child")).unwrap(), b"keep");
+        assert_eq!(
+            fs::metadata(&locked_dir).unwrap().permissions().mode() & 0o777,
+            0o500
+        );
+        assert_eq!(fs::read(&baseline).unwrap(), b"v2");
+        assert_eq!(fs::read(&unrelated).unwrap(), b"preserve on refusal");
+        assert_eq!(fs::read(locked_dir.join("inner.txt")).unwrap(), b"keep");
+
+        let (cli_code, _, cli_err) = fx.cli(&["--change=1", "--json"]);
+        assert_ne!(cli_code, 0);
+        assert!(cli_err.contains("locked_dir"), "err={cli_err}");
+        assert_eq!(fs::read(&unrelated).unwrap(), b"preserve on refusal");
+        assert_eq!(fs::read(locked_dir.join("inner.txt")).unwrap(), b"keep");
+
+        // Recovery snapshot remains intact; once unlocked, undo and undo-of-undo succeed.
+        let listed = store.list().unwrap();
+        assert!(listed.iter().any(|s| s.id == 2 && s.kind == SnapshotKind::BeforeUndo));
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        store.undo_at(UndoTarget::Change(target), now + 2).unwrap();
+        assert_eq!(fs::read(&baseline).unwrap(), b"v1");
+        assert!(!unrelated.exists());
+        assert!(!locked_dir.exists());
+
+        store.undo_at(UndoTarget::Change(2), now + 3).unwrap();
+        assert_eq!(fs::read(&baseline).unwrap(), b"v2");
+        assert_eq!(fs::read(&unrelated).unwrap(), b"preserve on refusal");
+        assert_eq!(fs::read(locked_dir.join("inner.txt")).unwrap(), b"keep");
     } else {
         result.unwrap();
+        assert_eq!(fs::read(&baseline).unwrap(), b"v1");
         assert!(!unrelated.exists());
-        assert!(!locked.exists());
+        assert!(!locked_dir.exists());
     }
+}
+
+#[test]
+fn cross_filesystem_store_stages_beside_selected_folder_and_restores_nested_tree() {
+    use std::os::unix::fs::MetadataExt;
+
+    let home_tmp = tempfile::tempdir().unwrap();
+    let ragon_home = home_tmp.path().join("ragon-home");
+    fs::create_dir_all(&ragon_home).unwrap();
+    let home_dev = fs::metadata(&ragon_home).unwrap().dev();
+
+    let mut alt_tmp = None;
+    for candidate in [Path::new("/dev/shm"), Path::new("/tmp"), Path::new("/var/tmp")] {
+        if let Ok(meta) = fs::metadata(candidate)
+            && meta.is_dir()
+            && meta.dev() != home_dev
+            && let Ok(dir) = tempfile::tempdir_in(candidate)
+            && fs::metadata(dir.path()).is_ok_and(|m| m.dev() != home_dev)
+        {
+            alt_tmp = Some(dir);
+            break;
+        }
+    }
+    let used_cross_fs = alt_tmp.is_some();
+    let workspace_parent_tmp = alt_tmp.unwrap_or_else(|| tempfile::tempdir().unwrap());
+    let desk_folder = workspace_parent_tmp.path().join("desk-folder");
+    fs::create_dir_all(desk_folder.join("sub/nested")).unwrap();
+    fs::create_dir_all(desk_folder.join("sub/empty")).unwrap();
+    fs::write(desk_folder.join("sub/nested/report.txt"), b"v1").unwrap();
+
+    let store = SnapshotStore::open(&ragon_home, &desk_folder).unwrap();
+    if used_cross_fs {
+        assert_ne!(
+            fs::metadata(store.store_dir()).unwrap().dev(),
+            fs::metadata(&desk_folder).unwrap().dev()
+        );
+    }
+    let snap1 = store.snapshot_at(Some("cross-fs"), None, 10).unwrap().snapshot.id;
+
+    fs::write(desk_folder.join("sub/nested/report.txt"), b"v2").unwrap();
+    fs::remove_dir(desk_folder.join("sub/empty")).unwrap();
+    fs::create_dir_all(desk_folder.join("extra/deep")).unwrap();
+    fs::write(desk_folder.join("extra/deep/draft.txt"), b"surplus").unwrap();
+
+    let outcome = store.undo_at(UndoTarget::Change(snap1), 20).unwrap();
+    assert_eq!(fs::read(desk_folder.join("sub/nested/report.txt")).unwrap(), b"v1");
+    assert!(desk_folder.join("sub/empty").is_dir());
+    assert!(!desk_folder.join("extra").exists());
+
+    // Staging directory beside `desk-folder` must be cleaned up completely.
+    let parent_entries: Vec<_> = fs::read_dir(workspace_parent_tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(parent_entries, vec![OsStr::new("desk-folder")]);
+
+    store
+        .undo_at(UndoTarget::Change(outcome.saved_present.id), 30)
+        .unwrap();
+    assert_eq!(fs::read(desk_folder.join("sub/nested/report.txt")).unwrap(), b"v2");
+    assert_eq!(fs::read(desk_folder.join("extra/deep/draft.txt")).unwrap(), b"surplus");
 }
 
 #[test]

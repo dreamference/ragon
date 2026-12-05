@@ -300,6 +300,81 @@ impl Workspace {
         Ok(dir)
     }
 
+    /// Reopen the parent and snapshot strict in-tree ancestors immediately before a single
+    /// cross-directory move so `verify_after_move` can detect any concurrent parent relocation.
+    pub(super) fn verified_parent(
+        &self,
+        rel: &RelPath,
+        scan: &Scan,
+    ) -> Result<VerifiedParent, UndoError> {
+        self.verify_root()?;
+        let ancestors = rel.ancestors();
+        if ancestors.is_empty() {
+            let dir = self.root.try_clone()?;
+            #[cfg(target_vendor = "apple")]
+            verify_apple_containment(&self.root, &dir)?;
+            return Ok(VerifiedParent {
+                dir,
+                rel: rel.clone(),
+                strict_ancestors: Vec::new(),
+            });
+        }
+        let mut strict_ancestors = Vec::with_capacity(ancestors.len());
+        strict_ancestors.push(Stamp::for_file(&self.root)?);
+        let mut dir = self.root.try_clone()?;
+        for (idx, ancestor) in ancestors.iter().enumerate() {
+            let child = directory(&dir, leaf(ancestor))?;
+            let child_stamp = Stamp::for_file(&child)?;
+            if !scan
+                .seen
+                .get(ancestor)
+                .is_some_and(|s| s.same_dir(child_stamp))
+            {
+                return Err(changed());
+            }
+            if idx + 1 < ancestors.len() {
+                strict_ancestors.push(child_stamp);
+            }
+            dir = child;
+        }
+        #[cfg(target_vendor = "apple")]
+        verify_apple_containment(&self.root, &dir)?;
+        Ok(VerifiedParent {
+            dir,
+            rel: rel.clone(),
+            strict_ancestors,
+        })
+    }
+
+    /// Verify that `vp.dir` remained attached inside `self.root` across the preceding move.
+    /// Strict ancestors above `vp.dir` are untouched by a move on `vp.dir`, so moving `vp.dir`
+    /// out of (or out and back into) its parent changes at least the deepest strict ancestor stamp.
+    pub(super) fn verify_after_move(&self, vp: &VerifiedParent) -> Result<(), UndoError> {
+        self.verify_root()?;
+        let ancestors = vp.rel.ancestors();
+        if !ancestors.is_empty() {
+            if Stamp::for_file(&self.root)? != vp.strict_ancestors[0] {
+                return Err(changed());
+            }
+            let mut dir = self.root.try_clone()?;
+            for (idx, ancestor) in ancestors.iter().enumerate() {
+                let child = directory(&dir, leaf(ancestor))?;
+                let child_stamp = Stamp::for_file(&child)?;
+                if idx + 1 < ancestors.len() {
+                    if child_stamp != vp.strict_ancestors[idx + 1] {
+                        return Err(changed());
+                    }
+                } else if !child_stamp.same_dir(Stamp::for_file(&vp.dir)?) {
+                    return Err(changed());
+                }
+                dir = child;
+            }
+        }
+        #[cfg(target_vendor = "apple")]
+        verify_apple_containment(&self.root, &vp.dir)?;
+        Ok(())
+    }
+
     pub(super) fn create_new(&self, rel: &RelPath) -> Result<File, UndoError> {
         self.verify_root()?;
         let mut dir = self.root.try_clone()?;
@@ -419,7 +494,6 @@ impl Workspace {
         }
         // A cross-parent directory move may require write access to change "..".
         // Refuse the whole plan before removing any unrelated document.
-        #[cfg(target_os = "linux")]
         for rel in &remove {
             if scan.seen[rel].kind() == FileType::Directory {
                 let parent = self.parent(rel, &scan)?;
@@ -439,7 +513,7 @@ impl Workspace {
             .collect();
 
         // Restrict only this scoped worker. The caller still needs access to its store.
-        let private = PrivateStage::new(store)?;
+        let private = PrivateStage::new(store, &self.name, &self.root)?;
         let result = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -462,14 +536,14 @@ impl Workspace {
                         mutation.require_parent(rel)?;
                     }
                     for rel in roots {
-                        let parent = self.parent(&rel, &scan)?;
-                        mutation.remove(&parent, &rel, &mut scan, &remove)?;
+                        let vp = self.verified_parent(&rel, &scan)?;
+                        mutation.remove_from_workspace(self, &vp, &rel, &mut scan, &remove)?;
                     }
                     for rel in dirs {
-                        let dir = self.parent(&rel, &scan)?;
-                        verify(&dir, leaf(&rel), scan.seen.get(&rel).copied())?;
+                        let vp = self.verified_parent(&rel, &scan)?;
+                        verify(&vp.dir, leaf(&rel), scan.seen.get(&rel).copied())?;
                         if !scan.seen.contains_key(&rel) {
-                            let child = mutation.install_directory(&dir, leaf(&rel))?;
+                            let child = mutation.install_directory(self, &vp, leaf(&rel))?;
                             scan.seen.insert(rel, Stamp::for_file(&child)?);
                             if let Some(pins) = &mut scan.pinned_dirs {
                                 pins.push(child);
@@ -492,12 +566,14 @@ impl Workspace {
                             max,
                         )?;
                         // Finish reading and setting permissions in private storage before publishing.
-                        let parent = self.parent(&rel, &scan)?;
-                        verify(&parent, leaf(&rel), expected)?;
                         if expected.is_some() {
-                            mutation.remove(&parent, &rel, &mut scan, &remove)?;
+                            let vp = self.verified_parent(&rel, &scan)?;
+                            verify(&vp.dir, leaf(&rel), expected)?;
+                            mutation.remove_from_workspace(self, &vp, &rel, &mut scan, &remove)?;
                         }
-                        temp.install(&parent, leaf(&rel))?;
+                        let vp = self.verified_parent(&rel, &scan)?;
+                        verify(&vp.dir, leaf(&rel), None)?;
+                        temp.install_verified(self, &vp, leaf(&rel))?;
                     }
                     Ok::<_, UndoError>(())
                 })
@@ -510,8 +586,27 @@ impl Workspace {
     }
 }
 
+pub(super) struct VerifiedParent {
+    pub(super) dir: File,
+    rel: RelPath,
+    strict_ancestors: Vec<Stamp>,
+}
+
+#[cfg(target_vendor = "apple")]
+fn verify_apple_containment(root: &File, parent: &File) -> Result<(), UndoError> {
+    let root_path = at::getpath(root)?;
+    let parent_path = at::getpath(parent)?;
+    let r = root_path.as_bytes();
+    let p = parent_path.as_bytes();
+    if p == r || (p.starts_with(r) && p.get(r.len()) == Some(&b'/')) {
+        Ok(())
+    } else {
+        Err(changed())
+    }
+}
+
 fn leaf(rel: &RelPath) -> &OsStr {
-    OsStr::from_bytes(rel.as_bytes().rsplit(|b| *b == b'/').next().unwrap())
+    OsStr::from_bytes(rel.as_bytes().rsplit(|b| *b == b'/').next().unwrap_or(rel.as_bytes()))
 }
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -613,11 +708,33 @@ impl Temporary {
             .is_some_and(|s| s.dev == self.id.dev && s.ino == self.id.ino)
     }
 
+    #[cfg(test)]
     fn install(self, parent: &File, name: &OsStr) -> Result<(), UndoError> {
         if !self.still_owned() {
             return Err(changed());
         }
         move_exclusive(&self.dir, self.name.as_ref(), parent, name)?;
+        Ok(())
+    }
+
+    fn install_verified(
+        self,
+        ws: &Workspace,
+        vp: &VerifiedParent,
+        name: &OsStr,
+    ) -> Result<(), UndoError> {
+        if !self.still_owned() {
+            return Err(changed());
+        }
+        move_exclusive(&self.dir, self.name.as_ref(), &vp.dir, name)?;
+        if let Err(err) = ws.verify_after_move(vp) {
+            if stamp(&vp.dir, name)?
+                .is_some_and(|s| s.dev == self.id.dev && s.ino == self.id.ino)
+            {
+                let _ = move_exclusive(&vp.dir, name, &self.dir, self.name.as_ref());
+            }
+            return Err(err);
+        }
         Ok(())
     }
 }
