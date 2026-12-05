@@ -1192,6 +1192,127 @@ def test_bundle_from_this_packs_binaries_builds_wheel_and_reuses_cache(
     assert len(wheel_calls) == 2
 
 
+def test_bundle_from_this_includes_runner_in_identity_archive_and_checksums(tmp_path, monkeypatch):
+    from dreamference.node import fleet_bundle as bundle_module
+    from dreamference.node.fleet_bundle import FleetBundle
+    from dreamference.runner import codex_branded_builder as builder_module
+
+    install_dir = tmp_path / "install"
+    bin_dir = install_dir / "bin"
+    bin_dir.mkdir(parents=True)
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    (repo_root / "install.sh").write_bytes((ROOT / "install.sh").read_bytes())
+    fit = repo_root / "scripts" / "fit" / "fit.sh"
+    fit.parent.mkdir(parents=True)
+    fit.write_bytes(b"#!/bin/sh\n")
+    (bin_dir / "ragon").write_bytes(b"ragon-binary")
+    (bin_dir / "codex-code-mode-host").write_bytes(b"host-binary")
+
+    monkeypatch.setattr(builder_module, "INSTALL_DIR", str(install_dir))
+    monkeypatch.setattr(builder_module, "REPO_ROOT", str(repo_root))
+    monkeypatch.setattr(bundle_module, "BUNDLE_ROOT", str(tmp_path / "bundles"))
+    monkeypatch.setattr(
+        builder_module.CodexBrandedBuilder, "has_source", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr(
+        bundle_module.SafeGit,
+        "run",
+        classmethod(lambda cls, *a, **k: subprocess.CompletedProcess([], 0, "abc123\n", "")),
+    )
+
+    def make_wheel(argv, **kwargs):
+        staging = Path(argv[argv.index("-w") + 1])
+        (staging / "dreamference-0.9.2-py3-none-any.whl").write_bytes(b"wheel")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(bundle_module.subprocess, "run", make_wheel)
+    expected_before_runner = FleetBundle.expected_version("this")
+    built_before = FleetBundle.build("this")
+    assert built_before is not None
+
+    (bin_dir / "ragon-automation-run-one").write_bytes(b"#!/bin/sh\necho runner-binary\n")
+    expected_with_runner = FleetBundle.expected_version("this")
+    assert expected_with_runner != expected_before_runner
+    built_with_runner = FleetBundle.build("this")
+    assert built_with_runner is not None and built_with_runner != built_before
+    assert FleetBundle.version(built_with_runner) == expected_with_runner
+    target = FleetBundle.target()
+    runner_archive = built_with_runner / f"ragon-automation-run-one-{target}.gz"
+    assert runner_archive.is_file()
+    with gzip.open(runner_archive, "rb") as handle:
+        assert handle.read() == b"#!/bin/sh\necho runner-binary\n"
+    runner_sums = (built_with_runner / f"ragon-{target}.sha256sums").read_text(encoding="utf-8")
+    expected_sha = hashlib.sha256(runner_archive.read_bytes()).hexdigest()
+    assert f"{expected_sha}  ragon-automation-run-one-{target}.gz" in runner_sums
+
+
+def test_bundle_export_with_runner_installs_sibling_checks_checksums_and_keeps_older_bundles_readable(
+    tmp_path,
+):
+    # Older pre-runner bundles remain readable via install.sh --from.
+    legacy = make_bundle(tmp_path / "legacy-bundle")
+    legacy_home = tmp_path / "legacy-home"
+    legacy_home.mkdir()
+    legacy_res = run_install_from(legacy_home, legacy)
+    assert legacy_res.returncode == 0, legacy_res.stderr
+    assert (legacy_home / ".local/share/dreamference/ragon/bin/ragon").is_file()
+    assert not (
+        legacy_home / ".local/share/dreamference/ragon/bin/ragon-automation-run-one"
+    ).exists()
+
+    # Current bundle carrying ragon-automation-run-one installs it beside ragon (off PATH).
+    with_runner = make_bundle(tmp_path / "runner-bundle")
+    runner_gz = gzip.compress(b"#!/bin/sh\necho runner from the bundle\n")
+    runner_sha = hashlib.sha256(runner_gz).hexdigest()
+    (with_runner / f"ragon-automation-run-one-{TARGET}.gz").write_bytes(runner_gz)
+    sums_path = with_runner / f"ragon-{TARGET}.sha256sums"
+    sums_path.write_text(
+        sums_path.read_text(encoding="utf-8")
+        + f"{runner_sha}  ragon-automation-run-one-{TARGET}.gz\n",
+        encoding="utf-8",
+    )
+    runner_home = tmp_path / "runner-home"
+    runner_home.mkdir()
+    runner_res = run_install_from(runner_home, with_runner)
+    assert runner_res.returncode == 0, runner_res.stderr
+    installed_runner = runner_home / ".local/share/dreamference/ragon/bin/ragon-automation-run-one"
+    assert installed_runner.is_file()
+    assert not (runner_home / ".local/bin/ragon-automation-run-one").exists()
+    assert (
+        subprocess.run([str(installed_runner)], capture_output=True, text=True, check=True).stdout
+        == "runner from the bundle\n"
+    )
+
+    # Corrupting or omitting a listed runner archive fails closed without partial installation.
+    corrupt_bundle = make_bundle(tmp_path / "corrupt-runner-bundle")
+    (corrupt_bundle / f"ragon-automation-run-one-{TARGET}.gz").write_bytes(runner_gz + b"bad")
+    corrupt_sums = corrupt_bundle / f"ragon-{TARGET}.sha256sums"
+    corrupt_sums.write_text(
+        corrupt_sums.read_text(encoding="utf-8")
+        + f"{runner_sha}  ragon-automation-run-one-{TARGET}.gz\n",
+        encoding="utf-8",
+    )
+    corrupt_home = tmp_path / "corrupt-home"
+    corrupt_home.mkdir()
+    corrupt_res = run_install_from(corrupt_home, corrupt_bundle)
+    assert corrupt_res.returncode == 1 and "does not match its checksum" in corrupt_res.stderr
+    assert not (corrupt_home / ".local/share/dreamference/ragon/bin/ragon").exists()
+
+    missing_bundle = make_bundle(tmp_path / "missing-runner-bundle")
+    missing_sums = missing_bundle / f"ragon-{TARGET}.sha256sums"
+    missing_sums.write_text(
+        missing_sums.read_text(encoding="utf-8")
+        + f"{runner_sha}  ragon-automation-run-one-{TARGET}.gz\n",
+        encoding="utf-8",
+    )
+    missing_home = tmp_path / "missing-home"
+    missing_home.mkdir()
+    missing_res = run_install_from(missing_home, missing_bundle)
+    assert missing_res.returncode == 1 and "ragon-automation-run-one" in missing_res.stderr
+    assert not (missing_home / ".local/share/dreamference/ragon/bin/ragon").exists()
+
+
 def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
     tmp_path, monkeypatch, capsys
 ):
@@ -1248,6 +1369,15 @@ def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
         ["gh", "release", "download"],
     ]
     assert "v0.10.0" in gh_calls[3]
+
+    # When a release manifest lists ragon-automation-run-one, _release_cached requires its archive.
+    target = FleetBundle.target()
+    (latest / f"ragon-{target}.sha256sums").write_text(
+        f"{'ab' * 32}  ragon-automation-run-one-{target}.gz\n", encoding="utf-8"
+    )
+    assert not FleetBundle._release_cached(latest, target)
+    (latest / f"ragon-automation-run-one-{target}.gz").write_bytes(b"gz")
+    assert FleetBundle._release_cached(latest, target)
 
 
 def test_bundle_rejects_empty_release_version_and_passes_valid_version(
