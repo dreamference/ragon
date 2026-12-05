@@ -48,6 +48,7 @@ export interface Result { summary: string; fields?: Record<string, unknown>; ok?
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
 export interface StepUpRequired { stepUp: "required"; risk: "risky" | "danger" }
 export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRequired => "stepUp" in answer;
+export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" | "metrics.history" | "alerts.list";
 export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
@@ -117,6 +118,17 @@ const actions: Action[] = [
     effect: forgeText.turnOffEffect, command: () => "ragon-admin forge off" },
 ];
 
+const sampleSeries = (seed: number) => Array.from({ length: 12 }, (_, idx) => ({
+  ts: 1_764_800_000 + idx * 300,
+  sessions: (idx + seed) % 5,
+  tokens_per_sec: 32 + ((idx * 7 + seed * 3) % 24),
+  mem_used_bytes: (72 + ((idx + seed) % 12)) * 1e9,
+  mem_total_bytes: 128 * 1e9,
+  temp_c: 48 + ((idx + seed * 2) % 9),
+  disk_used_bytes: (420 + idx * 2) * 1e9,
+  disk_total_bytes: 1000 * 1e9,
+  watts: 62 + ((idx * 5 + seed * 4) % 28),
+}));
 export interface MockEnergyNode {
   quietHours?: { from: string; to: string } | null;
   telemetryUnavailable?: boolean;
@@ -144,6 +156,7 @@ export function mockPrimary(options: {
   const nodes: NodeInfo[] = [
     { id: "primary", name: en.primary, state: "online" }, { id: "member", name: en.member, state: "online" },
   ];
+  const tagMap = new Map<string, string[]>([["primary", ["core", "gb10"]], ["member", ["gb10"]]]);
   const energyState = new Map(nodes.map(node => {
     const initial = options.energy?.[node.id];
     const span = initial?.quietHours ?? null;
@@ -244,7 +257,7 @@ export function mockPrimary(options: {
       const action = this.catalogue(request.node).find(entry => entry.id === request.action);
       if (!nodes.some(node => node.id === request.node) || !action) throw new Error(en.failed);
       // The primary's resolved risk, never the page's: danger always, risky over the overlay.
-      const resolved = request.inputs.role === "admin" && action.id === "node.user.invite" ? "danger" : action.risk;
+      const resolved = inputRisk(action, request.inputs);
       if (resolved === "danger" || (resolved === "risky" && options.overlay)) {
         if (token === undefined) return { stepUp: "required", risk: resolved };
         const bound = proofs.get(token);
@@ -292,6 +305,32 @@ export function mockPrimary(options: {
       // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
       if (action.id === "node.user.reset") return { summary: en.resetSent(String(request.inputs.channel || en.sampleChannel)) };
       if (action.id === "node.user.invite") return { summary: en.started, once: { [en.inviteLink]: en.sampleInvite } };
+      if (action.id === "fleet.tag.set") {
+        const target = String(request.inputs.node || request.node);
+        const tag = String(request.inputs.tag || "").trim();
+        if (!tag || !nodes.some(item => item.id === target)) throw new Error(en.failed);
+        const next = Array.from(new Set([...(tagMap.get(target) ?? []), tag])).sort();
+        tagMap.set(target, next);
+        return { summary: `Tag \`${tag}\` set.`, fields: { node: target, tags: next } };
+      }
+      if (action.id === "fleet.tag.remove") {
+        const target = String(request.inputs.node || request.node);
+        const tag = String(request.inputs.tag || "").trim();
+        const next = (tagMap.get(target) ?? []).filter(item => item !== tag);
+        tagMap.set(target, next);
+        return { summary: `Tag \`${tag}\` removed.`, fields: { node: target, tags: next } };
+      }
+      if (action.id === "fleet.run") {
+        const tag = String(request.inputs.tag || "");
+        const targets = tag ? nodes.filter(item => (tagMap.get(item.id) ?? []).includes(tag)) : nodes;
+        const wrapped = String(request.inputs.action || "status");
+        const job: Job = {
+          id: String(++sequence), node: request.node, label: `${action.label}: ${wrapped}`,
+          state: "running", log: targets.map(item => `${item.name}: ${wrapped} ok`),
+        };
+        jobs.push(job);
+        return { summary: `${targets.length} of ${targets.length} nodes done.`, job: job.id };
+      }
       if (action.id === "server.start") {
         if (request.inputs.port !== serverPorts.get(request.node)) throw new Error(en.failed);
         if (request.node === "member") return { ok: false, summary: en.serverUnsafe };
@@ -299,7 +338,7 @@ export function mockPrimary(options: {
         jobs.push(job);
         return { summary: en.started, job: job.id };
       }
-      if (action.id === "server.stop") {
+      if (action.id === "server.stop" || action.id === "storage.clean" || action.id === "backup.now" || action.id === "update.run") {
         const job: Job = { id: String(++sequence), node: request.node, label: action.label, state: "running", log: [en.jobLog] };
         jobs.push(job);
         return { summary: en.started, job: job.id };
@@ -329,6 +368,29 @@ export function mockPrimary(options: {
     },
     jobs: node => jobs.filter(job => job.node === node),
     async read(node, action, args) {
+      const target = nodes.find(item => item.id === node);
+      if (!target) throw new Error(en.failed);
+      if (action === "dashboard.summary") {
+        const primaryNode = node === nodes[0].id;
+        const series = sampleSeries(primaryNode ? 1 : 3);
+        const fleetTags = Object.fromEntries(Array.from(tagMap.entries()));
+        return {
+          nodeId: node, up: target.state === "online", version: "0.9.10", platform: "Linux",
+          airgapped: false, model: "qwen3.8-27b-nvfp4-dflash2", serverUp: target.state === "online",
+          sessions: primaryNode ? 2 : 1,
+          memory: { usedGb: primaryNode ? 84 : 76, totalGb: 128, availableGb: primaryNode ? 44 : 52 },
+          gpu: { name: "NVIDIA GB10", inUse: true },
+          temperatureC: primaryNode ? 54 : 51, watts: primaryNode ? 78 : 68,
+          disk: { freeGb: primaryNode ? 580 : 610, totalGb: 1000 },
+          lastBackup: { state: "ok", when: "2026-12-04", detail: "" },
+          bridges: { signal: primaryNode, telegram: primaryNode, matrix: false },
+          tags: tagMap.get(node) ?? [], fleetTags, history: series, problems: [],
+        };
+      }
+      if (action === "metrics.history") {
+        return { node, period: args.period ?? "24h", series: sampleSeries(node === nodes[0].id ? 1 : 3) };
+      }
+      if (action === "alerts.list") return { alerts: [] };
       const nodeLabs = labs.get(node);
       if (!nodeLabs) throw new Error(en.failed);
       if (action === "status") {

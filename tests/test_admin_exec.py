@@ -4,13 +4,21 @@ import argparse
 import io
 import json
 import shlex
+import sqlite3
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+try:
+    from dreamference.audit.egress_audit import EgressAudit
+except ImportError:
+    EgressAudit = None  # type: ignore[assignment,misc]
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +27,15 @@ def _no_wired_steps_leak(monkeypatch):
     from dreamference.node.move_primary import MovePrimary
 
     monkeypatch.setattr(MovePrimary, "WIRED", {})
+
+
+@pytest.fixture(autouse=True)
+def messenger_systemd(monkeypatch, tmp_path):
+    """Provide an isolated systemd unit store for dashboard reads."""
+    if EgressAudit is None:
+        return
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", str(tmp_path))
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda _unit, *, user: False)
 
 
 # (action, inputs, the equal argument list the parser is given in the test)
@@ -259,6 +276,22 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
             and remote_now["greyed"] is True
             and "Windows" in remote_now["reason"]
         )
+        lists = {"node.list": ["win-local"]}
+        expected_reason = AdminRunner._text("platform", platform="Windows")
+        for tag_action in ("fleet.tag.set", "fleet.tag.remove"):
+            tag_out = AdminRunner.run(
+                {"action": tag_action, "inputs": {"node": "win-local", "tag": "canary"}},
+                lists=lists,
+                platform="win32",
+                airgapped=False,
+            )
+            assert (
+                tag_out["ok"] is False
+                and tag_out["greyed"] is True
+                and tag_out["reason"] == expected_reason
+                and tag_out["summary"] == expected_reason
+            )
+        assert "dreamference.admin.fleet" not in sys.modules
         """
     )
     repo = str(Path(__file__).resolve().parents[1])
@@ -268,6 +301,26 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
         "PYTHONPATH": os.pathsep.join(filter(None, [repo, os.environ.get("PYTHONPATH", "")])),
     }
     subprocess.run([sys.executable, "-B", "-c", script], env=env, check=True)
+    collect_script = textwrap.dedent(
+        """
+        import importlib.util
+        import sys
+        from pathlib import Path
+
+        sys.modules["fcntl"] = None
+        path = Path(sys.argv[1])
+        spec = importlib.util.spec_from_file_location("test_admin_exec", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module.EgressAudit is None
+        """
+    )
+    subprocess.run(
+        [sys.executable, "-B", "-c", collect_script, str(Path(__file__).resolve())],
+        env=env,
+        check=True,
+    )
 
 
 def test_t27_every_catalogue_action_gets_an_answer_never_a_hole(monkeypatch):
@@ -493,6 +546,187 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
         "matrix.add-user",
     }
     assert printed_secrets <= SECRET_OUTPUT
+
+
+@pytest.mark.skipif(EgressAudit is None, reason="POSIX fcntl required")
+def test_dashboard_summary_reads_enabled_primary_messengers(monkeypatch, tmp_path):
+    from dreamference.node.node_settings import NodeSettings
+
+    home = Path.home()
+    monkeypatch.setattr("dreamference.admin.runner.shutil.which", lambda _: "systemctl")
+    enabled = {
+        ("ragon-signal@fixture.service", False),
+        ("ragon-chat.service", True),
+        ("ragon-matrix-proxy.socket", True),
+    }
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, *, user: (unit, user) in enabled)
+    wants = tmp_path / "multi-user.target.wants"
+    wants.mkdir()
+    (wants / "ragon-signal@fixture.service").symlink_to(tmp_path / "ragon-signal@.service")
+    chat = home / ".ragon/chat"
+    chat.mkdir(parents=True, exist_ok=True)
+    for service in ("telegram", "discord"):
+        (chat / f"{service}.json").write_text('{"token": "fixture"}', encoding="utf-8")
+    (chat / "matrix.json").write_text(
+        json.dumps(
+            {"homeserver": "http://localhost", "user_id": "@bot:test", "access_token": "fixture"}
+        ),
+        encoding="utf-8",
+    )
+
+    summary = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert summary["ok"] is True
+    assert summary["fields"]["bridges"] == {
+        "signal": True,
+        "telegram": True,
+        "discord": True,
+        "matrix": True,
+    }
+    enabled.remove(("ragon-chat.service", True))
+    assert AdminRunner._read_bridges() == {
+        "signal": True,
+        "telegram": False,
+        "discord": False,
+        "matrix": True,
+    }
+
+    NodeSettings.set_pinned_primary("fixture-primary")
+    assert AdminRunner._read_bridges() == dict.fromkeys(summary["fields"]["bridges"], False)
+
+
+def test_dashboard_summary_metrics_and_tags_from_local_state(monkeypatch):
+    from dreamference.hardware.hardware_manager import HardwareManager
+    from dreamference.node.node_identity import NodeIdentity
+
+    now = int(time.time())
+    home = Path.home()
+    node_id = NodeIdentity.ensure()
+
+    admin_dir = home / ".local/share/dreamference/admin"
+    admin_dir.mkdir(parents=True, exist_ok=True)
+    (admin_dir / "backup-status.json").write_text(
+        json.dumps({"state": "failed", "when": "2026-12-04", "detail": "share full"}),
+        encoding="utf-8",
+    )
+    (admin_dir / "update-status.json").write_text(
+        json.dumps({"state": "failed", "detail": "checksum"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(HardwareManager, "gb10_on_pci", lambda: True)
+    monkeypatch.setattr(
+        HardwareManager,
+        "get_system_memory",
+        lambda: SimpleNamespace(used_gb=86.0, total_gb=128.0, available_gb=42.0),
+    )
+    monkeypatch.setattr(
+        "dreamference.admin.runner.shutil.disk_usage",
+        lambda _: SimpleNamespace(total=1000 * 10**9, free=600 * 10**9),
+    )
+
+    db_path = home / ".local/share/dreamference/monitor/node/monitor.sqlite"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE samples(ts INTEGER NOT NULL, item TEXT NOT NULL, "
+            "state TEXT NOT NULL, rank INTEGER NOT NULL, detail TEXT NOT NULL, vals TEXT NOT NULL)"
+        )
+        conn.execute("CREATE INDEX samples_item_ts ON samples(item, ts)")
+        conn.execute("CREATE INDEX samples_ts ON samples(ts)")
+        conn.execute(
+            "CREATE TABLE metrics(ts INTEGER PRIMARY KEY, sessions REAL, tokens_per_sec REAL, "
+            "mem_used_bytes INTEGER, mem_total_bytes INTEGER, temp_c REAL, "
+            "disk_used_bytes INTEGER, disk_total_bytes INTEGER, watts REAL)"
+        )
+        conn.executemany(
+            "INSERT INTO samples VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (now - 60, "liveness", "ok", 0, "up", "{}"),
+                (now - 20, "engine_health", "down", 3, "old failure", "{}"),
+                (now - 5, "engine_health", "degraded", 2, "/health 200 but slow", '{"ms":1000}'),
+                (
+                    now - 5,
+                    "models",
+                    "ok",
+                    0,
+                    "ready",
+                    json.dumps({"ids": ["qwen3.8-27b-nvfp4-dflash2"]}),
+                ),
+                (now - 5, "engine_counters", "ok", 0, "ready", '{"sessions":3}'),
+                (now - 5, "gpu_errors", "ok", 0, "no errors", "{}"),
+                (now - 120, "disk:/test", "degraded", 2, "sample disk full", "{}"),
+                (now - 49 * 3600, "disk:/expired", "down", 3, "expired", "{}"),
+                (now, "psi", "degraded", 2, "memory stall", "{}"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (now - 600, 2.0, 41.5, 80 * 10**9, 128 * 10**9, 52.0, 400 * 10**9, 10**12, 74.0),
+                (now - 60, None, 44.0, 86 * 10**9, 128 * 10**9, 55.0, 401 * 10**9, 10**12, 79.0),
+            ],
+        )
+
+    lists = {"node.list": [node_id]}
+    tag_out = AdminRunner.run(
+        {"action": "fleet.tag.set", "inputs": {"node": node_id, "tag": "canary"}},
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert tag_out["ok"] is True and tag_out["fields"]["tags"] == ["canary"]
+
+    summary = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert summary["ok"] is True
+    fields = summary["fields"]
+    assert fields["nodeId"] == node_id
+    assert fields["up"] is True
+    assert fields["serverUp"] is True
+    assert fields["model"] == "qwen3.8-27b-nvfp4-dflash2"
+    assert fields["sessions"] == 3
+    assert fields["gpu"] == {"name": "NVIDIA GB10", "inUse": True}
+    assert fields["temperatureC"] == 55.0
+    assert fields["watts"] == 79.0
+    assert fields["lastBackup"]["state"] == "failed"
+    assert fields["tags"] == ["canary"]
+    assert len(fields["history"]) >= 1
+    problem_kinds = {item["kind"] for item in fields["problems"]}
+    assert {"disk-full", "memory-pressure", "backup-failed", "update-failed"} <= problem_kinds
+    assert [item["detail"] for item in fields["problems"] if item["kind"] == "disk-full"] == [
+        "sample disk full"
+    ]
+
+    hist = AdminRunner.run(
+        {
+            "action": "metrics.history",
+            "inputs": {"node": node_id, "period": "24h", "kinds": ["sessions", "watts"]},
+        },
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert hist["ok"] is True
+    series = hist["fields"]["series"]
+    assert len(series) >= 1
+    assert set(series[-1]) == {"ts", "sessions", "watts"}
+
+    rm_out = AdminRunner.run(
+        {"action": "fleet.tag.remove", "inputs": {"node": node_id, "tag": "canary"}},
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert rm_out["ok"] is True and rm_out["fields"]["tags"] == []
+    rm_missing = AdminRunner.run(
+        {"action": "fleet.tag.remove", "inputs": {"node": node_id, "tag": "canary"}},
+        lists=lists,
+        platform="linux",
+        airgapped=False,
+    )
+    assert rm_missing["ok"] is False
 
 
 # ---- node steps (row A30 wiring): carried by the hop, never paged

@@ -4,6 +4,7 @@ import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
+import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
@@ -31,15 +32,16 @@ export function ModeSwitch({ view, admin, select, children }: {
   </nav>;
 }
 
-export function AdminPage({ area, node, session, transport, openJob, save = downloadFile }: {
+export function AdminPage({ area, node, session, transport, openJob, openArea, phone = false, save = downloadFile }: {
   area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
-  save?(name: string, text: string): void;
+  openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
   return <><h1>{en.page(areas[area], node.name)}</h1>
-    {area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
+    {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
+    : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
       ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
@@ -79,7 +81,12 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
-      <AdminPage key={JSON.stringify([area, node.id])} {...{ area, node, session, transport }} openJob={setJobId} />
+      <AdminPage key={JSON.stringify([area, node.id])} {...{ area, node, session, transport, phone }}
+        openJob={setJobId} openArea={(next, nodeId) => {
+          if (nodeId && transport.nodes.some(item => item.id === nodeId)) setTarget(nodeId);
+          setArea(next);
+          setExpanded(false);
+        }} />
     </main>
     {job && <Dialog drawer title={en.job} close={() => setJobId(undefined)}>
       <h3>{en.page(job.label, node.name)}</h3><p>{en[job.state]}</p><pre>{job.log.join("\n")}</pre>
